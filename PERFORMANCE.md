@@ -1,6 +1,6 @@
-# Still Terminal 0.1.0 测试记录
+# Still Terminal 开发构建性能记录
 
-测试环境为 Windows 10 22H2 x64（19045）、Git for Windows 2.56.1。使用 MSVC Release 构建，从便携 ZIP 解压后运行。下表的启动样本为同机连续重开。首帧记录首次成功的 DXGI Present，Bash 就绪记录实际执行命令并通过 ConPTY 返回标记。P95 采用最近秩。
+以下数据来自首次预发布之前的开发构建。测试环境为 Windows 10 22H2 x64（19045）、Git for Windows 2.56.1。使用 MSVC Release 构建，从便携 ZIP 解压后运行。下表的启动样本为同机连续重开。首帧记录首次成功的 DXGI Present，Bash 就绪记录实际执行命令并通过 ConPTY 返回标记。P95 采用最近秩。
 
 | Git Bash 启动方式 | 样本 | 首帧中位数 | 首帧 P95 | Bash 就绪中位数 | Bash 就绪 P95 |
 | --- | ---: | ---: | ---: | ---: | ---: |
