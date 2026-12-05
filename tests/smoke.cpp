@@ -127,7 +127,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             require(term.find(L"", false) == L"" && term.copy().empty(), "Empty query clears search highlight");
             for (int y = 0; const auto& row : term.frame().rows) {
                 if (!row.empty() && row[0].text == L"F") {
+                    term.select(1, y, true, true);
+                    require(term.copy() == L"FIND_HISTORY", "Double-click still selects the word");
                     term.select(0, y, true);
+                    require(term.copy().empty(), "Pressing a cell does not select it");
                     term.select(3, y, false);
                     break;
                 }

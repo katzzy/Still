@@ -12,7 +12,7 @@ int runWindowTests() {
     };
     const auto canceled = [&] {
         return window.tabDrag_ == SIZE_MAX && !window.draggingTab_ && !window.dividerDrag_ &&
-               !window.pointerPane_ && !window.selectionDrag_ && !window.appMouseDrag_ &&
+               !window.pointerPane_ && !window.selectionDrag_ && !window.selectionStarted_ && !window.appMouseDrag_ &&
                GetCapture() != hwnd;
     };
     const auto mouse = [&](UINT message, RECT area) {
@@ -59,9 +59,28 @@ int runWindowTests() {
         if (!require(window.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
-        return require(canceled() && window.focus() == window.tabs_[0].root.get() &&
-                       window.terminal()->id() == second,
-                       "Closing split cancels divider drag and restores focus to the surviving pane");
+        if (!require(canceled() && window.focus() == window.tabs_[0].root.get() &&
+                     window.terminal()->id() == second,
+                     "Closing split cancels divider drag and restores focus to the surviving pane")) return false;
+
+        const auto area = window.focus()->area;
+        const int x = area.left + window.padding() + window.graphics_.cellWidth() * 4;
+        const int y = area.top + window.padding() + window.graphics_.cellHeight() * 4;
+        const RECT cell = sizeRect(x, y, 1, 1);
+        const RECT jitter = sizeRect(x + 1, y, 1, 1);
+        const auto background = window.terminal()->frame().rows.at(4).at(4).background;
+        mouse(WM_LBUTTONDOWN, cell);
+        mouse(WM_MOUSEMOVE, jitter);
+        mouse(WM_LBUTTONUP, jitter);
+        if (!require(canceled() && window.terminal()->frame().rows.at(4).at(4).background == background,
+                     "Clicking with small mouse movement leaves the blank cell unselected")) return false;
+
+        const RECT end = sizeRect(x + window.graphics_.cellWidth() * 3, y, 1, 1);
+        mouse(WM_LBUTTONDOWN, cell);
+        mouse(WM_MOUSEMOVE, end);
+        mouse(WM_LBUTTONUP, end);
+        return require(canceled() && window.terminal()->frame().rows.at(4).at(4).background != background,
+                       "Dragging across cells still highlights the selection");
     };
 
     const bool passed = tests();

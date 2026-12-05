@@ -655,6 +655,9 @@ void Terminal::select(int column, int row, bool begin, bool word) {
     if (begin) {
         if (anchor_) ghostty_tracked_grid_ref_free(std::exchange(anchor_, nullptr));
         ghostty_terminal_grid_ref_track(terminal_, point, &anchor_);
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+        searchSelection_ = false;
+        if (!word) return;
     }
     GhosttySelection selection{};
     if (!anchor_ || ghostty_tracked_grid_ref_snapshot(anchor_, &selection.start) != GHOSTTY_SUCCESS ||
