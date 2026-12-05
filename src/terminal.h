@@ -25,7 +25,10 @@ struct Frame {
     uint32_t foreground = 0;
     uint32_t cursorColor = 0;
     GhosttyRenderStateCursor cursor{};
+    bool hasBlinkingText = false;
 };
+
+enum class PasteResult { Queued, NeedsConfirmation, QueueFull, Unavailable };
 
 class Terminal {
 public:
@@ -43,6 +46,7 @@ public:
     const Frame& frame();
     std::wstring title();
     std::wstring directory();
+    std::wstring retryDirectory();
     std::wstring status();
     bool locateBash() { return missingBash_; }
     void key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {});
@@ -51,16 +55,19 @@ public:
     void focus(bool focused);
     void scroll(int lines);
     void select(int column, int row, bool begin, bool word = false);
-    void clearSelection();
+    void clearSearch();
     std::wstring copy();
-    bool paste(std::wstring_view text, bool allowUnsafe);
-    std::wstring find(std::wstring_view text, bool backward);
+    PasteResult paste(std::wstring_view text, bool allowUnsafe);
+    std::optional<std::wstring> find(std::wstring_view text, bool backward);
+    std::optional<std::wstring> advanceSearch();
     bool valid() const { return ready_; }
 
 private:
     void run();
     void notify();
     void send(std::string_view bytes);
+    PasteResult queueInput(std::string bytes);
+    std::wstring reportedDirectory();
     void finish(std::wstring status);
     void stopWriter();
     void reportReady(std::string_view bytes);
@@ -83,7 +90,9 @@ private:
     GhosttyMouseEvent mouseEvent_{};
     GhosttyTrackedGridRef anchor_{};
     std::string needle_;
+    bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
     Frame frame_;
+    std::vector<bool> blinkingRows_;
     uint16_t columns_ = 80, lines_ = 24;
     uint32_t cellWidth_ = 8, cellHeight_ = 16;
     ULONGLONG renderHold_ = 0;
@@ -96,6 +105,8 @@ private:
     std::deque<std::string> input_;
     size_t inputBytes_ = 0;
     bool writerStopped_ = false;
+    std::string* pasteBuffer_ = nullptr;
+    bool pasteOverflow_ = false;
     std::atomic_bool stopping_{false}, done_{false}, notified_{false}, missingBash_{false};
     bool benchmark_ = false, readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
     std::string benchmarkTail_;

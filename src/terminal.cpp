@@ -2,10 +2,12 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <utility>
 
 namespace {
+constexpr size_t InputCapacity = 8 * 1024 * 1024;
 class Handle {
 public:
     HANDLE value = nullptr;
@@ -151,7 +153,18 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &config_.scrollback);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
     GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) {
-        static_cast<Terminal*>(data)->send({reinterpret_cast<const char*>(bytes), size});
+        auto& self = *static_cast<Terminal*>(data);
+        if (!self.pasteBuffer_) {
+            self.send(view({bytes, size}));
+        } else if (!self.pasteOverflow_) {
+            // libghostty may emit the opening marker, text and closing marker separately.
+            if (size > InputCapacity - self.pasteBuffer_->size()) {
+                self.pasteOverflow_ = true;
+                return;
+            }
+            try { self.pasteBuffer_->append(view({bytes, size})); }
+            catch (...) { self.pasteOverflow_ = true; }
+        }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) {
@@ -207,14 +220,21 @@ void Terminal::finish(std::wstring status) {
 }
 
 void Terminal::send(std::string_view bytes) {
-    if (bytes.empty()) return;
+    if (!bytes.empty() && bytes.size() <= InputCapacity) queueInput(std::string(bytes));
+}
+
+PasteResult Terminal::queueInput(std::string bytes) {
+    if (bytes.empty()) return PasteResult::Queued;
     {
         std::lock_guard lock(queueMutex_);
-        if (writerStopped_ || bytes.size() > 8 * 1024 * 1024 - inputBytes_) return;
-        input_.emplace_back(bytes);
-        inputBytes_ += bytes.size();
+        if (writerStopped_ || stopping_) return PasteResult::Unavailable;
+        if (bytes.size() > InputCapacity - inputBytes_) return PasteResult::QueueFull;
+        const auto size = bytes.size();
+        input_.emplace_back(std::move(bytes));
+        inputBytes_ += size;
     }
     queued_.notify_one();
+    return PasteResult::Queued;
 }
 
 void Terminal::stopWriter() {
@@ -248,7 +268,14 @@ void Terminal::reportReady(std::string_view bytes) {
 }
 
 void Terminal::run() {
-    auto bash = findBash(config_);
+    const auto comparisonFile = environment(L"STILL_BENCH_COMPARE_FILE");
+    const bool comparison = !comparisonFile.empty();
+    const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
+    auto bash = comparison ? environment(L"STILL_BENCH_COMPARE_BASH") : findBash(config_);
+    if (comparison && (bash.empty() || script.empty())) {
+        finish(L"The comparison requires an explicit Git Bash executable and probe script.");
+        return;
+    }
     if (bash.empty()) {
         missingBash_ = true;
         finish(L"Git Bash was not found.");
@@ -289,11 +316,9 @@ void Terminal::run() {
     PROCESS_INFORMATION child{};
     auto command = L"\"" + bash + L"\" --login -i";
     wchar_t controlled[2]{};
-    const bool comparison = GetEnvironmentVariableW(L"STILL_BENCH_COMPARE_FILE", nullptr, 0) != 0;
     if (benchmark_ && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
         command = L"\"" + bash + L"\" --noprofile --norc -i";
-    if (comparison)
-        command += L" -c \"printf ready > \\\"$STILL_BENCH_COMPARE_FILE\\\"; read -r\"";
+    if (comparison) command += L" \"" + script + L"\"";
     auto environment = bashEnvironment();
     BOOL created = FALSE;
     DWORD error = 0;
@@ -342,14 +367,18 @@ void Terminal::run() {
                     if (writerStopped_) return;
                     bytes = std::move(input_.front());
                     input_.pop_front();
-                    inputBytes_ -= bytes.size();
                 }
                 for (size_t sent = 0; sent < bytes.size();) {
                     DWORD count = 0;
                     if (!WriteFile(inputWrite.value, bytes.data() + sent,
-                                   static_cast<DWORD>(bytes.size() - sent), &count, nullptr) || !count) return;
+                                   static_cast<DWORD>(bytes.size() - sent), &count, nullptr) || !count) {
+                        stopWriter();
+                        return;
+                    }
                     sent += count;
                 }
+                std::lock_guard lock(queueMutex_);
+                inputBytes_ -= bytes.size();
             }
         });
         started = !stopping_ && ResumeThread(mainThread.value) != DWORD(-1);
@@ -434,10 +463,13 @@ const Frame& Terminal::frame() {
         uint16_t lines = 0;
         ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_ROWS, &lines);
         frame_.rows.resize(lines);
+        blinkingRows_.resize(lines);
         ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows_);
         uint16_t y = 0;
         while (ghostty_render_state_row_iterator_next_dirty(rows_, &y) && y < lines) {
             auto& row = frame_.rows[y];
+            bool blinking = false;
+            blinkingRows_[y] = false;
             row.clear();
             row.reserve(columns);
             GhosttyRenderStateRowSelection selected{};
@@ -480,8 +512,12 @@ const Frame& Terminal::frame() {
                 } else if (result == GHOSTTY_SUCCESS) {
                     cell.text = widen(view({text.ptr, text.len}));
                 }
+                blinking |= (cell.flags & GHOSTTY_STYLE_FLAG_BLINK) &&
+                            (!cell.text.empty() || cell.underline || (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH));
             }
+            blinkingRows_[y] = blinking;
         }
+        frame_.hasBlinkingText = std::any_of(blinkingRows_.begin(), blinkingRows_.end(), [](bool value) { return value; });
         ghostty_render_state_clean(snapshot_);
     }
     return frame_;
@@ -499,7 +535,7 @@ std::wstring Terminal::title() {
     return result;
 }
 
-std::wstring Terminal::directory() {
+std::wstring Terminal::reportedDirectory() {
     std::string pwd;
     {
         std::lock_guard lock(terminalMutex_);
@@ -507,8 +543,18 @@ std::wstring Terminal::directory() {
         if (terminal_) ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_PWD, &value);
         pwd = view(value);
     }
-    auto directory = localDirectory(pwd);
+    return localDirectory(pwd);
+}
+
+std::wstring Terminal::directory() {
+    auto directory = reportedDirectory();
     return directory.empty() ? config_.directory : directory;
+}
+
+std::wstring Terminal::retryDirectory() {
+    auto directory = reportedDirectory();
+    if (!directory.empty()) return directory;
+    return directoryExists(initialDirectory_) ? initialDirectory_ : config_.directory;
 }
 
 std::wstring Terminal::status() {
@@ -608,14 +654,17 @@ void Terminal::select(int column, int row, bool begin, bool word) {
         if (ghostty_terminal_select_word(terminal_, &options, &selection) != GHOSTTY_SUCCESS) return;
     }
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+    searchSelection_ = false;
 }
 
-void Terminal::clearSelection() {
+void Terminal::clearSearch() {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    if (std::exchange(searchSelection_, false))
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
     if (search_) ghostty_search_free(std::exchange(search_, nullptr));
     needle_.clear();
+    searchNeedsFeed_ = false;
 }
 
 std::wstring Terminal::copy() {
@@ -638,9 +687,11 @@ std::wstring Terminal::copy() {
     return result;
 }
 
-bool Terminal::paste(std::wstring_view text, bool allowUnsafe) {
-    if (!ready_) return true;
+PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
+    if (!ready_ || done_) return PasteResult::Unavailable;
+    if (text.size() > InputCapacity) return PasteResult::QueueFull;
     auto bytes = narrow(text);
+    if (bytes.size() > InputCapacity) return PasteResult::QueueFull;
     std::lock_guard lock(terminalMutex_);
     auto mime = vtString("text/plain");
     GhosttyPaste paste{};
@@ -654,28 +705,73 @@ bool Terminal::paste(std::wstring_view text, bool allowUnsafe) {
         return writer.write(writer.userdata, reinterpret_cast<const uint8_t*>(value.data()), value.size());
     }, &bytes};
     paste.allow_unsafe = allowUnsafe;
-    return ghostty_terminal_paste(terminal_, &paste, nullptr) != GHOSTTY_REJECTED;
+    std::string encoded;
+    pasteOverflow_ = false;
+    pasteBuffer_ = &encoded;
+    const auto result = ghostty_terminal_paste(terminal_, &paste, nullptr);
+    pasteBuffer_ = nullptr;
+    if (result == GHOSTTY_REJECTED) return PasteResult::NeedsConfirmation;
+    if (result != GHOSTTY_SUCCESS) return PasteResult::Unavailable;
+    if (pasteOverflow_) return PasteResult::QueueFull;
+    return queueInput(std::move(encoded));
 }
 
-std::wstring Terminal::find(std::wstring_view text, bool backward) {
-    if (!ready_ || text.empty()) return {};
-    auto query = narrow(text);
-    std::lock_guard lock(terminalMutex_);
-    if (!search_ && ghostty_search_new(nullptr, &search_, terminal_) != GHOSTTY_SUCCESS) return L"Search unavailable";
-    if (query != needle_) {
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
-        auto value = vtString(query);
-        if (ghostty_search_set(search_, GHOSTTY_SEARCH_OPT_NEEDLE, &value) != GHOSTTY_SUCCESS ||
-            ghostty_search_run(search_) != GHOSTTY_SUCCESS) return L"Search unavailable";
-        needle_ = std::move(query);
+std::optional<std::wstring> Terminal::find(std::wstring_view text, bool backward) {
+    if (!ready_) return L"Search unavailable";
+    if (text.empty()) {
+        clearSearch();
+        return std::wstring{};
     }
-    auto result = backward ? ghostty_search_select_prev(search_) : ghostty_search_select_next(search_);
-    GhosttySelection match{};
-    if (result != GHOSTTY_SUCCESS ||
-        ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &match) != GHOSTTY_SUCCESS) return L"No matches";
-    size_t index = 0, total = 0;
-    ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index);
-    ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, &match);
-    return std::to_wstring(index + 1) + L" / " + std::to_wstring(total);
+    auto query = narrow(text);
+    {
+        std::lock_guard lock(terminalMutex_);
+        if (!search_ && ghostty_search_new(nullptr, &search_, terminal_) != GHOSTTY_SUCCESS)
+            return L"Search unavailable";
+        if (query != needle_) {
+            if (std::exchange(searchSelection_, false))
+                ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+            auto value = vtString(query);
+            if (ghostty_search_set(search_, GHOSTTY_SEARCH_OPT_NEEDLE, &value) != GHOSTTY_SUCCESS)
+                return L"Search unavailable";
+            needle_ = std::move(query);
+        }
+    }
+    searchBackward_ = backward;
+    searchNeedsFeed_ = true;
+    return advanceSearch();
+}
+
+std::optional<std::wstring> Terminal::advanceSearch() {
+    if (!search_ || needle_.empty()) return std::wstring{};
+    using Clock = std::chrono::steady_clock;
+    const auto deadline = Clock::now() + std::chrono::milliseconds(2);
+    for (int slice = 0; slice < 8; ++slice) {
+        if (std::exchange(searchNeedsFeed_, false)) {
+            std::lock_guard lock(terminalMutex_);
+            if (ghostty_search_feed(search_) != GHOSTTY_SUCCESS) return L"Search unavailable";
+        }
+        // The tick only reads search-owned data and lets the ConPTY reader proceed.
+        GhosttySearchStatus status{};
+        if (ghostty_search_tick(search_, &status) != GHOSTTY_SUCCESS) return L"Search unavailable";
+        if (status == GHOSTTY_SEARCH_STATUS_COMPLETE) {
+            std::lock_guard lock(terminalMutex_);
+            const auto result = searchBackward_ ? ghostty_search_select_prev(search_) : ghostty_search_select_next(search_);
+            if (result != GHOSTTY_SUCCESS) {
+                if (std::exchange(searchSelection_, false))
+                    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+                return result == GHOSTTY_NO_VALUE ? L"No matches" : L"Search unavailable";
+            }
+            GhosttySelection match{};
+            if (ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_SELECTED_MATCH, &match) != GHOSTTY_SUCCESS)
+                return L"No matches";
+            size_t index = 0, total = 0;
+            ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_SELECTED_INDEX, &index);
+            ghostty_search_get(search_, GHOSTTY_SEARCH_DATA_TOTAL_MATCHES, &total);
+            searchSelection_ = ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, &match) == GHOSTTY_SUCCESS;
+            return std::to_wstring(index + 1) + L" / " + std::to_wstring(total);
+        }
+        searchNeedsFeed_ = status == GHOSTTY_SEARCH_STATUS_FEED_REQUIRED;
+        if (Clock::now() >= deadline) break;
+    }
+    return std::nullopt;
 }
