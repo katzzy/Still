@@ -226,7 +226,7 @@ private:
     Pane* dividerDrag_ = nullptr;
     Pane* pointerPane_ = nullptr;
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
-    bool selectionDrag_ = false, appMouseDrag_ = false;
+    bool selectionDrag_ = false, selectionStarted_ = false, appMouseDrag_ = false;
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
     bool textBlink_ = true, hasBlinkingText_ = false;
     bool draggingTab_ = false, destroyed_ = false, counted_ = false, suppressedKey_ = false;
@@ -681,6 +681,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     appMouseDrag_ = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, modifiers(),
                                       static_cast<float>(x), static_cast<float>(y), true);
     selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_ && !doubleClick;
+    if (selectionDrag_) dragStart_ = point;
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_) {
         if (searching()) resetSearch();
         terminal()->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), true, doubleClick);
@@ -718,6 +719,10 @@ void Window::move(POINT point) {
     if (selected && (selectionDrag_ || appMouseDrag_ || PtInRect(&selected->area, point))) {
         int x = point.x - selected->area.left - padding(), y = point.y - selected->area.top - padding();
         if (selectionDrag_) {
+            if (!selectionStarted_ &&
+                std::abs(point.x - dragStart_.x) < std::max(2, GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) &&
+                std::abs(point.y - dragStart_.y) < std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_))) return;
+            selectionStarted_ = true;
             if (point.y < selected->area.top) selected->terminal->scroll(-1);
             if (point.y >= selected->area.bottom) selected->terminal->scroll(1);
             selected->terminal->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), false);
@@ -747,7 +752,7 @@ void Window::cancelDrag() {
     }
     dividerDrag_ = pointerPane_ = nullptr;
     pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
-    selectionDrag_ = appMouseDrag_ = draggingTab_ = false;
+    selectionDrag_ = selectionStarted_ = appMouseDrag_ = draggingTab_ = false;
     tabDrag_ = SIZE_MAX;
     if (std::exchange(captionPressed_, -1) >= 0) redraw();
     if (GetCapture() == window_) ReleaseCapture();
