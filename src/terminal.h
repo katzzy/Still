@@ -29,6 +29,7 @@ struct Frame {
 };
 
 enum class PasteResult { Queued, NeedsConfirmation, QueueFull, Unavailable };
+enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 
 class Terminal {
 public:
@@ -48,7 +49,7 @@ public:
     std::wstring directory();
     std::wstring retryDirectory();
     std::wstring status();
-    bool locateBash() { return missingBash_; }
+    RecoveryAction recovery() const { return recovery_; }
     void key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {});
     bool mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                float x, float y, bool held);
@@ -68,7 +69,7 @@ private:
     void send(std::string_view bytes);
     PasteResult queueInput(std::string bytes);
     std::wstring reportedDirectory();
-    void finish(std::wstring status);
+    void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     void stopWriter();
     void reportReady(std::string_view bytes);
 
@@ -107,7 +108,8 @@ private:
     bool writerStopped_ = false;
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
-    std::atomic_bool stopping_{false}, done_{false}, notified_{false}, missingBash_{false};
+    std::atomic_bool stopping_{false}, done_{false}, notified_{false};
+    std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
     bool benchmark_ = false, readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
     std::string benchmarkTail_;
 };

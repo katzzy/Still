@@ -6,6 +6,7 @@
 #include <dwrite.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
+#include <array>
 #include <unordered_map>
 
 class Graphics {
@@ -17,6 +18,7 @@ public:
     bool software() const { return software_; }
     int cellWidth() const { return cellWidth_; }
     int cellHeight() const { return cellHeight_; }
+    UINT fontDpi() const { return dpi_; }
 
     void fill(D2D1_RECT_F rectangle, uint32_t color);
     void round(D2D1_RECT_F rectangle, float radius, uint32_t color);
@@ -35,14 +37,13 @@ private:
 
     HWND window_{};
     std::wstring font_;
-    float fontSize_ = 16;
     UINT dpi_ = 96, width_ = 0, height_ = 0;
     int cellWidth_ = 10, cellHeight_ = 20;
     bool software_ = false;
     bool forceSoftware_ = false;
     Microsoft::WRL::ComPtr<IDWriteFactory> write_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> ui_;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> mono_[4];
+    std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4> mono_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
     Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
