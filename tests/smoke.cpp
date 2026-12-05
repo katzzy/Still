@@ -41,12 +41,21 @@ void command(Terminal& term, std::wstring_view text) {
 }
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
-    auto scratch = std::filesystem::current_path() / (L"smoke 空格 " + std::to_wstring(GetCurrentProcessId()));
+    auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
     try {
         require(checkVt(), "Verified libghostty-vt features");
         std::filesystem::create_directory(scratch);
+        constexpr wchar_t prefix[] = L"\"C:\\Program Files\\Still Terminal\\Still.exe\" --working-directory \"";
+        const auto directory = launchDirectory((prefix + scratch.wstring() + L"\\.\"").c_str());
+        require(directory && *directory == scratch.wstring(), "Quoted Explorer folder command");
+        const auto root = scratch.root_path().wstring();
+        require(launchDirectory((prefix + root + L"\\.\"").c_str()) == root, "Explorer command at drive root");
+        require(launchDirectory(L"Still.exe") == L"", "Default startup directory");
+        require(!launchDirectory(L"Still.exe --working-directory"), "Missing startup directory argument");
+        require(!launchDirectory((prefix + (scratch / L"missing").wstring() + L"\"").c_str()),
+                "Nonexistent startup directory");
         Config config;
-        config.directory = scratch.wstring();
+        config.directory = *directory;
         auto window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                       nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
