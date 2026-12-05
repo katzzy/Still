@@ -89,23 +89,45 @@ Config readConfig() {
     config.scrollback = static_cast<size_t>(std::clamp(history, 1L, 128L)) * 1024 * 1024;
     config.background = color(L"background", config.background);
     config.foreground = color(L"foreground", config.foreground);
+    if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
+        config.shortcutStyle = ShortcutStyle::Windows;
     return config;
 }
 
-bool saveBashPath(const std::wstring& path) {
-    auto file = std::filesystem::path(configPath());
+bool ensureConfigFile(const std::wstring& path) {
+    if (fileExists(path)) return true;
+
+    const auto resource = FindResourceW(nullptr, L"STILL_DEFAULT_CONFIG", RT_RCDATA);
+    if (!resource) return false;
+    const auto bytes = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
+    const auto size = SizeofResource(nullptr, resource);
+    if (!bytes || !size) return false;
+    const auto contents = L"\uFEFF" + widen({bytes, size});
+
+    const auto folder = std::filesystem::path(path).parent_path();
     std::error_code error;
-    std::filesystem::create_directories(file.parent_path(), error);
+    std::filesystem::create_directories(folder, error);
     if (error) return false;
-    HANDLE created = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
-                                 CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (created != INVALID_HANDLE_VALUE) {
-        const uint16_t bom = 0xfeff;
+
+    wchar_t temporary[MAX_PATH]{};
+    if (!GetTempFileNameW(folder.c_str(), L"stl", 0, temporary)) return false;
+    const auto tempFile = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    bool written = false;
+    if (tempFile != INVALID_HANDLE_VALUE) {
+        const auto length = static_cast<DWORD>(contents.size() * sizeof(wchar_t));
         DWORD count = 0;
-        WriteFile(created, &bom, sizeof(bom), &count, nullptr);
-        CloseHandle(created);
+        written = WriteFile(tempFile, contents.data(), length, &count, nullptr) && count == length;
+        CloseHandle(tempFile);
     }
-    return WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str()) != FALSE;
+    // Publish the complete file without replacing a config created in another window.
+    if (written && MoveFileW(temporary, path.c_str())) return true;
+    DeleteFileW(temporary);
+    return fileExists(path);
+}
+
+bool saveBashPath(const std::wstring& path) {
+    const auto file = configPath();
+    return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str());
 }
 
 std::wstring findBash(const Config& config) {

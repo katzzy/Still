@@ -157,6 +157,25 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             command(term, L"printf '%s%s\\n' 'CTRL_' 'WORKS'");
             waitUntil([&] { return screen(term).find(L"CTRL_WORKS") != std::wstring::npos; }, "Ctrl+C reaches Bash");
 
+            command(term, L"set -o emacs; bind 'set enable-bracketed-paste off'; printf '%s%s\\n' 'PASTE_' 'READY'");
+            waitUntil([&] { return screen(term).find(L"PASTE_READY") != std::wstring::npos; }, "Prepare paste test");
+            constexpr std::wstring_view continued = L"printf '%s%s\\n' \\\r\n  'PASTE_' 'CONTINUED'";
+            require(term.paste(continued, false) == PasteResult::NeedsConfirmation, "Multiline paste needs confirmation");
+            require(term.paste(continued, true) == PasteResult::Queued, "Paste a command with a CRLF continuation");
+            key(term, GHOSTTY_KEY_ENTER);
+            waitUntil([&] { return screen(term).find(L"PASTE_CONTINUED") != std::wstring::npos; },
+                      "A CRLF continuation behaves like one line break");
+
+            const auto longLine = L"xprintf '%s%s\\n' " + std::wstring(160, L' ') + L"'PASTE_' 'EDITED'";
+            require(term.paste(longLine, false) == PasteResult::Queued, "Paste a long command without line breaks");
+            waitUntil([&] { return screen(term).find(L"xprintf") != std::wstring::npos; }, "Paste is visible in Readline");
+            for (size_t i = 0; i < longLine.size(); ++i) key(term, GHOSTTY_KEY_ARROW_LEFT);
+            key(term, GHOSTTY_KEY_DELETE);
+            key(term, GHOSTTY_KEY_ARROW_RIGHT);
+            key(term, GHOSTTY_KEY_ENTER);
+            waitUntil([&] { return screen(term).find(L"PASTE_EDITED") != std::wstring::npos; },
+                      "Navigate across a wrapped command, edit its start, and submit with the cursor in the middle");
+
             // Wait for Bash to regain terminal input before sending the next command.
             command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X && printf '%s%s\\n' 'LESS_' 'EXITED'");
             waitUntil([&] { return screen(term).find(L"LESS_EXITED") != std::wstring::npos; }, "less returned to Bash");
