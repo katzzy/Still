@@ -6,7 +6,7 @@
 
 ## 开始使用
 
-解压便携包并双击 `Still.exe`。需要 Windows 10 22H2 或 Windows 11 x64，以及已安装的 Git for Windows。请将 `ghostty-vt.dll` 和 EXE 保存在同一目录。若未自动找到 Git Bash，可在窗口内选择 Git 安装目录里的 `bin\bash.exe`。
+需要 Windows 10 22H2 或 Windows 11 x64，以及已安装的 Git for Windows。可以运行安装程序为当前用户安装并创建开始菜单快捷方式，也可以解压便携 ZIP 后双击 `Still.exe`。使用便携版时请将 `ghostty-vt.dll` 和 EXE 放在同一目录。若未自动找到 Git Bash，可在窗口内选择 Git 安装目录里的 `bin\bash.exe`。
 
 | 操作 | 快捷键 |
 | --- | --- |
@@ -28,7 +28,7 @@
 
 ## 构建
 
-安装 Visual Studio 2022 Build Tools 的 C++ 桌面开发工作负载、Windows SDK 和 CMake。以 PowerShell 在项目目录运行以下命令，下载并校验固定版本的终端库，构建、运行 Git Bash 集成测试并打包。
+安装 Visual Studio 2022 Build Tools 的 C++ 桌面开发工作负载、Windows SDK 和 CMake。打包另需 Inno Setup 6.3 或更新版本。以 PowerShell 在项目目录运行以下命令，下载并校验固定版本的终端库，构建、运行 Git Bash 集成测试，并在 `dist/` 生成便携 ZIP、安装程序和 SHA-256 校验文件。
 
 ```powershell
 .\scripts\build.ps1 -Package

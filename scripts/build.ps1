@@ -1,9 +1,9 @@
-param([switch]$Package, [switch]$SkipTests)
+param([switch]$Package, [switch]$SkipTests, [string]$InnoCompiler)
 
 $ErrorActionPreference = 'Stop'
 $Project = Split-Path -Parent $PSScriptRoot
-$Version = '1.0.2'
-$Asset = "ghostty-vt-$Version-x86_64-windows-gnu"
+$GhosttyVersion = '1.0.2'
+$Asset = "ghostty-vt-$GhosttyVersion-x86_64-windows-gnu"
 $AssetHash = 'F16EC4C167631E7FEB24B9793D1F4B8E9B922E959C900DEE984B111BB94A8FA8'
 $Deps = Join-Path $Project '.builddeps'
 $Archive = Join-Path $Deps 'ghostty.zip'
@@ -29,7 +29,7 @@ if (!$CMake -or !(Test-Path -LiteralPath $CMake)) {
 New-Item -ItemType Directory -Force -Path $Deps | Out-Null
 if (!(Test-Path -LiteralPath $Archive)) {
     $Download = "$Archive.download"
-    $Url = "https://release.files.ghostty.org/libghostty-vt/$Version/$Asset.zip"
+    $Url = "https://release.files.ghostty.org/libghostty-vt/$GhosttyVersion/$Asset.zip"
     & curl.exe --fail --location --silent --show-error --retry 2 $Url -o $Download
     if ($LASTEXITCODE -ne 0) { throw "Ghostty download failed ($LASTEXITCODE)." }
     if ((Get-FileHash -LiteralPath $Download -Algorithm SHA256).Hash -ne $AssetHash) {
@@ -57,13 +57,45 @@ if (!$SkipTests) {
 }
 if (!$Package) { return }
 
-$Dist = Join-Path $Project 'dist'
-$Release = Join-Path $Dist 'Still-Terminal-0.1.2-win-x64'
-New-Item -ItemType Directory -Force -Path $Release | Out-Null
-Invoke-CMake @('--install', $Build, '--config', 'Release', '--prefix', $Release)
-if (Test-Path -LiteralPath (Join-Path $Project 'PERFORMANCE.md')) {
-    Copy-Item -LiteralPath (Join-Path $Project 'PERFORMANCE.md') -Destination $Release
+if (!$InnoCompiler) {
+    $InnoCompiler = @(
+        (Join-Path $Deps 'InnoSetup\ISCC.exe')
+        (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
+        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
+        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
+        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+    ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
 }
-$Bundle = "$Release.zip"
-Compress-Archive -Path (Join-Path $Release '*') -DestinationPath $Bundle -Force
-Write-Output $Bundle
+if (!$InnoCompiler -or !(Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) {
+    throw 'Install Inno Setup 6.3 or newer, or supply -InnoCompiler with the path to ISCC.exe.'
+}
+$InnoCompiler = (Resolve-Path -LiteralPath $InnoCompiler).Path
+
+$AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -Raw).Trim()
+$BaseName = "Still-Terminal-$AppVersion-win-x64"
+$Dist = Join-Path $Project 'dist'
+$Bundle = Join-Path $Dist "$BaseName.zip"
+$Installer = Join-Path $Dist "$BaseName-setup.exe"
+$Checksums = Join-Path $Dist "SHA256SUMS-$AppVersion.txt"
+New-Item -ItemType Directory -Force -Path $Dist | Out-Null
+$Staging = Join-Path $Build ('package-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $Staging | Out-Null
+try {
+    Invoke-CMake @('--install', $Build, '--config', 'Release', '--prefix', $Staging)
+    Copy-Item -LiteralPath (Join-Path $Project 'PERFORMANCE.md') -Destination $Staging
+    $InstallerScript = Join-Path $Project 'installer\still.iss'
+    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/O$Dist" "/F$BaseName-setup" $InstallerScript
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
+    Compress-Archive -Path (Join-Path $Staging '*') -DestinationPath $Bundle -Force
+    @($Bundle, $Installer) | ForEach-Object {
+        $Hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+        "$Hash  $(Split-Path -Leaf $_)"
+    } | Set-Content -LiteralPath $Checksums -Encoding ascii
+} finally {
+    $ResolvedStage = (Resolve-Path -LiteralPath $Staging).Path
+    $ResolvedBuild = (Resolve-Path -LiteralPath $Build).Path.TrimEnd('\') + '\'
+    if ($ResolvedStage.StartsWith($ResolvedBuild, [StringComparison]::OrdinalIgnoreCase)) {
+        Remove-Item -LiteralPath $ResolvedStage -Recurse -Force
+    }
+}
+$Bundle, $Installer, $Checksums
