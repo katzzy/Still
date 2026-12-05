@@ -1,0 +1,7 @@
+#pragma once
+
+#define IDD_PASTE_REVIEW 201
+#define IDC_PASTE_TEXT 1001
+#define IDC_PASTE_SEND 1002
+#define IDC_PASTE_HEADING 1003
+#define IDC_PASTE_NOTE 1004

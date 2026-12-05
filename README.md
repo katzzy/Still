@@ -28,21 +28,29 @@ New tabs, panes, and windows inherit the active session's local working director
 
 Click **+** to open a tab, drag tabs to reorder them, and drag a split divider to resize the panes. Hold **Shift** while selecting text in programs that capture mouse input, such as Vim.
 
-| Action | Shortcut |
-| --- | --- |
-| New tab / new window | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
-| Next / previous tab | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Split side by side / top and bottom | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
-| Previous / next pane | `Ctrl+[` / `Ctrl+]` |
-| Close active pane or tab | `Ctrl+Shift+W` |
-| Search active pane | `Ctrl+Shift+F`, then `Enter` / `Shift+Enter` to search forward / backward, or `Esc` to close |
-| Copy / paste | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
-| Scroll through history | Mouse wheel or `Shift+Page Up` / `Shift+Page Down` |
-| Zoom in / out / reset | `Ctrl+Plus` / `Ctrl+Minus` / `Ctrl+0` |
+| Action | Mac style (default, left Alt) | Windows style |
+| --- | --- | --- |
+| New tab / new window | `Alt+T` / `Alt+N` | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
+| Next / previous tab | `Alt+Shift+]` / `Alt+Shift+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| Split right / down | `Alt+D` / `Alt+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
+| Previous / next pane | `Alt+[` / `Alt+]` | `Ctrl+[` / `Ctrl+]` |
+| Close active pane or tab | `Alt+W` | `Ctrl+Shift+W` |
+| Search active pane | `Alt+F` | `Ctrl+Shift+F` |
+| Copy / paste | `Alt+C` / `Alt+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| Open configuration | `Alt+,` | `Ctrl+,` |
+| Zoom in / out / reset | `Alt+=` / `Alt+-` / `Alt+0` | `Ctrl+Plus` / `Ctrl+Minus` / `Ctrl+0` |
+
+In search, `Enter` moves forward, `Shift+Enter` moves backward, and `Esc` closes the search. Use the mouse wheel or `Shift+Page Up` / `Shift+Page Down` to scroll through history.
+
+Multiline clipboard text opens an editor before it reaches the terminal. Use `Ctrl+Home` to jump to the start, **Paste into terminal** to send the edited text, or `Esc` to cancel. While editing, `Enter` inserts a line break. A single-line paste goes straight to the terminal.
+
+In Mac style, Git Bash still receives Ctrl chords such as `Ctrl+C`. The right Alt key remains available for terminal input and AltGr characters. Windows still handles shortcuts such as `Alt+Tab` and `Alt+F4`.
 
 ## Configure
 
-Copy [`config.ini.example`](config.ini.example) to `%LOCALAPPDATA%\Still Terminal\config.ini`. Edit the `[terminal]` section to set the Git Bash path, starting directory, font, colors, padding, or scrollback size. Leave `bash` empty for automatic detection. If you use non-ASCII paths or font names, save the file as UTF-16 LE with a BOM. Restart Still Terminal to apply the changes.
+Press `Alt+,` (`Ctrl+,` in Windows style) to open `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad. Still creates the file from [`config.ini.example`](config.ini.example) on first use and saves it as UTF-16 LE with a BOM to support non-ASCII paths and font names. Edit the `[terminal]` section to set the Git Bash path, starting directory, font, colors, padding, or scrollback size. Leave `bash` empty for automatic detection. Restart Still Terminal to apply the changes.
+
+Set `shortcut-style=windows` in `[terminal]` to restore the Windows-style key bindings. Use `shortcut-style=mac` for the default Mac-style bindings.
 
 ## Build and test
 

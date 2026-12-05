@@ -707,6 +707,18 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
     if (text.size() > InputCapacity) return PasteResult::QueueFull;
     auto bytes = narrow(text);
     if (bytes.size() > InputCapacity) return PasteResult::QueueFull;
+    auto lineBreak = bytes.find_first_of("\r\n");
+    if (lineBreak != std::string::npos) {
+        // ConPTY can drop the paste markers even when the terminal reports bracketed paste mode.
+        if (!allowUnsafe) return PasteResult::NeedsConfirmation;
+        // Leave only one break per Windows clipboard newline before libghostty encodes it.
+        auto output = bytes.begin() + lineBreak;
+        for (auto input = output; input != bytes.end(); ++input) {
+            if (*input == '\r' && input + 1 != bytes.end() && input[1] == '\n') continue;
+            *output++ = *input;
+        }
+        bytes.erase(output, bytes.end());
+    }
     std::lock_guard lock(terminalMutex_);
     auto mime = vtString("text/plain");
     GhosttyPaste paste{};

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.0.6 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.0.7 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Still Terminal targets Windows x64.")
@@ -11,6 +11,7 @@ find_file(GHOSTTY_IMPORT ghostty-vt.lib PATHS "${GHOSTTY_ROOT}/lib" NO_DEFAULT_P
 find_file(GHOSTTY_DLL ghostty-vt.dll PATHS "${GHOSTTY_ROOT}/bin" NO_DEFAULT_PATH REQUIRED)
 
 configure_file(src/still.manifest.in still.manifest @ONLY)
+configure_file(config.ini.example still-default.ini @ONLY NEWLINE_STYLE CRLF)
 configure_file(src/still.rc.in still.rc @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n")
 
@@ -22,7 +23,7 @@ function(add_still_window target)
     _WIN32_WINNT=0x0A00 WINVER=0x0A00)
   target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" d3d11 dxgi d2d1 dwrite dwmapi
-    imm32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32)
+    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32)
   if(MSVC)
     target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
     set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
