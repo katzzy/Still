@@ -82,7 +82,6 @@ $Staging = Join-Path $Build ('package-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $Staging | Out-Null
 try {
     Invoke-CMake @('--install', $Build, '--config', 'Release', '--prefix', $Staging)
-    Copy-Item -LiteralPath (Join-Path $Project 'PERFORMANCE.md') -Destination $Staging
     $InstallerScript = Join-Path $Project 'installer\still.iss'
     & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/O$Dist" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
