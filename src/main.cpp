@@ -557,7 +557,7 @@ void Window::paint(HDC dc) {
             graphics_.fill(button, i == 2 ? 0xc42b1c : blend(background, foreground, captionPressed_ == i ? 26 : 15));
             ink = i == 2 ? 0xffffff : foreground;
         }
-        if (i == 0) graphics_.line(x - d, y + d, x + d, y + d, ink);
+        if (i == 0) graphics_.line(x - d, y, x + d, y, ink);
         if (i == 1 && !IsZoomed(window_)) graphics_.outline({x - d, y - d, x + d, y + d}, ink);
         if (i == 1 && IsZoomed(window_)) {
             graphics_.line(x - d + 2, y - d - 2, x + d + 2, y - d - 2, ink);
