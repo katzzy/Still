@@ -20,6 +20,8 @@ struct Config {
 
 std::wstring widen(std::string_view text);
 std::string narrow(std::wstring_view text);
+std::wstring environment(const wchar_t* key);
+bool directoryExists(const std::wstring& path);
 std::wstring configPath();
 Config readConfig();
 bool saveBashPath(const std::wstring& path);

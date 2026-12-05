@@ -10,7 +10,7 @@
 
 默认配置下 Still.exe 空闲工作集的中位数为 55.1 MiB，独立的 Bash 和 Windows 控制台进程另计。750 ms 空闲窗口内，Still.exe 的进程 CPU 增量中位数在系统计时精度下为 0 ms。持续输出 4,800 行彩色文本时，应用在 3.34 秒内完成 182 次 Present，平均约 55 次每秒。硬件与 WARP 两条渲染路径均完成了首帧。22 次便携包运行的标题栏探针均确认了三个按钮的 Win32 命中区域。
 
-同机 Alacritty 对照各交替运行 8 次，均启动相同安装中的 Git Bash，并读取登录启动文件。Still 通过 Bash 的 `-c` 执行标记，Alacritty 通过脚本文件执行同一标记操作。窗口列测量系统首次向探针报告可见窗口句柄的时间。首帧以应用内 DXGI 计时为准。
+历史对照中，Still 和 Alacritty 各交替运行 8 次并读取 Bash 登录启动文件。当时未核对两端实际运行的 Bash 路径。Still 通过 Bash 的 `-c` 执行标记，Alacritty 通过脚本文件执行同一标记操作。窗口列测量系统首次向探针报告可见窗口句柄的时间。首帧以应用内 DXGI 计时为准。
 
 | 应用 | 可见窗口句柄中位数 / P95 | Bash 写出标记中位数 / P95 |
 | --- | ---: | ---: |
@@ -21,4 +21,4 @@ Git Bash 集成测试覆盖含中文及空格的目录、Git、Vim 的备用屏�
 
 冷启动需要在重启后的首次运行采样，再按同样方式多次重启汇总。当前数据能够评价连续重开，Windows 11、重启后冷启动、跨屏 DPI、实际中文输入法候选窗和 Windows 11 贴靠布局仍待实机验证。
 
-复测时可在 PowerShell 7 中运行 `scripts/benchmark.ps1`，使用 `-Executable` 指向解压后的程序。附加 `-Count 1 -Label cold-after-reboot` 可记录每次系统重启后的单次样本。运行 `scripts/compare-alacritty.ps1` 可重复同机对照。
+复测时可在 PowerShell 7 中运行 `scripts/benchmark.ps1`，使用 `-Executable` 指向解压后的程序。附加 `-Count 1 -Label cold-after-reboot` 可记录每次系统重启后的单次样本。运行 `scripts/compare-alacritty.ps1` 可进行同机对照。当前脚本向两端传入同一个 `-Bash` 可执行文件和探针脚本，并核对实际运行的 Bash 路径。

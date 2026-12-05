@@ -25,7 +25,7 @@ public:
     void label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t color, bool centered = false);
     void clip(D2D1_RECT_F rectangle);
     void unclip();
-    void terminal(const Frame& frame, RECT area, int padding, bool active, bool blinkOn);
+    void terminal(const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn, bool textBlinkOn);
 
 private:
     bool createDevice();

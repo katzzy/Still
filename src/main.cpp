@@ -13,6 +13,7 @@
 namespace {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer = 4;
+constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6;
 constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 constexpr int CaptionHit[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
 HINSTANCE instance;
@@ -150,6 +151,7 @@ private:
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
     void release(POINT point, GhosttyMouseButton button);
+    void cancelDrag();
     void wheel(POINT point, int delta);
     void updateIme();
     void insertText(std::wstring_view text, GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED);
@@ -159,6 +161,9 @@ private:
     void retry();
     void toggleSearch(bool show);
     void search(bool reverse);
+    void resetSearch();
+    void showSearchResult(std::optional<std::wstring> result);
+    bool searching() const { return searchInput_ && IsWindowVisible(searchInput_); }
     bool shortcut(WPARAM key, GhosttyMods mods);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
@@ -178,6 +183,7 @@ private:
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     bool selectionDrag_ = false, appMouseDrag_ = false;
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
+    bool textBlink_ = true, hasBlinkingText_ = false;
     bool draggingTab_ = false, destroyed_ = false, counted_ = false, suppressedKey_ = false;
     bool imeComposing_ = false;
     wchar_t highSurrogate_ = 0;
@@ -198,6 +204,8 @@ std::unique_ptr<Pane> Window::pane(std::wstring directory) {
 }
 
 void Window::newTab(std::wstring directory) {
+    cancelDrag();
+    resetSearch();
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
     if (terminal()) terminal()->focus(false);
     auto root = pane(std::move(directory));
@@ -207,12 +215,15 @@ void Window::newTab(std::wstring directory) {
     tabOffset_ = std::min(tabOffset_, active_);
     layout();
     leaf->terminal->start();
+    if (searching()) search(false);
     redraw();
 }
 
 void Window::selectTab(size_t index) {
     if (index >= tabs_.size() || index == active_) return;
-    bool refind = searchInput_ && IsWindowVisible(searchInput_);
+    cancelDrag();
+    resetSearch();
+    bool refind = searching();
     if (terminal()) terminal()->focus(false);
     active_ = index;
     if (terminal()) terminal()->focus(activated_ && !refind);
@@ -237,12 +248,18 @@ void Window::closeTab(size_t index) {
         SendMessageW(window_, WM_CLOSE, 0, 0);
         return;
     }
-    if (index == active_ && terminal()) terminal()->focus(false);
+    cancelDrag();
+    const bool closingActive = index == active_;
+    if (closingActive) {
+        resetSearch();
+        terminal()->focus(false);
+    }
     retire(std::move(tabs_[index].root));
     tabs_.erase(tabs_.begin() + index);
     if (active_ > index || active_ == tabs_.size()) --active_;
     if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
     layout();
+    if (closingActive && searching()) search(false);
     redraw();
 }
 
@@ -250,6 +267,7 @@ void Window::split(bool stacked) {
     auto* leaf = focus();
     if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
         leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
+    cancelDrag();
     auto second = pane(leaf->terminal->directory());
     leaf->first = std::make_unique<Pane>();
     leaf->first->terminal = std::move(leaf->terminal);
@@ -268,6 +286,8 @@ void Window::closePane() {
     if (!leaf) return;
     auto& tab = tabs_[active_];
     if (tab.root.get() == leaf) { closeTab(active_); return; }
+    cancelDrag();
+    resetSearch();
     auto remove = [&](auto&& visit, std::unique_ptr<Pane>& node) -> bool {
         if (node->terminal) return false;
         if (node->first.get() == leaf || node->second.get() == leaf) {
@@ -285,16 +305,19 @@ void Window::closePane() {
     };
     remove(remove, tab.root);
     layout();
+    if (searching()) search(false);
     redraw();
 }
 
 void Window::focusPane(Pane* pane) {
     if (!pane || pane == focus()) return;
+    cancelDrag();
+    resetSearch();
     if (terminal()) terminal()->focus(false);
     tabs_[active_].focus = pane;
     terminal()->focus(activated_ && GetFocus() == window_);
     blink_ = true;
-    if (searchInput_ && IsWindowVisible(searchInput_)) search(false);
+    if (searching()) search(false);
     redraw();
 }
 
@@ -393,10 +416,12 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                                                    PtInRect(&pane.divider, hover_) ? 30 : 13));
         return;
     }
-    if (pane.terminal->valid())
-        graphics_.terminal(&pane == backgroundPane ? *backgroundFrame : pane.terminal->frame(),
-                           pane.area, padding(), &pane == focus() &&
-                           activated_ && GetFocus() == window_, blink_);
+    if (pane.terminal->valid()) {
+        const auto& frame = &pane == backgroundPane ? *backgroundFrame : pane.terminal->frame();
+        hasBlinkingText_ |= frame.hasBlinkingText;
+        graphics_.terminal(frame, pane.area, padding(), &pane == focus() &&
+                           activated_ && GetFocus() == window_, blink_, textBlink_);
+    }
     if (auto status = pane.terminal->status(); !status.empty()) {
         auto area = bounds(pane.area);
         float x = area.left + scale(19), y = area.top + scale(16);
@@ -508,7 +533,15 @@ void Window::paint(HDC dc) {
                                         static_cast<float>(client.right), static_cast<float>(header() + scale(36))},
                         foreground);
     }
+    const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
     if (!tabs_.empty()) paintPane(*tabs_[active_].root, backgroundPane, backgroundFrame);
+    if (hasBlinkingText_ != hadBlinkingText) {
+        if (hasBlinkingText_) SetTimer(window_, TextBlinkTimer, 500, nullptr);
+        else {
+            KillTimer(window_, TextBlinkTimer);
+            textBlink_ = true;
+        }
+    }
     if (!graphics_.end()) SetTimer(window_, FrameTimer, 100, nullptr);
     else {
         if (!firstFrame) {
@@ -541,6 +574,8 @@ void Window::paint(HDC dc) {
 }
 
 void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
+    cancelDrag();
+    hover_ = point;
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&plus_, point)) { newTab(); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&tabPrevious_, point)) {
         if (active_ > 0) selectTab(active_ - 1);
@@ -592,8 +627,10 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     appMouseDrag_ = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, modifiers(),
                                       static_cast<float>(x), static_cast<float>(y), true);
     selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_ && !doubleClick;
-    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_)
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_) {
+        if (searching()) resetSearch();
         terminal()->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), true, doubleClick);
+    }
     if (selectionDrag_ || appMouseDrag_) SetCapture(window_);
     redraw();
 }
@@ -641,12 +678,24 @@ void Window::move(POINT point) {
 }
 
 void Window::release(POINT point, GhosttyMouseButton button) {
-    if (appMouseDrag_ && pointerPane_) {
-        int x = point.x - pointerPane_->area.left - padding();
-        int y = point.y - pointerPane_->area.top - padding();
-        pointerPane_->terminal->mouse(GHOSTTY_MOUSE_ACTION_RELEASE, button, modifiers(),
+    if (appMouseDrag_ && button != pointerButton_) return;
+    hover_ = point;
+    cancelDrag();
+}
+
+void Window::cancelDrag() {
+    if (appMouseDrag_ && pointerPane_ && pointerPane_->terminal) {
+        const int x = hover_.x - pointerPane_->area.left - padding();
+        const int y = hover_.y - pointerPane_->area.top - padding();
+        pointerPane_->terminal->mouse(GHOSTTY_MOUSE_ACTION_RELEASE, pointerButton_,
+                                       modifiers() & ~GHOSTTY_MODS_SHIFT,
                                        static_cast<float>(x), static_cast<float>(y), false);
     }
+    dividerDrag_ = pointerPane_ = nullptr;
+    pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+    selectionDrag_ = appMouseDrag_ = draggingTab_ = false;
+    tabDrag_ = SIZE_MAX;
+    if (std::exchange(captionPressed_, -1) >= 0) redraw();
     if (GetCapture() == window_) ReleaseCapture();
 }
 
@@ -729,18 +778,31 @@ void Window::copy() {
 void Window::paste() {
     if (!terminal() || !OpenClipboard(window_)) return;
     std::wstring text;
+    bool oversized = false;
     if (auto memory = GetClipboardData(CF_UNICODETEXT)) {
         if (auto* buffer = static_cast<const wchar_t*>(GlobalLock(memory))) {
-            size_t limit = std::min<size_t>(GlobalSize(memory) / sizeof(wchar_t), 2 * 1024 * 1024);
-            text.assign(buffer, std::find(buffer, buffer + limit, L'\0'));
+            const auto limit = std::min<size_t>(GlobalSize(memory) / sizeof(wchar_t), 2 * 1024 * 1024 + 1);
+            const auto* end = std::find(buffer, buffer + limit, L'\0');
+            oversized = end == buffer + limit;
+            if (!oversized) text.assign(buffer, end);
             GlobalUnlock(memory);
         }
     }
     CloseClipboard();
-    if (text.empty() || terminal()->paste(text, false)) return;
-    if (MessageBoxW(window_, L"This text contains line breaks or control characters. Paste it into Git Bash?",
-                    L"Confirm paste", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK)
-        terminal()->paste(text, true);
+    if (!oversized && text.empty()) return;
+    const auto session = terminal()->id();
+    auto result = oversized ? PasteResult::QueueFull : terminal()->paste(text, false);
+    if (result == PasteResult::NeedsConfirmation) {
+        if (MessageBoxW(window_, L"This text contains line breaks or control characters. Paste it into Git Bash?",
+                        L"Confirm paste", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK ||
+            !terminal() || terminal()->id() != session) return;
+        result = terminal()->paste(text, true);
+    }
+    if (result != PasteResult::Queued) {
+        MessageBoxW(window_, result == PasteResult::QueueFull
+            ? L"The text does not fit in the terminal input queue. Try a smaller paste or wait for Git Bash to catch up."
+            : L"The terminal could not accept the paste.", L"Paste failed", MB_OK | MB_ICONWARNING);
+    }
 }
 
 void Window::locate() {
@@ -765,15 +827,19 @@ void Window::locate() {
 void Window::retry() {
     auto* selected = focus();
     if (!selected || !selected->terminal->finished()) return;
-    auto replacement = pane(selected->terminal->directory());
+    cancelDrag();
+    resetSearch();
+    auto replacement = pane(selected->terminal->retryDirectory());
     replacement->terminal.swap(selected->terminal);
     retire(std::move(replacement));
     layout();
     selected->terminal->start();
+    if (searching()) search(false);
     redraw();
 }
 
 void Window::toggleSearch(bool show) {
+    cancelDrag();
     if (show && !searchInput_) {
         searchInput_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
             0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
@@ -789,9 +855,8 @@ void Window::toggleSearch(bool show) {
     if (show) {
         SetFocus(searchInput_);
         SendMessageW(searchInput_, EM_SETSEL, 0, -1);
-        searchStatus_.clear();
     } else {
-        if (terminal()) terminal()->clearSelection();
+        resetSearch();
         SetFocus(window_);
     }
     layout();
@@ -799,10 +864,26 @@ void Window::toggleSearch(bool show) {
 }
 
 void Window::search(bool reverse) {
-    if (!searchInput_ || !terminal()) return;
+    if (!searching() || !terminal()) return;
     std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
     query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
-    searchStatus_ = terminal()->find(query, reverse);
+    showSearchResult(terminal()->find(query, reverse));
+}
+
+void Window::resetSearch() {
+    KillTimer(window_, SearchTimer);
+    if (terminal()) terminal()->clearSearch();
+    searchStatus_.clear();
+}
+
+void Window::showSearchResult(std::optional<std::wstring> result) {
+    if (result) {
+        KillTimer(window_, SearchTimer);
+        searchStatus_ = std::move(*result);
+    } else if (searchStatus_ != L"Searching…") {
+        searchStatus_ = L"Searching…";
+        SetTimer(window_, SearchTimer, 10, nullptr);
+    } else return;
     redraw();
 }
 
@@ -1001,6 +1082,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 blink_ = !blink_;
                 redraw();
             }
+        } else if (wparam == TextBlinkTimer) {
+            if (hasBlinkingText_ && !IsIconic(window_)) {
+                textBlink_ = !textBlink_;
+                redraw();
+            }
+        } else if (wparam == SearchTimer) {
+            if (searching() && terminal()) showSearchResult(terminal()->advanceSearch());
+            else resetSearch();
         } else if (wparam == ReapTimer) {
             auto finished = [](auto&& visit, const Pane& pane) -> bool {
                 return pane.terminal ? pane.terminal->finished() : visit(visit, *pane.first) && visit(visit, *pane.second);
@@ -1039,14 +1128,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 message == WM_MBUTTONUP ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT);
         return 0;
     case WM_CAPTURECHANGED:
-        if (captionPressed_ >= 0) {
-            captionPressed_ = -1;
-            redraw();
-        }
-        dividerDrag_ = pointerPane_ = nullptr;
-        selectionDrag_ = appMouseDrag_ = draggingTab_ = false;
-        tabDrag_ = SIZE_MAX;
+        cancelDrag();
         return 0;
+    case WM_CANCELMODE:
+        cancelDrag();
+        break;
     case WM_MOUSEWHEEL:
         wheel({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, GET_WHEEL_DELTA_WPARAM(wparam));
         return 0;
@@ -1057,6 +1143,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         redraw();
         break;
     case WM_COMMAND:
+        if (LOWORD(wparam) == SearchInput && HIWORD(wparam) == EN_CHANGE) {
+            resetSearch();
+            redraw();
+        }
         if (LOWORD(wparam) == SearchNext) search(false);
         if (LOWORD(wparam) == SearchClose) toggleSearch(false);
         return 0;
@@ -1099,7 +1189,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CLOSE:
         if (!destroyed_) {
             destroyed_ = true;
-            if (GetCapture() == window_) ReleaseCapture();
+            cancelDrag();
+            resetSearch();
             ShowWindow(window_, SW_HIDE);
             for (auto& tab : tabs_) retire(std::move(tab.root));
             tabs_.clear();

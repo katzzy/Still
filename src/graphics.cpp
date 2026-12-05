@@ -163,7 +163,7 @@ ComPtr<IDWriteTextLayout> Graphics::glyph(const Cell& cell) {
     return layout;
 }
 
-void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active, bool blinkOn) {
+void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn, bool textBlinkOn) {
     auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
                               static_cast<float>(area.right), static_cast<float>(area.bottom));
     clip(bounds);
@@ -181,8 +181,12 @@ void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active,
         }
         float x = left;
         for (const auto& cell : row) {
-            if (!cell.text.empty() && cell.text != L" " &&
-                (blinkOn || !(cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
+            if ((cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
+                (!textBlinkOn && (cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
+                x += cellWidth_;
+                continue;
+            }
+            if (!cell.text.empty() && cell.text != L" ") {
                 if (auto text = glyph(cell)) {
                     color(cell.foreground);
                     if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
@@ -200,7 +204,7 @@ void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active,
         top += cellHeight_;
     }
     const auto& cursor = frame.cursor;
-    if (cursor.visible && cursor.viewport_has_value && (!active || !cursor.blinking || blinkOn)) {
+    if (cursor.visible && cursor.viewport_has_value && (!active || !cursor.blinking || cursorBlinkOn)) {
         float x = left + cursor.viewport_x * cellWidth_;
         float y = bounds.top + padding + cursor.viewport_y * cellHeight_;
         auto box = D2D1::RectF(x + 0.5f, y + 0.5f, x + cellWidth_ - 0.5f, y + cellHeight_ - 0.5f);
@@ -213,7 +217,7 @@ void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active,
             fill(box, frame.cursorColor);
             if (cursor.viewport_y < frame.rows.size() && cursor.viewport_x < frame.rows[cursor.viewport_y].size()) {
                 const auto& cell = frame.rows[cursor.viewport_y][cursor.viewport_x];
-                if (!cell.text.empty()) {
+                if (!cell.text.empty() && (textBlinkOn || !(cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
                     if (auto text = glyph(cell)) {
                         color(frame.background);
                         context_->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush_.Get());
