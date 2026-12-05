@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.0.3 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.0.4 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Still Terminal targets Windows x64.")
@@ -14,24 +14,27 @@ configure_file(src/still.manifest.in still.manifest @ONLY)
 configure_file(src/still.rc.in still.rc @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n")
 
-add_executable(Still WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp
-  "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
-target_compile_features(Still PRIVATE cxx_std_20)
-target_compile_definitions(Still PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-  _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-target_include_directories(Still PRIVATE "${GHOSTTY_INCLUDE}")
-target_link_libraries(Still PRIVATE "${GHOSTTY_IMPORT}" d3d11 dxgi d2d1 dwrite dwmapi
-  imm32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32)
-if(MSVC)
-  target_compile_options(Still PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
-  set_property(TARGET Still PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  target_link_options(Still PRIVATE /MANIFEST:NO)
-elseif(MINGW)
-  target_link_options(Still PRIVATE -municode -static)
-endif()
+function(add_still_window target)
+  add_executable(${target} WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00)
+  target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
+  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" d3d11 dxgi d2d1 dwrite dwmapi
+    imm32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
+    set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    target_link_options(${target} PRIVATE /MANIFEST:NO)
+  elseif(MINGW)
+    target_link_options(${target} PRIVATE -municode -static)
+  endif()
+  add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:${target}>")
+endfunction()
 
-add_custom_command(TARGET Still POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-  "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:Still>")
+add_still_window(Still)
 install(TARGETS Still RUNTIME DESTINATION .)
 install(FILES "${GHOSTTY_DLL}" config.ini.example README.md README.zh-CN.md
   LICENSE THIRD-PARTY-LICENSES.txt DESTINATION .)
@@ -51,5 +54,12 @@ if(BUILD_TESTING)
   add_custom_command(TARGET still-smoke POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:still-smoke>")
   add_test(NAME git-bash-integration COMMAND still-smoke)
-  set_tests_properties(git-bash-integration PROPERTIES TIMEOUT 45)
+
+  add_still_window(still-window-tests)
+  target_include_directories(still-window-tests PRIVATE tests)
+  target_compile_definitions(still-window-tests PRIVATE STILL_WINDOW_TESTS)
+  set_target_properties(still-window-tests PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-tests")
+  add_test(NAME window-regressions COMMAND still-window-tests)
+  set_tests_properties(git-bash-integration window-regressions PROPERTIES TIMEOUT 45)
 endif()

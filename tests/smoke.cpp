@@ -1,6 +1,7 @@
 #include "terminal.h"
 
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -42,6 +43,7 @@ void command(Terminal& term, std::wstring_view text) {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
+    const auto invalidImage = scratch / L"invalid-bash.exe";
     try {
         require(checkVt(), "Verified libghostty-vt features");
         std::filesystem::create_directory(scratch);
@@ -59,6 +61,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         auto window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                       nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
+        {
+            Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
+            missingFolder.start();
+            waitUntil([&] { return missingFolder.finished(); }, "Unavailable startup directory is reported");
+            require(missingFolder.recovery() == RecoveryAction::ChooseFolder, "Invalid folder offers a folder picker");
+
+            {
+                std::ofstream invalid(invalidImage);
+                require(static_cast<bool>(invalid << "Not a Windows executable.\n"), "Write invalid executable fixture");
+            }
+            Config brokenBash = config;
+            brokenBash.bash = invalidImage.wstring();
+            Terminal invalidBash(window, 4, brokenBash, config.directory);
+            invalidBash.start();
+            waitUntil([&] { return invalidBash.finished(); }, "Invalid executable is reported");
+            require(invalidBash.recovery() == RecoveryAction::LocateBash, "Invalid executable offers the Bash picker");
+            std::filesystem::remove(invalidImage);
+        }
         {
             Terminal buffered(window, 2, config, config.directory);
             // No writer is running, so queue capacity stays deterministic between pastes.
@@ -134,15 +154,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             command(term, L"printf '%s%s\\n' 'CTRL_' 'WORKS'");
             waitUntil([&] { return screen(term).find(L"CTRL_WORKS") != std::wstring::npos; }, "Ctrl+C reaches Bash");
 
-            command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X");
-            waitUntil([&] { return screen(term).find(L"LESS_PAGER") != std::wstring::npos; }, "less pager");
-            command(term, L"vim -Nu NONE -i NONE -n +'call setline(1, \"VIM_\" . \"ACTIVE\")'");
+            // Wait for Bash to regain terminal input before sending the next command.
+            command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X && printf '%s%s\\n' 'LESS_' 'EXITED'");
+            waitUntil([&] { return screen(term).find(L"LESS_EXITED") != std::wstring::npos; }, "less returned to Bash");
+            require(screen(term).find(L"LESS_PAGER") != std::wstring::npos, "less pager displayed output");
+            command(term, L"vim -Nu NONE -i NONE -n +'call setline(1, \"VIM_\" . \"ACTIVE\")'"
+                          L" && printf '%s%s\\n' 'VIM_' 'EXITED'");
             waitUntil([&] { return screen(term).find(L"VIM_ACTIVE") != std::wstring::npos; }, "Vim alternate screen");
             key(term, GHOSTTY_KEY_ESCAPE);
             term.key(GHOSTTY_KEY_Z, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Z");
             term.key(GHOSTTY_KEY_Q, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Q");
-            waitUntil([&] { return screen(term).find(L"VIM_ACTIVE") == std::wstring::npos; }, "Vim closed");
-            command(term, L"printf '%s%s\\n' 'VIM_' 'EXITED'");
             waitUntil([&] { return screen(term).find(L"VIM_EXITED") != std::wstring::npos; }, "Return from Vim");
             command(term, L"sleep 30 & wait");
             term.stop();
@@ -153,7 +174,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         std::cout << "Passed Git Bash, Vim, less, true color, wide text, OSC 7, selection, search, resize and shutdown.\n";
         return 0;
     } catch (const std::exception& error) {
-        std::filesystem::remove(scratch);
+        std::error_code ignored;
+        std::filesystem::remove(invalidImage, ignored);
+        std::filesystem::remove(scratch, ignored);
         std::cerr << error.what() << '\n';
         return 1;
     }
