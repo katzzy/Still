@@ -1,0 +1,41 @@
+# Still Terminal
+
+[简体中文](README.zh-CN.md)
+
+Still Terminal is a native Windows terminal with a compact, Ghostty-inspired title bar and Git Bash as its default shell. It uses `libghostty-vt` for terminal emulation, Windows ConPTY for shell sessions, and Direct2D and DirectWrite for GPU-accelerated rendering and text.
+
+## Getting started
+
+Install Git for Windows, extract the Windows x64 portable ZIP, and run `Still.exe`. Keep `ghostty-vt.dll` beside the executable. Still Terminal targets Windows 10 22H2 and Windows 11 on x64. If Git Bash is not detected automatically, use the in-window picker to select `bin\bash.exe` in your Git installation.
+
+In a single session, the title is centered and the `+` button opens a new tab. Once you have multiple tabs, drag them to reorder them. Drag a split divider to resize a pane. Hold Shift to select text in applications that capture mouse input, such as Vim. New tabs and panes use the current session's local directory when the shell reports it via OSC 7. Otherwise, they use the configured starting directory.
+
+| Action | Shortcut |
+| --- | --- |
+| New tab / new window | Ctrl+Shift+T / Ctrl+Shift+N |
+| Next / previous tab | Ctrl+Tab / Ctrl+Shift+Tab |
+| Split side by side / top and bottom | Ctrl+Shift+D / Ctrl+Shift+E |
+| Previous / next pane | Ctrl+[ / Ctrl+] |
+| Close the current pane or tab | Ctrl+Shift+W |
+| Search the current pane | Ctrl+Shift+F, Enter to find, Shift+Enter to reverse direction, Esc to close |
+| Copy / paste | Ctrl+Shift+C / Ctrl+Shift+V |
+| Scroll through history | Mouse wheel or Shift+Page Up / Shift+Page Down |
+| Zoom in / out / reset | Ctrl+Plus / Ctrl+Minus / Ctrl+0 |
+
+## Configuration
+
+Copy [`config.ini.example`](config.ini.example) to `%LOCALAPPDATA%\Still Terminal\config.ini` and edit it to set the shell path, starting directory, font, colors, padding, or scrollback size. Restart Still Terminal to load the changes. Use UTF-16 LE with a BOM if the file contains non-ASCII paths or font names.
+
+## Building from source
+
+Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload, the Windows SDK, and CMake. Run the following from the project directory in PowerShell.
+
+```powershell
+.\scripts\build.ps1 -Package
+```
+
+The script downloads and verifies the pinned `libghostty-vt` release, builds the app, runs the Git Bash integration test, and creates the portable ZIP under `dist/`. Run `scripts/benchmark.ps1` from the source tree to measure time to the first rendered frame and time until Git Bash can execute a command.
+
+## License
+
+Still Terminal is available under the [MIT License](LICENSE). The portable package includes the [license for the bundled Ghostty library](THIRD-PARTY-LICENSES.txt).

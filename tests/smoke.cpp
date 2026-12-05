@@ -1,0 +1,123 @@
+#include "terminal.h"
+
+#include <filesystem>
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+void require(bool condition, const char* reason) {
+    if (!condition) throw std::runtime_error(reason);
+}
+
+template <typename Predicate> void waitUntil(Predicate condition, const char* reason) {
+    const auto deadline = GetTickCount64() + 6000;
+    do {
+        if (condition()) return;
+        Sleep(20);
+    } while (GetTickCount64() < deadline);
+    throw std::runtime_error(reason);
+}
+
+std::wstring screen(Terminal& term) {
+    std::wstring text;
+    for (const auto& row : term.frame().rows) {
+        for (const auto& cell : row) {
+            if (cell.width && cell.text.empty()) text += L' ';
+            else text += cell.text;
+        }
+        text += L'\n';
+    }
+    return text;
+}
+
+void key(Terminal& term, GhosttyKey key, GhosttyMods mods = 0) {
+    term.key(key, mods, GHOSTTY_KEY_ACTION_PRESS);
+}
+
+void command(Terminal& term, std::wstring_view text) {
+    require(term.paste(text, false), "Safe command paste");
+    key(term, GHOSTTY_KEY_ENTER);
+}
+}
+
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+    auto scratch = std::filesystem::current_path() / (L"smoke 空格 " + std::to_wstring(GetCurrentProcessId()));
+    try {
+        require(checkVt(), "Verified libghostty-vt features");
+        std::filesystem::create_directory(scratch);
+        Config config;
+        config.directory = scratch.wstring();
+        auto window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
+                                      nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        require(window != nullptr, "Win32 session message sink");
+        {
+            Terminal term(window, 1, config, config.directory);
+            require(term.valid(), "Terminal creation");
+            term.start();
+            waitUntil([&] { return term.status().empty(); }, "Git Bash process creation");
+            command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
+                          L"vim --version | head -1; less --version | head -1; printf '%s%s\\n' 'SMOKE_' 'READY'");
+            waitUntil([&] { return screen(term).find(L"SMOKE_READY") != std::wstring::npos; },
+                      "Git Bash command via ConPTY");
+            auto text = screen(term);
+            require(text.find(L"smoke 空格") != text.npos, "Unicode and space in startup directory");
+            require(text.find(L"git version") != text.npos, "Git in Bash");
+            require(text.find(L"VIM - Vi IMproved") != text.npos, "Vim available in Bash");
+            require(text.find(L"less ") != text.npos, "less available in Bash");
+            bool wideColor = false;
+            for (const auto& row : term.frame().rows)
+                for (const auto& cell : row)
+                    if (cell.text == L"中" && cell.width == 2 && cell.foreground == 0x010203) wideColor = true;
+            require(wideColor, "Wide glyph and true color in render snapshot");
+
+            command(term, L"printf '\\033]7;file:///C:/Windows\\a'; "
+                          L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 150");
+            waitUntil([&] { return screen(term).find(L"\n150 ") != std::wstring::npos; }, "Scrollback output");
+            require(_wcsicmp(term.directory().c_str(), L"C:\\Windows") == 0, "OSC 7 directory");
+            require(term.find(L"FIND_HISTORY", false) == L"1 / 1", "Find older content");
+            require(term.copy() == L"FIND_HISTORY", "Copy mapped search selection");
+            term.clearSelection();
+            for (int y = 0; const auto& row : term.frame().rows) {
+                if (!row.empty() && row[0].text == L"F") {
+                    term.select(0, y, true);
+                    term.select(3, y, false);
+                    break;
+                }
+                ++y;
+            }
+            require(term.copy() == L"FIND", "Pointer selection and copying");
+            term.resize(95, 30, 10, 19);
+            require(term.frame().rows.size() == 30, "Resize VT viewport");
+
+            command(term, L"sleep 30");
+            Sleep(350);
+            key(term, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
+            // A console control event can discard input while Bash regains the foreground.
+            Sleep(500);
+            command(term, L"printf '%s%s\\n' 'CTRL_' 'WORKS'");
+            waitUntil([&] { return screen(term).find(L"CTRL_WORKS") != std::wstring::npos; }, "Ctrl+C reaches Bash");
+
+            command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X");
+            waitUntil([&] { return screen(term).find(L"LESS_PAGER") != std::wstring::npos; }, "less pager");
+            command(term, L"vim -Nu NONE -i NONE -n +'call setline(1, \"VIM_\" . \"ACTIVE\")'");
+            waitUntil([&] { return screen(term).find(L"VIM_ACTIVE") != std::wstring::npos; }, "Vim alternate screen");
+            key(term, GHOSTTY_KEY_ESCAPE);
+            term.key(GHOSTTY_KEY_Z, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Z");
+            term.key(GHOSTTY_KEY_Q, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Q");
+            waitUntil([&] { return screen(term).find(L"VIM_ACTIVE") == std::wstring::npos; }, "Vim closed");
+            command(term, L"printf '%s%s\\n' 'VIM_' 'EXITED'");
+            waitUntil([&] { return screen(term).find(L"VIM_EXITED") != std::wstring::npos; }, "Return from Vim");
+            command(term, L"sleep 30 & wait");
+            term.stop();
+            waitUntil([&] { return term.finished(); }, "Close ConPTY with active child");
+        }
+        DestroyWindow(window);
+        std::filesystem::remove(scratch);
+        std::cout << "Passed Git Bash, Vim, less, true color, wide text, OSC 7, selection, search, resize and shutdown.\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::filesystem::remove(scratch);
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}
