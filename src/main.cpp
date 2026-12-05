@@ -1,17 +1,22 @@
 #include "graphics.h"
+#include "resource.h"
 
+#include <commctrl.h>
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <imm.h>
+#include <shellapi.h>
 #include <shobjidl.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <bitset>
 #include <cmath>
 #include <functional>
 #include <memory>
 #include <utility>
 #ifdef STILL_WINDOW_TESTS
 #include <cstdio>
+#include <filesystem>
 #endif
 
 namespace {
@@ -19,6 +24,7 @@ constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer = 4;
 constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6;
 constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
+constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024;
 constexpr int CaptionHit[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
 HINSTANCE instance;
 int windows = 0;
@@ -56,12 +62,66 @@ GhosttyMods modifiers() {
     GhosttyMods mods = 0;
     if (down(VK_SHIFT)) mods |= GHOSTTY_MODS_SHIFT;
     if (down(VK_CONTROL)) mods |= GHOSTTY_MODS_CTRL;
-    if (down(VK_MENU)) mods |= GHOSTTY_MODS_ALT;
+    if (down(VK_MENU)) {
+        mods |= GHOSTTY_MODS_ALT;
+        if (down(VK_RMENU)) mods |= GHOSTTY_MODS_ALT_SIDE;
+    }
     if (GetKeyState(VK_CAPITAL) & 1) mods |= GHOSTTY_MODS_CAPS_LOCK;
     if (GetKeyState(VK_NUMLOCK) & 1) mods |= GHOSTTY_MODS_NUM_LOCK;
     // AltGr produces text and Windows reports it as simultaneous Ctrl+Alt.
-    if (down(VK_RMENU) && down(VK_CONTROL)) mods &= ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
+    if (down(VK_RMENU) && down(VK_CONTROL)) mods &= ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_ALT_SIDE);
     return mods;
+}
+
+enum class ShortcutAction {
+    NextTab, PreviousTab, NextPane, PreviousPane, NewTab, NewWindow, Close, SplitRight, SplitDown,
+    Search, Copy, Paste, OpenConfig, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown,
+};
+
+std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {
+    constexpr GhosttyMods alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
+    if (style == ShortcutStyle::Mac && (mods & GHOSTTY_MODS_ALT_SIDE)) return std::nullopt;
+    mods &= alt | ctrl | shift | GHOSTTY_MODS_SUPER;
+    if (mods == shift) {
+        if (key == VK_PRIOR) return ShortcutAction::ScrollUp;
+        if (key == VK_NEXT) return ShortcutAction::ScrollDown;
+    }
+
+    const auto primary = style == ShortcutStyle::Mac ? alt : ctrl;
+    if (mods == primary && key == VK_OEM_COMMA) return ShortcutAction::OpenConfig;
+    if (mods == primary || mods == (primary | shift)) {
+        if (key == VK_OEM_PLUS || key == VK_ADD) return ShortcutAction::ZoomIn;
+        if (key == VK_OEM_MINUS || key == VK_SUBTRACT) return ShortcutAction::ZoomOut;
+        if (key == '0' && (mods == primary || style == ShortcutStyle::Windows)) return ShortcutAction::ResetZoom;
+    }
+
+    if (style == ShortcutStyle::Mac && (mods == alt || mods == (alt | shift))) {
+        const bool shifted = (mods & shift) != 0;
+        if (key == VK_OEM_4) return shifted ? ShortcutAction::PreviousTab : ShortcutAction::PreviousPane;
+        if (key == VK_OEM_6) return shifted ? ShortcutAction::NextTab : ShortcutAction::NextPane;
+        if (key == 'D') return shifted ? ShortcutAction::SplitDown : ShortcutAction::SplitRight;
+    }
+    if (style == ShortcutStyle::Windows && (mods == ctrl || mods == (ctrl | shift))) {
+        if (key == VK_TAB) return (mods & shift) ? ShortcutAction::PreviousTab : ShortcutAction::NextTab;
+        if (key == VK_OEM_4) return ShortcutAction::PreviousPane;
+        if (key == VK_OEM_6) return ShortcutAction::NextPane;
+        if (mods & shift) {
+            if (key == 'D') return ShortcutAction::SplitRight;
+            if (key == 'E') return ShortcutAction::SplitDown;
+        }
+    }
+
+    const GhosttyMods command = style == ShortcutStyle::Mac ? alt : (ctrl | shift);
+    if (mods != command) return std::nullopt;
+    switch (key) {
+    case 'T': return ShortcutAction::NewTab;
+    case 'N': return ShortcutAction::NewWindow;
+    case 'W': return ShortcutAction::Close;
+    case 'F': return ShortcutAction::Search;
+    case 'C': return ShortcutAction::Copy;
+    case 'V': return ShortcutAction::Paste;
+    default: return std::nullopt;
+    }
 }
 
 GhosttyKey physicalKey(WPARAM key, LPARAM extra) {
@@ -209,7 +269,9 @@ private:
     void resetSearch();
     void showSearchResult(std::optional<std::wstring> result);
     bool searching() const { return searchInput_ && IsWindowVisible(searchInput_); }
-    bool shortcut(WPARAM key, GhosttyMods mods);
+    bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr);
+    void openConfig();
+    void zoomFont(int delta);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
@@ -229,7 +291,8 @@ private:
     bool selectionDrag_ = false, selectionStarted_ = false, appMouseDrag_ = false;
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
     bool textBlink_ = true, hasBlinkingText_ = false;
-    bool draggingTab_ = false, destroyed_ = false, counted_ = false, suppressedKey_ = false;
+    bool draggingTab_ = false, destroyed_ = false, counted_ = false;
+    std::bitset<256> shortcutKeys_;
     bool imeComposing_ = false;
     wchar_t highSurrogate_ = 0;
     UINT dpi_ = 96;
@@ -240,6 +303,7 @@ private:
     std::wstring searchStatus_;
     GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
     GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
+    GhosttyMods textMods_ = 0;
 };
 
 std::unique_ptr<Pane> Window::pane(std::wstring directory) {
@@ -763,7 +827,7 @@ void Window::wheel(POINT point, int delta) {
     ScreenToClient(window_, &point);
     auto mod = modifiers();
     if (mod & GHOSTTY_MODS_CTRL) {
-        shortcut(delta > 0 ? VK_OEM_PLUS : VK_OEM_MINUS, GHOSTTY_MODS_CTRL);
+        zoomFont(delta > 0 ? 1 : -1);
         return;
     }
     auto find = [&](auto&& visit, Pane& node) -> Pane* {
@@ -812,7 +876,7 @@ void Window::updateIme() {
 void Window::insertText(std::wstring_view text, GhosttyKey key) {
     if (!terminal() || text.empty()) return;
     auto bytes = narrow(text);
-    terminal()->key(key, key == GHOSTTY_KEY_UNIDENTIFIED ? 0 : modifiers(), textAction_, bytes);
+    terminal()->key(key, key == GHOSTTY_KEY_UNIDENTIFIED ? 0 : textMods_, textAction_, bytes);
     blink_ = true;
     redraw();
 }
@@ -834,13 +898,220 @@ void Window::copy() {
     CloseClipboard();
 }
 
+COLORREF winColor(uint32_t color) {
+    return RGB(color >> 16, color >> 8, color);
+}
+
+struct PasteReview {
+    PasteReview(const Config& config, float fontPoints)
+        : font(config.font), points(fontPoints), background(config.background), foreground(config.foreground) {
+        HIGHCONTRASTW contrast{sizeof(contrast)};
+        highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+                       (contrast.dwFlags & HCF_HIGHCONTRASTON);
+        surface = CreateSolidBrush(color(4, COLOR_WINDOW));
+        field = CreateSolidBrush(color(0, COLOR_WINDOW));
+        border = CreateSolidBrush(color(23, COLOR_WINDOWTEXT));
+    }
+
+    ~PasteReview() {
+        const HGDIOBJ objects[]{surface, field, border, headingFont, editorFont};
+        for (auto object : objects) if (object) DeleteObject(object);
+    }
+
+    COLORREF color(unsigned amount, int systemColor) const {
+        return highContrast ? GetSysColor(systemColor) : winColor(blend(background, foreground, amount));
+    }
+
+    void setFonts(HWND dialog, UINT dpi) {
+        LOGFONTW description{};
+        description.lfHeight = -MulDiv(11, dpi, 72);
+        description.lfWeight = FW_SEMIBOLD;
+        wcscpy_s(description.lfFaceName, L"Segoe UI");
+        auto title = CreateFontIndirectW(&description);
+        description.lfHeight = -static_cast<LONG>(std::lround(points * dpi / 72.f));
+        description.lfWeight = FW_NORMAL;
+        wcsncpy_s(description.lfFaceName, font.c_str(), _TRUNCATE);
+        auto editor = CreateFontIndirectW(&description);
+        if (title) {
+            SendDlgItemMessageW(dialog, IDC_PASTE_HEADING, WM_SETFONT, reinterpret_cast<WPARAM>(title), TRUE);
+            if (headingFont) DeleteObject(headingFont);
+            headingFont = title;
+        }
+        if (editor) {
+            SendDlgItemMessageW(dialog, IDC_PASTE_TEXT, WM_SETFONT, reinterpret_cast<WPARAM>(editor), TRUE);
+            if (editorFont) DeleteObject(editorFont);
+            editorFont = editor;
+        }
+    }
+
+    std::wstring text, font;
+    float points;
+    uint32_t background, foreground;
+    bool highContrast = false;
+    int wheelRemainder = 0;
+    HBRUSH surface{}, field{}, border{};
+    HFONT headingFont{}, editorFont{};
+};
+
+LRESULT CALLBACK pasteReviewEdit(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
+                                 UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, pasteReviewEdit, id);
+    if (message != WM_MOUSEWHEEL) return DefSubclassProc(edit, message, wparam, lparam);
+
+    auto& review = *reinterpret_cast<PasteReview*>(data);
+    const int delta = review.wheelRemainder + GET_WHEEL_DELTA_WPARAM(wparam);
+    const int steps = delta / WHEEL_DELTA;
+    review.wheelRemainder = delta % WHEEL_DELTA;
+    if (steps == 0) return 0;
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    if (lines == WHEEL_PAGESCROLL) {
+        for (int i = 0; i < std::abs(steps); ++i)
+            SendMessageW(edit, EM_SCROLL, steps > 0 ? SB_PAGEUP : SB_PAGEDOWN, 0);
+    } else {
+        SendMessageW(edit, EM_LINESCROLL, 0, -steps * static_cast<int>(lines));
+    }
+    return 0;
+}
+
+void drawPasteButton(const PasteReview& review, const DRAWITEMSTRUCT& button) {
+    const bool primary = button.CtlID == IDC_PASTE_SEND;
+    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
+    const bool focused = (button.itemState & ODS_FOCUS) != 0;
+    const auto dc = button.hDC;
+    const auto saved = SaveDC(dc);
+    auto rect = button.rcItem;
+    FillRect(dc, &rect, review.surface);
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, review.color((primary ? 22 : 10) + (pressed ? 8 : 0), pressed ? COLOR_HIGHLIGHT : COLOR_BTNFACE));
+    SetDCPenColor(dc, review.color(focused ? 78 : 27, COLOR_BTNTEXT));
+    const int radius = MulDiv(8, GetDpiForWindow(button.hwndItem), 96);
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    auto font = SendMessageW(button.hwndItem, WM_GETFONT, 0, 0);
+    if (font) SelectObject(dc, reinterpret_cast<HFONT>(font));
+    wchar_t label[64]{};
+    GetWindowTextW(button.hwndItem, label, 64);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, review.color(100, pressed ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
+    DrawTextW(dc, label, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER |
+              ((button.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0));
+    RestoreDC(dc, saved);
+}
+
+INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_INITDIALOG) {
+        auto& review = *reinterpret_cast<PasteReview*>(lparam);
+        SetWindowLongPtrW(dialog, DWLP_USER, lparam);
+        wchar_t title[64]{};
+        GetDlgItemTextW(dialog, IDC_PASTE_HEADING, title, 64);
+        SetWindowTextW(dialog, title);
+        review.setFonts(dialog, GetDpiForWindow(dialog));
+        const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+        if (review.highContrast || !SetWindowSubclass(edit, pasteReviewEdit, 1, reinterpret_cast<DWORD_PTR>(&review)))
+            ShowScrollBar(edit, SB_VERT, TRUE);
+        SendMessageW(edit, EM_SETLIMITTEXT, std::max(ClipboardTextLimit, review.text.size()), 0);
+        if (!SetWindowTextW(edit, review.text.c_str()) ||
+            static_cast<size_t>(GetWindowTextLengthW(edit)) != review.text.size()) {
+            EndDialog(dialog, -1);
+            return TRUE;
+        }
+        SendMessageW(edit, EM_SETSEL, 0, 0);
+        SetFocus(edit);
+        return FALSE;
+    }
+    auto* review = reinterpret_cast<PasteReview*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (!review) return FALSE;
+
+    const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+    switch (message) {
+    case WM_ERASEBKGND: {
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        RECT rect{};
+        GetClientRect(dialog, &rect);
+        FillRect(dc, &rect, review->surface);
+        FrameRect(dc, &rect, review->border);
+        GetWindowRect(edit, &rect);
+        MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
+        const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
+        InflateRect(&rect, inset, inset);
+        FillRect(dc, &rect, review->field);
+        FrameRect(dc, &rect, review->border);
+        return TRUE;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        const bool editing = reinterpret_cast<HWND>(lparam) == edit;
+        const bool note = GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_PASTE_NOTE;
+        SetTextColor(dc, review->color(note ? 77 : 100, COLOR_WINDOWTEXT));
+        SetBkMode(dc, editing ? OPAQUE : TRANSPARENT);
+        if (editing) SetBkColor(dc, review->color(0, COLOR_WINDOW));
+        return reinterpret_cast<INT_PTR>(editing ? review->field : review->surface);
+    }
+    case WM_DRAWITEM:
+        drawPasteButton(*review, *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        return TRUE;
+    case WM_DPICHANGED:
+        review->setFonts(dialog, HIWORD(wparam));
+        break;
+    case WM_NCHITTEST: {
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(dialog, &point);
+        if (point.y >= 0 && point.y < MulDiv(42, GetDpiForWindow(dialog), 96)) {
+            SetWindowLongPtrW(dialog, DWLP_MSGRESULT, HTCAPTION);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message != WM_COMMAND || LOWORD(wparam) != IDC_PASTE_SEND) return FALSE;
+
+    const auto length = GetWindowTextLengthW(edit);
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    if (GetWindowTextW(edit, text.data(), length + 1) != length) {
+        EndDialog(dialog, -1);
+        return TRUE;
+    }
+    text.resize(length);
+    review->text = std::move(text);
+    EndDialog(dialog, IDOK);
+    return TRUE;
+}
+
+bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points) {
+    PasteReview review(config, points);
+    auto& draft = review.text;
+    draft.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r' || text[i] == L'\n') {
+            if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+            draft += L"\r\n";
+        } else {
+            draft += text[i];
+        }
+    }
+    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_PASTE_REVIEW), owner, pasteReviewDialog,
+                                        reinterpret_cast<LPARAM>(&review));
+    if (result == -1) {
+        MessageBoxW(owner, L"Could not open the paste editor.", L"Paste failed", MB_OK | MB_ICONWARNING);
+    }
+    if (result != IDOK || draft.empty()) return false;
+    text = std::move(draft);
+    return true;
+}
+
 void Window::paste() {
     if (!terminal() || !OpenClipboard(window_)) return;
     std::wstring text;
     bool oversized = false;
     if (auto memory = GetClipboardData(CF_UNICODETEXT)) {
         if (auto* buffer = static_cast<const wchar_t*>(GlobalLock(memory))) {
-            const auto limit = std::min<size_t>(GlobalSize(memory) / sizeof(wchar_t), 2 * 1024 * 1024 + 1);
+            const auto limit = std::min(GlobalSize(memory) / sizeof(wchar_t), ClipboardTextLimit + 1);
             const auto* end = std::find(buffer, buffer + limit, L'\0');
             oversized = end == buffer + limit;
             if (!oversized) text.assign(buffer, end);
@@ -849,11 +1120,12 @@ void Window::paste() {
     }
     CloseClipboard();
     if (!oversized && text.empty()) return;
+    const auto owner = window_;
     const auto session = terminal()->id();
     auto result = oversized ? PasteResult::QueueFull : terminal()->paste(text, false);
     if (result == PasteResult::NeedsConfirmation) {
-        if (MessageBoxW(window_, L"This text contains line breaks or control characters. Paste it into Git Bash?",
-                        L"Confirm paste", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) != IDOK ||
+        if (!reviewPaste(owner, text, config_, points_) ||
+            reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this ||
             !terminal() || terminal()->id() != session) return;
         result = terminal()->paste(text, true);
     }
@@ -948,72 +1220,111 @@ void Window::showSearchResult(std::optional<std::wstring> result) {
     redraw();
 }
 
-bool Window::shortcut(WPARAM key, GhosttyMods mods) {
-    bool ctrl = (mods & GHOSTTY_MODS_CTRL) != 0, shift = (mods & GHOSTTY_MODS_SHIFT) != 0;
-    if (mods & GHOSTTY_MODS_ALT) return false;
-    if (ctrl && shift) {
-        switch (key) {
-        case 'T': newTab(); return true;
-        case 'N': openWindow(terminal() ? terminal()->directory() : L""); return true;
-        case 'W': closePane(); return true;
-        case 'D': split(false); return true;
-        case 'E': split(true); return true;
-        case 'C': copy(); return true;
-        case 'V': paste(); return true;
-        case 'F': toggleSearch(true); return true;
-        default: break;
-        }
+void Window::openConfig() {
+    const auto file = configPath();
+    if (!ensureConfigFile(file)) {
+        const auto message = L"Could not create the configuration file:\n" + file;
+        MessageBoxW(window_, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+        return;
     }
-    if (ctrl) {
-        switch (key) {
-        case VK_TAB:
-            if (!tabs_.empty()) selectTab((active_ + (shift ? tabs_.size() - 1 : 1)) % tabs_.size());
-            return true;
-        case VK_OEM_4: cyclePane(-1); return true;
-        case VK_OEM_6: cyclePane(1); return true;
-        case VK_OEM_PLUS: case VK_ADD: case VK_OEM_MINUS: case VK_SUBTRACT: case '0': {
-            const float points = key == '0' ? config_.points :
-                std::clamp(points_ + ((key == VK_OEM_PLUS || key == VK_ADD) ? 1.f : -1.f), 7.f, 48.f);
-            if (!graphicsReady_) return true;
-            if (!graphics_.setFont(points, dpi_)) {
-                OutputDebugStringW(L"Still Terminal: could not change font size.\n");
-                MessageBeep(MB_ICONWARNING);
-                return true;
-            }
-            points_ = points;
-            layout();
-            redraw();
-            return true;
-        }
-        default: break;
-        }
+
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (length && length < MAX_PATH) {
+        const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
+        const auto argument = L"\"" + file + L"\"";
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", notepad.c_str(), argument.c_str(),
+                                                   nullptr, SW_SHOWNORMAL)) > 32) return;
     }
-    if (shift && !ctrl && (key == VK_PRIOR || key == VK_NEXT)) {
-        if (auto* current = terminal()) current->scroll(key == VK_PRIOR ? -12 : 12);
+    const auto message = L"Could not open the configuration file in Notepad:\n" + file;
+    MessageBoxW(window_, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+}
+
+void Window::zoomFont(int delta) {
+    const float points = delta ? std::clamp(points_ + static_cast<float>(delta), 7.f, 48.f) : config_.points;
+    if (!graphicsReady_) return;
+    if (!graphics_.setFont(points, dpi_)) {
+        OutputDebugStringW(L"Still Terminal: could not change font size.\n");
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    points_ = points;
+    layout();
+    redraw();
+}
+
+bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source) {
+    const auto action = shortcutFor(config_.shortcutStyle, key, mods);
+    if (!action) return false;
+    switch (*action) {
+    case ShortcutAction::NewTab: newTab(); break;
+    case ShortcutAction::NewWindow: openWindow(terminal() ? terminal()->directory() : L""); break;
+    case ShortcutAction::Close: closePane(); break;
+    case ShortcutAction::SplitRight: split(false); break;
+    case ShortcutAction::SplitDown: split(true); break;
+    case ShortcutAction::Search: toggleSearch(true); break;
+    case ShortcutAction::OpenConfig: openConfig(); break;
+    case ShortcutAction::Copy:
+        if (source && source == searchInput_) SendMessageW(source, WM_COPY, 0, 0);
+        else copy();
+        break;
+    case ShortcutAction::Paste:
+        if (source && source == searchInput_) SendMessageW(source, WM_PASTE, 0, 0);
+        else paste();
+        break;
+    case ShortcutAction::PreviousTab:
+    case ShortcutAction::NextTab:
+        if (!tabs_.empty()) {
+            const auto step = *action == ShortcutAction::PreviousTab ? tabs_.size() - 1 : 1;
+            selectTab((active_ + step) % tabs_.size());
+        }
+        break;
+    case ShortcutAction::PreviousPane: cyclePane(-1); break;
+    case ShortcutAction::NextPane: cyclePane(1); break;
+    case ShortcutAction::ZoomIn: zoomFont(1); break;
+    case ShortcutAction::ZoomOut: zoomFont(-1); break;
+    case ShortcutAction::ResetZoom: zoomFont(0); break;
+    case ShortcutAction::ScrollUp:
+    case ShortcutAction::ScrollDown:
+        if (auto* current = terminal()) current->scroll(*action == ShortcutAction::ScrollUp ? -12 : 12);
         redraw();
-        return true;
+        break;
     }
-    return false;
+    return true;
 }
 
 bool Window::pretranslate(const MSG& message) {
-    if (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN) return false;
-    auto key = message.wParam;
-    auto mods = modifiers();
-    if (message.hwnd != window_) {
-        if (!searchInput_ || !IsWindowVisible(searchInput_)) return false;
-        if (key == VK_ESCAPE) { toggleSearch(false); return true; }
-        if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
-        return false;
+    const auto key = message.wParam;
+    const bool trackKey = key < shortcutKeys_.size();
+    if ((message.message == WM_KEYUP || message.message == WM_SYSKEYUP) && trackKey && shortcutKeys_[key]) {
+        shortcutKeys_.reset(key);
+        return true;
     }
+    if (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN) return false;
+    const auto mods = modifiers();
     if ((mods & GHOSTTY_MODS_ALT) && key == VK_F4) {
         PostMessageW(window_, WM_CLOSE, 0, 0);
         return true;
     }
-    if ((mods & GHOSTTY_MODS_ALT) && key == VK_SPACE) return false;
-    suppressedKey_ = false;
-    if (shortcut(key, mods)) { suppressedKey_ = true; return true; }
+    if ((mods & GHOSTTY_MODS_ALT) && (key == VK_TAB || key == VK_SPACE)) return false;
+
+    // A focus change can send the release to a different window. A fresh press clears the old record.
+    if (trackKey && !(message.lParam & (1 << 30))) shortcutKeys_.reset(key);
+    if (key == VK_OEM_COMMA && shortcutKeys_[key]) return true;
+    if ((message.hwnd == window_ || config_.shortcutStyle == ShortcutStyle::Mac || key == VK_OEM_COMMA) &&
+        shortcut(key, mods, message.hwnd)) {
+        if (trackKey) shortcutKeys_.set(key);
+        return true;
+    }
+    if (trackKey && shortcutKeys_[key]) return true;
+    if (message.hwnd != window_) {
+        if (!searching()) return false;
+        if (key == VK_ESCAPE) { toggleSearch(false); return true; }
+        if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
+        return false;
+    }
     textPhysical_ = physicalKey(key, message.lParam);
+    textMods_ = mods;
     textAction_ = (message.lParam & (1 << 30)) ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
     if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL)) || key == VK_PROCESSKEY || imeComposing_) return false;
     if (terminal() && textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED) {
@@ -1220,10 +1531,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (LOWORD(wparam) == SearchClose) toggleSearch(false);
         return 0;
     case WM_KEYUP: case WM_SYSKEYUP:
-        if (terminal() && !suppressedKey_ && physicalKey(wparam, lparam) != GHOSTTY_KEY_UNIDENTIFIED &&
+        if (terminal() && physicalKey(wparam, lparam) != GHOSTTY_KEY_UNIDENTIFIED &&
             !(message == WM_SYSKEYUP && (wparam == VK_SPACE || wparam == VK_F4)))
             terminal()->key(physicalKey(wparam, lparam), modifiers(), GHOSTTY_KEY_ACTION_RELEASE);
-        suppressedKey_ = false;
         break;
     case WM_CHAR: case WM_SYSCHAR: {
         auto character = static_cast<wchar_t>(wparam);

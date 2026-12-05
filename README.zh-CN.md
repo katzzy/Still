@@ -28,21 +28,29 @@ Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一�
 
 点击 **+** 新建标签，拖动标签可排序，拖动分隔线可调整分屏大小。在 Vim 等启用鼠标报告的程序里，按住 **Shift** 可选取终端文本。
 
-| 操作 | 快捷键 |
-| --- | --- |
-| 新建标签 / 窗口 | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
-| 下一个 / 上一个标签 | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| 左右 / 上下分屏 | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
-| 上一个 / 下一个分屏 | `Ctrl+[` / `Ctrl+]` |
-| 关闭当前分屏或标签 | `Ctrl+Shift+W` |
-| 搜索当前分屏 | `Ctrl+Shift+F`，按 `Enter` 向前查找、`Shift+Enter` 反向查找，按 `Esc` 关闭 |
-| 复制 / 粘贴 | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
-| 查看滚动历史 | 滚轮或 `Shift+Page Up` / `Shift+Page Down` |
-| 放大 / 缩小 / 恢复字号 | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` |
+| 操作 | Mac 风格（默认，使用左 Alt） | Windows 风格 |
+| --- | --- | --- |
+| 新建标签 / 窗口 | `Alt+T` / `Alt+N` | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
+| 下一个 / 上一个标签 | `Alt+Shift+]` / `Alt+Shift+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
+| 向右 / 向下分屏 | `Alt+D` / `Alt+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
+| 上一个 / 下一个分屏 | `Alt+[` / `Alt+]` | `Ctrl+[` / `Ctrl+]` |
+| 关闭当前分屏或标签 | `Alt+W` | `Ctrl+Shift+W` |
+| 搜索当前分屏 | `Alt+F` | `Ctrl+Shift+F` |
+| 复制 / 粘贴 | `Alt+C` / `Alt+V` | `Ctrl+Shift+C` / `Ctrl+Shift+V` |
+| 打开配置 | `Alt+,` | `Ctrl+,` |
+| 放大 / 缩小 / 恢复字号 | `Alt+=` / `Alt+-` / `Alt+0` | `Ctrl+加号` / `Ctrl+减号` / `Ctrl+0` |
+
+搜索时，按 `Enter` 向前查找、`Shift+Enter` 反向查找、`Esc` 关闭。用滚轮或 `Shift+Page Up` / `Shift+Page Down` 查看滚动历史。
+
+粘贴多行内容时会先打开编辑窗口。按 `Ctrl+Home` 跳到全文开头，按 `Enter` 插入换行，点击 **Paste into terminal** 发送编辑后的内容，或按 `Esc` 取消。单行文本直接粘贴到终端。
+
+在 Mac 风格下，`Ctrl+C` 等 Ctrl 组合键仍交给 Git Bash。右 Alt 继续用于终端输入和 AltGr 字符，`Alt+Tab`、`Alt+F4` 等 Windows 系统快捷键照常使用。
 
 ## 配置
 
-将 [`config.ini.example`](config.ini.example) 复制到 `%LOCALAPPDATA%\Still Terminal\config.ini`。在 `[terminal]` 段设置 Git Bash 路径、起始目录、字体、颜色、内边距和滚动历史大小。`bash` 留空时自动查找。配置含中文等非 ASCII 路径或字体名时，请保存为带 BOM 的 UTF-16 LE 文件。重启 Still Terminal 后生效。
+按 `Alt+,`（Windows 风格下按 `Ctrl+,`）可在记事本中打开 `%LOCALAPPDATA%\Still Terminal\config.ini`。文件缺失时，Still 会从 [`config.ini.example`](config.ini.example) 创建一份带 BOM 的 UTF-16 LE 配置，支持中文路径和字体名。在 `[terminal]` 段设置 Git Bash 路径、起始目录、字体、颜色、内边距和滚动历史大小。`bash` 留空时自动查找。重启 Still Terminal 后生效。
+
+在 `[terminal]` 段设置 `shortcut-style=windows` 可恢复原来的 Windows 键位。设置 `shortcut-style=mac` 可恢复默认的 Mac 风格。
 
 ## 构建与测试
 

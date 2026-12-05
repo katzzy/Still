@@ -1,4 +1,60 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool testPasteReview(HWND owner) {
+    struct Scenario {
+        bool accept;
+        bool enterEdits = false;
+        bool scrolls = false;
+        bool frameless = false;
+    };
+    static constexpr wchar_t property[] = L"Still.Test.PasteReview";
+    std::wstring original = L"echo 一\n  echo 二\recho 三\r\n";
+    std::wstring edited = L"\r\necho 已编辑\r\necho 一\r\n  echo 二\r\necho 三\r\n";
+    for (int line = 0; line < 32; ++line) {
+        original += L"echo line\r\n";
+        edited += L"echo line\r\n";
+    }
+
+    for (bool accept : {false, true}) {
+        Scenario scenario{accept};
+        if (!SetPropW(owner, property, &scenario)) return false;
+        const auto timer = SetTimer(owner, 0x4242, USER_TIMER_MINIMUM, [](HWND owner, UINT, UINT_PTR id, DWORD) {
+            const auto dialog = GetWindow(owner, GW_ENABLEDPOPUP);
+            const auto edit = dialog && dialog != owner ? GetDlgItem(dialog, IDC_PASTE_TEXT) : nullptr;
+            if (!edit) return;
+            KillTimer(owner, id);
+            auto& scenario = *static_cast<Scenario*>(GetPropW(owner, property));
+            RECT window{}, client{};
+            GetWindowRect(dialog, &window);
+            GetClientRect(dialog, &client);
+            MapWindowPoints(dialog, nullptr, reinterpret_cast<POINT*>(&client), 2);
+            scenario.frameless = EqualRect(&window, &client) && !(GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CAPTION);
+            MSG enter{edit, WM_KEYDOWN, VK_RETURN, 1};
+            scenario.enterEdits = (SendMessageW(edit, WM_GETDLGCODE, VK_RETURN, reinterpret_cast<LPARAM>(&enter)) &
+                                  DLGC_WANTMESSAGE) != 0;
+            const auto firstLine = SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0);
+            RECT area{};
+            GetWindowRect(edit, &area);
+            SendMessageW(edit, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(-WHEEL_DELTA)),
+                         MAKELPARAM(area.left + 5, area.top + 5));
+            UINT lines = 3;
+            SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+            scenario.scrolls = !lines || SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > firstLine;
+            SendMessageW(edit, EM_SETSEL, 0, 0);
+            SendMessageW(edit, WM_CHAR, L'\r', 1);
+            SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"echo 已编辑\r\n"));
+            SendMessageW(dialog, WM_COMMAND, scenario.accept ? IDC_PASTE_SEND : IDCANCEL, 0);
+        });
+        std::wstring draft(original);
+        const Config config;
+        const bool accepted = timer && reviewPaste(owner, draft, config, config.points);
+        if (timer) KillTimer(owner, timer);
+        RemovePropW(owner, property);
+        if (!scenario.frameless || !scenario.enterEdits || !scenario.scrolls ||
+            accepted != accept || draft != (accept ? edited : original)) return false;
+    }
+    return true;
+}
+
 int runWindowTests() {
     const auto hwnd = createWindow({});
     if (!hwnd) {
@@ -21,6 +77,7 @@ int runWindowTests() {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (!require(testPasteReview(hwnd), "The frameless paste review supports editing, scrolling, and cancellation")) return false;
         const auto dpi = window.graphics_.fontDpi();
         const auto width = window.graphics_.cellWidth(), height = window.graphics_.cellHeight();
         if (!require(!window.graphics_.setFont(0, dpi * 2) && window.graphics_.fontDpi() == dpi &&
@@ -29,11 +86,78 @@ int runWindowTests() {
         if (!require(window.graphics_.setFont(window.points_ + 4, dpi) && window.graphics_.cellHeight() > height,
                      "A successful font update committed the new grid")) return false;
 
-        constexpr auto shortcut = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT;
+        constexpr auto shortcut = GHOSTTY_MODS_ALT;
+        constexpr auto shifted = GHOSTTY_MODS_ALT | GHOSTTY_MODS_SHIFT;
+        constexpr auto windowsShortcut = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT;
+        window.config_.shortcutStyle = ShortcutStyle::Mac;
+        if (!require(shortcutFor(ShortcutStyle::Mac, VK_OEM_COMMA, shortcut) == ShortcutAction::OpenConfig &&
+                     shortcutFor(ShortcutStyle::Windows, VK_OEM_COMMA, GHOSTTY_MODS_CTRL) == ShortcutAction::OpenConfig &&
+                     !shortcutFor(ShortcutStyle::Mac, VK_OEM_COMMA, shortcut | GHOSTTY_MODS_ALT_SIDE) &&
+                     !shortcutFor(ShortcutStyle::Mac, VK_OEM_COMMA, GHOSTTY_MODS_CTRL) &&
+                     !shortcutFor(ShortcutStyle::Windows, VK_OEM_COMMA, shortcut),
+                     "The configuration shortcut follows the selected profile")) return false;
+
+        const auto configFolder = std::filesystem::current_path() / (L"配置 " + std::to_wstring(GetCurrentProcessId()));
+        const auto settings = (configFolder / L"config.ini").wstring();
+        const auto configValue = [&](const wchar_t* key) {
+            wchar_t value[64]{};
+            GetPrivateProfileStringW(L"terminal", key, L"", value, 64, settings.c_str());
+            return std::wstring(value);
+        };
+        const bool seeded = ensureConfigFile(settings) && configValue(L"font") == L"Consolas" &&
+                            configValue(L"shortcut-style") == L"mac";
+        const bool preserved = seeded &&
+            WritePrivateProfileStringW(L"terminal", L"font", L"测试字体", settings.c_str()) &&
+            ensureConfigFile(settings) && configValue(L"font") == L"测试字体";
+        DeleteFileW(settings.c_str());
+        RemoveDirectoryW(configFolder.c_str());
+        if (!require(seeded && preserved, "Opening configuration seeds the example and keeps existing Unicode settings"))
+            return false;
+
+        if (!require(!shortcutFor(ShortcutStyle::Mac, 'C', GHOSTTY_MODS_CTRL) &&
+                     !shortcutFor(ShortcutStyle::Mac, 'T', windowsShortcut) &&
+                     shortcutFor(ShortcutStyle::Mac, 'C', shortcut) == ShortcutAction::Copy &&
+                     shortcutFor(ShortcutStyle::Mac, 'V', shortcut) == ShortcutAction::Paste &&
+                     shortcutFor(ShortcutStyle::Mac, 'F', shortcut) == ShortcutAction::Search,
+                     "Mac-style commands leave Ctrl chords available to Bash")) return false;
+
+        BYTE originalKeys[256]{};
+        if (!require(GetKeyboardState(originalKeys), "Read the keyboard state")) return false;
+        BYTE keys[256]{};
+        keys[VK_MENU] = keys[VK_RMENU] = 0x80;
+        if (!require(SetKeyboardState(keys), "Simulate right Alt")) return false;
+        MSG keyMessage{hwnd, WM_SYSKEYDOWN, 'T', 1};
+        const bool rightAltPasses = !window.pretranslate(keyMessage) &&
+                                    (window.textMods_ & GHOSTTY_MODS_ALT_SIDE);
+        keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
+        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.textMods_ == 0;
+        keys[VK_CONTROL] = keys[VK_LCONTROL] = keys[VK_RMENU] = 0;
+        keys[VK_LMENU] = 0x80;
+        const bool leftAltSet = SetKeyboardState(keys) != FALSE;
+        keyMessage.wParam = VK_SPACE;
+        const bool systemShortcutPasses = leftAltSet && !window.pretranslate(keyMessage);
         const auto original = window.terminal()->id();
-        window.shortcut('T', shortcut);
+        keyMessage.wParam = 'T';
+        const bool leftAltHandled = leftAltSet && window.pretranslate(keyMessage);
+        const bool restored = SetKeyboardState(originalKeys) != FALSE;
+        keyMessage.message = WM_SYSKEYUP;
+        const bool releaseHandled = window.pretranslate(keyMessage);
+        if (!require(rightAltPasses && altGrPasses && systemShortcutPasses && leftAltHandled && restored && releaseHandled,
+                     "Key routing preserves right Alt, AltGr, and Alt+Space, and consumes the left Alt shortcut")) return false;
         const auto second = window.terminal()->id();
         if (!require(window.tabs_.size() == 2 && second != original, "New tab is active")) return false;
+
+        window.shortcut(VK_OEM_4, shifted);
+        if (!require(window.terminal()->id() == original, "Alt+Shift+[ selects the previous tab")) return false;
+        window.shortcut(VK_OEM_6, shifted);
+        if (!require(window.terminal()->id() == second, "Alt+Shift+] selects the next tab")) return false;
+        window.config_.shortcutStyle = ShortcutStyle::Windows;
+        if (!require(!window.shortcut('T', shortcut) &&
+                     window.shortcut(VK_TAB, GHOSTTY_MODS_CTRL) && window.terminal()->id() == original &&
+                     window.shortcut(VK_TAB, windowsShortcut) && window.terminal()->id() == second &&
+                     shortcutFor(ShortcutStyle::Windows, 'T', windowsShortcut) == ShortcutAction::NewTab,
+                     "Windows style restores legacy tab shortcuts")) return false;
+        window.config_.shortcutStyle = ShortcutStyle::Mac;
 
         mouse(WM_LBUTTONDOWN, window.tabs_[0].hit);
         if (!require(window.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
@@ -54,7 +178,12 @@ int runWindowTests() {
 
         window.shortcut('D', shortcut);
         auto& root = *window.tabs_[0].root;
-        if (!require(root.second && window.focus() == root.second.get(), "Splitting focuses the new pane")) return false;
+        if (!require(root.second && !root.stacked && window.focus() == root.second.get(),
+                     "Alt+D splits right and focuses the new pane")) return false;
+        window.shortcut(VK_OEM_4, shortcut);
+        if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
+        window.shortcut(VK_OEM_6, shortcut);
+        if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
         if (!require(window.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
         window.shortcut('W', shortcut);
@@ -62,6 +191,11 @@ int runWindowTests() {
         if (!require(canceled() && window.focus() == window.tabs_[0].root.get() &&
                      window.terminal()->id() == second,
                      "Closing split cancels divider drag and restores focus to the surviving pane")) return false;
+
+        window.shortcut('D', shifted);
+        if (!require(window.tabs_[0].root->second && window.tabs_[0].root->stacked,
+                     "Alt+Shift+D splits down")) return false;
+        window.shortcut('W', shortcut);
 
         const auto area = window.focus()->area;
         const int x = area.left + window.padding() + window.graphics_.cellWidth() * 4;
