@@ -1159,6 +1159,12 @@ void openWindow(std::wstring directory) {
 int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int) {
     benchmarkEvent(L"entry");
     instance = module;
+    auto directory = launchDirectory(GetCommandLineW());
+    if (!directory) {
+        MessageBoxW(nullptr, L"Specify an existing folder with Still.exe --working-directory \"folder\".",
+                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        return 2;
+    }
     if (!checkVt()) {
         MessageBoxW(nullptr, L"Still Terminal requires the full libghostty-vt Windows release, version 1.0.2.",
                     L"Still Terminal", MB_OK | MB_ICONERROR);
@@ -1174,7 +1180,7 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int) {
     window.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     window.lpszClassName = ClassName;
     if (!RegisterClassExW(&window)) return 1;
-    openWindow();
+    openWindow(std::move(*directory));
     if (!windows) return 1;
     MSG message{};
     BOOL status;

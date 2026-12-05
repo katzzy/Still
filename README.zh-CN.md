@@ -8,6 +8,8 @@
 
 需要 Windows 10 22H2 或 Windows 11 x64，以及已安装的 Git for Windows。可以运行安装程序为当前用户安装并创建开始菜单快捷方式，也可以解压便携 ZIP 后双击 `Still.exe`。使用便携版时请将 `ghostty-vt.dll` 和 EXE 放在同一目录。若未自动找到 Git Bash，可在窗口内选择 Git 安装目录里的 `bin\bash.exe`。
 
+安装时勾选 **Add Open Still here to File Explorer**，即可右键单个文件夹或文件夹空白处，选择 **Open Still here** 在该目录启动 Git Bash。Windows 11 下入口位于「显示更多选项」。便携 ZIP 保持解压即用。
+
 | 操作 | 快捷键 |
 | --- | --- |
 | 新标签、新窗口 | Ctrl+Shift+T / Ctrl+Shift+N |

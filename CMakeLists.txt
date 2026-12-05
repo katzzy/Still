@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.0.1 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.0.2 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Still Terminal targets Windows x64.")
@@ -43,7 +43,7 @@ if(BUILD_TESTING)
   target_compile_definitions(still-smoke PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00)
   target_include_directories(still-smoke PRIVATE src "${GHOSTTY_INCLUDE}")
-  target_link_libraries(still-smoke PRIVATE "${GHOSTTY_IMPORT}" advapi32 user32)
+  target_link_libraries(still-smoke PRIVATE "${GHOSTTY_IMPORT}" advapi32 user32 shell32)
   if(MSVC)
     target_compile_options(still-smoke PRIVATE /W4 /utf-8)
     set_property(TARGET still-smoke PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")

@@ -8,6 +8,8 @@ Still Terminal is a native Windows terminal with a compact, Ghostty-inspired tit
 
 Still Terminal targets Windows 10 22H2 and Windows 11 on x64. Install Git for Windows, then run the setup executable for a per-user installation with a Start menu shortcut, or extract the portable ZIP and run `Still.exe`. Keep `ghostty-vt.dll` beside the portable executable. If Git Bash is not detected automatically, use the in-window picker to select `bin\bash.exe` in your Git installation.
 
+Enable **Add Open Still here to File Explorer** during setup to open Git Bash in a selected folder or from the current folder's background. On Windows 11, look under **Show more options**. The portable ZIP leaves File Explorer unchanged.
+
 In a single session, the title is centered and the `+` button opens a new tab. Once you have multiple tabs, drag them to reorder them. Drag a split divider to resize a pane. Hold Shift to select text in applications that capture mouse input, such as Vim. New tabs and panes use the current session's local directory when the shell reports it via OSC 7. Otherwise, they use the configured starting directory.
 
 | Action | Shortcut |

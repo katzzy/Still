@@ -1,5 +1,6 @@
 #include "config.h"
 
+#include <shellapi.h>
 #include <shlwapi.h>
 #include <algorithm>
 #include <cwchar>
@@ -176,6 +177,28 @@ std::wstring localDirectory(std::string_view reported) {
     std::replace(path.begin(), path.end(), L'/', L'\\');
     if (path.size() < 3 || path[1] != L':' || path[2] != L'\\') return {};
     return directoryExists(path) ? path : std::wstring{};
+}
+
+std::optional<std::wstring> launchDirectory(const wchar_t* commandLine) {
+    int count = 0;
+    auto args = CommandLineToArgvW(commandLine, &count);
+    if (!args) return std::nullopt;
+
+    std::optional<std::wstring> path;
+    if (count == 1) path.emplace();
+    if (count == 3 && std::wstring_view(args[1]) == L"--working-directory" && args[2][0]) {
+        const DWORD size = GetFullPathNameW(args[2], 0, nullptr, nullptr);
+        if (size) {
+            std::wstring resolved(size, L'\0');
+            const DWORD written = GetFullPathNameW(args[2], size, resolved.data(), nullptr);
+            if (written && written < size) {
+                resolved.resize(written);
+                if (directoryExists(resolved)) path = std::move(resolved);
+            }
+        }
+    }
+    LocalFree(args);
+    return path;
 }
 
 std::vector<wchar_t> bashEnvironment() {
