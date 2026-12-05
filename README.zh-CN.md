@@ -56,7 +56,7 @@ Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一�
 
 脚本会下载并校验固定版本的 `libghostty-vt`，构建 `build\Release\Still.exe`，并运行 Git Bash 集成测试和窗口回归测试。加上 `-Package` 可在 `dist/` 生成便携 ZIP、安装程序和 SHA-256 校验文件。
 
-[`scripts/benchmark.ps1`](scripts/benchmark.ps1) 可以测量启动到首帧呈现及 Git Bash 可执行命令的耗时。测试方法和历史结果见 [PERFORMANCE.md](PERFORMANCE.md)。
+[`scripts/benchmark.ps1`](scripts/benchmark.ps1) 可以测量启动到首帧呈现及 Git Bash 可执行命令的耗时。
 
 ## 许可证
 

@@ -56,7 +56,7 @@ Run from the repository root in PowerShell.
 
 The script downloads and verifies the pinned `libghostty-vt` archive, builds `build\Release\Still.exe`, and runs the Git Bash integration and window regression tests. Add `-Package` to generate the portable ZIP, installer, and SHA-256 checksum file in `dist/`.
 
-Use [`scripts/benchmark.ps1`](scripts/benchmark.ps1) to measure time to the first rendered frame and time until Git Bash can execute a command. The methodology and historical results are in [PERFORMANCE.md](PERFORMANCE.md) (Chinese).
+Use [`scripts/benchmark.ps1`](scripts/benchmark.ps1) to measure time to the first rendered frame and time until Git Bash can execute a command.
 
 ## License
 
