@@ -35,7 +35,7 @@ void key(Terminal& term, GhosttyKey key, GhosttyMods mods = 0) {
 }
 
 void command(Terminal& term, std::wstring_view text) {
-    require(term.paste(text, false), "Safe command paste");
+    require(term.paste(text, false) == PasteResult::Queued, "Safe command paste");
     key(term, GHOSTTY_KEY_ENTER);
 }
 }
@@ -60,8 +60,21 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                                       nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
         {
-            Terminal term(window, 1, config, config.directory);
+            Terminal buffered(window, 2, config, config.directory);
+            // No writer is running, so queue capacity stays deterministic between pastes.
+            constexpr size_t capacity = 8 * 1024 * 1024;
+            require(buffered.paste(std::wstring(capacity - 4, L'x'), false) == PasteResult::Queued,
+                    "Queue near capacity");
+            require(buffered.paste(L"12345", false) == PasteResult::QueueFull, "Reject paste that cannot fit");
+            require(buffered.paste(L"1234", false) == PasteResult::Queued, "Rejected paste did not consume capacity");
+            require(buffered.paste(L"x", false) == PasteResult::QueueFull, "Full queue reports rejection");
+        }
+        {
+            Config fallback = config;
+            fallback.directory = scratch.root_path().wstring();
+            Terminal term(window, 1, fallback, config.directory);
             require(term.valid(), "Terminal creation");
+            require(term.retryDirectory() == scratch.wstring(), "Retry retains explicit directory before OSC 7");
             term.start();
             waitUntil([&] { return term.status().empty(); }, "Git Bash process creation");
             command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
@@ -80,12 +93,18 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             require(wideColor, "Wide glyph and true color in render snapshot");
 
             command(term, L"printf '\\033]7;file:///C:/Windows\\a'; "
-                          L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 150");
-            waitUntil([&] { return screen(term).find(L"\n150 ") != std::wstring::npos; }, "Scrollback output");
+                          L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 15000; printf '%s%s\\n' 'HISTORY_' 'DONE'");
+            waitUntil([&] { return screen(term).find(L"HISTORY_DONE") != std::wstring::npos; }, "Scrollback output");
             require(_wcsicmp(term.directory().c_str(), L"C:\\Windows") == 0, "OSC 7 directory");
-            require(term.find(L"FIND_HISTORY", false) == L"1 / 1", "Find older content");
+            require(_wcsicmp(term.retryDirectory().c_str(), L"C:\\Windows") == 0, "Retry prefers valid OSC 7");
+            auto match = term.find(L"FIND_HISTORY", false);
+            waitUntil([&] {
+                if (!match) match = term.advanceSearch();
+                return match.has_value();
+            }, "Incremental history search");
+            require(match == L"1 / 1", "Find older content");
             require(term.copy() == L"FIND_HISTORY", "Copy mapped search selection");
-            term.clearSelection();
+            require(term.find(L"", false) == L"" && term.copy().empty(), "Empty query clears search highlight");
             for (int y = 0; const auto& row : term.frame().rows) {
                 if (!row.empty() && row[0].text == L"F") {
                     term.select(0, y, true);
@@ -95,8 +114,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 ++y;
             }
             require(term.copy() == L"FIND", "Pointer selection and copying");
+            term.clearSearch();
+            require(term.copy() == L"FIND", "Clearing search preserves pointer selection");
             term.resize(95, 30, 10, 19);
             require(term.frame().rows.size() == 30, "Resize VT viewport");
+
+            command(term, L"printf '\\033[?25l\\033[5m%s%s\\033[0m\\n' 'TEXT_' 'BLINK'; sleep 1; printf '\\033[?25h'");
+            waitUntil([&] {
+                const auto& frame = term.frame();
+                return frame.hasBlinkingText && !frame.cursor.visible;
+            }, "Blinking text remains tracked with hidden cursor");
+            waitUntil([&] { return term.frame().cursor.visible; }, "Cursor restored after blinking output");
 
             command(term, L"sleep 30");
             Sleep(350);

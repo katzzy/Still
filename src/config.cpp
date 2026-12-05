@@ -7,15 +7,22 @@
 #include <filesystem>
 #include <map>
 
-namespace {
 std::wstring environment(const wchar_t* key) {
     DWORD size = GetEnvironmentVariableW(key, nullptr, 0);
     if (!size) return {};
     std::wstring result(size, L'\0');
-    result.resize(GetEnvironmentVariableW(key, result.data(), size));
+    DWORD written = GetEnvironmentVariableW(key, result.data(), size);
+    if (written >= size) return {};
+    result.resize(written);
     return result;
 }
 
+bool directoryExists(const std::wstring& path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+namespace {
 std::wstring setting(const wchar_t* key, const wchar_t* fallback = L"") {
     wchar_t buffer[32768]{};
     GetPrivateProfileStringW(L"terminal", key, fallback, buffer, 32768, configPath().c_str());
@@ -29,11 +36,6 @@ std::wstring expand(const std::wstring& text) {
     if (ExpandEnvironmentStringsW(text.c_str(), result.data(), size) != size) return text;
     result.pop_back();
     return result;
-}
-
-bool directoryExists(const std::wstring& path) {
-    DWORD attrs = GetFileAttributesW(path.c_str());
-    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
 bool fileExists(const std::wstring& path) {

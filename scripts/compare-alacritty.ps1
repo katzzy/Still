@@ -14,10 +14,31 @@ Set-Content -LiteralPath $AlacrittyConfig -Value '# Default Alacritty settings' 
 $Still = (Resolve-Path -LiteralPath $Still).Path
 $Alacritty = (Resolve-Path -LiteralPath $Alacritty).Path
 $Bash = (Resolve-Path -LiteralPath $Bash).Path
+$ExpectedImages = @($Bash)
+# Git for Windows' bin\bash.exe forwards to the real MSYS Bash in usr\bin.
+$BashDirectory = Split-Path -Parent $Bash
+if ((Split-Path -Leaf $BashDirectory) -eq 'bin') {
+    $WrappedBash = Join-Path (Split-Path -Parent $BashDirectory) 'usr\bin\bash.exe'
+    if (Test-Path -LiteralPath $WrappedBash -PathType Leaf) {
+        $ExpectedImages += (Resolve-Path -LiteralPath $WrappedBash).Path
+    }
+}
+$ProbeScript = Join-Path $Work 'probe.sh'
+$Probe = @'
+printf ready > "$STILL_BENCH_COMPARE_FILE"
+image=$(readlink "/proc/$$/exe") || exit 1
+cygpath -aw "$image" > "$STILL_BENCH_COMPARE_FILE.bash.tmp" || exit 1
+mv -- "$STILL_BENCH_COMPARE_FILE.bash.tmp" "$STILL_BENCH_COMPARE_FILE.bash" || exit 1
+read -r
+'@
+[IO.File]::WriteAllText($ProbeScript, $Probe.Replace("`r`n", "`n") + "`n")
 $Samples = @()
 $Frequency = [Diagnostics.Stopwatch]::Frequency
 $PreviousMarker = $env:STILL_BENCH_COMPARE_FILE
+$PreviousBash = $env:STILL_BENCH_COMPARE_BASH
+$PreviousScript = $env:STILL_BENCH_COMPARE_SCRIPT
 $PreviousDirectoryMode = $env:CHERE_INVOKING
+$VerifiedImage = $null
 
 for ($Index = 1; $Index -le $Count; $Index++) {
     $Apps = if ($Index % 2) { @('Still', 'Alacritty') } else { @('Alacritty', 'Still') }
@@ -27,9 +48,6 @@ for ($Index = 1; $Index -le $Count; $Index++) {
         $Info.UseShellExecute = $true
         $Info.WorkingDirectory = $env:USERPROFILE
         if ($App -eq 'Alacritty') {
-            $ProbeScript = Join-Path $Work "probe-$Index.sh"
-            $BashMarker = $Marker.Replace('\', '/').Replace("'", "'\''")
-            [IO.File]::WriteAllText($ProbeScript, "printf ready > '$BashMarker'" + [char]10 + 'read -r' + [char]10)
             foreach ($Argument in @('--config-file', $AlacrittyConfig, '-e', $Bash, '--login', '-i',
                 $ProbeScript.Replace('\', '/'))) {
                 $Info.ArgumentList.Add($Argument)
@@ -37,28 +55,41 @@ for ($Index = 1; $Index -le $Count; $Index++) {
         }
         try {
             $env:STILL_BENCH_COMPARE_FILE = $Marker.Replace('\', '/')
+            $env:STILL_BENCH_COMPARE_BASH = $Bash
+            $env:STILL_BENCH_COMPARE_SCRIPT = $ProbeScript.Replace('\', '/')
             $env:CHERE_INVOKING = '1'
             $Start = [Diagnostics.Stopwatch]::GetTimestamp()
             $Process = [Diagnostics.Process]::Start($Info)
         } finally {
             $env:STILL_BENCH_COMPARE_FILE = $PreviousMarker
+            $env:STILL_BENCH_COMPARE_BASH = $PreviousBash
+            $env:STILL_BENCH_COMPARE_SCRIPT = $PreviousScript
             $env:CHERE_INVOKING = $PreviousDirectoryMode
         }
         try {
             $Ready = 0L
             $Shown = 0L
+            $ImageFile = "$Marker.bash"
             do {
                 $Process.Refresh()
                 $Now = [Diagnostics.Stopwatch]::GetTimestamp()
                 if (!$Shown -and $Process.MainWindowHandle) { $Shown = $Now }
                 if (!$Ready -and [IO.File]::Exists($Marker)) { $Ready = $Now }
-                if (!$Shown -or !$Ready) { Start-Sleep -Milliseconds 5 }
-            } until (($Shown -and $Ready) -or $Process.HasExited -or ($Now - $Start) / $Frequency -gt 12)
+                $HasImage = [IO.File]::Exists($ImageFile)
+                if (!$Shown -or !$Ready -or !$HasImage) { Start-Sleep -Milliseconds 5 }
+            } until (($Shown -and $Ready -and $HasImage) -or $Process.HasExited -or ($Now - $Start) / $Frequency -gt 12)
             if (!$Shown -or !$Ready) {
                 throw "$App failed to produce both milestones (window=$([bool]$Shown), Bash=$([bool]$Ready))."
             }
+            if (!$HasImage) { throw "$App did not report the running Bash executable." }
+            $Image = (Resolve-Path -LiteralPath ([IO.File]::ReadAllText($ImageFile).Trim())).Path
+            if ($Image -notin $ExpectedImages -or ($VerifiedImage -and $Image -ne $VerifiedImage)) {
+                throw "$App ran an unexpected Bash executable: $Image"
+            }
+            $VerifiedImage = $Image
             $Samples += [pscustomobject]@{
                 App = $App
+                BashImage = $Image
                 WindowHandleMs = [math]::Round(($Shown - $Start) * 1000 / $Frequency, 2)
                 BashMarkerMs = [math]::Round(($Ready - $Start) * 1000 / $Frequency, 2)
             }
