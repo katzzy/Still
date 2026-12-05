@@ -209,10 +209,11 @@ void Terminal::notify() {
     if (!notified_.exchange(true) && !PostMessageW(window_, SessionUpdate, id_, 0)) notified_ = false;
 }
 
-void Terminal::finish(std::wstring status) {
+void Terminal::finish(std::wstring status, RecoveryAction recovery) {
     {
         std::lock_guard lock(terminalMutex_);
         status_ = std::move(status);
+        recovery_ = recovery;
     }
     stopWriter();
     done_ = true;
@@ -277,8 +278,11 @@ void Terminal::run() {
         return;
     }
     if (bash.empty()) {
-        missingBash_ = true;
-        finish(L"Git Bash was not found.");
+        finish(L"Git Bash was not found.", RecoveryAction::LocateBash);
+        return;
+    }
+    if (!directoryExists(initialDirectory_)) {
+        finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
         return;
     }
     Handle inputRead, inputWrite, outputRead, outputWrite, job, process, mainThread;
@@ -330,8 +334,16 @@ void Terminal::run() {
         if (!created) error = GetLastError();
     }
     if (!created) {
-        missingBash_ = true;
-        finish(L"Could not start Git Bash (Windows error " + std::to_wstring(error) + L").");
+        const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
+        if (error == ERROR_DIRECTORY || !directoryExists(initialDirectory_)) {
+            finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
+        } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            finish(L"The Git Bash executable was not found" + detail, RecoveryAction::LocateBash);
+        } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
+            finish(L"The Git Bash executable is incompatible" + detail, RecoveryAction::LocateBash);
+        } else {
+            finish(L"Could not start Git Bash" + detail);
+        }
         return;
     }
     process.value = child.hProcess;

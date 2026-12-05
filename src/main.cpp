@@ -3,12 +3,16 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <imm.h>
+#include <shobjidl.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
 #include <functional>
 #include <memory>
 #include <utility>
+#ifdef STILL_WINDOW_TESTS
+#include <cstdio>
+#endif
 
 namespace {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
@@ -120,6 +124,44 @@ uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
     return color;
 }
 
+const wchar_t* recoveryLabel(RecoveryAction action) {
+    switch (action) {
+    case RecoveryAction::LocateBash: return L"Locate Git Bash…";
+    case RecoveryAction::ChooseFolder: return L"Choose Folder…";
+    case RecoveryAction::Restart: return L"Restart Git Bash";
+    }
+    return L"Restart Git Bash";
+}
+
+std::wstring chooseFolder(HWND owner) {
+    struct Apartment {
+        const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+    } apartment;
+    const auto pick = [&](std::wstring& folder) -> HRESULT {
+        if (FAILED(apartment.result)) return apartment.result;
+        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+        HRESULT result = CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        if (FAILED(result)) return result;
+        if (FAILED(result = dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                                               FOS_NOCHANGEDIR))) return result;
+        if (FAILED(result = dialog->SetTitle(L"Choose a starting folder for Git Bash"))) return result;
+        if (FAILED(result = dialog->Show(owner))) return result;
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        if (FAILED(result = dialog->GetResult(&item))) return result;
+        PWSTR path = nullptr;
+        if (FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return result;
+        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(path, CoTaskMemFree);
+        folder = selected.get();
+        return S_OK;
+    };
+    std::wstring folder;
+    const auto result = pick(folder);
+    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        MessageBoxW(owner, L"Could not open the folder picker.", L"Still Terminal", MB_OK | MB_ICONERROR);
+    return folder;
+}
+
 class Window {
 public:
     explicit Window(std::wstring directory) : config_(readConfig()), points_(config_.points),
@@ -128,6 +170,9 @@ public:
     bool pretranslate(const MSG& message);
 
 private:
+#ifdef STILL_WINDOW_TESTS
+    friend int runWindowTests();
+#endif
     int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
     int padding() const { return scale(config_.padding); }
     int header() const { return scale(34); }
@@ -158,7 +203,7 @@ private:
     void copy();
     void paste();
     void locate();
-    void retry();
+    void retry(std::wstring directory = {});
     void toggleSearch(bool show);
     void search(bool reverse);
     void resetSearch();
@@ -430,7 +475,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
             y += scale(31);
             graphics_.round({x, y, std::min(area.right - scale(10), x + scale(153)), y + scale(28)},
                             static_cast<float>(scale(5)), blend(config_.background, config_.foreground, 13));
-            graphics_.label(pane.terminal->locateBash() ? L"Locate Git Bash…" : L"Restart Git Bash",
+            graphics_.label(recoveryLabel(pane.terminal->recovery()),
                             {x + scale(9), y, area.right - scale(12), y + scale(28)}, config_.foreground);
         }
     }
@@ -618,8 +663,17 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     int x = point.x - selected->area.left - padding(), y = point.y - selected->area.top - padding();
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && terminal()->finished() &&
         x >= 0 && x < scale(165) && y + padding() >= scale(47) && y + padding() <= scale(75)) {
-        if (terminal()->locateBash()) locate();
-        else retry();
+        switch (terminal()->recovery()) {
+        case RecoveryAction::LocateBash: locate(); break;
+        case RecoveryAction::ChooseFolder: {
+            const auto session = terminal()->id();
+            auto directory = chooseFolder(window_);
+            if (!directory.empty() && terminal() && terminal()->id() == session)
+                retry(std::move(directory));
+            break;
+        }
+        case RecoveryAction::Restart: retry(); break;
+        }
         return;
     }
     pointerPane_ = selected;
@@ -744,7 +798,7 @@ void Window::updateIme() {
                             sizeRect(point.x, point.y, graphics_.cellWidth(), graphics_.cellHeight())};
     ImmSetCandidateWindow(context, &candidate);
     LOGFONTW font{};
-    font.lfHeight = -MulDiv(static_cast<int>(points_), dpi_, 72);
+    font.lfHeight = -MulDiv(static_cast<int>(points_), graphics_.fontDpi(), 72);
     wcsncpy_s(font.lfFaceName, config_.font.c_str(), _TRUNCATE);
     ImmSetCompositionFontW(context, &font);
     ImmReleaseContext(window_, context);
@@ -807,6 +861,7 @@ void Window::paste() {
 
 void Window::locate() {
     if (!terminal()) return;
+    const auto session = terminal()->id();
     wchar_t path[32768]{};
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
@@ -816,7 +871,7 @@ void Window::locate() {
     dialog.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
     dialog.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0Programs (*.exe)\0*.exe\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&dialog)) return;
+    if (!GetOpenFileNameW(&dialog) || !terminal() || terminal()->id() != session) return;
     config_.bash = path;
     if (!saveBashPath(path))
         MessageBoxW(window_, L"The path will be used in this window. The settings file could not be written.",
@@ -824,12 +879,13 @@ void Window::locate() {
     retry();
 }
 
-void Window::retry() {
+void Window::retry(std::wstring directory) {
     auto* selected = focus();
     if (!selected || !selected->terminal->finished()) return;
     cancelDrag();
     resetSearch();
-    auto replacement = pane(selected->terminal->retryDirectory());
+    if (directory.empty()) directory = selected->terminal->retryDirectory();
+    auto replacement = pane(std::move(directory));
     replacement->terminal.swap(selected->terminal);
     retire(std::move(replacement));
     layout();
@@ -910,13 +966,20 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods) {
             return true;
         case VK_OEM_4: cyclePane(-1); return true;
         case VK_OEM_6: cyclePane(1); return true;
-        case VK_OEM_PLUS: case VK_ADD: case VK_OEM_MINUS: case VK_SUBTRACT: case '0':
-            if (key == '0') points_ = config_.points;
-            else points_ = std::clamp(points_ + ((key == VK_OEM_PLUS || key == VK_ADD) ? 1.f : -1.f), 7.f, 48.f);
-            if (graphicsReady_) graphics_.setFont(points_, dpi_);
+        case VK_OEM_PLUS: case VK_ADD: case VK_OEM_MINUS: case VK_SUBTRACT: case '0': {
+            const float points = key == '0' ? config_.points :
+                std::clamp(points_ + ((key == VK_OEM_PLUS || key == VK_ADD) ? 1.f : -1.f), 7.f, 48.f);
+            if (!graphicsReady_) return true;
+            if (!graphics_.setFont(points, dpi_)) {
+                OutputDebugStringW(L"Still Terminal: could not change font size.\n");
+                MessageBeep(MB_ICONWARNING);
+                return true;
+            }
+            points_ = points;
             layout();
             redraw();
             return true;
+        }
         default: break;
         }
     }
@@ -1031,7 +1094,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wparam);
-        if (graphicsReady_) graphics_.setFont(points_, dpi_);
+        if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
+            OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
         auto& rect = *reinterpret_cast<RECT*>(lparam);
         SetWindowPos(window_, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
                      SWP_NOACTIVATE | SWP_NOZORDER);
@@ -1222,7 +1286,7 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
     return self->handle(message, wparam, lparam);
 }
 
-void openWindow(std::wstring directory) {
+HWND createWindow(std::wstring directory) {
     auto state = std::make_unique<Window>(std::move(directory));
     UINT dpi = GetDpiForSystem();
     int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
@@ -1238,13 +1302,20 @@ void openWindow(std::wstring directory) {
     const int y = work.top + std::max(0L, (work.bottom - work.top - height) / 2);
     // An overlapped window implicitly receives WS_CAPTION. Use a resizable popup as the taskbar window.
     constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
-    HWND window = CreateWindowExW(WS_EX_APPWINDOW, ClassName, L"Still Terminal", style,
-                                  x, y, width, height, nullptr, nullptr, instance, &state);
-    if (window) {
+    return CreateWindowExW(WS_EX_APPWINDOW, ClassName, L"Still Terminal", style,
+                           x, y, width, height, nullptr, nullptr, instance, &state);
+}
+
+void openWindow(std::wstring directory) {
+    if (const HWND window = createWindow(std::move(directory))) {
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
     }
 }
+
+#ifdef STILL_WINDOW_TESTS
+#include "window_scenarios.inl"
+#endif
 }
 
 int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int) {
@@ -1271,6 +1342,9 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int) {
     window.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     window.lpszClassName = ClassName;
     if (!RegisterClassExW(&window)) return 1;
+#ifdef STILL_WINDOW_TESTS
+    return runWindowTests();
+#else
     openWindow(std::move(*directory));
     if (!windows) return 1;
     MSG message{};
@@ -1283,4 +1357,5 @@ int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int) {
         DispatchMessageW(&message);
     }
     return status < 0 ? 1 : static_cast<int>(message.wParam);
+#endif
 }

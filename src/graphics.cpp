@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <dwrite_2.h>
+#include <limits>
+#include <utility>
 
 using Microsoft::WRL::ComPtr;
 
@@ -18,29 +20,40 @@ bool Graphics::initialize(HWND window, const Config& config) {
 }
 
 bool Graphics::setFont(float points, UINT dpi) {
-    dpi_ = dpi;
-    fontSize_ = points * dpi / 72.f;
-    for (unsigned i = 0; i != 4; ++i) {
+    const float size = points * dpi / 72.f;
+    if (!write_ || !std::isfinite(size) || size <= 0) return false;
+    decltype(mono_) mono;
+    ComPtr<IDWriteTextFormat> ui;
+    for (unsigned i = 0; i != mono.size(); ++i) {
         if (FAILED(write_->CreateTextFormat(font_.c_str(), nullptr,
                    (i & 1) ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
                    (i & 2) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
-                   DWRITE_FONT_STRETCH_NORMAL, fontSize_, L"", mono_[i].ReleaseAndGetAddressOf()))) return false;
-        mono_[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                   DWRITE_FONT_STRETCH_NORMAL, size, L"", &mono[i])) ||
+            FAILED(mono[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return false;
     }
     if (FAILED(write_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
                                         DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.f * dpi / 96,
-                                        L"", ui_.ReleaseAndGetAddressOf()))) return false;
-    ui_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-    ui_->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                                        L"", &ui)) ||
+        FAILED(ui->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
+        FAILED(ui->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return false;
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
     ComPtr<IDWriteInlineObject> ellipsis;
-    if (SUCCEEDED(write_->CreateEllipsisTrimmingSign(ui_.Get(), &ellipsis))) ui_->SetTrimming(&trim, ellipsis.Get());
+    if (FAILED(write_->CreateEllipsisTrimmingSign(ui.Get(), &ellipsis)) ||
+        FAILED(ui->SetTrimming(&trim, ellipsis.Get()))) return false;
     ComPtr<IDWriteTextLayout> sample;
     DWRITE_TEXT_METRICS metrics{};
-    if (FAILED(write_->CreateTextLayout(L"M", 1, mono_[0].Get(), 500, 500, &sample)) ||
+    if (FAILED(write_->CreateTextLayout(L"M", 1, mono[0].Get(), 500, 500, &sample)) ||
         FAILED(sample->GetMetrics(&metrics))) return false;
-    cellWidth_ = std::max(1, static_cast<int>(std::round(metrics.width)));
-    cellHeight_ = std::max(1, static_cast<int>(std::ceil(metrics.height + dpi / 96.f)));
+    const double width = std::round(static_cast<double>(metrics.width));
+    const double height = std::ceil(metrics.height + dpi / 96.0);
+    constexpr auto limit = std::numeric_limits<int>::max();
+    if (!(width >= 0 && width <= limit && height >= 0 && height <= limit)) return false;
+
+    mono_ = std::move(mono);
+    ui_ = std::move(ui);
+    dpi_ = dpi;
+    cellWidth_ = std::max(1, static_cast<int>(width));
+    cellHeight_ = std::max(1, static_cast<int>(height));
     glyphs_.clear();
     return true;
 }
