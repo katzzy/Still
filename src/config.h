@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -24,4 +25,5 @@ Config readConfig();
 bool saveBashPath(const std::wstring& path);
 std::wstring findBash(const Config& config);
 std::wstring localDirectory(std::string_view reported);
+std::optional<std::wstring> launchDirectory(const wchar_t* commandLine);
 std::vector<wchar_t> bashEnvironment();
