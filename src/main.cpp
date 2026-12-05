@@ -1,0 +1,1189 @@
+#include "graphics.h"
+
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <imm.h>
+#include <windowsx.h>
+#include <algorithm>
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <utility>
+
+namespace {
+constexpr wchar_t ClassName[] = L"StillTerminal.Window";
+constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer = 4;
+constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
+constexpr int CaptionHit[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
+HINSTANCE instance;
+int windows = 0;
+UINT_PTR nextSession = 0;
+bool firstFrame = false;
+
+D2D1_RECT_F bounds(RECT rect) {
+    return {static_cast<float>(rect.left), static_cast<float>(rect.top),
+            static_cast<float>(rect.right), static_cast<float>(rect.bottom)};
+}
+
+RECT sizeRect(int x, int y, int width, int height) {
+    return {x, y, x + std::max(0, width), y + std::max(0, height)};
+}
+
+struct Pane {
+    std::unique_ptr<Terminal> terminal;
+    std::unique_ptr<Pane> first, second;
+    RECT area{}, divider{};
+    bool stacked = false;
+    double ratio = 0.5;
+};
+
+struct Tab {
+    std::unique_ptr<Pane> root;
+    Pane* focus = nullptr;
+    RECT hit{}, close{};
+};
+
+class Window;
+void openWindow(std::wstring directory = {});
+
+GhosttyMods modifiers() {
+    auto down = [](int key) { return (GetKeyState(key) & 0x8000) != 0; };
+    GhosttyMods mods = 0;
+    if (down(VK_SHIFT)) mods |= GHOSTTY_MODS_SHIFT;
+    if (down(VK_CONTROL)) mods |= GHOSTTY_MODS_CTRL;
+    if (down(VK_MENU)) mods |= GHOSTTY_MODS_ALT;
+    if (GetKeyState(VK_CAPITAL) & 1) mods |= GHOSTTY_MODS_CAPS_LOCK;
+    if (GetKeyState(VK_NUMLOCK) & 1) mods |= GHOSTTY_MODS_NUM_LOCK;
+    // AltGr produces text and Windows reports it as simultaneous Ctrl+Alt.
+    if (down(VK_RMENU) && down(VK_CONTROL)) mods &= ~(GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
+    return mods;
+}
+
+GhosttyKey physicalKey(WPARAM key, LPARAM extra) {
+    if (key >= 'A' && key <= 'Z') return static_cast<GhosttyKey>(GHOSTTY_KEY_A + key - 'A');
+    if (key >= '0' && key <= '9') return static_cast<GhosttyKey>(GHOSTTY_KEY_DIGIT_0 + key - '0');
+    if (key >= VK_F1 && key <= VK_F12) return static_cast<GhosttyKey>(GHOSTTY_KEY_F1 + key - VK_F1);
+    if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)
+        return static_cast<GhosttyKey>(GHOSTTY_KEY_NUMPAD_0 + key - VK_NUMPAD0);
+    switch (key) {
+    case VK_RETURN: return (extra & (1 << 24)) ? GHOSTTY_KEY_NUMPAD_ENTER : GHOSTTY_KEY_ENTER;
+    case VK_BACK: return GHOSTTY_KEY_BACKSPACE;
+    case VK_UP: return GHOSTTY_KEY_ARROW_UP;
+    case VK_DOWN: return GHOSTTY_KEY_ARROW_DOWN;
+    case VK_LEFT: return GHOSTTY_KEY_ARROW_LEFT;
+    case VK_RIGHT: return GHOSTTY_KEY_ARROW_RIGHT;
+    case VK_TAB: return GHOSTTY_KEY_TAB;
+    case VK_ESCAPE: return GHOSTTY_KEY_ESCAPE;
+    case VK_HOME: return GHOSTTY_KEY_HOME;
+    case VK_END: return GHOSTTY_KEY_END;
+    case VK_PRIOR: return GHOSTTY_KEY_PAGE_UP;
+    case VK_NEXT: return GHOSTTY_KEY_PAGE_DOWN;
+    case VK_DELETE: return GHOSTTY_KEY_DELETE;
+    case VK_INSERT: return GHOSTTY_KEY_INSERT;
+    case VK_SPACE: return GHOSTTY_KEY_SPACE;
+    case VK_OEM_1: return GHOSTTY_KEY_SEMICOLON;
+    case VK_OEM_2: return GHOSTTY_KEY_SLASH;
+    case VK_OEM_3: return GHOSTTY_KEY_BACKQUOTE;
+    case VK_OEM_4: return GHOSTTY_KEY_BRACKET_LEFT;
+    case VK_OEM_5: return GHOSTTY_KEY_BACKSLASH;
+    case VK_OEM_6: return GHOSTTY_KEY_BRACKET_RIGHT;
+    case VK_OEM_7: return GHOSTTY_KEY_QUOTE;
+    case VK_OEM_PLUS: return GHOSTTY_KEY_EQUAL;
+    case VK_OEM_MINUS: return GHOSTTY_KEY_MINUS;
+    case VK_OEM_PERIOD: return GHOSTTY_KEY_PERIOD;
+    case VK_OEM_COMMA: return GHOSTTY_KEY_COMMA;
+    case VK_ADD: return GHOSTTY_KEY_NUMPAD_ADD;
+    case VK_SUBTRACT: return GHOSTTY_KEY_NUMPAD_SUBTRACT;
+    case VK_MULTIPLY: return GHOSTTY_KEY_NUMPAD_MULTIPLY;
+    case VK_DIVIDE: return GHOSTTY_KEY_NUMPAD_DIVIDE;
+    case VK_DECIMAL: return GHOSTTY_KEY_NUMPAD_DECIMAL;
+    default: return GHOSTTY_KEY_UNIDENTIFIED;
+    }
+}
+
+bool textKey(WPARAM key) {
+    return (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') ||
+           (key >= VK_NUMPAD0 && key <= VK_DIVIDE) ||
+           (key >= VK_OEM_1 && key <= VK_OEM_3) || (key >= VK_OEM_4 && key <= VK_OEM_7) ||
+           key == VK_OEM_PLUS || key == VK_OEM_MINUS || key == VK_OEM_PERIOD ||
+           key == VK_OEM_COMMA || key == VK_SPACE || key == VK_PACKET || key == VK_PROCESSKEY;
+}
+
+uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
+    uint32_t color = 0;
+    for (unsigned shift : {0u, 8u, 16u}) {
+        auto first = (base >> shift) & 255u;
+        auto second = (ink >> shift) & 255u;
+        color |= ((first * (100 - amount) + second * amount) / 100) << shift;
+    }
+    return color;
+}
+
+class Window {
+public:
+    explicit Window(std::wstring directory) : config_(readConfig()), points_(config_.points),
+        initialDirectory_(std::move(directory)) {}
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    bool pretranslate(const MSG& message);
+
+private:
+    int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
+    int padding() const { return scale(config_.padding); }
+    int header() const { return scale(34); }
+    Pane* focus() { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
+    Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
+    std::unique_ptr<Pane> pane(std::wstring directory);
+    void newTab(std::wstring directory = {});
+    void selectTab(size_t index);
+    void closeTab(size_t index);
+    void split(bool stacked);
+    void closePane();
+    void retire(std::unique_ptr<Pane> pane);
+    void cyclePane(int direction);
+    void focusPane(Pane* pane);
+    void layout();
+    void layoutPane(Pane& pane, RECT area);
+    void redraw() { InvalidateRect(window_, nullptr, FALSE); }
+    void paint(HDC dc);
+    void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    int captionAt(POINT point) const;
+    void click(POINT point, GhosttyMouseButton button, bool doubleClick);
+    void move(POINT point);
+    void release(POINT point, GhosttyMouseButton button);
+    void wheel(POINT point, int delta);
+    void updateIme();
+    void insertText(std::wstring_view text, GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED);
+    void copy();
+    void paste();
+    void locate();
+    void retry();
+    void toggleSearch(bool show);
+    void search(bool reverse);
+    bool shortcut(WPARAM key, GhosttyMods mods);
+    LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
+
+    HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
+    Config config_;
+    Graphics graphics_;
+    float points_;
+    std::wstring initialDirectory_;
+    std::vector<Tab> tabs_;
+    std::vector<std::unique_ptr<Pane>> retired_;
+    size_t active_ = 0;
+    size_t tabOffset_ = 0;
+    size_t tabDrag_ = SIZE_MAX;
+    POINT dragStart_{}, hover_{-1, -1};
+    Pane* dividerDrag_ = nullptr;
+    Pane* pointerPane_ = nullptr;
+    GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+    bool selectionDrag_ = false, appMouseDrag_ = false;
+    bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
+    bool draggingTab_ = false, destroyed_ = false, counted_ = false, suppressedKey_ = false;
+    bool imeComposing_ = false;
+    wchar_t highSurrogate_ = 0;
+    UINT dpi_ = 96;
+    int wheelDelta_ = 0, graphicsFailures_ = 0;
+    RECT plus_{}, tabPrevious_{}, tabNext_{};
+    RECT caption_[3]{};
+    int captionHot_ = -1, captionPressed_ = -1;
+    std::wstring searchStatus_;
+    GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
+    GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
+};
+
+std::unique_ptr<Pane> Window::pane(std::wstring directory) {
+    auto result = std::make_unique<Pane>();
+    result->terminal = std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory));
+    return result;
+}
+
+void Window::newTab(std::wstring directory) {
+    if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
+    if (terminal()) terminal()->focus(false);
+    auto root = pane(std::move(directory));
+    auto* leaf = root.get();
+    tabs_.push_back({std::move(root), leaf});
+    active_ = tabs_.size() - 1;
+    tabOffset_ = std::min(tabOffset_, active_);
+    layout();
+    leaf->terminal->start();
+    redraw();
+}
+
+void Window::selectTab(size_t index) {
+    if (index >= tabs_.size() || index == active_) return;
+    bool refind = searchInput_ && IsWindowVisible(searchInput_);
+    if (terminal()) terminal()->focus(false);
+    active_ = index;
+    if (terminal()) terminal()->focus(activated_ && !refind);
+    layout();
+    if (refind) search(false);
+    redraw();
+}
+
+void Window::retire(std::unique_ptr<Pane> item) {
+    auto stop = [&](auto&& visit, Pane& node) -> void {
+        if (node.terminal) node.terminal->stop();
+        else { visit(visit, *node.first); visit(visit, *node.second); }
+    };
+    stop(stop, *item);
+    retired_.push_back(std::move(item));
+    SetTimer(window_, ReapTimer, 40, nullptr);
+}
+
+void Window::closeTab(size_t index) {
+    if (index >= tabs_.size()) return;
+    if (tabs_.size() == 1) {
+        SendMessageW(window_, WM_CLOSE, 0, 0);
+        return;
+    }
+    if (index == active_ && terminal()) terminal()->focus(false);
+    retire(std::move(tabs_[index].root));
+    tabs_.erase(tabs_.begin() + index);
+    if (active_ > index || active_ == tabs_.size()) --active_;
+    if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+    layout();
+    redraw();
+}
+
+void Window::split(bool stacked) {
+    auto* leaf = focus();
+    if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
+        leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
+    auto second = pane(leaf->terminal->directory());
+    leaf->first = std::make_unique<Pane>();
+    leaf->first->terminal = std::move(leaf->terminal);
+    tabs_[active_].focus = leaf->first.get();
+    leaf->second = std::move(second);
+    leaf->stacked = stacked;
+    leaf->ratio = 0.5;
+    focusPane(leaf->second.get());
+    layout();
+    terminal()->start();
+    redraw();
+}
+
+void Window::closePane() {
+    auto* leaf = focus();
+    if (!leaf) return;
+    auto& tab = tabs_[active_];
+    if (tab.root.get() == leaf) { closeTab(active_); return; }
+    auto remove = [&](auto&& visit, std::unique_ptr<Pane>& node) -> bool {
+        if (node->terminal) return false;
+        if (node->first.get() == leaf || node->second.get() == leaf) {
+            auto branch = std::move(node);
+            bool left = branch->first.get() == leaf;
+            node = left ? std::move(branch->second) : std::move(branch->first);
+            retire(left ? std::move(branch->first) : std::move(branch->second));
+            auto* replacement = node.get();
+            while (!replacement->terminal) replacement = replacement->first.get();
+            tab.focus = replacement;
+            replacement->terminal->focus(activated_ && GetFocus() == window_);
+            return true;
+        }
+        return visit(visit, node->first) || visit(visit, node->second);
+    };
+    remove(remove, tab.root);
+    layout();
+    redraw();
+}
+
+void Window::focusPane(Pane* pane) {
+    if (!pane || pane == focus()) return;
+    if (terminal()) terminal()->focus(false);
+    tabs_[active_].focus = pane;
+    terminal()->focus(activated_ && GetFocus() == window_);
+    blink_ = true;
+    if (searchInput_ && IsWindowVisible(searchInput_)) search(false);
+    redraw();
+}
+
+void Window::cyclePane(int direction) {
+    if (tabs_.empty()) return;
+    std::vector<Pane*> panes;
+    auto collect = [&](auto&& visit, Pane& pane) -> void {
+        if (pane.terminal) panes.push_back(&pane);
+        else { visit(visit, *pane.first); visit(visit, *pane.second); }
+    };
+    collect(collect, *tabs_[active_].root);
+    size_t index = std::find(panes.begin(), panes.end(), focus()) - panes.begin();
+    focusPane(panes[(index + panes.size() + (direction < 0 ? panes.size() - 1 : 1)) % panes.size()]);
+}
+
+void Window::layoutPane(Pane& pane, RECT area) {
+    pane.area = area;
+    int width = area.right - area.left, height = area.bottom - area.top;
+    if (pane.terminal) {
+        auto columns = std::clamp((width - 2 * padding()) / graphics_.cellWidth(), 1, 1000);
+        auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
+        pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
+                              graphics_.cellWidth(), graphics_.cellHeight());
+        return;
+    }
+    int gap = scale(5);
+    int extent = std::max(0, (pane.stacked ? height : width) - gap);
+    int minimum = std::min(extent / 2, scale(54));
+    int first = std::clamp(static_cast<int>(extent * pane.ratio), minimum, extent - minimum);
+    if (pane.stacked) {
+        pane.divider = sizeRect(area.left, area.top + first, width, gap);
+        layoutPane(*pane.first, sizeRect(area.left, area.top, width, first));
+        layoutPane(*pane.second, sizeRect(area.left, area.top + first + gap, width, extent - first));
+    } else {
+        pane.divider = sizeRect(area.left + first, area.top, gap, height);
+        layoutPane(*pane.first, sizeRect(area.left, area.top, first, height));
+        layoutPane(*pane.second, sizeRect(area.left + first + gap, area.top, extent - first, height));
+    }
+}
+
+void Window::layout() {
+    RECT client{};
+    GetClientRect(window_, &client);
+    int buttonWidth = scale(41);
+    int reserve = buttonWidth * 3;
+    for (int i = 0; i < 3; ++i)
+        caption_[i] = sizeRect(client.right - reserve + i * buttonWidth, 0, buttonWidth, header());
+    int end = std::max(scale(54), static_cast<int>(client.right) - reserve - scale(72));
+    int tabWidth = scale(140), button = scale(32), x = scale(9);
+    const bool hasTabs = tabs_.size() > 1;
+    bool overflow = hasTabs && static_cast<int>(tabs_.size()) * tabWidth > end - x - button;
+    tabPrevious_ = tabNext_ = {};
+    size_t capacity = tabs_.size();
+    if (overflow) {
+        tabPrevious_ = sizeRect(x, scale(4), scale(20), scale(26));
+        x += scale(24);
+        tabNext_ = sizeRect(end - button - scale(22), scale(4), scale(20), scale(26));
+        capacity = static_cast<size_t>(std::max(1, (end - button - scale(22) - x) / scale(70)));
+        capacity = std::min(capacity, tabs_.size());
+        if (active_ < tabOffset_) tabOffset_ = active_;
+        if (active_ >= tabOffset_ + capacity) tabOffset_ = active_ - capacity + 1;
+        tabOffset_ = std::min(tabOffset_, tabs_.size() - capacity);
+        tabWidth = std::clamp((end - button - scale(22) - x) / static_cast<int>(capacity), scale(45), tabWidth);
+    } else tabOffset_ = 0;
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        auto& tab = tabs_[i];
+        tab.hit = tab.close = {};
+        if (!hasTabs || i < tabOffset_ || i >= tabOffset_ + capacity) continue;
+        tab.hit = sizeRect(x, scale(4), tabWidth - scale(3), scale(26));
+        tab.close = sizeRect(tab.hit.right - scale(25), tab.hit.top + scale(2), scale(22), scale(22));
+        x += tabWidth;
+    }
+    plus_ = sizeRect(overflow ? end - button : x, scale(4), scale(26), scale(26));
+    bool searching = searchInput_ && IsWindowVisible(searchInput_);
+    int top = header();
+    if (searching) {
+        int inputWidth = std::min(scale(260), std::max(scale(100), static_cast<int>(client.right) - scale(185)));
+        MoveWindow(searchInput_, scale(12), top + scale(5), inputWidth, scale(25), TRUE);
+        MoveWindow(searchNext_, scale(18) + inputWidth, top + scale(5), scale(60), scale(25), TRUE);
+        MoveWindow(searchClose_, scale(82) + inputWidth, top + scale(5), scale(32), scale(25), TRUE);
+        top += scale(36);
+    }
+    if (!tabs_.empty()) layoutPane(*tabs_[active_].root, sizeRect(0, top, client.right, client.bottom - top));
+}
+
+int Window::captionAt(POINT point) const {
+    for (int i = 0; i < 3; ++i) if (PtInRect(&caption_[i], point)) return i;
+    return -1;
+}
+
+void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame) {
+    if (!pane.terminal) {
+        paintPane(*pane.first, backgroundPane, backgroundFrame);
+        paintPane(*pane.second, backgroundPane, backgroundFrame);
+        graphics_.fill(bounds(pane.divider), blend(config_.background, config_.foreground,
+                                                   PtInRect(&pane.divider, hover_) ? 30 : 13));
+        return;
+    }
+    if (pane.terminal->valid())
+        graphics_.terminal(&pane == backgroundPane ? *backgroundFrame : pane.terminal->frame(),
+                           pane.area, padding(), &pane == focus() &&
+                           activated_ && GetFocus() == window_, blink_);
+    if (auto status = pane.terminal->status(); !status.empty()) {
+        auto area = bounds(pane.area);
+        float x = area.left + scale(19), y = area.top + scale(16);
+        graphics_.label(status, {x, y, area.right - scale(12), y + scale(28)}, config_.foreground);
+        if (pane.terminal->finished()) {
+            y += scale(31);
+            graphics_.round({x, y, std::min(area.right - scale(10), x + scale(153)), y + scale(28)},
+                            static_cast<float>(scale(5)), blend(config_.background, config_.foreground, 13));
+            graphics_.label(pane.terminal->locateBash() ? L"Locate Git Bash…" : L"Restart Git Bash",
+                            {x + scale(9), y, area.right - scale(12), y + scale(28)}, config_.foreground);
+        }
+    }
+}
+
+void Window::paint(HDC dc) {
+    RECT client{};
+    GetClientRect(window_, &client);
+    Pane* backgroundPane = tabs_.empty() ? nullptr : tabs_[active_].root.get();
+    while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
+    const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
+        ? &backgroundPane->terminal->frame() : nullptr;
+    const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
+    const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
+    const auto muted = blend(background, foreground, 68);
+    if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
+        auto color = config_.background;
+        HBRUSH brush = CreateSolidBrush(RGB((color >> 16) & 255, (color >> 8) & 255, color & 255));
+        FillRect(dc, &client, brush);
+        DeleteObject(brush);
+        if (++graphicsFailures_ < 3) SetTimer(window_, FrameTimer, 100, nullptr);
+        else {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(232, 234, 239));
+            constexpr wchar_t error[] = L"Direct2D graphics could not start.";
+            TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
+        }
+        return;
+    }
+    graphicsFailures_ = 0;
+    if (tabs_.size() == 1) {
+        // Symmetric bounds keep the title centered and out of the window buttons.
+        graphics_.label(terminal()->title(), {static_cast<float>(scale(126)), 0,
+                        static_cast<float>(client.right - scale(126)), static_cast<float>(header())}, muted, true);
+    }
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        auto& tab = tabs_[i];
+        if (IsRectEmpty(&tab.hit)) continue;
+        bool hovered = PtInRect(&tab.hit, hover_) != FALSE;
+        if (hovered)
+            graphics_.round(bounds(tab.hit), static_cast<float>(scale(6)),
+                            blend(background, foreground, 7));
+        auto rect = bounds(tab.hit);
+        rect.left += scale(11);
+        rect.right = static_cast<float>(tab.close.left);
+        graphics_.label(tab.focus->terminal->title(), rect, i == active_ ? foreground : muted);
+        if (i == active_) {
+            const float y = static_cast<float>(tab.hit.bottom) - 0.5f;
+            graphics_.line(rect.left, y, static_cast<float>(tab.hit.right - scale(9)), y,
+                           blend(background, foreground, 36));
+        }
+        if (hovered || i == active_) {
+            if (PtInRect(&tab.close, hover_))
+                graphics_.round(bounds(tab.close), static_cast<float>(scale(4)),
+                                blend(background, foreground, 22));
+            float x = (tab.close.left + tab.close.right) / 2.f;
+            float y = (tab.close.top + tab.close.bottom) / 2.f;
+            float radius = static_cast<float>(scale(3));
+            graphics_.line(x - radius, y - radius, x + radius, y + radius, muted);
+            graphics_.line(x - radius, y + radius, x + radius, y - radius, muted);
+        }
+    }
+    if (PtInRect(&plus_, hover_))
+        graphics_.round(bounds(plus_), static_cast<float>(scale(5)),
+                        blend(background, foreground, 12));
+    float px = (plus_.left + plus_.right) / 2.f, py = (plus_.top + plus_.bottom) / 2.f;
+    float radius = static_cast<float>(scale(4));
+    graphics_.line(px - radius, py, px + radius, py, muted);
+    graphics_.line(px, py - radius, px, py + radius, muted);
+    graphics_.label(L"‹", bounds(tabPrevious_), muted);
+    graphics_.label(L"›", bounds(tabNext_), muted);
+    for (int i = 0; i < 3; ++i) {
+        auto button = bounds(caption_[i]);
+        float x = std::floor((button.left + button.right) / 2.f) + 0.5f;
+        float y = std::floor((button.top + button.bottom) / 2.f) + 0.5f;
+        float d = static_cast<float>(scale(4));
+        uint32_t ink = muted;
+        if (captionHot_ == i) {
+            graphics_.fill(button, i == 2 ? 0xc42b1c : blend(background, foreground, captionPressed_ == i ? 26 : 15));
+            ink = i == 2 ? 0xffffff : foreground;
+        }
+        if (i == 0) graphics_.line(x - d, y + d, x + d, y + d, ink);
+        if (i == 1 && !IsZoomed(window_)) graphics_.outline({x - d, y - d, x + d, y + d}, ink);
+        if (i == 1 && IsZoomed(window_)) {
+            graphics_.line(x - d + 2, y - d - 2, x + d + 2, y - d - 2, ink);
+            graphics_.line(x + d + 2, y - d - 2, x + d + 2, y + d - 2, ink);
+            graphics_.outline({x - d, y - d, x + d, y + d}, ink);
+        }
+        if (i == 2) {
+            graphics_.line(x - d, y - d, x + d, y + d, ink);
+            graphics_.line(x - d, y + d, x + d, y - d, ink);
+        }
+    }
+    if (searchInput_ && IsWindowVisible(searchInput_)) {
+        RECT end{};
+        GetWindowRect(searchClose_, &end);
+        POINT right{end.right, end.top};
+        ScreenToClient(window_, &right);
+        graphics_.label(searchStatus_, {static_cast<float>(right.x + scale(10)), static_cast<float>(header()),
+                                        static_cast<float>(client.right), static_cast<float>(header() + scale(36))},
+                        foreground);
+    }
+    if (!tabs_.empty()) paintPane(*tabs_[active_].root, backgroundPane, backgroundFrame);
+    if (!graphics_.end()) SetTimer(window_, FrameTimer, 100, nullptr);
+    else {
+        if (!firstFrame) {
+            firstFrame = true;
+            benchmarkEvent(graphics_.software() ? L"frame-warp" : L"frame-hardware");
+            bool matched = true;
+            for (int i = 0; i < 3; ++i) {
+                const auto& rect = caption_[i];
+                POINT point{(rect.left + rect.right) / 2, (rect.top + rect.bottom) / 2};
+                ClientToScreen(window_, &point);
+                if (handle(WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y)) != CaptionHit[i]) matched = false;
+            }
+            benchmarkEvent(matched ? L"caption-hit-test-ok" : L"caption-hit-test-mismatch");
+            RECT outer{};
+            POINT clientTop{};
+            if (GetWindowRect(window_, &outer) && ClientToScreen(window_, &clientTop)) {
+                const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
+                const bool singleBar = !(style & (WS_CAPTION | WS_SYSMENU)) &&
+                                       clientTop.y == outer.top;
+                benchmarkEvent(singleBar ? L"single-titlebar-ok" : L"single-titlebar-mismatch");
+                if (!singleBar) {
+                    auto detail = L"titlebar-frame-inset-" + std::to_wstring(clientTop.y - outer.top) +
+                                  L"-expected-zero-style-" + std::to_wstring(style);
+                    benchmarkEvent(detail.c_str());
+                }
+            }
+        }
+        benchmarkEvent(L"present");
+    }
+}
+
+void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&plus_, point)) { newTab(); return; }
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&tabPrevious_, point)) {
+        if (active_ > 0) selectTab(active_ - 1);
+        return;
+    }
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&tabNext_, point)) {
+        if (active_ + 1 < tabs_.size()) selectTab(active_ + 1);
+        return;
+    }
+    for (size_t i = 0; i < tabs_.size(); ++i) {
+        if (!PtInRect(&tabs_[i].hit, point)) continue;
+        if ((button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&tabs_[i].close, point)) ||
+            button == GHOSTTY_MOUSE_BUTTON_MIDDLE) closeTab(i);
+        else if (button == GHOSTTY_MOUSE_BUTTON_LEFT) {
+            selectTab(i);
+            tabDrag_ = active_;
+            dragStart_ = point;
+            SetCapture(window_);
+        }
+        return;
+    }
+    if (tabs_.empty()) return;
+    auto hit = [&](auto&& visit, Pane& pane) -> Pane* {
+        if (!PtInRect(&pane.area, point)) return nullptr;
+        if (pane.terminal || PtInRect(&pane.divider, point)) return &pane;
+        if (auto* first = visit(visit, *pane.first)) return first;
+        return visit(visit, *pane.second);
+    };
+    auto* selected = hit(hit, *tabs_[active_].root);
+    if (!selected) return;
+    SetFocus(window_);
+    if (!selected->terminal) {
+        if (button == GHOSTTY_MOUSE_BUTTON_LEFT) {
+            dividerDrag_ = selected;
+            SetCapture(window_);
+        }
+        return;
+    }
+    focusPane(selected);
+    int x = point.x - selected->area.left - padding(), y = point.y - selected->area.top - padding();
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && terminal()->finished() &&
+        x >= 0 && x < scale(165) && y + padding() >= scale(47) && y + padding() <= scale(75)) {
+        if (terminal()->locateBash()) locate();
+        else retry();
+        return;
+    }
+    pointerPane_ = selected;
+    pointerButton_ = button;
+    appMouseDrag_ = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, modifiers(),
+                                      static_cast<float>(x), static_cast<float>(y), true);
+    selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_ && !doubleClick;
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouseDrag_)
+        terminal()->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), true, doubleClick);
+    if (selectionDrag_ || appMouseDrag_) SetCapture(window_);
+    redraw();
+}
+
+void Window::move(POINT point) {
+    TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window_, 0};
+    TrackMouseEvent(&tracking);
+    bool headerChanged = point.y < header() || (hover_.y >= 0 && hover_.y < header());
+    hover_ = point;
+    if (tabDrag_ != SIZE_MAX) {
+        if (std::abs(point.x - dragStart_.x) > GetSystemMetrics(SM_CXDRAG)) draggingTab_ = true;
+        for (size_t i = 0; draggingTab_ && i < tabs_.size(); ++i) {
+            if (i == tabDrag_ || !PtInRect(&tabs_[i].hit, point)) continue;
+            if (i < tabDrag_) std::rotate(tabs_.begin() + i, tabs_.begin() + tabDrag_, tabs_.begin() + tabDrag_ + 1);
+            else std::rotate(tabs_.begin() + tabDrag_, tabs_.begin() + tabDrag_ + 1, tabs_.begin() + i + 1);
+            active_ = tabDrag_ = i;
+            layout();
+            break;
+        }
+    }
+    if (dividerDrag_) {
+        auto& pane = *dividerDrag_;
+        int offset = pane.stacked ? point.y - pane.area.top : point.x - pane.area.left;
+        int extent = pane.stacked ? pane.area.bottom - pane.area.top : pane.area.right - pane.area.left;
+        pane.ratio = std::clamp(static_cast<double>(offset) / std::max(1, extent), 0.1, 0.9);
+        layout();
+        redraw();
+        return;
+    }
+    auto* selected = selectionDrag_ || appMouseDrag_ ? pointerPane_ : focus();
+    if (selected && (selectionDrag_ || appMouseDrag_ || PtInRect(&selected->area, point))) {
+        int x = point.x - selected->area.left - padding(), y = point.y - selected->area.top - padding();
+        if (selectionDrag_) {
+            if (point.y < selected->area.top) selected->terminal->scroll(-1);
+            if (point.y >= selected->area.bottom) selected->terminal->scroll(1);
+            selected->terminal->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), false);
+            redraw();
+        } else {
+            selected->terminal->mouse(GHOSTTY_MOUSE_ACTION_MOTION,
+                appMouseDrag_ ? pointerButton_ : GHOSTTY_MOUSE_BUTTON_UNKNOWN, modifiers(),
+                static_cast<float>(x), static_cast<float>(y), appMouseDrag_);
+        }
+    }
+    if (headerChanged) redraw();
+}
+
+void Window::release(POINT point, GhosttyMouseButton button) {
+    if (appMouseDrag_ && pointerPane_) {
+        int x = point.x - pointerPane_->area.left - padding();
+        int y = point.y - pointerPane_->area.top - padding();
+        pointerPane_->terminal->mouse(GHOSTTY_MOUSE_ACTION_RELEASE, button, modifiers(),
+                                       static_cast<float>(x), static_cast<float>(y), false);
+    }
+    if (GetCapture() == window_) ReleaseCapture();
+}
+
+void Window::wheel(POINT point, int delta) {
+    if (tabs_.empty()) return;
+    ScreenToClient(window_, &point);
+    auto mod = modifiers();
+    if (mod & GHOSTTY_MODS_CTRL) {
+        shortcut(delta > 0 ? VK_OEM_PLUS : VK_OEM_MINUS, GHOSTTY_MODS_CTRL);
+        return;
+    }
+    auto find = [&](auto&& visit, Pane& node) -> Pane* {
+        if (!PtInRect(&node.area, point)) return nullptr;
+        if (node.terminal) return &node;
+        if (auto* left = visit(visit, *node.first)) return left;
+        return visit(visit, *node.second);
+    };
+    auto* selected = find(find, *tabs_[active_].root);
+    if (!selected) return;
+    wheelDelta_ += delta;
+    int steps = wheelDelta_ / WHEEL_DELTA;
+    wheelDelta_ %= WHEEL_DELTA;
+    float x = static_cast<float>(point.x - selected->area.left - padding());
+    float y = static_cast<float>(point.y - selected->area.top - padding());
+    while (steps) {
+        bool up = steps > 0;
+        if (!selected->terminal->mouse(GHOSTTY_MOUSE_ACTION_PRESS,
+            up ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE, mod, x, y, false))
+            selected->terminal->scroll(up ? -3 : 3);
+        steps += up ? -1 : 1;
+    }
+    redraw();
+}
+
+void Window::updateIme() {
+    auto* selected = focus();
+    if (!selected || !selected->terminal->valid()) return;
+    HIMC context = ImmGetContext(window_);
+    if (!context) return;
+    auto& cursor = selected->terminal->frame().cursor;
+    POINT point{selected->area.left + padding() + cursor.viewport_x * graphics_.cellWidth(),
+                selected->area.top + padding() + cursor.viewport_y * graphics_.cellHeight()};
+    COMPOSITIONFORM form{CFS_POINT, point, {}};
+    ImmSetCompositionWindow(context, &form);
+    CANDIDATEFORM candidate{0, CFS_EXCLUDE, {point.x, point.y + graphics_.cellHeight()},
+                            sizeRect(point.x, point.y, graphics_.cellWidth(), graphics_.cellHeight())};
+    ImmSetCandidateWindow(context, &candidate);
+    LOGFONTW font{};
+    font.lfHeight = -MulDiv(static_cast<int>(points_), dpi_, 72);
+    wcsncpy_s(font.lfFaceName, config_.font.c_str(), _TRUNCATE);
+    ImmSetCompositionFontW(context, &font);
+    ImmReleaseContext(window_, context);
+}
+
+void Window::insertText(std::wstring_view text, GhosttyKey key) {
+    if (!terminal() || text.empty()) return;
+    auto bytes = narrow(text);
+    terminal()->key(key, key == GHOSTTY_KEY_UNIDENTIFIED ? 0 : modifiers(), textAction_, bytes);
+    blink_ = true;
+    redraw();
+}
+
+void Window::copy() {
+    if (!terminal()) return;
+    auto text = terminal()->copy();
+    if (text.empty() || !OpenClipboard(window_)) return;
+    auto memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
+    if (memory) {
+        if (auto* buffer = static_cast<wchar_t*>(GlobalLock(memory))) {
+            std::copy(text.begin(), text.end(), buffer);
+            buffer[text.size()] = 0;
+            GlobalUnlock(memory);
+            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) memory = nullptr;
+        }
+        if (memory) GlobalFree(memory);
+    }
+    CloseClipboard();
+}
+
+void Window::paste() {
+    if (!terminal() || !OpenClipboard(window_)) return;
+    std::wstring text;
+    if (auto memory = GetClipboardData(CF_UNICODETEXT)) {
+        if (auto* buffer = static_cast<const wchar_t*>(GlobalLock(memory))) {
+            size_t limit = std::min<size_t>(GlobalSize(memory) / sizeof(wchar_t), 2 * 1024 * 1024);
+            text.assign(buffer, std::find(buffer, buffer + limit, L'\0'));
+            GlobalUnlock(memory);
+        }
+    }
+    CloseClipboard();
+    if (text.empty() || terminal()->paste(text, false)) return;
+    if (MessageBoxW(window_, L"This text contains line breaks or control characters. Paste it into Git Bash?",
+                    L"Confirm paste", MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2) == IDOK)
+        terminal()->paste(text, true);
+}
+
+void Window::locate() {
+    if (!terminal()) return;
+    wchar_t path[32768]{};
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window_;
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = ARRAYSIZE(path);
+    dialog.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
+    dialog.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0Programs (*.exe)\0*.exe\0";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return;
+    config_.bash = path;
+    if (!saveBashPath(path))
+        MessageBoxW(window_, L"The path will be used in this window. The settings file could not be written.",
+                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+    retry();
+}
+
+void Window::retry() {
+    auto* selected = focus();
+    if (!selected || !selected->terminal->finished()) return;
+    auto replacement = pane(selected->terminal->directory());
+    replacement->terminal.swap(selected->terminal);
+    retire(std::move(replacement));
+    layout();
+    selected->terminal->start();
+    redraw();
+}
+
+void Window::toggleSearch(bool show) {
+    if (show && !searchInput_) {
+        searchInput_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
+        searchNext_ = CreateWindowExW(0, L"BUTTON", L"Find", WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
+        searchClose_ = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
+        for (auto child : {searchInput_, searchNext_, searchClose_})
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        SendMessageW(searchInput_, EM_SETLIMITTEXT, 2048, 0);
+    }
+    for (auto child : {searchInput_, searchNext_, searchClose_}) if (child) ShowWindow(child, show ? SW_SHOW : SW_HIDE);
+    if (show) {
+        SetFocus(searchInput_);
+        SendMessageW(searchInput_, EM_SETSEL, 0, -1);
+        searchStatus_.clear();
+    } else {
+        if (terminal()) terminal()->clearSelection();
+        SetFocus(window_);
+    }
+    layout();
+    redraw();
+}
+
+void Window::search(bool reverse) {
+    if (!searchInput_ || !terminal()) return;
+    std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
+    query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
+    searchStatus_ = terminal()->find(query, reverse);
+    redraw();
+}
+
+bool Window::shortcut(WPARAM key, GhosttyMods mods) {
+    bool ctrl = (mods & GHOSTTY_MODS_CTRL) != 0, shift = (mods & GHOSTTY_MODS_SHIFT) != 0;
+    if (mods & GHOSTTY_MODS_ALT) return false;
+    if (ctrl && shift) {
+        switch (key) {
+        case 'T': newTab(); return true;
+        case 'N': openWindow(terminal() ? terminal()->directory() : L""); return true;
+        case 'W': closePane(); return true;
+        case 'D': split(false); return true;
+        case 'E': split(true); return true;
+        case 'C': copy(); return true;
+        case 'V': paste(); return true;
+        case 'F': toggleSearch(true); return true;
+        default: break;
+        }
+    }
+    if (ctrl) {
+        switch (key) {
+        case VK_TAB:
+            if (!tabs_.empty()) selectTab((active_ + (shift ? tabs_.size() - 1 : 1)) % tabs_.size());
+            return true;
+        case VK_OEM_4: cyclePane(-1); return true;
+        case VK_OEM_6: cyclePane(1); return true;
+        case VK_OEM_PLUS: case VK_ADD: case VK_OEM_MINUS: case VK_SUBTRACT: case '0':
+            if (key == '0') points_ = config_.points;
+            else points_ = std::clamp(points_ + ((key == VK_OEM_PLUS || key == VK_ADD) ? 1.f : -1.f), 7.f, 48.f);
+            if (graphicsReady_) graphics_.setFont(points_, dpi_);
+            layout();
+            redraw();
+            return true;
+        default: break;
+        }
+    }
+    if (shift && !ctrl && (key == VK_PRIOR || key == VK_NEXT)) {
+        if (auto* current = terminal()) current->scroll(key == VK_PRIOR ? -12 : 12);
+        redraw();
+        return true;
+    }
+    return false;
+}
+
+bool Window::pretranslate(const MSG& message) {
+    if (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN) return false;
+    auto key = message.wParam;
+    auto mods = modifiers();
+    if (message.hwnd != window_) {
+        if (!searchInput_ || !IsWindowVisible(searchInput_)) return false;
+        if (key == VK_ESCAPE) { toggleSearch(false); return true; }
+        if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
+        return false;
+    }
+    if ((mods & GHOSTTY_MODS_ALT) && key == VK_F4) {
+        PostMessageW(window_, WM_CLOSE, 0, 0);
+        return true;
+    }
+    if ((mods & GHOSTTY_MODS_ALT) && key == VK_SPACE) return false;
+    suppressedKey_ = false;
+    if (shortcut(key, mods)) { suppressedKey_ = true; return true; }
+    textPhysical_ = physicalKey(key, message.lParam);
+    textAction_ = (message.lParam & (1 << 30)) ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
+    if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL)) || key == VK_PROCESSKEY || imeComposing_) return false;
+    if (terminal() && textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED) {
+        terminal()->key(textPhysical_, mods, textAction_);
+        blink_ = true;
+        redraw();
+        return true;
+    }
+    return false;
+}
+
+LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    switch (message) {
+    case WM_CREATE: {
+        dpi_ = GetDpiForWindow(window_);
+        graphicsReady_ = graphics_.initialize(window_, config_);
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
+        DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
+        newTab(std::move(initialDirectory_));
+        ++windows;
+        counted_ = true;
+        auto blinkTime = GetCaretBlinkTime();
+        if (blinkTime && blinkTime != INFINITE) SetTimer(window_, BlinkTimer, blinkTime, nullptr);
+        SetTimer(window_, StartupTimer, 32, nullptr);
+        return 0;
+    }
+    case WM_NCCALCSIZE: {
+        RECT& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                              : *reinterpret_cast<RECT*>(lparam);
+        const LONG top = client.top;
+        const UINT dpi = GetDpiForWindow(window_);
+        DefWindowProcW(window_, message, wparam, lparam);
+        client.top = top;
+        if (IsZoomed(window_))
+            client.top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        auto native = DefWindowProcW(window_, message, wparam, lparam);
+        if (native == HTLEFT || native == HTRIGHT || native == HTTOP || native == HTBOTTOM ||
+            native == HTTOPLEFT || native == HTTOPRIGHT || native == HTBOTTOMLEFT || native == HTBOTTOMRIGHT)
+            return native;
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window_, &point);
+        if (!IsZoomed(window_) && point.y < scale(4)) return HTTOP;
+        if (int caption = captionAt(point); caption >= 0) return CaptionHit[caption];
+        if (point.y >= header()) return HTCLIENT;
+        if (PtInRect(&plus_, point) || PtInRect(&tabPrevious_, point) || PtInRect(&tabNext_, point)) return HTCLIENT;
+        for (const auto& tab : tabs_) if (PtInRect(&tab.hit, point)) return HTCLIENT;
+        return HTCAPTION;
+    }
+    case WM_NCMOUSEMOVE: {
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window_, &point);
+        int caption = captionAt(point);
+        if (caption != captionHot_) { captionHot_ = caption; redraw(); }
+        if (caption >= 0) {
+            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window_, 0};
+            TrackMouseEvent(&tracking);
+        }
+        break;
+    }
+    case WM_NCMOUSELEAVE: captionHot_ = -1; redraw(); break;
+    case WM_NCLBUTTONDBLCLK:
+        if (wparam == HTCAPTION) {
+            ShowWindow(window_, IsZoomed(window_) ? SW_RESTORE : SW_MAXIMIZE);
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONDOWN:
+        for (int i = 0; i < 3; ++i) if (wparam == static_cast<WPARAM>(CaptionHit[i])) {
+            captionPressed_ = captionHot_ = i;
+            SetCapture(window_);
+            redraw();
+            return 0;
+        }
+        break;
+    case WM_GETMINMAXINFO: {
+        auto& info = *reinterpret_cast<MINMAXINFO*>(lparam);
+        info.ptMinTrackSize = {scale(400), scale(230)};
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        dpi_ = HIWORD(wparam);
+        if (graphicsReady_) graphics_.setFont(points_, dpi_);
+        auto& rect = *reinterpret_cast<RECT*>(lparam);
+        SetWindowPos(window_, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        layout();
+        redraw();
+        return 0;
+    }
+    case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED) { layout(); redraw(); }
+        return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paintInfo{};
+        auto dc = BeginPaint(window_, &paintInfo);
+        if (!IsIconic(window_)) paint(dc);
+        EndPaint(window_, &paintInfo);
+        return 0;
+    }
+    case SessionUpdate: {
+        auto acknowledge = [&](auto&& visit, Pane& pane) -> bool {
+            if (pane.terminal) {
+                if (pane.terminal->id() != wparam) return false;
+                pane.terminal->acknowledge();
+                return true;
+            }
+            return visit(visit, *pane.first) || visit(visit, *pane.second);
+        };
+        for (size_t i = 0; i < tabs_.size(); ++i) {
+            if (!acknowledge(acknowledge, *tabs_[i].root)) continue;
+            if (i == active_ && !framePending_ && !IsIconic(window_)) {
+                framePending_ = true;
+                SetTimer(window_, FrameTimer, 10, nullptr);
+            }
+            break;
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (wparam == FrameTimer || wparam == StartupTimer) {
+            KillTimer(window_, wparam);
+            framePending_ = false;
+            if (wparam == StartupTimer) layout();
+            redraw();
+        } else if (wparam == BlinkTimer) {
+            if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {
+                auto& cursor = terminal()->frame().cursor;
+                if (!cursor.visible || !cursor.blinking) break;
+                blink_ = !blink_;
+                redraw();
+            }
+        } else if (wparam == ReapTimer) {
+            auto finished = [](auto&& visit, const Pane& pane) -> bool {
+                return pane.terminal ? pane.terminal->finished() : visit(visit, *pane.first) && visit(visit, *pane.second);
+            };
+            std::erase_if(retired_, [&](const auto& pane) { return finished(finished, *pane); });
+            if (retired_.empty()) {
+                KillTimer(window_, ReapTimer);
+                if (destroyed_) DestroyWindow(window_);
+            }
+        }
+        return 0;
+    case WM_MOUSEMOVE:
+        if (captionPressed_ >= 0) {
+            captionHot_ = captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+            redraw();
+        } else move({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+        return 0;
+    case WM_MOUSELEAVE: hover_ = {-1, -1}; redraw(); return 0;
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        click({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, message == WM_RBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_RIGHT :
+              message == WM_MBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT,
+              message == WM_LBUTTONDBLCLK);
+        return 0;
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
+        if (message == WM_LBUTTONUP && captionPressed_ >= 0) {
+            int button = captionPressed_;
+            bool commit = captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}) == button;
+            ReleaseCapture();
+            if (commit) {
+                if (button == 2) PostMessageW(window_, WM_CLOSE, 0, 0);
+                else ShowWindow(window_, button == 0 ? SW_MINIMIZE : IsZoomed(window_) ? SW_RESTORE : SW_MAXIMIZE);
+            }
+            return 0;
+        }
+        release({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, message == WM_RBUTTONUP ? GHOSTTY_MOUSE_BUTTON_RIGHT :
+                message == WM_MBUTTONUP ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT);
+        return 0;
+    case WM_CAPTURECHANGED:
+        if (captionPressed_ >= 0) {
+            captionPressed_ = -1;
+            redraw();
+        }
+        dividerDrag_ = pointerPane_ = nullptr;
+        selectionDrag_ = appMouseDrag_ = draggingTab_ = false;
+        tabDrag_ = SIZE_MAX;
+        return 0;
+    case WM_MOUSEWHEEL:
+        wheel({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, GET_WHEEL_DELTA_WPARAM(wparam));
+        return 0;
+    case WM_ACTIVATE: activated_ = LOWORD(wparam) != WA_INACTIVE; redraw(); break;
+    case WM_SETFOCUS: case WM_KILLFOCUS:
+        if (terminal()) terminal()->focus(message == WM_SETFOCUS);
+        blink_ = true;
+        redraw();
+        break;
+    case WM_COMMAND:
+        if (LOWORD(wparam) == SearchNext) search(false);
+        if (LOWORD(wparam) == SearchClose) toggleSearch(false);
+        return 0;
+    case WM_KEYUP: case WM_SYSKEYUP:
+        if (terminal() && !suppressedKey_ && physicalKey(wparam, lparam) != GHOSTTY_KEY_UNIDENTIFIED &&
+            !(message == WM_SYSKEYUP && (wparam == VK_SPACE || wparam == VK_F4)))
+            terminal()->key(physicalKey(wparam, lparam), modifiers(), GHOSTTY_KEY_ACTION_RELEASE);
+        suppressedKey_ = false;
+        break;
+    case WM_CHAR: case WM_SYSCHAR: {
+        auto character = static_cast<wchar_t>(wparam);
+        if (character < L' ') break;
+        if (IS_HIGH_SURROGATE(character)) { highSurrogate_ = character; return 0; }
+        if (IS_LOW_SURROGATE(character) && highSurrogate_) {
+            wchar_t text[]{std::exchange(highSurrogate_, L'\0'), character};
+            insertText({text, 2}, textPhysical_);
+        } else {
+            highSurrogate_ = 0;
+            insertText({&character, 1}, textPhysical_);
+        }
+        return 0;
+    }
+    case WM_IME_STARTCOMPOSITION: imeComposing_ = true; updateIme(); break;
+    case WM_IME_ENDCOMPOSITION: imeComposing_ = false; break;
+    case WM_IME_COMPOSITION:
+        updateIme();
+        if (lparam & GCS_RESULTSTR) {
+            if (auto context = ImmGetContext(window_)) {
+                LONG size = ImmGetCompositionStringW(context, GCS_RESULTSTR, nullptr, 0);
+                if (size > 0) {
+                    std::wstring text(size / sizeof(wchar_t), L'\0');
+                    ImmGetCompositionStringW(context, GCS_RESULTSTR, text.data(), size);
+                    insertText(text);
+                }
+                ImmReleaseContext(window_, context);
+            }
+            lparam &= ~GCS_RESULTSTR;
+        }
+        break;
+    case WM_CLOSE:
+        if (!destroyed_) {
+            destroyed_ = true;
+            if (GetCapture() == window_) ReleaseCapture();
+            ShowWindow(window_, SW_HIDE);
+            for (auto& tab : tabs_) retire(std::move(tab.root));
+            tabs_.clear();
+            if (retired_.empty()) DestroyWindow(window_);
+        }
+        return 0;
+    case WM_DESTROY:
+        if (counted_ && --windows == 0) PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(window_, message, wparam, lparam);
+}
+
+LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* self = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        auto& owner = *static_cast<std::unique_ptr<Window>*>(create->lpCreateParams);
+        self = owner.release();
+        self->window_ = window;
+        SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    }
+    if (!self) return DefWindowProcW(window, message, wparam, lparam);
+    if (message == WM_NCDESTROY) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        delete self;
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+    return self->handle(message, wparam, lparam);
+}
+
+void openWindow(std::wstring directory) {
+    auto state = std::make_unique<Window>(std::move(directory));
+    UINT dpi = GetDpiForSystem();
+    int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
+    POINT pointer{};
+    GetCursorPos(&pointer);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT work{};
+    if (GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY), &monitor))
+        work = monitor.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int x = work.left + std::max(0L, (work.right - work.left - width) / 2);
+    const int y = work.top + std::max(0L, (work.bottom - work.top - height) / 2);
+    // An overlapped window implicitly receives WS_CAPTION. Use a resizable popup as the taskbar window.
+    constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+    HWND window = CreateWindowExW(WS_EX_APPWINDOW, ClassName, L"Still Terminal", style,
+                                  x, y, width, height, nullptr, nullptr, instance, &state);
+    if (window) {
+        ShowWindow(window, SW_SHOWNORMAL);
+        UpdateWindow(window);
+    }
+}
+}
+
+int WINAPI wWinMain(HINSTANCE module, HINSTANCE, PWSTR, int) {
+    benchmarkEvent(L"entry");
+    instance = module;
+    if (!checkVt()) {
+        MessageBoxW(nullptr, L"Still Terminal requires the full libghostty-vt Windows release, version 1.0.2.",
+                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    auto icon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+    WNDCLASSEXW window{};
+    window.cbSize = sizeof(window);
+    window.style = CS_DBLCLKS;
+    window.lpfnWndProc = Window::procedure;
+    window.hInstance = instance;
+    window.hIcon = window.hIconSm = icon;
+    window.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window.lpszClassName = ClassName;
+    if (!RegisterClassExW(&window)) return 1;
+    openWindow();
+    if (!windows) return 1;
+    MSG message{};
+    BOOL status;
+    while ((status = GetMessageW(&message, nullptr, 0, 0)) > 0) {
+        auto root = GetAncestor(message.hwnd, GA_ROOT);
+        auto* state = root ? reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA)) : nullptr;
+        if (state && state->pretranslate(message)) continue;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return status < 0 ? 1 : static_cast<int>(message.wParam);
+}

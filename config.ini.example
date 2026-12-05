@@ -1,0 +1,9 @@
+[terminal]
+bash=
+directory=%USERPROFILE%
+font=Consolas
+font-size=12
+padding=12
+background=#15171b
+foreground=#e2e4e9
+scrollback-mib=16

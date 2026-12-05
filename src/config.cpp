@@ -1,0 +1,209 @@
+#include "config.h"
+
+#include <shlwapi.h>
+#include <algorithm>
+#include <cwchar>
+#include <filesystem>
+#include <map>
+
+namespace {
+std::wstring environment(const wchar_t* key) {
+    DWORD size = GetEnvironmentVariableW(key, nullptr, 0);
+    if (!size) return {};
+    std::wstring result(size, L'\0');
+    result.resize(GetEnvironmentVariableW(key, result.data(), size));
+    return result;
+}
+
+std::wstring setting(const wchar_t* key, const wchar_t* fallback = L"") {
+    wchar_t buffer[32768]{};
+    GetPrivateProfileStringW(L"terminal", key, fallback, buffer, 32768, configPath().c_str());
+    return buffer;
+}
+
+std::wstring expand(const std::wstring& text) {
+    DWORD size = ExpandEnvironmentStringsW(text.c_str(), nullptr, 0);
+    if (!size) return text;
+    std::wstring result(size, L'\0');
+    if (ExpandEnvironmentStringsW(text.c_str(), result.data(), size) != size) return text;
+    result.pop_back();
+    return result;
+}
+
+bool directoryExists(const std::wstring& path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool fileExists(const std::wstring& path) {
+    DWORD attrs = GetFileAttributesW(path.c_str());
+    return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+uint32_t color(const wchar_t* key, uint32_t fallback) {
+    auto value = setting(key);
+    if (value.size() == 7 && value.front() == L'#') value.erase(0, 1);
+    if (value.size() != 6 || value.find_first_not_of(L"0123456789abcdefABCDEF") != value.npos)
+        return fallback;
+    return static_cast<uint32_t>(std::wcstoul(value.c_str(), nullptr, 16));
+}
+}
+
+std::wstring widen(std::string_view text) {
+    if (text.empty()) return {};
+    int length = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring result(length, 0);
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), result.data(), length);
+    return result;
+}
+
+std::string narrow(std::wstring_view text) {
+    if (text.empty()) return {};
+    int length = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                    nullptr, 0, nullptr, nullptr);
+    std::string result(length, 0);
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        result.data(), length, nullptr, nullptr);
+    return result;
+}
+
+std::wstring configPath() {
+    auto base = environment(L"LOCALAPPDATA");
+    if (base.empty()) base = environment(L"USERPROFILE");
+    return base + L"\\Still Terminal\\config.ini";
+}
+
+Config readConfig() {
+    Config config;
+    config.bash = expand(setting(L"bash"));
+    config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
+    if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
+    if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
+    config.font = setting(L"font", L"Consolas");
+    config.points = static_cast<float>(std::clamp(std::wcstol(setting(L"font-size", L"12").c_str(), nullptr, 10), 8L, 36L));
+    config.padding = static_cast<int>(std::clamp(std::wcstol(setting(L"padding", L"12").c_str(), nullptr, 10), 0L, 40L));
+    auto history = std::wcstol(setting(L"scrollback-mib", L"16").c_str(), nullptr, 10);
+    config.scrollback = static_cast<size_t>(std::clamp(history, 1L, 128L)) * 1024 * 1024;
+    config.background = color(L"background", config.background);
+    config.foreground = color(L"foreground", config.foreground);
+    return config;
+}
+
+bool saveBashPath(const std::wstring& path) {
+    auto file = std::filesystem::path(configPath());
+    std::error_code error;
+    std::filesystem::create_directories(file.parent_path(), error);
+    if (error) return false;
+    HANDLE created = CreateFileW(file.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                                 CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (created != INVALID_HANDLE_VALUE) {
+        const uint16_t bom = 0xfeff;
+        DWORD count = 0;
+        WriteFile(created, &bom, sizeof(bom), &count, nullptr);
+        CloseHandle(created);
+    }
+    return WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str()) != FALSE;
+}
+
+std::wstring findBash(const Config& config) {
+    if (fileExists(config.bash)) return config.bash;
+    for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        for (auto view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
+            wchar_t root[32768]{};
+            DWORD size = sizeof(root);
+            if (RegGetValueW(hive, L"SOFTWARE\\GitForWindows", L"InstallPath",
+                             RRF_RT_REG_SZ | view, nullptr, root, &size) != ERROR_SUCCESS) continue;
+            auto bash = std::wstring(root) + L"\\bin\\bash.exe";
+            if (fileExists(bash)) return bash;
+        }
+    }
+    for (auto key : {L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {
+        auto root = environment(key);
+        if (root.empty()) continue;
+        auto bash = root + (std::wstring_view(key) == L"LOCALAPPDATA" ? L"\\Programs" : L"") + L"\\Git\\bin\\bash.exe";
+        if (fileExists(bash)) return bash;
+    }
+    auto paths = environment(L"PATH");
+    for (size_t start = 0; start < paths.size();) {
+        auto end = paths.find(L';', start);
+        auto entry = expand(paths.substr(start, end - start));
+        start = end == paths.npos ? paths.size() : end + 1;
+        if (entry.size() > 1 && entry.front() == L'"' && entry.back() == L'"')
+            entry = entry.substr(1, entry.size() - 2);
+        std::filesystem::path folder(entry);
+        if (!folder.is_absolute() || !fileExists((folder / L"git.exe").wstring())) continue;
+        for (const auto& root : {folder, folder.parent_path(), folder.parent_path().parent_path()}) {
+            auto bash = (root / L"bin" / L"bash.exe").wstring();
+            if (fileExists(bash)) return bash;
+        }
+    }
+    return {};
+}
+
+std::wstring localDirectory(std::string_view reported) {
+    if (reported.find('\0') != reported.npos) return {};
+    std::wstring path = widen(reported);
+    if (path.starts_with(L"file://")) {
+        auto hostEnd = path.find(L'/', 7);
+        if (hostEnd == path.npos) return {};
+        auto host = path.substr(7, hostEnd - 7);
+        wchar_t machine[MAX_COMPUTERNAME_LENGTH + 1]{};
+        DWORD length = MAX_COMPUTERNAME_LENGTH + 1;
+        GetComputerNameW(machine, &length);
+        if (!host.empty() && _wcsicmp(host.c_str(), L"localhost") && _wcsicmp(host.c_str(), machine))
+            return {};
+        std::string encoded = narrow(std::wstring_view(path).substr(hostEnd));
+        std::string decoded;
+        auto hex = [](char c) {
+            if (c >= '0' && c <= '9') return c - '0';
+            if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+            if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+            return -1;
+        };
+        for (size_t i = 0; i < encoded.size(); ++i) {
+            if (encoded[i] != '%') { decoded += encoded[i]; continue; }
+            if (i + 2 >= encoded.size()) return {};
+            int high = hex(encoded[i + 1]), low = hex(encoded[i + 2]);
+            if (high < 0 || low < 0 || (high == 0 && low == 0)) return {};
+            decoded += static_cast<char>(high * 16 + low);
+            i += 2;
+        }
+        path = widen(decoded);
+    }
+    if (path.size() >= 3 && path[0] == L'/' && path[2] == L':') path.erase(0, 1);
+    if (path.size() >= 3 && path[0] == L'/' && path[2] == L'/')
+        path = path.substr(1, 1) + L":" + path.substr(2);
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    if (path.size() < 3 || path[1] != L':' || path[2] != L'\\') return {};
+    return directoryExists(path) ? path : std::wstring{};
+}
+
+std::vector<wchar_t> bashEnvironment() {
+    struct Less {
+        bool operator()(const std::wstring& left, const std::wstring& right) const {
+            return _wcsicmp(left.c_str(), right.c_str()) < 0;
+        }
+    };
+    std::map<std::wstring, std::wstring, Less> entries;
+    if (auto block = GetEnvironmentStringsW()) {
+        for (auto* item = block; *item; item += std::wcslen(item) + 1) {
+            std::wstring value(item);
+            auto separator = value.find(L'=', 1);
+            if (separator != value.npos) entries[value.substr(0, separator)] = value.substr(separator + 1);
+        }
+        FreeEnvironmentStringsW(block);
+    }
+    entries[L"TERM"] = L"xterm-256color";
+    entries[L"COLORTERM"] = L"truecolor";
+    entries[L"CHERE_INVOKING"] = L"1";
+    entries.erase(L"MSYSTEM");
+    std::vector<wchar_t> output;
+    for (const auto& [key, value] : entries) {
+        output.insert(output.end(), key.begin(), key.end());
+        output.push_back(L'=');
+        output.insert(output.end(), value.begin(), value.end());
+        output.push_back(0);
+    }
+    output.push_back(0);
+    return output;
+}
