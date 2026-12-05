@@ -6,7 +6,7 @@ Still Terminal is a native Windows terminal with a compact, Ghostty-inspired tit
 
 ## Getting started
 
-Install Git for Windows, extract the Windows x64 portable ZIP, and run `Still.exe`. Keep `ghostty-vt.dll` beside the executable. Still Terminal targets Windows 10 22H2 and Windows 11 on x64. If Git Bash is not detected automatically, use the in-window picker to select `bin\bash.exe` in your Git installation.
+Still Terminal targets Windows 10 22H2 and Windows 11 on x64. Install Git for Windows, then run the setup executable for a per-user installation with a Start menu shortcut, or extract the portable ZIP and run `Still.exe`. Keep `ghostty-vt.dll` beside the portable executable. If Git Bash is not detected automatically, use the in-window picker to select `bin\bash.exe` in your Git installation.
 
 In a single session, the title is centered and the `+` button opens a new tab. Once you have multiple tabs, drag them to reorder them. Drag a split divider to resize a pane. Hold Shift to select text in applications that capture mouse input, such as Vim. New tabs and panes use the current session's local directory when the shell reports it via OSC 7. Otherwise, they use the configured starting directory.
 
@@ -28,13 +28,13 @@ Copy [`config.ini.example`](config.ini.example) to `%LOCALAPPDATA%\Still Termina
 
 ## Building from source
 
-Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload, the Windows SDK, and CMake. Run the following from the project directory in PowerShell.
+Install Visual Studio 2022 Build Tools with the Desktop development with C++ workload, the Windows SDK, and CMake. Packaging also requires Inno Setup 6.3 or newer. Run the following from the project directory in PowerShell.
 
 ```powershell
 .\scripts\build.ps1 -Package
 ```
 
-The script downloads and verifies the pinned `libghostty-vt` release, builds the app, runs the Git Bash integration test, and creates the portable ZIP under `dist/`. Run `scripts/benchmark.ps1` from the source tree to measure time to the first rendered frame and time until Git Bash can execute a command.
+The script downloads and verifies the pinned `libghostty-vt` release, builds the app, and runs the Git Bash integration test. With `-Package`, it also writes the portable ZIP, setup executable, and SHA-256 checksums to `dist/`. Run `scripts/benchmark.ps1` from the source tree to measure time to the first rendered frame and time until Git Bash can execute a command.
 
 ## License
 

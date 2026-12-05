@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.1.2 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.0.1 LANGUAGES CXX RC)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "Still Terminal targets Windows x64.")
@@ -10,7 +10,12 @@ find_path(GHOSTTY_INCLUDE ghostty/vt.h PATHS "${GHOSTTY_ROOT}/include" NO_DEFAUL
 find_file(GHOSTTY_IMPORT ghostty-vt.lib PATHS "${GHOSTTY_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
 find_file(GHOSTTY_DLL ghostty-vt.dll PATHS "${GHOSTTY_ROOT}/bin" NO_DEFAULT_PATH REQUIRED)
 
-add_executable(Still WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp src/still.rc)
+configure_file(src/still.manifest.in still.manifest @ONLY)
+configure_file(src/still.rc.in still.rc @ONLY)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n")
+
+add_executable(Still WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp
+  "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
 target_compile_features(Still PRIVATE cxx_std_20)
 target_compile_definitions(Still PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
   _WIN32_WINNT=0x0A00 WINVER=0x0A00)
