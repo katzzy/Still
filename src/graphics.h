@@ -23,6 +23,7 @@ public:
 
     void fill(D2D1_RECT_F rectangle, uint32_t color);
     void round(D2D1_RECT_F rectangle, float radius, uint32_t color);
+    void roundOutline(D2D1_RECT_F rectangle, float radius, uint32_t color);
     void outline(D2D1_RECT_F rectangle, uint32_t color);
     void line(float x, float y, float x2, float y2, uint32_t color, float width = 1);
     void label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t color, bool centered = false);

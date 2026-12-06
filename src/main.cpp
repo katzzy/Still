@@ -556,8 +556,8 @@ void Window::layout() {
         caption_[i] = sizeRect(client.right - reserve + i * buttonWidth, 0, buttonWidth, header());
     int end = std::max(scale(54), static_cast<int>(client.right) - reserve - scale(72));
     int tabWidth = scale(140), button = scale(52), x = scale(9);
-    const bool hasTabs = tabs_.size() > 1;
-    bool overflow = hasTabs && static_cast<int>(tabs_.size()) * tabWidth > end - x - button;
+    const bool multipleTabs = tabs_.size() > 1;
+    const bool overflow = multipleTabs && static_cast<int>(tabs_.size()) * tabWidth > end - x - button;
     tabPrevious_ = tabNext_ = {};
     size_t capacity = tabs_.size();
     if (overflow) {
@@ -570,17 +570,25 @@ void Window::layout() {
         if (active_ >= tabOffset_ + capacity) tabOffset_ = active_ - capacity + 1;
         tabOffset_ = std::min(tabOffset_, tabs_.size() - capacity);
         tabWidth = std::clamp((end - button - scale(22) - x) / static_cast<int>(capacity), scale(45), tabWidth);
-    } else tabOffset_ = 0;
+    } else {
+        tabOffset_ = 0;
+        if (tabs_.size() == 1) {
+            const auto shell = terminal()->shell();
+            const int preferred = scale(shell == Shell::Bash ? 104 : shell == Shell::Cmd ? 138 : 154);
+            tabWidth = std::clamp(end - x - button, scale(45), preferred);
+        }
+    }
     for (size_t i = 0; i < tabs_.size(); ++i) {
         auto& tab = tabs_[i];
         visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setVisible(i == active_ && !IsIconic(window_)); });
         tab.hit = tab.close = {};
-        if (!hasTabs || i < tabOffset_ || i >= tabOffset_ + capacity) continue;
+        if (i < tabOffset_ || i >= tabOffset_ + capacity) continue;
         tab.hit = sizeRect(x, scale(4), tabWidth - scale(3), scale(26));
-        tab.close = sizeRect(tab.hit.right - scale(25), tab.hit.top + scale(2), scale(22), scale(22));
+        if (multipleTabs)
+            tab.close = sizeRect(tab.hit.right - scale(25), tab.hit.top + scale(2), scale(22), scale(22));
         x += tabWidth;
     }
-    plus_ = sizeRect(overflow ? end - button : x, scale(4), scale(26), scale(26));
+    plus_ = sizeRect(overflow ? end - button : x + scale(5), scale(4), scale(26), scale(26));
     shellMenu_ = sizeRect(plus_.right, plus_.top, scale(20), scale(26));
     bool searching = searchInput_ && IsWindowVisible(searchInput_);
     int top = header();
@@ -676,28 +684,35 @@ void Window::paint(HDC dc) {
         return;
     }
     graphicsFailures_ = 0;
-    if (tabs_.size() == 1) {
-        // Symmetric bounds keep the title centered and out of the window buttons.
-        graphics_.label(terminal()->title(), {static_cast<float>(scale(126)), 0,
-                        static_cast<float>(client.right - scale(126)), static_cast<float>(header())}, muted, true);
-    }
+    const auto chromeEdge = blend(background, foreground, 14);
+    const float corner = static_cast<float>(scale(6));
     for (size_t i = 0; i < tabs_.size(); ++i) {
         auto& tab = tabs_[i];
         if (IsRectEmpty(&tab.hit)) continue;
-        bool hovered = PtInRect(&tab.hit, hover_) != FALSE;
-        if (hovered)
-            graphics_.round(bounds(tab.hit), static_cast<float>(scale(6)),
-                            blend(background, foreground, 7));
-        auto rect = bounds(tab.hit);
-        rect.left += scale(11);
-        rect.right = static_cast<float>(tab.close.left);
-        graphics_.label(tab.focus->terminal->title(), rect, i == active_ ? foreground : muted);
-        if (i == active_) {
-            const float y = static_cast<float>(tab.hit.bottom) - 0.5f;
-            graphics_.line(rect.left, y, static_cast<float>(tab.hit.right - scale(9)), y,
-                           blend(background, foreground, 36));
+        const bool hovered = PtInRect(&tab.hit, hover_) != FALSE;
+        const bool selected = i == active_;
+        if (selected) {
+            graphics_.round(bounds(tab.hit), corner, blend(background, foreground, 7));
+            graphics_.roundOutline(bounds(tab.hit), corner, chromeEdge);
+        } else if (hovered) {
+            graphics_.round(bounds(tab.hit), corner, blend(background, foreground, 4));
         }
-        if (hovered || i == active_) {
+        auto rect = bounds(tab.hit);
+        rect.left += scale(9);
+        rect.right = IsRectEmpty(&tab.close) ? rect.right - scale(9) : static_cast<float>(tab.close.left);
+        if (rect.right - rect.left >= scale(50)) {
+            const float x = std::floor(rect.left + 0.5f) + 0.5f;
+            const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
+            const auto ink = selected ? blend(background, foreground, 82) : muted;
+            graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
+                                   static_cast<float>(scale(2)), ink);
+            graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
+            graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
+            graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
+            rect.left += scale(19);
+        }
+        graphics_.label(tab.focus->terminal->title(), rect, selected ? foreground : muted);
+        if (!IsRectEmpty(&tab.close) && (hovered || selected)) {
             if (PtInRect(&tab.close, hover_))
                 graphics_.round(bounds(tab.close), static_cast<float>(scale(4)),
                                 blend(background, foreground, 22));
@@ -708,18 +723,30 @@ void Window::paint(HDC dc) {
             graphics_.line(x - radius, y + radius, x + radius, y - radius, muted);
         }
     }
-    if (PtInRect(&plus_, hover_))
-        graphics_.round(bounds(plus_), static_cast<float>(scale(5)),
-                        blend(background, foreground, 12));
+    const bool plusHovered = PtInRect(&plus_, hover_) != FALSE;
+    const bool menuHovered = PtInRect(&shellMenu_, hover_) != FALSE;
+    if (plusHovered || menuHovered) {
+        auto hover = bounds(plusHovered ? plus_ : shellMenu_);
+        hover.left += 1;
+        hover.top += 1;
+        hover.right -= 1;
+        hover.bottom -= 1;
+        graphics_.round(hover, static_cast<float>(scale(4)), blend(background, foreground, 9));
+    }
+    const auto controls = bounds({plus_.left, plus_.top, shellMenu_.right, shellMenu_.bottom});
+    graphics_.roundOutline(controls, corner, chromeEdge);
+    const float divider = static_cast<float>(shellMenu_.left) + 0.5f;
+    graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
     float px = (plus_.left + plus_.right) / 2.f, py = (plus_.top + plus_.bottom) / 2.f;
     float radius = static_cast<float>(scale(4));
-    graphics_.line(px - radius, py, px + radius, py, muted);
-    graphics_.line(px, py - radius, px, py + radius, muted);
-    if (PtInRect(&shellMenu_, hover_))
-        graphics_.round(bounds(shellMenu_), static_cast<float>(scale(5)), blend(background, foreground, 12));
+    px = std::floor(px) + 0.5f;
+    py = std::floor(py) + 0.5f;
+    graphics_.line(px - radius, py, px + radius, py, plusHovered ? foreground : muted);
+    graphics_.line(px, py - radius, px, py + radius, plusHovered ? foreground : muted);
     const float sx = (shellMenu_.left + shellMenu_.right) / 2.f;
-    graphics_.line(sx - radius, py - radius / 2, sx, py + radius / 2, muted);
-    graphics_.line(sx, py + radius / 2, sx + radius, py - radius / 2, muted);
+    const float arrow = static_cast<float>(scale(3));
+    graphics_.line(sx - arrow, py - arrow / 2, sx, py + arrow / 2, menuHovered ? foreground : muted);
+    graphics_.line(sx, py + arrow / 2, sx + arrow, py - arrow / 2, menuHovered ? foreground : muted);
     graphics_.label(L"‹", bounds(tabPrevious_), muted);
     graphics_.label(L"›", bounds(tabNext_), muted);
     for (int i = 0; i < 3; ++i) {
@@ -837,7 +864,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
         if (!PtInRect(&tabs_[i].hit, point)) continue;
         if ((button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&tabs_[i].close, point)) ||
             button == GHOSTTY_MOUSE_BUTTON_MIDDLE) closeTab(i);
-        else if (button == GHOSTTY_MOUSE_BUTTON_LEFT) {
+        else if (button == GHOSTTY_MOUSE_BUTTON_LEFT && tabs_.size() > 1) {
             selectTab(i);
             tabDrag_ = active_;
             dragStart_ = point;
