@@ -54,7 +54,7 @@ Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一�
 
 ## 构建与测试
 
-安装 Visual Studio 2022 Build Tools 的**使用 C++ 的桌面开发**工作负载、Windows SDK 和 CMake 3.24 或更新版本。运行 Shell 集成测试需要 Git for Windows，打包另需 Inno Setup 6.3 或更新版本。
+安装 Visual Studio 或 Build Tools 的**使用 C++ 的桌面开发**工作负载及 Windows SDK。Visual Studio 2022 需要 CMake 3.24 或更新版本，Visual Studio 2026 需要 CMake 4.2 或更新版本。构建脚本会根据实际安装的工具链选择生成器。运行 Shell 集成测试需要 Git for Windows，打包另需 Inno Setup 6.3 或更新版本。
 
 在仓库根目录打开 PowerShell 并运行以下命令。
 

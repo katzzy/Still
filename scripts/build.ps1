@@ -20,21 +20,52 @@ $Archive = Join-Path $Deps 'ghostty.zip'
 $Library = Join-Path $Deps $Asset
 $Build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Project 'build' }
 
-$CMake = Get-Command cmake.exe -ErrorAction SilentlyContinue
-if ($CMake) {
-    $CMake = $CMake.Source
-} else {
-    $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (Test-Path -LiteralPath $VsWhere) {
-        $VisualStudio = & $VsWhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if ($VisualStudio) {
-            $CMake = Join-Path $VisualStudio 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
-        }
+$VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (!(Test-Path -LiteralPath $VsWhere -PathType Leaf)) {
+    throw 'Install Visual Studio or Visual Studio Build Tools with the Desktop development with C++ workload.'
+}
+$VsJson = & $VsWhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json
+if ($LASTEXITCODE -ne 0) { throw "Visual Studio discovery failed ($LASTEXITCODE)." }
+$Installations = @($VsJson | Out-String | ConvertFrom-Json |
+    Where-Object { ([version]$_.installationVersion).Major -ge 17 } |
+    Sort-Object { [version]$_.installationVersion } -Descending)
+if (!$Installations.Count) { throw 'No Visual Studio 2022 or newer installation with MSVC x64 tools was found.' }
+
+$Cache = Join-Path $Build 'CMakeCache.txt'
+$CachedGenerator = $CachedInstance = ''
+if (Test-Path -LiteralPath $Cache -PathType Leaf) {
+    foreach ($Line in Get-Content -LiteralPath $Cache) {
+        if ($Line -match '^CMAKE_GENERATOR:INTERNAL=(.+)$') { $CachedGenerator = $Matches[1] }
+        if ($Line -match '^CMAKE_GENERATOR_INSTANCE:INTERNAL=(.+)$') { $CachedInstance = $Matches[1] }
     }
 }
-if (!$CMake -or !(Test-Path -LiteralPath $CMake)) {
-    throw 'Install Visual Studio 2022 Build Tools with the C++ desktop workload and CMake.'
+
+$PathCMake = (Get-Command cmake.exe -ErrorAction SilentlyContinue).Source
+$CMake = $Generator = $Instance = ''
+foreach ($Installation in $Installations) {
+    $Major = ([version]$Installation.installationVersion).Major
+    $CandidateInstance = $Installation.installationPath.Replace('\', '/').TrimEnd('/')
+    if ($CachedInstance -and $CachedInstance.Replace('\', '/').TrimEnd('/') -ne $CandidateInstance) { continue }
+    $BundledCMake = Join-Path $Installation.installationPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe'
+    foreach ($Candidate in @($PathCMake, $BundledCMake)) {
+        if (!$Candidate -or !(Test-Path -LiteralPath $Candidate -PathType Leaf)) { continue }
+        $Capabilities = & $Candidate -E capabilities
+        if ($LASTEXITCODE -ne 0) { continue }
+        $Supported = ($Capabilities | Out-String | ConvertFrom-Json).generators |
+            Where-Object { $_.name -match "^Visual Studio ${Major}( |$)" } | Select-Object -First 1
+        if (!$Supported -or ($CachedGenerator -and $CachedGenerator -ne $Supported.name)) { continue }
+        $CMake = $Candidate
+        $Generator = $Supported.name
+        $Instance = $CandidateInstance
+        break
+    }
+    if ($CMake) { break }
 }
+if (!$CMake) {
+    if ($CachedGenerator) { throw "The cached generator '$CachedGenerator' or its Visual Studio instance is unavailable. Use -BuildDirectory with a fresh directory." }
+    throw 'No CMake installation supports the installed Visual Studio. Visual Studio 2026 requires CMake 4.2 or later.'
+}
+Write-Output "CMake generator: $Generator ($Instance)"
 
 New-Item -ItemType Directory -Force -Path $Deps | Out-Null
 if (!(Test-Path -LiteralPath $Archive)) {
@@ -57,7 +88,8 @@ function Invoke-CMake([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "CMake failed ($LASTEXITCODE)." }
 }
 
-Invoke-CMake @('-S', $Project, '-B', $Build, '-G', 'Visual Studio 17 2022', '-A', 'x64',
+Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
+    "-DCMAKE_GENERATOR_INSTANCE=$Instance",
     "-DGHOSTTY_ROOT=$Library", '-DBUILD_TESTING=ON')
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 if (!$SkipTests) {
