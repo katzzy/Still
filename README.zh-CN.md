@@ -62,9 +62,13 @@ Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一�
 .\scripts\build.ps1
 ```
 
-脚本会下载并校验固定版本的 `libghostty-vt`，构建 `build\Release\Still.exe`，并运行 Git Bash 集成测试和窗口回归测试。加上 `-Package` 可在 `dist/` 生成便携 ZIP、安装程序和 SHA-256 校验文件。
+脚本会下载并校验固定版本的 `libghostty-vt`，构建 `build\Release\Still.exe`，并运行 Git Bash 集成、依赖加载和窗口回归测试。加上 `-Package` 可在 `dist/` 生成便携 ZIP、安装程序和 SHA-256 校验文件。运行 `pwsh -File scripts/verify-package.ps1 -Directory dist` 可验证制品。在一次性 Windows 用户配置中添加 `-InstallLifecycle` 可验证安装、重装和卸载，指定 `-PreviousInstaller` 可验证跨版本升级。
+
+如需签名发布，请使用 SignTool 可访问的签名证书，构建时传入 `-Package -RequireSigned -SigningThumbprint <指纹> -SignTool <路径> -TimestampUrl <网址>`。脚本先为应用程序和安装程序签名，再生成制品校验文件。验证命令也支持 `-RequireSigned`。
 
 [`scripts/benchmark.ps1`](scripts/benchmark.ps1) 可以测量启动到首帧呈现及 Git Bash 可执行命令的耗时。
+
+协议、渲染和辅助功能说明见[终端能力清单](TERMINAL-CAPABILITIES.md)。
 
 ## 许可证
 

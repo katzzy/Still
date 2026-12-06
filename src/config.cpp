@@ -2,7 +2,9 @@
 
 #include <shellapi.h>
 #include <shlwapi.h>
+#include <bcrypt.h>
 #include <algorithm>
+#include <cerrno>
 #include <cwchar>
 #include <filesystem>
 #include <map>
@@ -23,10 +25,31 @@ bool directoryExists(const std::wstring& path) {
 }
 
 namespace {
+std::wstring configFilePath(const std::wstring& path) {
+    if (path.size() < 220 || path.starts_with(L"\\\\?\\") || path.starts_with(L"\\\\.\\")) return path;
+    const auto normalized = std::filesystem::path(path).lexically_normal().make_preferred().wstring();
+    if (normalized.starts_with(L"\\\\")) return L"\\\\?\\UNC\\" + normalized.substr(2);
+    if (normalized.size() >= 3 && normalized[1] == L':' && normalized[2] == L'\\')
+        return L"\\\\?\\" + normalized;
+    return normalized;
+}
+
 std::wstring setting(const wchar_t* key, const wchar_t* fallback = L"") {
-    wchar_t buffer[32768]{};
-    GetPrivateProfileStringW(L"terminal", key, fallback, buffer, 32768, configPath().c_str());
+    std::wstring buffer(32768, L'\0');
+    const auto size = GetPrivateProfileStringW(L"terminal", key, fallback, buffer.data(),
+                                               static_cast<DWORD>(buffer.size()), configFilePath(configPath()).c_str());
+    if (size == buffer.size() - 1) return fallback;
+    buffer.resize(size);
     return buffer;
+}
+
+long number(const wchar_t* key, long fallback, long minimum, long maximum) {
+    const auto value = setting(key);
+    wchar_t* end = nullptr;
+    errno = 0;
+    const auto parsed = std::wcstol(value.c_str(), &end, 10);
+    if (end == value.c_str() || *end || errno == ERANGE) return fallback;
+    return std::clamp(parsed, minimum, maximum);
 }
 
 std::wstring expand(const std::wstring& text) {
@@ -83,10 +106,9 @@ Config readConfig() {
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
     if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
     config.font = setting(L"font", L"Consolas");
-    config.points = static_cast<float>(std::clamp(std::wcstol(setting(L"font-size", L"12").c_str(), nullptr, 10), 8L, 36L));
-    config.padding = static_cast<int>(std::clamp(std::wcstol(setting(L"padding", L"12").c_str(), nullptr, 10), 0L, 40L));
-    auto history = std::wcstol(setting(L"scrollback-mib", L"16").c_str(), nullptr, 10);
-    config.scrollback = static_cast<size_t>(std::clamp(history, 1L, 128L)) * 1024 * 1024;
+    config.points = static_cast<float>(number(L"font-size", 12, 8, 36));
+    config.padding = static_cast<int>(number(L"padding", 12, 0, 40));
+    config.scrollback = static_cast<size_t>(number(L"scrollback-mib", 16, 1, 128)) * 1024 * 1024;
     config.background = color(L"background", config.background);
     config.foreground = color(L"foreground", config.foreground);
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
@@ -94,12 +116,15 @@ Config readConfig() {
     return config;
 }
 
-bool ensureConfigFile(const std::wstring& path) {
+bool ensureConfigFile(const std::wstring& requestedPath) {
+    const auto path = configFilePath(requestedPath);
     if (fileExists(path)) return true;
 
     const auto resource = FindResourceW(nullptr, L"STILL_DEFAULT_CONFIG", RT_RCDATA);
     if (!resource) return false;
-    const auto bytes = static_cast<const char*>(LockResource(LoadResource(nullptr, resource)));
+    const auto loaded = LoadResource(nullptr, resource);
+    if (!loaded) return false;
+    const auto bytes = static_cast<const char*>(LockResource(loaded));
     const auto size = SizeofResource(nullptr, resource);
     if (!bytes || !size) return false;
     const auto contents = L"\uFEFF" + widen({bytes, size});
@@ -109,36 +134,43 @@ bool ensureConfigFile(const std::wstring& path) {
     std::filesystem::create_directories(folder, error);
     if (error) return false;
 
-    wchar_t temporary[MAX_PATH]{};
-    if (!GetTempFileNameW(folder.c_str(), L"stl", 0, temporary)) return false;
-    const auto tempFile = CreateFileW(temporary, GENERIC_WRITE, 0, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    bool written = false;
-    if (tempFile != INVALID_HANDLE_VALUE) {
-        const auto length = static_cast<DWORD>(contents.size() * sizeof(wchar_t));
-        DWORD count = 0;
-        written = WriteFile(tempFile, contents.data(), length, &count, nullptr) && count == length;
-        CloseHandle(tempFile);
+    std::wstring temporary;
+    HANDLE tempFile = INVALID_HANDLE_VALUE;
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        ULONGLONG nonce{};
+        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
+                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return false;
+        temporary = (folder / (L"still-" + std::to_wstring(nonce) + L".tmp")).wstring();
+        tempFile = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (tempFile != INVALID_HANDLE_VALUE) break;
+        if (GetLastError() != ERROR_FILE_EXISTS) return fileExists(path);
     }
+    if (tempFile == INVALID_HANDLE_VALUE) return fileExists(path);
+    const auto length = static_cast<DWORD>(contents.size() * sizeof(wchar_t));
+    DWORD count = 0;
+    const bool written = WriteFile(tempFile, contents.data(), length, &count, nullptr) && count == length;
+    CloseHandle(tempFile);
     // Publish the complete file without replacing a config created in another window.
-    if (written && MoveFileW(temporary, path.c_str())) return true;
-    DeleteFileW(temporary);
+    if (written && MoveFileW(temporary.c_str(), path.c_str())) return true;
+    DeleteFileW(temporary.c_str());
     return fileExists(path);
 }
 
 bool saveBashPath(const std::wstring& path) {
-    const auto file = configPath();
+    const auto file = configFilePath(configPath());
     return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str());
 }
 
 std::wstring findBash(const Config& config) {
     if (fileExists(config.bash)) return config.bash;
+    std::wstring rootBuffer(32768, L'\0');
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
         for (auto view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
-            wchar_t root[32768]{};
-            DWORD size = sizeof(root);
+            DWORD size = static_cast<DWORD>(rootBuffer.size() * sizeof(wchar_t));
             if (RegGetValueW(hive, L"SOFTWARE\\GitForWindows", L"InstallPath",
-                             RRF_RT_REG_SZ | view, nullptr, root, &size) != ERROR_SUCCESS) continue;
-            auto bash = std::wstring(root) + L"\\bin\\bash.exe";
+                             RRF_RT_REG_SZ | view, nullptr, rootBuffer.data(), &size) != ERROR_SUCCESS) continue;
+            auto bash = std::wstring(rootBuffer.c_str()) + L"\\bin\\bash.exe";
             if (fileExists(bash)) return bash;
         }
     }

@@ -62,9 +62,13 @@ Run from the repository root in PowerShell.
 .\scripts\build.ps1
 ```
 
-The script downloads and verifies the pinned `libghostty-vt` archive, builds `build\Release\Still.exe`, and runs the Git Bash integration and window regression tests. Add `-Package` to generate the portable ZIP, installer, and SHA-256 checksum file in `dist/`.
+The script downloads and verifies the pinned `libghostty-vt` archive, builds `build\Release\Still.exe`, and runs the Git Bash, dependency loading, and window regressions. Add `-Package` to generate the portable ZIP, installer, and SHA-256 checksum file in `dist/`. Run `pwsh -File scripts/verify-package.ps1 -Directory dist` to verify these packages. Use `-InstallLifecycle` in a disposable Windows profile for installation, reinstallation and uninstall verification. Supply `-PreviousInstaller` for an upgrade test.
+
+To produce signed packages, run the build with `-Package -RequireSigned -SigningThumbprint <thumbprint> -SignTool <path> -TimestampUrl <url>` using a certificate available to SignTool. The build signs the application and installer before writing the package checksums. Add `-RequireSigned` when verifying the output.
 
 Use [`scripts/benchmark.ps1`](scripts/benchmark.ps1) to measure time to the first rendered frame and time until Git Bash can execute a command.
+
+See [terminal capabilities](TERMINAL-CAPABILITIES.md) for protocol, rendering, and accessibility behavior.
 
 ## License
 

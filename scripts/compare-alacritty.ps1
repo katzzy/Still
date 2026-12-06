@@ -1,3 +1,4 @@
+#Requires -Version 7.0
 param(
     [string]$Still = "$PSScriptRoot\..\build\Release\Still.exe",
     [string]$Alacritty = "$env:ProgramFiles\Alacritty\alacritty.exe",
@@ -90,8 +91,8 @@ for ($Index = 1; $Index -le $Count; $Index++) {
             $Samples += [pscustomobject]@{
                 App = $App
                 BashImage = $Image
-                WindowHandleMs = [math]::Round(($Shown - $Start) * 1000 / $Frequency, 2)
-                BashMarkerMs = [math]::Round(($Ready - $Start) * 1000 / $Frequency, 2)
+                ObservedWindowHandleMs = [math]::Round(($Shown - $Start) * 1000 / $Frequency, 2)
+                ObservedBashMarkerMs = [math]::Round(($Ready - $Start) * 1000 / $Frequency, 2)
             }
         } finally {
             if (!$Process.HasExited) {
