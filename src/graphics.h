@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terminal.h"
+#include "text_atlas.h"
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dwrite.h>
@@ -56,7 +57,9 @@ private:
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
     bool drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn);
-    void drawRow(const std::vector<Cell>& row, float left, float top, uint32_t background, bool textBlinkOn);
+    void drawRows(D2D1_RECT_F bounds, float left, uint32_t background, bool textBlinkOn);
+    void drawRow(const TextRow& row, float left, uint32_t background, bool textBlinkOn,
+                 std::span<const uint8_t> atlasDrawn);
     void drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn);
 
     HWND window_{};
@@ -78,7 +81,10 @@ private:
     // Keys are views into list nodes. Remove the view before releasing its node.
     std::unordered_map<std::wstring_view, std::list<Glyph>::iterator> glyphIndex_;
     std::unordered_map<UINT_PTR, PaneSurface> paneSurfaces_;
+    TextAtlas textAtlas_;
+    std::vector<TextRow> paintRows_;
 #ifdef STILL_WINDOW_TESTS
     size_t paintedRows_ = 0;
+    bool forceDirectText_ = false;
 #endif
 };
