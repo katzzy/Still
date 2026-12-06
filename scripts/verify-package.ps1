@@ -34,9 +34,34 @@ function Invoke-Checked([string]$File, [string[]]$Arguments, [string]$WorkingDir
     } finally { $process.Dispose() }
 }
 
+function Invoke-Inno([string]$File, [string[]]$Arguments, [string]$Log) {
+    try {
+        Invoke-Checked $File ($Arguments + ('/LOG="{0}"' -f $Log))
+    } catch {
+        if (Test-Path -LiteralPath $Log -PathType Leaf) {
+            Write-Warning "Inno Setup log ($Log)"
+            Get-Content -LiteralPath $Log -Tail 40 | ForEach-Object { Write-Warning $_ }
+        }
+        throw
+    }
+}
+
+function Invoke-Uninstall([string]$File, [string]$Log) {
+    Invoke-Inno $File @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') $Log
+    # Inno's temporary clone removes the original EXE after returning its exit code.
+    $wait = [Diagnostics.Stopwatch]::StartNew()
+    while (Test-Path -LiteralPath $File) {
+        if ($wait.Elapsed.TotalSeconds -ge 10) {
+            throw "The uninstaller returned success but its executable still exists. See $Log"
+        }
+        Start-Sleep -Milliseconds 50
+    }
+}
+
 $work = Join-Path $Directory ('verify-' + [guid]::NewGuid().ToString('N'))
 $portable = Join-Path $work '便携 应用'
 New-Item -ItemType Directory -Path $work | Out-Null
+$verified = $false
 try {
     Expand-Archive -LiteralPath $packages['.zip'] -DestinationPath $portable
     $app = Join-Path $portable 'Still.exe'
@@ -49,7 +74,10 @@ try {
         Write-Output "$(Split-Path -Leaf $file): $($signature.Status)"
         if ($RequireSigned -and $signature.Status -ne 'Valid') { throw "Signature check failed: $file" }
     }
-    if (!$InstallLifecycle) { return }
+    if (!$InstallLifecycle) {
+        $verified = $true
+        return
+    }
 
     $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F964EE3B-623A-49E3-B96C-89358BDA17A3}_is1'
     $verbs = @('HKCU:\Software\Classes\Directory\shell\StillTerminal.OpenHere',
@@ -64,15 +92,16 @@ try {
     $sentinel = 'padding=23'
     $uninstall = Join-Path $install 'unins000.exe'
     $configCreated = $false
+    $uninstallStarted = $false
     try {
         $firstInstall = if ($PreviousInstaller) { (Resolve-Path -LiteralPath $PreviousInstaller).Path } else { $packages['.exe'] }
-        Invoke-Checked $firstInstall $setupArgs
+        Invoke-Inno $firstInstall $setupArgs (Join-Path $work 'install.log')
         New-Item -ItemType Directory -Path $configFolder -Force | Out-Null
         $fixture = [IO.File]::Open($config, [IO.FileMode]::CreateNew)
         $configCreated = $true
         $fixture.Dispose()
         Set-Content -LiteralPath $config -Value @('[terminal]', $sentinel) -Encoding Unicode
-        Invoke-Checked $packages['.exe'] $setupArgs
+        Invoke-Inno $packages['.exe'] $setupArgs (Join-Path $work 'reinstall.log')
         $installedApp = Join-Path $install 'Still.exe'
         Invoke-Checked $installedApp @('--check-dependencies') $install
         if (!(Test-Path -LiteralPath $uninstallKey)) { throw 'Per-user uninstall entry is missing.' }
@@ -83,18 +112,29 @@ try {
             }
         }
         if ((Get-Content -LiteralPath $config)[1] -ne $sentinel) { throw 'Install replaced user configuration.' }
-        Invoke-Checked $uninstall @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART')
+        $uninstallStarted = $true
+        Invoke-Uninstall $uninstall (Join-Path $work 'uninstall.log')
         foreach ($removed in @($installedApp, $uninstallKey) + $verbs) {
             if (Test-Path -LiteralPath $removed) { throw "Uninstall did not remove: $removed" }
         }
         if ((Get-Content -LiteralPath $config)[1] -ne $sentinel) { throw 'Uninstall removed user configuration.' }
+        Write-Output 'Install, reinstall or upgrade, uninstall, and configuration preservation passed.'
+        $verified = $true
     } finally {
-        if (Test-Path -LiteralPath $uninstall) { Invoke-Checked $uninstall @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') }
+        if (!$uninstallStarted -and (Test-Path -LiteralPath $uninstall)) {
+            try {
+                Invoke-Uninstall $uninstall (Join-Path $work 'cleanup-uninstall.log')
+            } catch {
+                Write-Warning "Cleanup uninstall failed: $($_.Exception.Message)"
+            }
+        }
         if ($configCreated -and (Test-Path -LiteralPath $config)) { Remove-Item -LiteralPath $config }
     }
 } finally {
     $resolvedWork = (Resolve-Path -LiteralPath $work).Path
-    if ($resolvedWork.StartsWith($Directory.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    if (!$verified) {
+        Write-Warning "Package verification files retained at $resolvedWork"
+    } elseif ($resolvedWork.StartsWith($Directory.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         Remove-Item -LiteralPath $resolvedWork -Recurse -Force
     }
 }
