@@ -74,6 +74,7 @@ Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. 
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
 | `input-mode` | `native` | Use `vt` for the standard VT compatibility path, or override it in a launch profile. |
 | `default-profile` | Empty | Name of the launch profile to use by default |
+| `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
 
 See the [example configuration](../config.ini.example) for a ready-to-edit starting point.
 
@@ -95,7 +96,11 @@ EDITOR=notepad.exe
 
 ### Terminal apps
 
-For apps such as Codex CLI and Claude Code, use the `tui` preset when you need their own keybindings. Set `shift-enter=ctrl-j` in a profile if the app uses Ctrl+J for a line break. Set `clipboard-write=on` for a trusted profile to allow OSC 52 text writes from its focused pane.
+For apps such as Codex CLI and Claude Code, use the `tui` preset when you need their own keybindings. Set `shift-enter=ctrl-j` in a profile if the app uses Ctrl+J for a line break.
+
+To attach a screenshot in native Windows Codex CLI, copy it to the Windows clipboard and press `Ctrl+Alt+V`. Still's Paste shortcut also delegates to the app when the clipboard contains an image and no text. Use `Alt+V` in the default `mac` preset or `Ctrl+Shift+V` in the `windows` and `tui` presets.
+
+For a trusted profile, set `clipboard-write=on` to let the focused pane write clipboard text with OSC 52, or `clipboard-read=on` to let it read clipboard text. Both options default to off. Read access applies to programs running in that profile, including remote processes connected through it.
 
 When a client negotiates Kitty keyboard mode, Still uses that encoding. In `input-mode=vt`, Shift+Tab and Esc use standard VT sequences. Shift/Ctrl+Enter without an explicit mapping is suppressed to avoid submitting the command as a plain Enter.
 
@@ -107,11 +112,23 @@ Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and O
 
 | Area | Behavior |
 | --- | --- |
-| Text and color | 256 colors, RGB, reverse video, blinking text, and independently colored underline styles. DirectWrite uses system font fallback and lays out graphemes in one or two cells. |
+| Text and color | 256 colors, RGB, reverse video, blinking text, and independently colored underline styles. Grapheme clustering is enabled by default and DirectWrite uses system font fallback. |
 | Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
-| Clipboard | Bracketed paste works when ConPTY forwards the markers. OSC 52 support is limited to text writes from the focused pane of an opted-in profile. |
+| Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 reads and writes Unicode text from the focused pane when enabled in its profile. |
+| Kitty graphics | Static images over direct PNG, RGB, and RGBA transfers, with chunking, placement, layering, and deletion. |
 | Accessibility | Windows UI Automation exposes tab navigation, the pane structure, and session recovery actions. Search and paste review use native Windows controls. |
+
+### Displaying images inline
+
+Applications can display images in Still using the Kitty graphics protocol. To show a local PNG, run Still's native `--show-image` command inside a pane. From PowerShell, wait for the command to finish so the prompt appears below the preview.
+
+```powershell
+$still = "$env:LOCALAPPDATA\Programs\Still Terminal\Still.exe"
+Start-Process -FilePath $still -NoNewWindow -Wait -ArgumentList '--show-image ".\example.png" --columns 40'
+```
+
+For the portable build, set `$still` to the extracted `Still.exe`. Use `--columns` to set the maximum width. Still fits the preview to the pane and scales large PNGs before sending them.
 
 ## Troubleshooting
 

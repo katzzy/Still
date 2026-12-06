@@ -11,28 +11,12 @@
 namespace still {
 namespace { constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024; }
 
-bool writeClipboard(HWND window, std::wstring_view text) {
-    if (text.empty() || !OpenClipboard(window)) return false;
-    bool copied = false;
-    auto memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
-    if (memory) {
-        if (auto* buffer = static_cast<wchar_t*>(GlobalLock(memory))) {
-            std::copy(text.begin(), text.end(), buffer);
-            buffer[text.size()] = 0;
-            GlobalUnlock(memory);
-            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) {
-                memory = nullptr;
-                copied = true;
-            }
-        }
-        if (memory) GlobalFree(memory);
-    }
-    CloseClipboard();
-    return copied;
-}
-
 void Window::copy() {
-    if (terminal()) writeClipboard(window_, terminal()->copy());
+    if (terminal()) {
+        std::string html;
+        const auto text = terminal()->copy(&html);
+        writeClipboard(window_, text, html);
+    }
 }
 
 struct PasteReview {
@@ -240,28 +224,11 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
 }
 
 void Window::paste() {
-    if (!terminal() || !OpenClipboard(window_)) return;
+    if (!terminal()) return;
     std::wstring text;
-    bool oversized = false;
-    {
-        struct ClipboardScope { ~ClipboardScope() { CloseClipboard(); } } clipboard;
-        if (auto memory = GetClipboardData(CF_UNICODETEXT)) {
-            if (auto* buffer = static_cast<const wchar_t*>(GlobalLock(memory))) {
-                struct LockScope {
-                    HGLOBAL memory;
-                    ~LockScope() { GlobalUnlock(memory); }
-                } unlock{memory};
-                const auto limit = std::min(GlobalSize(memory) / sizeof(wchar_t), ClipboardTextLimit + 1);
-                const auto* end = std::find(buffer, buffer + limit, L'\0');
-                oversized = end == buffer + limit;
-                if (!oversized) text.assign(buffer, end);
-            }
-        }
-    }
-    if (!oversized && text.empty()) return;
     const auto owner = window_;
     const auto session = terminal()->id();
-    auto result = oversized ? PasteResult::QueueFull : terminal()->paste(text, false);
+    auto result = terminal()->pasteFromClipboard(text, ClipboardTextLimit);
     if (result == PasteResult::NeedsConfirmation) {
         if (!reviewPaste(owner, text, config_, points_) ||
             reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this ||

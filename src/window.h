@@ -1,5 +1,7 @@
 #pragma once
 
+#include "clipboard.h"
+
 #include "graphics.h"
 #include "accessibility.h"
 #include "window_layout.h"
@@ -106,7 +108,6 @@ uint32_t blend(uint32_t base, uint32_t ink, unsigned amount);
 COLORREF winColor(uint32_t color);
 bool highContrastEnabled();
 const wchar_t* recoveryLabel(RecoveryAction action);
-bool writeClipboard(HWND window, std::wstring_view text);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
 HWND createWindow(LaunchOptions options, Config config = readConfig());
 void openWindow(LaunchOptions options, Config config = readConfig());

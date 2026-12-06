@@ -145,6 +145,7 @@ Config readConfig() {
     config.defaultProfile = setting(L"default-profile");
     config.bell = setting(L"bell") != L"off";
     config.scrollOnInput = setting(L"scroll-on-input") != L"off";
+    config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
 
     const auto size = GetPrivateProfileSectionNamesW(buffer.data(), static_cast<DWORD>(buffer.size()), path.c_str());
     if (size == buffer.size() - 2) return config;
@@ -159,6 +160,7 @@ Config readConfig() {
             else if (_wcsicmp(key.c_str(), L"arguments") == 0) profile.arguments = value;
             else if (_wcsicmp(key.c_str(), L"directory") == 0) profile.directory = expand(value);
             else if (_wcsicmp(key.c_str(), L"clipboard-write") == 0) profile.clipboardWrite = value == L"on";
+            else if (_wcsicmp(key.c_str(), L"clipboard-read") == 0) profile.clipboardRead = value == L"on";
             else if (_wcsicmp(key.c_str(), L"shift-enter") == 0) profile.shiftEnterAsCtrlJ = value == L"ctrl-j";
             else if (_wcsicmp(key.c_str(), L"input-mode") == 0) {
                 if (_wcsicmp(value.c_str(), L"vt") == 0) profile.keyboardMode = KeyboardMode::Vt;
@@ -418,12 +420,22 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
             options.help = true;
             break;
         }
-        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile")
+        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile" &&
+            option != L"--show-image" && option != L"--columns")
             return fail(L"Unknown option: " + option);
         if (++i == count || !*args[i])
             return fail(L"Missing value for " + option + L".");
         const std::wstring value(args[i]);
-        if (option == L"--working-directory") {
+        if (option == L"--show-image") {
+            if (!options.imagePath.empty()) return fail(L"Specify --show-image only once.");
+            options.imagePath = value;
+        } else if (option == L"--columns") {
+            wchar_t* end = nullptr;
+            const auto columns = std::wcstol(value.c_str(), &end, 10);
+            if (options.imageColumns || *end || columns < 1 || columns > 1000)
+                return fail(L"Specify one --columns value between 1 and 1000.");
+            options.imageColumns = static_cast<int>(columns);
+        } else if (option == L"--working-directory") {
             if (!options.directory.empty()) return fail(L"Specify --working-directory only once.");
             const DWORD size = GetFullPathNameW(value.c_str(), 0, nullptr, nullptr);
             if (!size) return fail(L"Invalid working directory: " + value);
@@ -443,6 +455,9 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
             }
         }
     }
+    if (options.imageColumns && options.imagePath.empty()) return fail(L"--columns requires --show-image.");
+    if (!options.imagePath.empty() && (!options.directory.empty() || options.shell || !options.profile.empty()))
+        return fail(L"--show-image accepts only --columns.");
     return options;
 }
 
@@ -469,7 +484,7 @@ std::wstring profileExecutable(const LaunchProfile& profile) {
     return resolved;
 }
 
-std::vector<wchar_t> shellEnvironment(Shell shell, const LaunchProfile* profile) {
+std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile) {
     struct Less {
         bool operator()(const std::wstring& left, const std::wstring& right) const {
             return _wcsicmp(left.c_str(), right.c_str()) < 0;
@@ -491,6 +506,9 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const LaunchProfile* profile)
         entries.erase(key);
     entries[L"TERM_PROGRAM"] = L"Still";
     entries[L"TERM_PROGRAM_VERSION"] = STILL_VERSION;
+    // Codex checks for this variable to enable Kitty image previews on Windows.
+    if (config.kittyImagePreviews) entries[L"KITTY_WINDOW_ID"] = L"0";
+    else entries.erase(L"KITTY_WINDOW_ID");
     if (!profile && shell == Shell::Bash) {
         entries[L"CHERE_INVOKING"] = L"1";
         entries.erase(L"MSYSTEM");

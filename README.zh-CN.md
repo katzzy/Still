@@ -34,6 +34,6 @@ Still Terminal 支持 **Windows 10 22H2 和 Windows 11（x64）**。使用 Git B
 
 - [使用手册](docs/user-guide.zh-CN.md)涵盖快捷键、工作目录、启动配置和终端兼容性。
 - [配置示例](config.ini.example)包含 PowerShell 7、Codex CLI 和 Claude Code 的启动配置。
-- [构建、测试与打包](docs/development.md)（英文）包含 MSVC 工具链、CTest、软件包校验和性能测量说明。
+- [构建、测试与打包](https://github.com/katzzy/Still/blob/HEAD/docs/development.md)（英文）包含 MSVC 工具链、CTest、软件包校验和性能测量说明。
 
 Still Terminal 采用 [MIT 许可证](LICENSE)。随附依赖的许可证信息见[第三方声明](THIRD-PARTY-LICENSES.txt)。

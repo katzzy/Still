@@ -34,6 +34,6 @@ Enable **Add Open Still here to File Explorer** during setup to open a folder fr
 
 - [User guide](docs/user-guide.md) covers shortcuts, working directories, launch profiles, and terminal compatibility.
 - [Example configuration](config.ini.example) includes profiles for PowerShell 7, Codex CLI, and Claude Code.
-- [Build, test, and package](docs/development.md) covers the MSVC toolchain, CTest, package verification, and benchmarks.
+- [Build, test, and package](https://github.com/katzzy/Still/blob/HEAD/docs/development.md) covers the MSVC toolchain, CTest, package verification, and benchmarks.
 
 Still Terminal is distributed under the [MIT License](LICENSE). See the [third-party notices](THIRD-PARTY-LICENSES.txt) for bundled dependencies.

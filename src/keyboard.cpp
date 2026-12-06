@@ -30,6 +30,11 @@ std::string_view nativeKey(std::array<char, 128>& buffer, GhosttyKey key, Ghostt
         vk = VK_ESCAPE;
         scan = 1;
         character = 27;
+    } else if (key == GHOSTTY_KEY_V && chord == (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT)) {
+        vk = 'V';
+        scan = 47;
+        character = 22;
+        state |= LEFT_CTRL_PRESSED | LEFT_ALT_PRESSED;
     }
     if (!vk) return {};
     // Microsoft's Win32 input mode, validated against the packaged OpenConsole by the raw-input smoke test.

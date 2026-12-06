@@ -74,6 +74,7 @@ paste=none
 | `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
 | `input-mode` | `native` | 设为 `vt` 使用标准 VT 兼容路径，也可在启动配置中单独设置。 |
 | `default-profile` | 空 | 默认使用的启动配置名称 |
+| `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
 
 可参照[配置示例](../config.ini.example)修改。
 
@@ -95,7 +96,11 @@ EDITOR=notepad.exe
 
 ### 终端应用
 
-如果需要使用 Codex CLI、Claude Code 等应用自身的快捷键，可选用 `tui` 预设。若应用以 Ctrl+J 插入换行，可在启动配置中设置 `shift-enter=ctrl-j`。对于受信任的启动配置，设置 `clipboard-write=on` 可允许获得焦点的分屏通过 OSC 52 写入剪贴板文本。
+如果需要使用 Codex CLI、Claude Code 等应用自身的快捷键，可选用 `tui` 预设。若应用以 Ctrl+J 插入换行，可在启动配置中设置 `shift-enter=ctrl-j`。
+
+在 Windows 原生 Codex CLI 中附加截图时，先将截图复制到系统剪贴板，再按 `Ctrl+Alt+V`。剪贴板里只有图片时，Still 的粘贴快捷键也会把图片粘贴请求交给应用。默认 `mac` 预设用 `Alt+V`，`windows` 和 `tui` 预设用 `Ctrl+Shift+V`。
+
+对于受信任的启动配置，可设置 `clipboard-write=on`，允许焦点分屏通过 OSC 52 写入剪贴板文本，或设置 `clipboard-read=on` 允许读取文本。两项默认关闭。读取权限也适用于经该配置连接的远程程序。
 
 客户端协商 Kitty 键盘协议时，Still 会使用该协议。在 `input-mode=vt` 下，Shift+Tab 和 Esc 使用标准 VT 序列。未配置映射的 Shift/Ctrl+Enter 会被忽略，避免按普通 Enter 提交命令。
 
@@ -107,11 +112,23 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 
 | 范围 | 行为 |
 | --- | --- |
-| 文本与颜色 | 支持 256 色、RGB 真彩、反色、闪烁和可单独设色的下划线样式。DirectWrite 使用系统字体回退，一个字素簇占一格或两格。 |
+| 文本与颜色 | 支持 256 色、RGB 真彩、反色、闪烁和可单独设色的下划线样式。默认启用字素簇，DirectWrite 使用系统字体回退。 |
 | 输出 | 支持备用屏幕、滚动历史和同步输出。如果应用未结束同步更新，Still 会在约一秒后显示待提交的输出。 |
 | 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
-| 剪贴板 | 括号粘贴依赖 ConPTY 转发标记。OSC 52 仅支持已启用该功能的配置从获得焦点的分屏写入文本。 |
+| 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。启用对应选项后，焦点分屏可通过 OSC 52 读写 Unicode 文本。 |
+| Kitty 图像 | 支持直接传输 PNG、RGB 和 RGBA，以及分块、放置、分层和删除。首版支持范围为直接传输的静态图像。 |
 | 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作。搜索和多行粘贴编辑使用原生 Windows 控件。 |
+
+### 在终端内显示图片
+
+应用可以通过 Kitty Graphics Protocol 在 Still 窗格里绘制图片。使用 Still.exe 内置的 `--show-image` 命令可以显示本地 PNG。在 PowerShell 中用 `-Wait` 等待命令完成，提示符就会出现在预览下方。
+
+```powershell
+$still = "$env:LOCALAPPDATA\Programs\Still Terminal\Still.exe"
+Start-Process -FilePath $still -NoNewWindow -Wait -ArgumentList '--show-image ".\example.png" --columns 40'
+```
+
+使用便携版时，把 `$still` 改为解压后的 `Still.exe` 路径。`--columns` 设置最大列数。Still 会让预览适应窗格，并在传输前缩小大图。
 
 ## 常见问题
 

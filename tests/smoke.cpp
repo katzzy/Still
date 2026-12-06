@@ -1,5 +1,6 @@
 #include "terminal.h"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -23,8 +24,14 @@ struct TerminalTestAccess {
         terminal.failNextHoldRelease_ = true;
     }
     static const auto& input(Terminal& terminal) { return terminal.input_; }
-    static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows) {
-        return terminal.resizeGrid({columns, rows, 8, 16});
+    static void setClipboardReadFixture(Terminal& terminal, std::wstring text) {
+        terminal.clipboardReadFixture_ = std::move(text);
+    }
+    static void useDesktop(Terminal& terminal, std::wstring desktop) {
+        terminal.smokeDesktop_ = std::move(desktop);
+    }
+    static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width = 8, uint32_t height = 16) {
+        return terminal.resizeGrid({columns, rows, width, height});
     }
 };
 
@@ -82,19 +89,144 @@ void command(Terminal& term, std::wstring_view text) {
     key(term, GHOSTTY_KEY_ENTER);
 }
 
+void testImageDisplay(HWND window, const std::filesystem::path& directory,
+                      std::wstring_view executable, std::wstring_view imagePath, bool native) {
+    const auto quote = [](std::wstring_view path) {
+        std::wstring argument = L"'";
+        for (const auto ch : path) {
+            if (ch == L'\'') argument += ch;
+            argument += ch;
+        }
+        return argument + L"'";
+    };
+    const Config config{};
+    Terminal shell(window, 20, config, directory.wstring(), Shell::PowerShell7);
+    shell.resize(90, 26, 8, 16);
+    shell.start();
+    try {
+        waitUntil([&] { return screen(shell).find(directory.filename().wstring()) != std::wstring::npos; },
+                  "PowerShell 7 opens an interactive session for the image preview test");
+        uint64_t previous = 0;
+        for (const auto columns : {40, 100}) {
+            const auto width = std::to_wstring(columns);
+            const auto marker = L"STILL_IMAGE_DONE_" + width;
+            const auto run = native
+                ? L"$p = Start-Process -Wait -NoNewWindow -PassThru -ErrorAction Stop -FilePath " + quote(executable) +
+                    L" -ArgumentList ('--show-image \"' + " + quote(imagePath) + L" + '\" --columns " + width +
+                    L"'); if ($p.ExitCode) { throw ('Image command exited ' + $p.ExitCode) }"
+                : L"& " + quote(executable) + L" " + quote(imagePath) + L" -Columns " + width;
+            command(shell, L"try { " + run + L"; 'STILL_IMAGE_' + 'DONE_" + width +
+                           L"' } catch { 'STILL_IMAGE_' + 'ERROR'; $_.Exception.ToString() }");
+            waitUntil([&] { return screen(shell).find(marker) != std::wstring::npos; },
+                      "The image preview returns to the PowerShell prompt");
+            const auto& images = shell.frame().images;
+            const auto image = std::find_if(images.begin(), images.end(),
+                [previous](const Frame::Image& item) { return item.generation != previous; });
+            require(image != images.end() && image->pixels &&
+                    image->pixels->width > 1 && image->pixels->height > 1 &&
+                    image->pixels->bgra.size() <= 32 * 1024 * 1024 &&
+                    image->column >= 0 && image->row >= 0 &&
+                    image->column * 8 + image->width <= 90 * 8 &&
+                    image->row * 16 + image->height <= 26 * 16,
+                    "The decoded PNG remains visible and fits the pane after the prompt is drawn");
+            previous = image->generation;
+            std::cout << "Requested " << columns << " columns; placed "
+                      << image->width << 'x' << image->height << " pixels.\n";
+        }
+    } catch (...) {
+        std::cerr << narrow(shell.status()) << '\n' << narrow(screen(shell)) << '\n';
+        throw;
+    }
+}
+
+void testKittyGraphics(HWND window, const Config& config) {
+    Terminal term(window, 16, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(term, 20, 6), "Resize grid for Kitty graphics");
+    const auto write = [&](std::string_view bytes) { TerminalTestAccess::output(term, bytes); };
+    write("\x1b_Gi=1,a=T,t=d,f=32,s=1,v=1,c=2,r=2,C=1,q=2,m=1;ECAw");
+    write("\x1b\\");
+    write("\x1b_Gm=0;gA==\x1b\\");
+    const auto& main = term.frame().images;
+    require(main.size() == 1, "Kitty joins chunks and publishes the completed placement");
+    require(main[0].width == 16 && main[0].height == 32, "Kitty sizes the image to the requested cells");
+    require(main[0].pixels->bgra == std::vector<uint8_t>{24, 16, 8, 128},
+            "Kitty premultiplies RGBA for the renderer");
+    const auto first = main[0].generation;
+    write("\x1b_Gi=1,a=T,t=d,f=24,s=1,v=1,c=2,r=2,C=1,q=2;AP8A\x1b\\");
+    require(term.frame().images.size() == 1 && term.frame().images[0].generation != first &&
+            term.frame().images[0].pixels->bgra == std::vector<uint8_t>{0, 255, 0, 255},
+            "Replacing pixels under the same Kitty image ID invalidates the bitmap cache");
+    write("\x1b[?1049h\x1b[H");
+    require(term.frame().images.empty(), "Entering the alternate screen hides primary screen placements");
+    write("\x1b_Gi=1,a=T,t=d,f=100,C=1,q=2,z=3;"
+          "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/AAD/AIADggGAMsNPhgAAAABJRU5ErkJggg=="
+          "\x1b\\");
+    require(term.frame().images.size() == 1 && term.frame().images[0].layer == GHOSTTY_IMAGE_LAYER_ABOVE_TEXT &&
+            term.frame().images[0].pixels->bgra == std::vector<uint8_t>{0, 128, 0, 128},
+            "Kitty decodes PNG and preserves the placement's layer");
+    write("\x1b_Ga=d,d=I,i=1,q=2;\x1b\\");
+    require(term.frame().images.empty(), "Kitty deletes an image and its placements");
+    write("\x1b[?1049l");
+    require(term.frame().images.size() == 1, "Exiting the alternate screen restores the primary image");
+    write("\x1b[?2026h\x1b_Ga=d,d=I,i=1,q=2;\x1b\\");
+    require(term.frame().images.size() == 1, "Synchronized output holds the previous image snapshot");
+    write("\x1b[?2026l");
+    require(term.frame().images.empty(), "Ending synchronized output publishes the updated image snapshot");
+    write("\x1b[H\x1b_Gi=2,a=T,t=d,f=24,s=1,v=1,c=2,r=2,C=1,q=2;/wAA\x1b\\");
+    require(TerminalTestAccess::resizeGrid(term, 24, 7, 9, 18) && term.frame().images.size() == 1 &&
+            term.frame().images[0].width == 18 && term.frame().images[0].height == 36,
+            "Kitty cell placement follows the resized pane's pixel geometry");
+    write("\x1b[7;1H\r\n\r\n\r\n");
+    require(term.frame().images.empty(), "Kitty omits placements outside the active viewport");
+    term.scroll(-20);
+    require(term.frame().images.size() == 1, "Kitty images reappear when scrolling back to their rows");
+}
+
+void testUnicodeSelection(HWND window, const Config& config) {
+    Terminal term(window, 17, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(term, 30, 5), "Resize grid for Unicode selection");
+    constexpr std::wstring_view sample = L"中한あe\u0301 👩\u200d💻 🇨🇳 ✈\ufe0f <&>";
+    TerminalTestAccess::output(term, "\x1b[38;2;12;34;56;48;2;78;90;12m" +
+        narrow(sample.substr(0, sample.size() - 3)) + "\x1b[31m<&>\x1b[0m");
+    const auto& row = term.frame().rows.front();
+    require(row.at(0).text == L"中" && row.at(0).width == 2 && row.at(1).width == 0 &&
+            row.at(2).text == L"한" && row.at(2).width == 2 && row.at(4).text == L"あ" &&
+            row.at(6).text == L"e\u0301" && row.at(6).width == 1 &&
+            row.at(8).text == L"👩\u200d💻" && row.at(8).width == 2 &&
+            row.at(11).text == L"🇨🇳" && row.at(11).width == 2 &&
+            row.at(14).text == L"✈\ufe0f" && row.at(14).width == 2,
+            "Combining marks, ZWJ emoji, flags and variation selectors occupy complete graphemes");
+    require(row.at(0).foreground == 0x0c2238 && row.at(0).background == 0x4e5a0c,
+            "A Unicode grapheme retains its explicit RGB foreground and background");
+    term.select(0, 0, true);
+    term.select(19, 0, false);
+    std::string html;
+    const auto plain = term.copy(&html);
+    require(plain == sample, "Plain copy preserves whole Unicode graphemes");
+    require(html.find("&lt;&amp;&gt;") != html.npos && html.find("&#128105;&#8205;&#128187;") != html.npos &&
+            html.find("color: rgb(12, 34, 56)") != html.npos && html.find("color: #cc6666") != html.npos,
+            "Rich copy escapes HTML and supplies Unicode and inline RGB and palette colors");
+}
+
 int runInputProbe() {
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
     const auto requested = environment(L"STILL_PROBE_VT");
     const DWORD mode = requested == L"off" ? 0 : ENABLE_VIRTUAL_TERMINAL_INPUT;
     if (!SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | mode) ||
-        !SetConsoleMode(output, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return 2;
+        !SetConsoleMode(output, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
+        !SetConsoleOutputCP(CP_UTF8)) return 2;
     std::ofstream events(std::filesystem::path(L"input-events.txt"));
     if (!events || environment(L"STILL_PROBE_PROFILE") != L"active") return 3;
-    constexpr char ready[] = "\x1b[?2004h\x1b]52;c;5Lit5paH\x07STILL_INPUT_READY\r\n";
+    constexpr char query[] = "\x1b]52;c;?\x07\x1b_Gi=125,a=q,t=d,f=24,s=1,v=1;/wAA\x1b\\";
+    constexpr char ready[] = "\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b]52;c;5Lit5paH\x07"
+                             "\x1b_Gi=126,a=T,t=d,f=24,s=1,v=1,q=2,C=1;/wAA\x1b\\"
+                             "\x1b[38;2;12;34;56;48;2;78;90;12mSTILL_INPUT_READY\x1b[0m\r\n"
+                             "中e\u0301👩\u200d💻!\r\n";
     DWORD count = 0;
     constexpr char kitty[] = "\x1b[>1u";
     if (requested == L"kitty" && !WriteFile(output, kitty, sizeof(kitty) - 1, &count, nullptr)) return 4;
+    if (mode && !WriteFile(output, query, sizeof(query) - 1, &count, nullptr)) return 4;
     if (!WriteFile(output, ready, sizeof(ready) - 1, &count, nullptr)) return 4;
     size_t matched = 0;
     for (INPUT_RECORD record{}; ReadConsoleInputW(input, &record, 1, &count);) {
@@ -165,6 +297,143 @@ void checkInstalledCodex(HWND window, const Config& config, const std::filesyste
         }
     }
 }
+
+void testPrivateClipboard(const std::filesystem::path& scratch, bool expectPreview) {
+    const auto executable = environment(L"STILL_TEST_CODEX");
+    require(!executable.empty(), "Set STILL_TEST_CODEX to run the Codex image paste probe");
+    const auto originalStation = GetProcessWindowStation();
+    const auto originalDesktop = GetThreadDesktop(GetCurrentThreadId());
+    const auto station = CreateWindowStationW(nullptr, 0, GENERIC_READ | WINSTA_CREATEDESKTOP |
+                                             WINSTA_ACCESSCLIPBOARD, nullptr);
+    require(station && station != originalStation && SetProcessWindowStation(station),
+            "Create an isolated station for clipboard fixtures");
+    struct RestoreStation {
+        HWINSTA station, original;
+        HDESK desktop = nullptr, originalDesktop;
+        HWND window = nullptr;
+        ~RestoreStation() {
+            if (window) DestroyWindow(window);
+            SetProcessWindowStation(original);
+            if (desktop) SetThreadDesktop(originalDesktop);
+            if (desktop) CloseDesktop(desktop);
+            CloseWindowStation(station);
+        }
+    } restore{station, originalStation, nullptr, originalDesktop};
+    restore.desktop = CreateDesktopW(L"Default", nullptr, nullptr, 0, DESKTOP_CREATEWINDOW |
+                                     DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS, nullptr);
+    require(restore.desktop && SetThreadDesktop(restore.desktop), "Use the isolated clipboard desktop");
+    USEROBJECTFLAGS flags{};
+    std::array<wchar_t, 256> name{};
+    require(GetUserObjectInformationW(station, UOI_FLAGS, &flags, sizeof(flags), nullptr) &&
+            !(flags.dwFlags & WSF_VISIBLE) && CountClipboardFormats() == 0 &&
+            GetUserObjectInformationW(station, UOI_NAME, name.data(), sizeof(name), nullptr),
+            "Verify the test clipboard is empty and private");
+    restore.window = CreateWindowExW(0, L"STATIC", L"Still clipboard probe", WS_POPUP,
+                                     0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    require(restore.window != nullptr, "Create the clipboard fixture window");
+    const auto window = restore.window;
+
+    require(still::writeClipboard(window, L"中文", "<b>&#20013;&#25991;</b>"), "Write plain text and CF_HTML together");
+    std::wstring text;
+    require(still::readClipboardText(window, 32, text) == still::ClipboardRead::Success && text == L"中文",
+            "Read back Unicode text from the Win32 clipboard");
+    require(OpenClipboard(window), "Open the private clipboard to inspect the HTML data");
+    const auto html = GetClipboardData(RegisterClipboardFormatW(L"HTML Format"));
+    const auto* bytes = html ? static_cast<const char*>(GlobalLock(html)) : nullptr;
+    std::string payload = bytes ? bytes : "";
+    if (bytes) GlobalUnlock(html);
+    CloseClipboard();
+    const auto fragment = payload.find("<b>");
+    const auto fragmentEnd = payload.find("<!--EndFragment-->");
+    char offsets[96];
+    std::snprintf(offsets, sizeof(offsets), "StartFragment:%010zu\r\nEndFragment:%010zu",
+                  fragment, fragmentEnd);
+    require(fragment != payload.npos && fragmentEnd != payload.npos &&
+            payload.find(offsets) != payload.npos, "CF_HTML offsets designate the formatted fragment");
+
+    struct Bitmap {
+        BITMAPINFOHEADER header;
+        std::array<uint32_t, 16 * 16> pixels;
+    } image{{sizeof(BITMAPINFOHEADER), 16, 16, 1, 32, BI_RGB, 16 * 16 * sizeof(uint32_t)}, {}};
+    image.pixels.fill(0x00ff6633);
+    const auto bitmap = GlobalAlloc(GMEM_MOVEABLE, sizeof(image));
+    require(bitmap != nullptr, "Allocate the private screenshot fixture");
+    auto* buffer = static_cast<Bitmap*>(GlobalLock(bitmap));
+    require(buffer != nullptr, "Lock the screenshot fixture");
+    *buffer = image;
+    GlobalUnlock(bitmap);
+    require(OpenClipboard(window), "Open the private clipboard for the image fixture");
+    const bool written = EmptyClipboard() && SetClipboardData(CF_DIB, bitmap);
+    CloseClipboard();
+    if (!written) GlobalFree(bitmap);
+    require(written, "Store a bitmap in the private Windows clipboard");
+
+    const auto home = scratch / L"codex-image-home";
+    const auto temp = scratch / L"codex-image-temp";
+    std::filesystem::create_directory(home);
+    std::filesystem::create_directory(temp);
+    std::ofstream(home / L"config.toml") <<
+        "check_for_update_on_startup = false\nmodel_provider = 'fixture'\nmodel = 'gpt-5.4'\n"
+        "[model_providers.fixture]\nname = 'Clipboard fixture'\nbase_url = 'http://127.0.0.1:9/v1'\n"
+        "wire_api = 'responses'\nenv_key = 'STILL_CODEX_FIXTURE_KEY'\n";
+    const LaunchProfile profile{L"Codex image probe", executable, L"--no-daemon -s read-only -a never",
+                                scratch.wstring(), {{L"CODEX_HOME", home.wstring()}, {L"TMP", temp.wstring()},
+                                {L"TEMP", temp.wstring()}, {L"OPENAI_API_KEY", L""},
+                                {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"}}};
+    Config config;
+    config.shortcutStyle = ShortcutStyle::Tui;
+    Terminal codex(window, 19, config, scratch.wstring(), std::nullopt, &profile);
+    TerminalTestAccess::useDesktop(codex, std::wstring(name.data()) + L"\\Default");
+    codex.resize(110, 28, 8, 16);
+    codex.start();
+    try {
+        waitUntil([&] {
+            const auto display = screen(codex);
+            return display.find(L"gpt-5.4") != display.npos || codex.finished();
+        }, "Codex opens the composer with its local test profile");
+        require(!codex.finished(), "Codex stays in its local test composer");
+        key(codex, GHOSTTY_KEY_V, GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
+        codex.key(GHOSTTY_KEY_V, GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT, GHOSTTY_KEY_ACTION_RELEASE);
+        waitUntil([&] { return screen(codex).find(L"[Image #1]") != std::wstring::npos; },
+                  "Codex attaches the Win32 clipboard image through the TUI shortcut");
+        if (expectPreview) {
+            waitUntil([&] {
+                const auto& images = codex.frame().images;
+                return std::any_of(images.begin(), images.end(), [](const Frame::Image& image) {
+                    return image.pixels && !image.pixels->bgra.empty();
+                });
+            }, "Codex sends a thumbnail under the default Still configuration");
+        }
+        text.clear();
+        require(codex.pasteFromClipboard(text, 32) == PasteResult::Queued && text.empty(),
+                "The normal Paste action delegates an image-only clipboard to the application");
+        waitUntil([&] { return screen(codex).find(L"[Image #2]") != std::wstring::npos; },
+                  "The image-only Paste action attaches a second image in Codex");
+        bool png = false;
+        for (const auto& entry : std::filesystem::directory_iterator(temp)) {
+            if (!entry.is_regular_file() || entry.path().extension() != L".png") continue;
+            std::ifstream file(entry.path(), std::ios::binary);
+            std::array<uint8_t, 8> signature{};
+            file.read(reinterpret_cast<char*>(signature.data()), signature.size());
+            png |= signature == std::array<uint8_t, 8>{137, 80, 78, 71, 13, 10, 26, 10};
+        }
+        require(png, "Codex stages the clipboard attachment in a temporary PNG");
+        constexpr std::wstring_view draft = L"first clipboard line\r\nsecond clipboard line\r\n";
+        require(still::writeClipboard(window, draft) &&
+                codex.pasteFromClipboard(text, 128) == PasteResult::NeedsConfirmation && text == draft &&
+                codex.paste(text, true) == PasteResult::Queued,
+                "A multiline paste is reviewed before reaching the Codex composer");
+        waitUntil([&] {
+            const auto display = screen(codex);
+            return display.find(L"first clipboard line") != display.npos &&
+                   display.find(L"second clipboard line") != display.npos &&
+                   display.find(L"[Image #1]") != display.npos;
+        }, "Codex retains the pasted text and image in the composer without submitting");
+    } catch (...) {
+        std::cerr << narrow(codex.status()) << '\n' << narrow(screen(codex)) << '\n';
+        throw;
+    }
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -181,6 +450,23 @@ int wmain(int argc, wchar_t** argv) {
         require(checkVt(), "Verified libghostty-vt features");
         ownsScratch = std::filesystem::create_directory(scratch);
         require(ownsScratch, "Create the smoke fixture directory");
+        const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (testMode == L"--private-clipboard" || testMode == L"--private-clipboard-preview") {
+            testPrivateClipboard(scratch, testMode == L"--private-clipboard-preview");
+            std::filesystem::remove_all(scratch);
+            std::cout << "Passed Win32 clipboard formats, Codex clipboard image attachment and multiline draft.\n";
+            return 0;
+        }
+        const auto imageProbe = argc == 4 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (imageProbe == L"--image-script" || imageProbe == L"--image-command") {
+            window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
+                                     nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            require(window != nullptr, "Create the image preview probe window");
+            testImageDisplay(window, scratch, argv[2], argv[3], imageProbe == L"--image-command");
+            DestroyWindow(window);
+            std::filesystem::remove_all(scratch);
+            return 0;
+        }
         {
             std::ofstream rc(shellRc, std::ios::binary);
             rc << "export PATH=/usr/bin:/ucrt64/bin:/mingw64/bin:\"$PATH\"\n"
@@ -212,6 +498,11 @@ int wmain(int argc, wchar_t** argv) {
                 !parse(L"Still.exe --shell cmd --profile work") && !parse(L"Still.exe --shell cmd --shell bash") &&
                 !parse(L"Still.exe --working-directory . --working-directory ."),
                 "Unknown and conflicting launch options");
+        const auto imageCommand = parse(L"Still.exe --show-image \"C:\\test image.png\" --columns 40");
+        require(imageCommand && imageCommand->imagePath == L"C:\\test image.png" && imageCommand->imageColumns == 40 &&
+                !parse(L"Still.exe --columns 40") && !parse(L"Still.exe --show-image sample.png --columns 0") &&
+                !parse(L"Still.exe --show-image sample.png --shell cmd"),
+                "The native PNG command accepts a quoted path and a width and rejects mixed launch options");
         require(!parse(prefix + (scratch / L"missing").wstring() + L"\""),
                 "Nonexistent startup directory");
         Config config;
@@ -219,20 +510,34 @@ int wmain(int argc, wchar_t** argv) {
         config.directory = explorer->directory;
         config.bash = environment(L"STILL_TEST_BASH");
         const auto inheritedTerminal = environment(L"WT_SESSION");
+        const auto inheritedKitty = environment(L"KITTY_WINDOW_ID");
         SetEnvironmentVariableW(L"WT_SESSION", L"parent-terminal-fixture");
-        const auto childEnvironment = shellEnvironment(Shell::Cmd);
+        SetEnvironmentVariableW(L"KITTY_WINDOW_ID", L"parent-window");
+        const auto childEnvironment = shellEnvironment(Shell::Cmd, config);
+        auto disabled = config;
+        disabled.kittyImagePreviews = false;
+        const auto disabledEnvironment = shellEnvironment(Shell::Cmd, disabled);
+        LaunchProfile scoped;
+        scoped.environment = {{L"KITTY_WINDOW_ID", L"8"}};
+        const auto scopedEnvironment = shellEnvironment(Shell::Cmd, config, &scoped);
         SetEnvironmentVariableW(L"WT_SESSION", inheritedTerminal.empty() ? nullptr : inheritedTerminal.c_str());
-        bool ownIdentity = false, leakedIdentity = false;
-        for (auto* item = childEnvironment.data(); *item; item += std::wcslen(item) + 1) {
-            const std::wstring_view setting(item);
-            ownIdentity |= setting == L"TERM_PROGRAM=Still";
-            leakedIdentity |= _wcsnicmp(item, L"WT_SESSION=", 11) == 0;
-        }
-        require(ownIdentity && !leakedIdentity, "A new session advertises Still instead of the parent terminal");
+        SetEnvironmentVariableW(L"KITTY_WINDOW_ID", inheritedKitty.empty() ? nullptr : inheritedKitty.c_str());
+        const auto contains = [](const std::vector<wchar_t>& block, std::wstring_view prefix) {
+            for (auto* item = block.data(); *item; item += std::wcslen(item) + 1)
+                if (std::wstring_view(item).starts_with(prefix)) return true;
+            return false;
+        };
+        require(contains(childEnvironment, L"TERM_PROGRAM=Still") &&
+                !contains(childEnvironment, L"WT_SESSION=") && contains(childEnvironment, L"KITTY_WINDOW_ID=0") &&
+                !contains(disabledEnvironment, L"KITTY_WINDOW_ID=") &&
+                contains(scopedEnvironment, L"KITTY_WINDOW_ID=8"),
+                "New sessions advertise Still and respect the global preview setting and profile override");
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
         checkInstalledCodex(window, config, scratch / L"codex-home");
+        testKittyGraphics(window, config);
+        testUnicodeSelection(window, config);
         for (const auto* mode : {L"on", L"off", L"kitty", L"vt-fallback"}) {
             std::wstring module(32768, L'\0');
             const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
@@ -243,10 +548,12 @@ int wmain(int argc, wchar_t** argv) {
             const bool nativeProbe = std::wstring_view(mode) == L"off";
             profile.shiftEnterAsCtrlJ = !nativeProbe;
             profile.clipboardWrite = true;
+            profile.clipboardRead = !nativeProbe;
             if (std::wstring_view(mode) == L"vt-fallback") profile.keyboardMode = KeyboardMode::Vt;
             auto tui = config;
             tui.shortcutStyle = ShortcutStyle::Tui;
             Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
+            TerminalTestAccess::setClipboardReadFixture(probe, L"中文");
             probe.focus(true);
             require(probe.title() == profile.name, "Custom session displays its profile name");
             probe.start();
@@ -254,7 +561,15 @@ int wmain(int argc, wchar_t** argv) {
                       "Native raw-input probe starts with the profile arguments, directory and environment");
             if (probe.finished()) std::cerr << narrow(probe.status()) << '\n';
             require(!probe.finished(), "Native raw-input probe remains ready to receive keys");
-            std::cerr << "Native OSC 52 forwarded: " << (probe.takeClipboardWrite() == L"中文") << '\n';
+            require(probe.takeClipboardWrite() == L"中文", "ConPTY forwards OSC 52 writes");
+            require(probe.frame().images.size() == 1 &&
+                    probe.frame().images.front().pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255},
+                    "ConPTY forwards Kitty graphics with decoded RGB pixels");
+            waitUntil([&] { return screen(probe).find(L"中e\u0301👩\u200d💻!") != std::wstring::npos; },
+                      "ConPTY preserves native Unicode output and adjacent grapheme boundaries");
+            const auto& readyCell = probe.frame().rows.at(0).at(0);
+            require(readyCell.foreground == 0x0c2238 && readyCell.background == 0x4e5a0c,
+                    "ConPTY preserves 24-bit TUI foreground and background");
             probe.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a");
             key(probe, GHOSTTY_KEY_ENTER);
             const auto probeKey = [&](GhosttyKey physical, GhosttyMods mods) {
@@ -273,6 +588,13 @@ int wmain(int argc, wchar_t** argv) {
             constexpr std::wstring_view pasted = L"p\r\n\r\nq\r\n";
             require(probe.paste(pasted, false) == PasteResult::NeedsConfirmation, "Multiline paste is reviewed");
             require(probe.paste(pasted, true) == PasteResult::Queued, "Queue confirmed multiline input");
+            probeKey(GHOSTTY_KEY_V, GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
+            if (std::wstring_view(mode) == L"on") {
+                require(probe.mouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 4, 4, true) &&
+                        probe.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 12, 4, true) &&
+                        probe.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 20, 4, false),
+                        "ConPTY probe enables application mouse reporting");
+            }
             require(probe.paste(ProbeEnd, false) == PasteResult::Queued, "Queue the probe completion marker");
             waitUntil([&] { return probe.finished(); }, "Native input probe receives its final key");
             require(probe.status() == L"Input probe exited (0).", "Input probe wrote its console events");
@@ -283,7 +605,7 @@ int wmain(int argc, wchar_t** argv) {
                 unsigned presses = 0, releases = 0;
                 void record(unsigned down, unsigned repeat) { (down ? presses : releases) += repeat; }
                 bool complete() const { return presses >= 2 && releases >= 1; }
-            } ctrlEnter, shiftEnter, keypadEnter, shiftTab, escape;
+            } ctrlEnter, shiftEnter, keypadEnter, shiftTab, escape, imagePaste;
             for (unsigned vk, mods, character, down, repeat; events >> vk >> mods >> character >> down >> repeat;) {
                 record += std::to_string(vk) + "/" + std::to_string(mods) + "/" + std::to_string(character) +
                           (down ? "↓ " : "↑ ");
@@ -292,17 +614,31 @@ int wmain(int argc, wchar_t** argv) {
                     (mods & ENHANCED_KEY ? keypadEnter : shiftEnter).record(down, repeat);
                 if (vk == VK_TAB && (mods & SHIFT_PRESSED)) shiftTab.record(down, repeat);
                 if (vk == VK_ESCAPE && character == 27) escape.record(down, repeat);
+                if (vk == 'V' && (mods & LEFT_CTRL_PRESSED) && (mods & LEFT_ALT_PRESSED))
+                    imagePaste.record(down, repeat);
                 if (!down) continue;
                 if (character) received.push_back(static_cast<wchar_t>(character));
             }
+            constexpr std::wstring_view graphicsReply = L"\x1b_Gi=125;OK\x1b\\";
+            constexpr std::wstring_view clipboardReply = L"\x1b]52;c;5Lit5paH\x07";
+            if (const auto reply = received.find(clipboardReply); reply != received.npos)
+                received.erase(reply, clipboardReply.size());
+            else if (std::wstring_view(mode) == L"on")
+                require(false, "ConPTY forwards the OSC 52 read response to the requesting child");
+            if (const auto reply = received.find(graphicsReply); reply != received.npos)
+                received.erase(reply, graphicsReply.size());
+            else if (std::wstring_view(mode) == L"on")
+                require(false, "ConPTY forwards the Kitty graphics query response in VT input mode");
             std::cerr << "ConPTY input events (VK/modifiers/UTF-16): " << record << '\n';
             if (nativeProbe)
                 require(received.starts_with(L"a\r\r") && ctrlEnter.complete() && shiftEnter.complete() &&
-                        keypadEnter.complete() && shiftTab.complete() && escape.complete(),
-                        "ReadConsoleInput receives Win32 modifiers, keypad identity, Escape, repeat and release");
+                        keypadEnter.complete() && shiftTab.complete() && escape.complete() && imagePaste.complete(),
+                        "ReadConsoleInput preserves modifiers, keypad identity, Escape and the image paste chord");
             else require(received.starts_with(L"a\r\n"), "The configured Shift+Enter mapping sends LF after normal Enter");
             if (std::wstring_view(mode) == L"on")
-                require(received.find(L"\x1b[Z") != received.npos, "VT input receives standard back-tab");
+                require(received.find(L"\x1b[Z") != received.npos &&
+                        received.find(L"\x1b[<0;1;1M\x1b[<32;2;1M\x1b[<0;3;1m") != received.npos,
+                        "VT input receives standard back-tab and the full SGR drag sequence");
             if (std::wstring_view(mode) == L"kitty")
                 require(received.find(L"\x1b[13;5u") != received.npos &&
                         received.find(L"\x1b[9;2u") != received.npos &&
@@ -338,13 +674,14 @@ int wmain(int argc, wchar_t** argv) {
                 std::cerr << narrow(native.status()) << '\n' << narrow(screen(native)) << std::endl;
                 throw;
             }
-            if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK");
-            else if (shell == Shell::PowerShell7) command(native, L"'STILL_PWSH_' + $PSVersionTable.PSVersion.Major");
-            else command(native, L"'STILL_' + 'POWERSHELL_OK'");
-            const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK" :
-                shell == Shell::PowerShell7 ? L"STILL_PWSH_7" : L"STILL_POWERSHELL_OK";
+            if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK %KITTY_WINDOW_ID%");
+            else if (shell == Shell::PowerShell7)
+                command(native, L"'STILL_PWSH_' + $PSVersionTable.PSVersion.Major + ' ' + $env:KITTY_WINDOW_ID");
+            else command(native, L"'STILL_' + 'POWERSHELL_OK ' + $env:KITTY_WINDOW_ID");
+            const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK 0" :
+                shell == Shell::PowerShell7 ? L"STILL_PWSH_7 0" : L"STILL_POWERSHELL_OK 0";
             waitUntil([&] { return screen(native).find(marker) != std::wstring::npos; },
-                      "Native shell executes a command through ConPTY");
+                      "Native shell receives the preview setting through ConPTY");
             command(native, L"exit 7");
             waitUntil([&] { return native.finished(); }, "Native shell exits cleanly");
             require(native.status() == std::wstring(shellName(shell)) + L" exited (7).",
@@ -426,6 +763,17 @@ int wmain(int argc, wchar_t** argv) {
             require(permitted.takeClipboardWrite() == L"中文", "OSC 52 decodes Unicode clipboard text");
             TerminalTestAccess::output(permitted, "\x1b]52;c;?\x07");
             require(permitted.takeClipboardWrite().empty(), "OSC 52 clipboard reads do not write to the clipboard");
+            profile.clipboardRead = true;
+            Terminal reader(window, 18, config, config.directory, std::nullopt, &profile);
+            TerminalTestAccess::setClipboardReadFixture(reader, L"中文");
+            TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
+            const auto& replies = TerminalTestAccess::input(reader);
+            require(replies.empty() || replies.back() == "\x1b]52;c;\x07",
+                    "OSC 52 omits clipboard contents when the profile's pane is unfocused");
+            reader.focus(true);
+            TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
+            require(!replies.empty() && replies.back() == "\x1b]52;c;5Lit5paH\x07",
+                    "OSC 52 replies with base64 Unicode text only for the focused opted-in pane");
         }
         {
             Terminal input(window, 13, config, config.directory);
@@ -568,9 +916,9 @@ int wmain(int argc, wchar_t** argv) {
             waitUntil([&] { return screen(term).find(L"STILL-SMOKE>") != std::wstring::npos; },
                       "Git Bash prompt via ConPTY");
             command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
-                          L"vim --version | head -1; less --version | head -1; printf '%s%s\\n' 'SMOKE_' 'READY'");
-            waitUntil([&] { return screen(term).find(L"SMOKE_READY") != std::wstring::npos; },
-                      "Git Bash command via ConPTY");
+                          L"vim --version | head -1; less --version | head -1; printf 'SMOKE_%s %s\\n' 'READY' \"$KITTY_WINDOW_ID\"");
+            waitUntil([&] { return screen(term).find(L"SMOKE_READY 0") != std::wstring::npos; },
+                      "Git Bash receives the preview setting through ConPTY");
             auto text = screen(term);
             require(text.find(L"smoke 空格") != text.npos, "Unicode and space in startup directory");
             require(text.find(L"git version") != text.npos, "Git in Bash");

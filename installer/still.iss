@@ -26,7 +26,20 @@ VersionInfoProductVersion={#StillVersion}.0
 
 [Files]
 Source: "{#PayloadDir}\Still.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\*"; Excludes: "Still.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\ghostty-vt.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\config.ini.example"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\README.zh-CN.md"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\user-guide.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\user-guide.zh-CN.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\still-terminal.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
+
+[InstallDelete]
+Type: files; Name: "{app}\show-image.ps1"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked

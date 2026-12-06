@@ -1,5 +1,6 @@
 #include "window.h"
 #include "diagnostics.h"
+#include "image_command.h"
 
 #include <shellapi.h>
 
@@ -13,6 +14,7 @@ bool shellAvailable(Shell shell, const Config& config) {
 
 constexpr wchar_t Usage[] =
     L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>]\r\n"
+    L"Still.exe --show-image <PNG file> [--columns <count>]\r\n"
     L"Still.exe --help\r\n\r\n"
     L"Shells: bash, cmd, powershell, pwsh.\r\n"
     L"A profile is a named [profile:<name>] section in config.ini.\r\n"
@@ -86,6 +88,12 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     if (options->help) {
         showCommandLineMessage(Usage, false);
         return 0;
+    }
+    if (!options->imagePath.empty()) {
+        error = showImageInConsole(options->imagePath, options->imageColumns);
+        if (error.empty()) return 0;
+        showCommandLineMessage(error, true);
+        return 1;
     }
     if (benchmarkEnabled()) benchmarkEvent(L"entry");
     auto config = readConfig();

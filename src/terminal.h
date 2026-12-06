@@ -1,11 +1,13 @@
 #pragma once
 
+#include "clipboard.h"
 #include "config.h"
 #include "keyboard.h"
 #include <ghostty/vt.h>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -24,12 +26,25 @@ struct Cell {
 };
 
 struct Frame {
+    struct Image {
+        struct Pixels {
+            uint32_t width = 0, height = 0;
+            std::vector<uint8_t> bgra;
+        };
+        uint64_t generation = 0;
+        GhosttyImageLayer layer{};
+        int32_t column = 0, row = 0;
+        uint32_t offsetX = 0, offsetY = 0, width = 0, height = 0;
+        uint32_t sourceX = 0, sourceY = 0, sourceWidth = 0, sourceHeight = 0;
+        std::shared_ptr<const Pixels> pixels;
+    };
     struct RowState {
         uint64_t revision = 0;
         bool blinking = false;
     };
     std::vector<std::vector<Cell>> rows;
     std::vector<RowState> rowStates;
+    std::vector<Image> images;
     uint32_t background = 0;
     uint32_t foreground = 0;
     uint32_t cursorColor = 0;
@@ -82,7 +97,8 @@ public:
     std::wstring webLinkAt(int column, int row);
     void select(int column, int row, bool begin, bool word = false);
     void clearSearch();
-    std::wstring copy();
+    std::wstring copy(std::string* html = nullptr);
+    PasteResult pasteFromClipboard(std::wstring& text, size_t limit);
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
     std::optional<std::wstring> find(std::wstring_view text, bool backward);
     std::optional<std::wstring> advanceSearch();
@@ -101,6 +117,8 @@ private:
     void stopWriter();
     void reportReady(std::string_view bytes);
     void consumeOutput(const uint8_t* bytes, size_t size);
+    void captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration);
+    still::ClipboardRead readFocusedClipboard(std::wstring& text, size_t limit) const;
     void clearSearchSelectionLocked();
     struct Size {
         uint16_t columns = 80, rows = 24;
@@ -123,6 +141,10 @@ private:
     GhosttyRenderState snapshot_{};
     GhosttyRenderStateRowIterator rows_{};
     GhosttyRenderStateRowCells cells_{};
+    GhosttyRenderStateImageIterator images_{};
+    std::vector<Frame::Image> snapshotImages_;
+    uint64_t imagePlacementsGeneration_ = 0;
+    uint64_t imageStorageGeneration_ = 0;
     GhosttySearch search_{};
     SessionKeyboard keyboard_;
     GhosttyMouseEncoder mouseEncoder_{};
@@ -158,6 +180,8 @@ private:
     std::mutex clipboardMutex_;
     std::wstring clipboardWrite_;
 #ifdef STILL_SMOKE_TESTS
+    std::optional<std::wstring> clipboardReadFixture_;
+    std::wstring smokeDesktop_;
     std::atomic_bool failNextResize_{false};
     std::atomic_bool failNextRead_{false};
     std::wstring smokeRcPath_;

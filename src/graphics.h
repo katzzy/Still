@@ -53,13 +53,18 @@ private:
         std::wstring key;
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     };
+    struct ImageBitmap {
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+        bool seen = false;
+    };
     bool createDevice();
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
     bool drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn);
     void drawRows(D2D1_RECT_F bounds, float left, uint32_t background, bool textBlinkOn);
-    void drawRow(const TextRow& row, float left, uint32_t background, bool textBlinkOn,
-                 std::span<const uint8_t> atlasDrawn);
+    void drawRowBackground(const TextRow& row, float left, uint32_t background);
+    void drawRow(const TextRow& row, float left, bool textBlinkOn, std::span<const uint8_t> atlasDrawn);
+    void drawImages(const Frame& frame, GhosttyImageLayer layer, float left, float top);
     void drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn);
 
     HWND window_{};
@@ -82,6 +87,7 @@ private:
     // Keys are views into list nodes. Remove the view before releasing its node.
     std::unordered_map<std::wstring_view, std::list<Glyph>::iterator> glyphIndex_;
     std::unordered_map<UINT_PTR, PaneSurface> paneSurfaces_;
+    std::unordered_map<uint64_t, ImageBitmap> imageBitmaps_;
     TextAtlas textAtlas_;
     std::vector<TextRow> paintRows_;
 #ifdef STILL_WINDOW_TESTS
