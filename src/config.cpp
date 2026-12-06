@@ -77,6 +77,15 @@ Settings readSection(const std::wstring& path, const std::wstring& section) {
     }
     return settings;
 }
+
+const wchar_t* shellKey(Shell shell) {
+    switch (shell) {
+    case Shell::Bash: return L"bash";
+    case Shell::Cmd: return L"cmd";
+    case Shell::PowerShell7: return L"pwsh";
+    default: return L"powershell";
+    }
+}
 }
 
 std::wstring widen(std::string_view text) {
@@ -113,9 +122,8 @@ Config readConfig() {
         return size == buffer.size() - 1 ? std::wstring(fallback) : std::wstring(buffer.data(), size);
     };
     constexpr size_t MiB = 1024 * 1024;
-    const auto shell = setting(L"shell");
-    if (_wcsicmp(shell.c_str(), L"bash") == 0) config.shell = Shell::Bash;
-    if (_wcsicmp(shell.c_str(), L"cmd") == 0) config.shell = Shell::Cmd;
+    config.shell = parseShell(setting(L"shell")).value_or(config.shell);
+    if (_wcsicmp(setting(L"input-mode").c_str(), L"vt") == 0) config.keyboardMode = KeyboardMode::Vt;
     config.bash = expand(setting(L"bash"));
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
@@ -150,6 +158,10 @@ Config readConfig() {
             else if (_wcsicmp(key.c_str(), L"directory") == 0) profile.directory = expand(value);
             else if (_wcsicmp(key.c_str(), L"clipboard-write") == 0) profile.clipboardWrite = value == L"on";
             else if (_wcsicmp(key.c_str(), L"shift-enter") == 0) profile.shiftEnterAsCtrlJ = value == L"ctrl-j";
+            else if (_wcsicmp(key.c_str(), L"input-mode") == 0) {
+                if (_wcsicmp(value.c_str(), L"vt") == 0) profile.keyboardMode = KeyboardMode::Vt;
+                else if (_wcsicmp(value.c_str(), L"native") == 0) profile.keyboardMode = KeyboardMode::Native;
+            }
         }
         if (profile.executable.empty()) continue;
         profile.environment = readSection(path, L"environment:" + profile.name);
@@ -204,13 +216,44 @@ bool saveBashPath(const std::wstring& path) {
     return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str());
 }
 
+bool saveDefaultShell(Shell shell) {
+    const auto file = configFilePath(configPath());
+    return ensureConfigFile(file) &&
+           WritePrivateProfileStringW(L"terminal", L"shell", shellKey(shell), file.c_str()) &&
+           WritePrivateProfileStringW(L"terminal", L"default-profile", L"", file.c_str());
+}
+
 bool isWindowsExecutable(const std::wstring& path) {
     if (!fileExists(path)) return false;
     DWORD type{};
     return GetBinaryTypeW(path.c_str(), &type) && (type == SCS_32BIT_BINARY || type == SCS_64BIT_BINARY);
 }
 
+bool isAppExecutionAlias(const std::wstring& path) {
+    WIN32_FIND_DATAW data{};
+    const HANDLE search = FindFirstFileW(path.c_str(), &data);
+    if (search == INVALID_HANDLE_VALUE) return false;
+    FindClose(search);
+    return (data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) &&
+           data.dwReserved0 == IO_REPARSE_TAG_APPEXECLINK;
+}
+
 namespace {
+std::vector<std::filesystem::path> pathFolders() {
+    std::vector<std::filesystem::path> folders;
+    const auto paths = environment(L"PATH");
+    for (size_t start = 0; start < paths.size();) {
+        const auto end = paths.find(L';', start);
+        auto entry = expand(paths.substr(start, end - start));
+        start = end == paths.npos ? paths.size() : end + 1;
+        if (entry.size() > 1 && entry.front() == L'"' && entry.back() == L'"')
+            entry = entry.substr(1, entry.size() - 2);
+        std::filesystem::path folder(entry);
+        if (folder.is_absolute()) folders.push_back(std::move(folder));
+    }
+    return folders;
+}
+
 std::wstring findBash(const Config& config) {
     if (isWindowsExecutable(config.bash)) return config.bash;
     std::wstring rootBuffer(32768, L'\0');
@@ -229,15 +272,8 @@ std::wstring findBash(const Config& config) {
         auto bash = root + (std::wstring_view(key) == L"LOCALAPPDATA" ? L"\\Programs" : L"") + L"\\Git\\bin\\bash.exe";
         if (isWindowsExecutable(bash)) return bash;
     }
-    auto paths = environment(L"PATH");
-    for (size_t start = 0; start < paths.size();) {
-        auto end = paths.find(L';', start);
-        auto entry = expand(paths.substr(start, end - start));
-        start = end == paths.npos ? paths.size() : end + 1;
-        if (entry.size() > 1 && entry.front() == L'"' && entry.back() == L'"')
-            entry = entry.substr(1, entry.size() - 2);
-        std::filesystem::path folder(entry);
-        if (!folder.is_absolute() || !fileExists((folder / L"git.exe").wstring())) continue;
+    for (const auto& folder : pathFolders()) {
+        if (!fileExists((folder / L"git.exe").wstring())) continue;
         for (const auto& root : {folder, folder.parent_path(), folder.parent_path().parent_path()}) {
             auto bash = (root / L"bin" / L"bash.exe").wstring();
             if (isWindowsExecutable(bash)) return bash;
@@ -245,18 +281,78 @@ std::wstring findBash(const Config& config) {
     }
     return {};
 }
+
+bool isPowerShell7(const std::wstring& path) {
+    if (!isWindowsExecutable(path)) return false;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), nullptr);
+    if (!size) return false;
+    std::vector<char> info(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, info.data())) return false;
+    void* value = nullptr;
+    UINT length = 0;
+    return VerQueryValueW(info.data(), L"\\", &value, &length) && length >= sizeof(VS_FIXEDFILEINFO) &&
+           HIWORD(static_cast<const VS_FIXEDFILEINFO*>(value)->dwProductVersionMS) == 7;
+}
+
+std::wstring findPowerShell7() {
+    constexpr auto appPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pwsh.exe";
+    wchar_t registered[32768];
+    for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        for (auto view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
+            DWORD size = sizeof(registered);
+            if (RegGetValueW(hive, appPath, nullptr, RRF_RT_REG_SZ | view, nullptr, registered, &size) == ERROR_SUCCESS &&
+                std::filesystem::path(registered).is_absolute() && isPowerShell7(registered)) return registered;
+        }
+    }
+    for (auto key : {L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {
+        auto root = environment(key);
+        if (root.empty()) continue;
+        if (std::wstring_view(key) == L"LOCALAPPDATA") root += L"\\Programs";
+        auto path = root + L"\\PowerShell\\7\\pwsh.exe";
+        if (isPowerShell7(path)) return path;
+    }
+    for (const auto& folder : pathFolders()) {
+        auto path = (folder / L"pwsh.exe").wstring();
+        if (isPowerShell7(path)) return path;
+    }
+    const auto local = environment(L"LOCALAPPDATA");
+    if (!local.empty()) {
+        auto alias = local + L"\\Microsoft\\WindowsApps\\pwsh.exe";
+        if (isAppExecutionAlias(alias)) return alias;
+    }
+    return {};
+}
+}
+
+std::optional<Shell> parseShell(std::wstring_view value) {
+    if (value.empty()) return std::nullopt;
+    for (const auto shell : BuiltinShells)
+        if (CompareStringOrdinal(value.data(), static_cast<int>(value.size()), shellKey(shell), -1, TRUE) == CSTR_EQUAL)
+            return shell;
+    return std::nullopt;
 }
 
 const wchar_t* shellName(Shell shell) {
     switch (shell) {
     case Shell::Cmd: return L"Command Prompt";
     case Shell::PowerShell: return L"Windows PowerShell";
+    case Shell::PowerShell7: return L"PowerShell 7";
     default: return L"Git Bash";
+    }
+}
+
+const wchar_t* shellExecutableName(Shell shell) {
+    switch (shell) {
+    case Shell::Bash: return L"bash.exe";
+    case Shell::Cmd: return L"cmd.exe";
+    case Shell::PowerShell7: return L"pwsh.exe";
+    default: return L"powershell.exe";
     }
 }
 
 std::wstring shellPath(Shell shell, const Config& config) {
     if (shell == Shell::Bash) return findBash(config);
+    if (shell == Shell::PowerShell7) return findPowerShell7();
     wchar_t system[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system, static_cast<UINT>(std::size(system)));
     if (!length || length >= std::size(system)) return {};

@@ -1,0 +1,897 @@
+#include "window.h"
+#include "diagnostics.h"
+#include "resource.h"
+
+#include <commctrl.h>
+#include <commdlg.h>
+#include <dwmapi.h>
+#include <imm.h>
+#include <shellapi.h>
+#include <shobjidl.h>
+#include <windowsx.h>
+#include <algorithm>
+#include <array>
+#include <bitset>
+#include <cmath>
+#include <cwctype>
+#include <functional>
+#include <memory>
+#include <utility>
+#ifdef STILL_WINDOW_TESTS
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+
+struct GraphicsTestAccess {
+    static size_t paintedRows(const Graphics& graphics) { return graphics.paintedRows_; }
+    static auto atlas(const Graphics& graphics) { return graphics.textAtlas_.counters(); }
+    static auto atlasPages(const Graphics& graphics) { return graphics.textAtlas_.pageCount(); }
+    static void directText(Graphics& graphics, bool value) { graphics.forceDirectText_ = value; }
+    static size_t surfaces(const Graphics& graphics) { return graphics.paneSurfaces_.size(); }
+    static bool retained(const Graphics& graphics, UINT_PTR session) {
+        const auto pane = graphics.paneSurfaces_.find(session);
+        return pane != graphics.paneSurfaces_.end() && pane->second.bitmap;
+    }
+    static bool lru(Graphics& graphics) {
+        Cell hot{L"A"}, cold{L"B"};
+        const auto hotLayout = graphics.glyph(hot), coldLayout = graphics.glyph(cold);
+        if (!hotLayout || !coldLayout) return false;
+        for (wchar_t character = 0x4e00; character < 0x6000; ++character) {
+            Cell cell{std::wstring(1, character)};
+            if (!graphics.glyph(cell) || graphics.glyph(hot).Get() != hotLayout.Get()) return false;
+        }
+        return graphics.glyphs_.size() == 4096 && graphics.glyphIndex_.size() == graphics.glyphs_.size() &&
+               graphics.glyph(cold).Get() != coldLayout.Get();
+    }
+    static std::vector<uint32_t> readFrame(Graphics& graphics) {
+        if (FAILED(graphics.context_->EndDraw())) return {};
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> buffer, staging;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext;
+        if (FAILED(graphics.swap_->GetBuffer(0, IID_PPV_ARGS(&buffer)))) return {};
+        graphics.d3d_->GetImmediateContext(&d3dContext);
+        D3D11_TEXTURE2D_DESC description{};
+        buffer->GetDesc(&description);
+        description.Usage = D3D11_USAGE_STAGING;
+        description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        description.BindFlags = description.MiscFlags = 0;
+        if (FAILED(graphics.d3d_->CreateTexture2D(&description, nullptr, &staging))) return {};
+        std::vector<uint32_t> pixels(static_cast<size_t>(description.Width) * description.Height);
+        d3dContext->CopyResource(staging.Get(), buffer.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(d3dContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+        for (UINT row = 0; row < description.Height; ++row)
+            std::memcpy(pixels.data() + static_cast<size_t>(row) * description.Width,
+                        static_cast<const char*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
+                        static_cast<size_t>(description.Width) * sizeof(uint32_t));
+        d3dContext->Unmap(staging.Get(), 0);
+        return pixels;
+    }
+};
+
+struct TerminalTestAccess {
+    static void output(Terminal& terminal, std::string_view bytes) {
+        terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    }
+    static void stallShutdown(Terminal& terminal) { terminal.stallShutdown_ = true; }
+    static auto requestedSize(Terminal& terminal) {
+        std::lock_guard lock(terminal.terminalMutex_);
+        return terminal.desiredSize_;
+    }
+};
+#endif
+
+namespace still {
+constexpr wchar_t ClassName[] = L"StillTerminal.Window";
+constexpr UINT ShellChosen = WM_APP + 10;
+constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
+HINSTANCE instance;
+int windows = 0;
+int closingWindows = 0;
+bool timerFallback = false;
+
+uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
+    uint32_t color = 0;
+    for (unsigned shift : {0u, 8u, 16u}) {
+        auto first = (base >> shift) & 255u;
+        auto second = (ink >> shift) & 255u;
+        color |= ((first * (100 - amount) + second * amount) / 100) << shift;
+    }
+    return color;
+}
+
+COLORREF winColor(uint32_t color) {
+    return RGB(color >> 16, color >> 8, color);
+}
+
+bool highContrastEnabled() {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+struct ShellPopup {
+    struct Item {
+        std::wstring label;
+        WPARAM command;
+    };
+
+    ShellPopup(UINT dpi, const Config& config) : dpi(dpi),
+        surface(winColor(blend(config.background, config.foreground, 5))),
+        highlight(winColor(blend(config.background, config.foreground, 14))),
+        text(winColor(config.foreground)), edge(winColor(blend(config.background, config.foreground, 20))),
+        highlightedText(text) {
+        if (highContrastEnabled()) {
+            surface = GetSysColor(COLOR_MENU);
+            highlight = GetSysColor(COLOR_HIGHLIGHT);
+            text = edge = GetSysColor(COLOR_MENUTEXT);
+            highlightedText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        }
+        LOGFONTW font{};
+        font.lfHeight = -scale(13);
+        font.lfWeight = FW_NORMAL;
+        wcscpy_s(font.lfFaceName, L"Segoe UI");
+        regular = CreateFontIndirectW(&font);
+        brush = CreateSolidBrush(surface);
+    }
+
+    ~ShellPopup() {
+        if (window) DestroyWindow(window);
+        if (brush) DeleteObject(brush);
+        if (regular) DeleteObject(regular);
+    }
+
+    void append(std::wstring label, WPARAM command, bool isDefault = false) {
+        if (isDefault) defaultIndex = static_cast<int>(items.size());
+        items.push_back({std::move(label), command});
+    }
+
+    int scale(int dip) const { return MulDiv(dip, dpi, 96); }
+
+    int width(HWND parent) const {
+        LONG content = 0;
+        if (const auto dc = GetDC(parent)) {
+            const auto previous = SelectObject(dc, regular);
+            for (const auto& item : items) {
+                SIZE size{};
+                if (GetTextExtentPoint32W(dc, item.label.c_str(), static_cast<int>(item.label.size()), &size))
+                    content = std::max(content, size.cx);
+            }
+            SelectObject(dc, previous);
+            ReleaseDC(parent, dc);
+        }
+        return std::clamp(static_cast<int>(content) + scale(32), scale(166), scale(340));
+    }
+
+    void paintFrame(HDC dc, RECT area) const {
+        FillRect(dc, &area, brush);
+        const auto border = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        const auto previous = SetDCBrushColor(dc, edge);
+        FrameRect(dc, &area, border);
+        SetDCBrushColor(dc, previous);
+    }
+
+    void draw(const DRAWITEMSTRUCT& draw) const {
+        if (draw.itemID >= items.size()) return;
+        const auto& label = items[draw.itemID].label;
+        const bool selected = (draw.itemState & ODS_SELECTED) != 0;
+        const auto dc = draw.hDC;
+        RECT row = draw.rcItem;
+        FillRect(dc, &row, brush);
+        const int saved = SaveDC(dc);
+        if (!saved) return;
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        const auto colorBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        if (draw.itemID == dividerIndex) {
+            const RECT divider{row.left + scale(8), row.top, row.right - scale(8), row.top + 1};
+            SetDCBrushColor(dc, edge);
+            FillRect(dc, &divider, colorBrush);
+        }
+        if (selected) {
+            SetDCBrushColor(dc, highlight);
+            const int radius = scale(8);
+            RoundRect(dc, row.left + scale(3), row.top + scale(1), row.right - scale(3), row.bottom - scale(1),
+                      radius, radius);
+        }
+        row.left += scale(14);
+        row.right -= scale(10);
+        SelectObject(dc, regular);
+        SetTextColor(dc, selected ? highlightedText : text);
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, label.c_str(), static_cast<int>(label.size()), &row,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        RestoreDC(dc, saved);
+    }
+
+    bool show(HWND parent, POINT anchor);
+    void close(bool restoreFocus);
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
+                                          UINT_PTR id, DWORD_PTR data);
+
+    HWND owner{}, window{}, list{};
+    UINT dpi;
+    COLORREF surface, highlight, text, edge, highlightedText;
+    HBRUSH brush{};
+    HFONT regular{};
+    int defaultIndex = -1;
+    size_t dividerIndex = SIZE_MAX;
+    std::vector<Item> items;
+};
+
+bool ShellPopup::show(HWND parent, POINT anchor) {
+    if (!brush || !regular || items.empty()) return false;
+    constexpr wchar_t name[] = L"StillTerminal.ShellPicker";
+    WNDCLASSEXW type{sizeof(type)};
+    type.lpfnWndProc = procedure;
+    type.cbWndExtra = sizeof(LONG_PTR);
+    type.hInstance = instance;
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.lpszClassName = name;
+    if (!RegisterClassExW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+    const auto& work = monitor.rcWork;
+    const int row = scale(28), inset = scale(4);
+    const int visible = std::clamp<int>((work.bottom - work.top - 2 * inset) / row, 1,
+                                        static_cast<int>(items.size()));
+    const bool scroll = visible < static_cast<int>(items.size());
+    const int height = visible * row + 2 * inset;
+    const int widthPx = std::min<int>(width(parent) + (scroll ? GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) : 0),
+                                      work.right - work.left);
+    anchor.x = std::clamp<LONG>(anchor.x, work.left, work.right - widthPx);
+    if (anchor.y + height > work.bottom) anchor.y -= height + scale(32);
+    anchor.y = std::clamp<LONG>(anchor.y, work.top, std::max(work.top, work.bottom - height));
+    owner = parent;
+    window = CreateWindowExW(WS_EX_TOOLWINDOW, name, L"Choose Shell", WS_POPUP | WS_CLIPCHILDREN,
+                             anchor.x, anchor.y, widthPx, height, parent, nullptr, instance, this);
+    if (!window) return false;
+    const DWORD style = WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
+                        (scroll ? WS_VSCROLL : 0);
+    list = CreateWindowExW(0, L"LISTBOX", L"Shell", style, inset, inset, widthPx - 2 * inset,
+                           height - 2 * inset, window, nullptr, instance, nullptr);
+    if (!list || !SetWindowSubclass(list, listProcedure, 1, reinterpret_cast<DWORD_PTR>(this))) {
+        DestroyWindow(window);
+        return false;
+    }
+    SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(regular), FALSE);
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, row);
+    for (const auto& item : items) {
+        if (SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.label.c_str())) < 0) {
+            DestroyWindow(window);
+            return false;
+        }
+    }
+    ShowWindow(window, SW_SHOW);
+    SetFocus(list);
+    return true;
+}
+
+void ShellPopup::close(bool restoreFocus) {
+    if (window) DestroyWindow(window);
+    if (restoreFocus && IsWindowVisible(owner)) SetFocus(owner);
+}
+
+LRESULT CALLBACK ShellPopup::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+        SetWindowLongPtrW(window, 0, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+    auto* popup = reinterpret_cast<ShellPopup*>(GetWindowLongPtrW(window, 0));
+    if (!popup) return DefWindowProcW(window, message, wparam, lparam);
+    switch (message) {
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE) PostMessageW(window, WM_CLOSE, 0, 0);
+        break;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(window, &paint);
+        RECT area{};
+        GetClientRect(window, &area);
+        popup->paintFrame(dc, area);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_CTLCOLORLISTBOX: return reinterpret_cast<LRESULT>(popup->brush);
+    case WM_DRAWITEM:
+        popup->draw(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        return TRUE;
+    case WM_NCDESTROY:
+        popup->window = popup->list = nullptr;
+        SetWindowLongPtrW(window, 0, 0);
+        break;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+LRESULT CALLBACK ShellPopup::listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
+                                           UINT_PTR id, DWORD_PTR data) {
+    auto& popup = *reinterpret_cast<ShellPopup*>(data);
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(list, listProcedure, id);
+    if (message == WM_KEYDOWN && wparam == VK_ESCAPE) {
+        popup.close(true);
+        return 0;
+    }
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) {
+        const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
+        if (!HIWORD(hit)) {
+            const auto index = LOWORD(hit);
+            if (index != SendMessageW(list, LB_GETCURSEL, 0, 0)) SendMessageW(list, LB_SETCURSEL, index, 0);
+        }
+        if (message == WM_LBUTTONUP && HIWORD(hit)) return DefSubclassProc(list, message, wparam, lparam);
+    } else if (message != WM_KEYDOWN || wparam != VK_RETURN) {
+        return DefSubclassProc(list, message, wparam, lparam);
+    }
+    if (message == WM_MOUSEMOVE) return DefSubclassProc(list, message, wparam, lparam);
+    auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (selected == LB_ERR) selected = std::max(0, popup.defaultIndex);
+    const auto owner = popup.owner;
+    const auto command = popup.items[selected].command;
+    popup.close(true);
+    PostMessageW(owner, ShellChosen, command, 0);
+    return 0;
+}
+
+const wchar_t* recoveryLabel(RecoveryAction action) {
+    switch (action) {
+    case RecoveryAction::LocateBash: return L"Locate Git Bash…";
+    case RecoveryAction::ChooseFolder: return L"Choose Folder…";
+    case RecoveryAction::Restart: return L"Restart Shell";
+    }
+    return L"Restart Shell";
+}
+
+std::wstring chooseFolder(HWND owner) {
+    struct Apartment {
+        const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+    } apartment;
+    const auto pick = [&](std::wstring& folder) -> HRESULT {
+        if (FAILED(apartment.result)) return apartment.result;
+        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+        HRESULT result = CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        if (FAILED(result)) return result;
+        if (FAILED(result = dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
+                                               FOS_NOCHANGEDIR))) return result;
+        if (FAILED(result = dialog->SetTitle(L"Choose a starting folder"))) return result;
+        if (FAILED(result = dialog->Show(owner))) return result;
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        if (FAILED(result = dialog->GetResult(&item))) return result;
+        PWSTR path = nullptr;
+        if (FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return result;
+        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(path, CoTaskMemFree);
+        folder = selected.get();
+        return S_OK;
+    };
+    std::wstring folder;
+    const auto result = pick(folder);
+    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        MessageBoxW(owner, L"Could not open the folder picker.", L"Still Terminal", MB_OK | MB_ICONERROR);
+    return folder;
+}
+
+void Window::openShellMenu() {
+    if (shellPopup_ && shellPopup_->window) {
+        shellPopup_->close(true);
+        return;
+    }
+    auto popup = std::make_unique<ShellPopup>(dpi_, config_);
+    populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), !shellPath(Shell::PowerShell7, config_).empty());
+    POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
+    ClientToScreen(window_, &anchor);
+    if (popup->show(window_, anchor)) shellPopup_ = std::move(popup);
+}
+
+void Window::populateShellMenu(ShellPopup& popup, bool hasBash, bool hasPowerShell7) const {
+    auto defaultShell = config_.shell;
+    if ((defaultShell == Shell::Bash && !hasBash) || (defaultShell == Shell::PowerShell7 && !hasPowerShell7))
+        defaultShell = Shell::PowerShell;
+    for (size_t i = 0; i < std::size(BuiltinShells); ++i) {
+        const auto shell = BuiltinShells[i];
+        if ((shell == Shell::Bash && !hasBash) || (shell == Shell::PowerShell7 && !hasPowerShell7)) continue;
+        popup.append(shellName(shell), i, config_.defaultProfile.empty() && shell == defaultShell);
+    }
+    popup.dividerIndex = popup.items.size();
+    for (size_t i = 0; i < config_.profiles.size(); ++i) {
+        const auto& profile = config_.profiles[i];
+        popup.append(profile.name, i + std::size(BuiltinShells),
+                     _wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0);
+    }
+    if (!hasBash) popup.append(L"Add Git Bash…", AddGitBash);
+}
+
+void Window::recover() {
+    if (!terminal() || !terminal()->finished()) return;
+    switch (terminal()->recovery()) {
+    case RecoveryAction::LocateBash: {
+        const auto session = terminal()->id();
+        if (locateBash() && terminal() && terminal()->id() == session) retry();
+        break;
+    }
+    case RecoveryAction::ChooseFolder: {
+        const auto session = terminal()->id();
+        auto directory = chooseFolder(window_);
+        if (!directory.empty() && terminal() && terminal()->id() == session)
+            retry(std::move(directory));
+        break;
+    }
+    case RecoveryAction::Restart: retry(); break;
+    }
+}
+
+void Window::toggleSearch(bool show) {
+    cancelDrag();
+    if (show && !searchInput_) {
+        searchInput_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
+        searchNext_ = CreateWindowExW(0, L"BUTTON", L"Find", WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
+        searchClose_ = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | BS_PUSHBUTTON,
+            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
+        for (auto child : {searchInput_, searchNext_, searchClose_})
+            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        SendMessageW(searchInput_, EM_SETLIMITTEXT, 2048, 0);
+    }
+    for (auto child : {searchInput_, searchNext_, searchClose_}) if (child) ShowWindow(child, show ? SW_SHOW : SW_HIDE);
+    if (show) {
+        SetFocus(searchInput_);
+        SendMessageW(searchInput_, EM_SETSEL, 0, -1);
+    } else {
+        resetSearch();
+        SetFocus(window_);
+    }
+    layout();
+    redraw();
+}
+
+void Window::search(bool reverse) {
+    if (!searching() || !terminal()) return;
+    std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
+    query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
+    KillTimer(window_, SearchTimer);
+    auto result = terminal()->find(query, reverse);
+    if (!result && !SetTimer(window_, SearchTimer, 10, nullptr))
+        result = L"Could not schedule search. Press Enter to retry.";
+    showSearchResult(std::move(result));
+}
+
+void Window::resetSearch() {
+    KillTimer(window_, SearchTimer);
+    if (terminal()) terminal()->clearSearch();
+    searchStatus_.clear();
+}
+
+void Window::showSearchResult(std::optional<std::wstring> result) {
+    if (result) {
+        KillTimer(window_, SearchTimer);
+        searchStatus_ = std::move(*result);
+    } else {
+        searchStatus_ = L"Searching…";
+    }
+    redraw();
+}
+
+void Window::openConfig() {
+    const auto file = configPath();
+    if (!ensureConfigFile(file)) {
+        const auto message = L"Could not create the configuration file:\n" + file;
+        MessageBoxW(window_, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+        return;
+    }
+
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (length && length < MAX_PATH) {
+        const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
+        const auto argument = L"\"" + file + L"\"";
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", notepad.c_str(), argument.c_str(),
+                                                   nullptr, SW_SHOWNORMAL)) > 32) return;
+    }
+    const auto message = L"Could not open the configuration file in Notepad:\n" + file;
+    MessageBoxW(window_, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+}
+
+void Window::zoomFont(int delta) {
+    const float points = delta ? std::clamp(points_ + static_cast<float>(delta), 7.f, 48.f) : config_.points;
+    if (!graphicsReady_) return;
+    if (!graphics_.setFont(points, dpi_)) {
+        OutputDebugStringW(L"Still Terminal: could not change font size.\n");
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    points_ = points;
+    layout();
+    redraw();
+}
+
+LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (const auto input = inputMessage(message, wparam, lparam)) return *input;
+    switch (message) {
+    case ShellChosen: {
+        if (destroyed_) return 0;
+        if (wparam == AddGitBash) {
+            if (locateBash()) newTab({}, Shell::Bash);
+        } else if (wparam < std::size(BuiltinShells)) newTab({}, BuiltinShells[wparam]);
+        else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
+            newTab({}, std::nullopt, &config_.profiles[index]);
+        return 0;
+    }
+    case WM_GETOBJECT:
+        if (static_cast<LONG>(lparam) == UiaRootObjectId)
+            return accessibleWindowObject(accessibility_, wparam, lparam);
+        break;
+    case AccessibilityQuery: {
+        AccessibilitySnapshot* request = nullptr;
+        {
+            std::lock_guard lock(accessibility_->mutex);
+            if (auto entry = accessibility_->requests.find(wparam); entry != accessibility_->requests.end())
+                request = entry->second;
+        }
+        if (!request || destroyed_) return FALSE;
+        readAccessibility(*request);
+        return TRUE;
+    }
+    case AccessibilityInvoke:
+        if (destroyed_ || sessions_.tabs_.empty()) return 0;
+        if (wparam == AccessibleItem::Tab) {
+            for (size_t index = 0; index < sessions_.tabs_.size(); ++index)
+                if (sessions_.tabs_[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
+        } else {
+            Pane* selected = nullptr;
+            visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+                if (pane.terminal->id() == static_cast<UINT_PTR>(lparam)) selected = &pane;
+            });
+            if (selected && wparam == AccessibleItem::Recovery) {
+                const auto button = recoveryButtonRect(*selected);
+                if (!IsWindowVisible(window_) || IsIconic(window_) || IsRectEmpty(&button)) return 0;
+            }
+            if (selected && (wparam == AccessibleItem::Pane || wparam == AccessibleItem::Recovery)) {
+                focusPane(selected);
+                SetFocus(window_);
+                if (wparam == AccessibleItem::Recovery) recover();
+            }
+        }
+        return 0;
+    case WM_CREATE: {
+        dpi_ = GetDpiForWindow(window_);
+        graphicsReady_ = graphics_.initialize(window_, config_);
+        BOOL dark = TRUE;
+        DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
+        DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
+        newTab(std::move(sessions_.initialDirectory_));
+        ++windows;
+        counted_ = true;
+        auto blinkTime = GetCaretBlinkTime();
+        if (blinkTime && blinkTime != INFINITE) SetTimer(window_, BlinkTimer, blinkTime, nullptr);
+        SetTimer(window_, StartupTimer, 32, nullptr);
+        return 0;
+    }
+    case WM_NCCALCSIZE: {
+        RECT& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
+                              : *reinterpret_cast<RECT*>(lparam);
+        const LONG top = client.top;
+        const UINT dpi = GetDpiForWindow(window_);
+        DefWindowProcW(window_, message, wparam, lparam);
+        client.top = top;
+        if (IsZoomed(window_))
+            client.top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        return 0;
+    }
+    case WM_NCHITTEST: {
+        auto native = DefWindowProcW(window_, message, wparam, lparam);
+        if (native == HTLEFT || native == HTRIGHT || native == HTTOP || native == HTBOTTOM ||
+            native == HTTOPLEFT || native == HTTOPRIGHT || native == HTBOTTOMLEFT || native == HTBOTTOMRIGHT)
+            return native;
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window_, &point);
+        if (!IsZoomed(window_) && point.y < scale(4)) return HTTOP;
+        if (int caption = captionAt(point); caption >= 0) return CaptionHit[caption];
+        if (point.y >= header()) return HTCLIENT;
+        if (chrome_.containsTabControl(point)) return HTCLIENT;
+        return HTCAPTION;
+    }
+    case WM_NCMOUSEMOVE: {
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window_, &point);
+        int caption = captionAt(point);
+        if (caption != input_.captionHot_) { input_.captionHot_ = caption; redraw(); }
+        if (caption >= 0) {
+            TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window_, 0};
+            TrackMouseEvent(&tracking);
+        }
+        break;
+    }
+    case WM_NCMOUSELEAVE: input_.captionHot_ = -1; redraw(); break;
+    case WM_NCLBUTTONDBLCLK:
+        if (wparam == HTCAPTION) {
+            ShowWindow(window_, IsZoomed(window_) ? SW_RESTORE : SW_MAXIMIZE);
+            return 0;
+        }
+        break;
+    case WM_NCLBUTTONDOWN:
+        for (int i = 0; i < 3; ++i) if (wparam == static_cast<WPARAM>(CaptionHit[i])) {
+            input_.captionPressed_ = input_.captionHot_ = i;
+            SetCapture(window_);
+            redraw();
+            return 0;
+        }
+        break;
+    case WM_GETMINMAXINFO: {
+        auto& info = *reinterpret_cast<MINMAXINFO*>(lparam);
+        info.ptMinTrackSize = {scale(400), scale(230)};
+        return 0;
+    }
+    case WM_DPICHANGED: {
+        dpi_ = HIWORD(wparam);
+        if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
+            OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
+        auto& rect = *reinterpret_cast<RECT*>(lparam);
+        SetWindowPos(window_, nullptr, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                     SWP_NOACTIVATE | SWP_NOZORDER);
+        layout();
+        redraw();
+        return 0;
+    }
+    case WM_ENTERSIZEMOVE:
+        sizingWindow_ = true;
+        return 0;
+    case WM_EXITSIZEMOVE:
+        sizingWindow_ = false;
+        layout();
+        redraw();
+        return 0;
+    case WM_SIZE:
+        if (wparam == SIZE_MINIMIZED) {
+            KillTimer(window_, FrameTimer);
+            framePending_ = false;
+            for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
+        } else {
+            layout();
+            redraw();
+        }
+        return 0;
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        PAINTSTRUCT paintInfo{};
+        auto dc = BeginPaint(window_, &paintInfo);
+        struct PaintScope {
+            HWND window;
+            PAINTSTRUCT& info;
+            ~PaintScope() { EndPaint(window, &info); }
+        } scope{window_, paintInfo};
+        if (!IsIconic(window_)) paint(dc);
+        return 0;
+    }
+    case SessionUpdate: {
+        auto acknowledge = [&](auto&& visit, Pane& pane) -> Terminal* {
+            if (pane.terminal) {
+                return pane.terminal->id() == wparam ? pane.terminal.get() : nullptr;
+            }
+            if (auto* first = visit(visit, *pane.first)) return first;
+            return visit(visit, *pane.second);
+        };
+        for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
+            auto* updated = acknowledge(acknowledge, *sessions_.tabs_[i].root);
+            if (!updated) continue;
+            updated->acknowledge();
+            const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
+            if (updated->takeBell() && !foreground) {
+                sessions_.tabs_[i].attention = true;
+                redraw();
+            }
+            auto clipboard = updated->takeClipboardWrite();
+            if (foreground && GetFocus() == window_ && !clipboard.empty())
+                writeClipboard(window_, clipboard);
+            if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
+                framePending_ = true;
+                if (!SetTimer(window_, FrameTimer, 10, nullptr)) {
+                    framePending_ = false;
+                    redraw();
+                }
+            }
+            break;
+        }
+        return 0;
+    }
+    case WM_TIMER:
+        if (wparam == FrameDeadlineTimer) {
+            KillTimer(window_, wparam);
+            if (!IsIconic(window_)) redraw();
+        } else if (wparam == FrameTimer || wparam == StartupTimer) {
+            KillTimer(window_, wparam);
+            framePending_ = false;
+            if (wparam == StartupTimer) layout();
+            redraw();
+        } else if (wparam == BlinkTimer) {
+            if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {
+                auto& cursor = terminal()->frame().cursor;
+                if (!cursor.visible || !cursor.blinking) break;
+                blink_ = !blink_;
+                redraw();
+            }
+        } else if (wparam == TextBlinkTimer) {
+            if (hasBlinkingText_ && !IsIconic(window_)) {
+                textBlink_ = !textBlink_;
+                redraw();
+            }
+        } else if (wparam == SearchTimer) {
+            if (searching() && terminal()) {
+                if (auto result = terminal()->advanceSearch()) showSearchResult(std::move(result));
+            }
+            else resetSearch();
+        } else if (wparam == ReapTimer) {
+            reapSessions();
+        }
+        return 0;
+    case WM_ACTIVATE:
+        activated_ = LOWORD(wparam) != WA_INACTIVE;
+        if (!activated_) {
+            cancelDrag();
+            releaseKeys();
+        }
+        if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
+        if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+        redraw();
+        break;
+    case WM_SETFOCUS: case WM_KILLFOCUS:
+        if (message == WM_KILLFOCUS) releaseKeys();
+        if (terminal()) terminal()->focus(activated_ && message == WM_SETFOCUS);
+        blink_ = true;
+        redraw();
+        break;
+    case WM_COMMAND:
+        if (LOWORD(wparam) == SearchInput && HIWORD(wparam) == EN_CHANGE) {
+            resetSearch();
+            redraw();
+        }
+        if (LOWORD(wparam) == SearchNext) search(false);
+        if (LOWORD(wparam) == SearchClose) toggleSearch(false);
+        return 0;
+    case WM_CLOSE:
+        if (!destroyed_ && shellPopup_) shellPopup_->close(false);
+        closeWindowSessions();
+        return 0;
+    case WM_DESTROY:
+        if (destroyed_) --closingWindows;
+        if (counted_ && --windows == 0) PostQuitMessage(0);
+        return 0;
+    }
+    return DefWindowProcW(window_, message, wparam, lparam);
+}
+
+LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    auto* self = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (message == WM_NCCREATE) {
+        auto* create = reinterpret_cast<CREATESTRUCTW*>(lparam);
+        auto& owner = *static_cast<std::unique_ptr<Window>*>(create->lpCreateParams);
+        self = owner.get();
+        SetLastError(0);
+        if (!SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self)) && GetLastError())
+            return FALSE;
+        owner.release();
+        self->window_ = window;
+        self->accessibility_->window = window;
+    }
+    if (!self) return DefWindowProcW(window, message, wparam, lparam);
+    if (message == WM_NCDESTROY) {
+        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+        self->accessibility_->window = nullptr;
+        delete self;
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+    try {
+        return self->handle(message, wparam, lparam);
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::WindowMessage);
+        if (message == WM_CREATE) return -1;
+        if (message == WM_PAINT) {
+            self->graphics_.resetDevice();
+            return 0;
+        }
+        return DefWindowProcW(window, message, wparam, lparam);
+    }
+}
+
+BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
+    if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
+    auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!state) return TRUE;
+    if (state->frameFallbackAt_ && state->frameFallbackAt_ <= GetTickCount64()) {
+        state->frameFallbackAt_ = 0;
+        SendMessageW(window, WM_TIMER, FrameDeadlineTimer, 0);
+    }
+    if (state->sessions_.reapFallback_ || (state->destroyed_ && !state->sessions_.retired_.empty()))
+        SendMessageW(window, WM_TIMER, ReapTimer, 0);
+    state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_))
+        *reinterpret_cast<bool*>(fallback) = true;
+    return TRUE;
+}
+
+HWND createWindow(std::wstring directory) {
+    if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
+    auto state = std::make_unique<Window>(std::move(directory));
+    UINT dpi = GetDpiForSystem();
+    int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
+    POINT pointer{};
+    GetCursorPos(&pointer);
+    MONITORINFO monitor{};
+    monitor.cbSize = sizeof(monitor);
+    RECT work{};
+    if (GetMonitorInfoW(MonitorFromPoint(pointer, MONITOR_DEFAULTTOPRIMARY), &monitor))
+        work = monitor.rcWork;
+    else SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const int x = work.left + std::max(0L, (work.right - work.left - width) / 2);
+    const int y = work.top + std::max(0L, (work.bottom - work.top - height) / 2);
+    // An overlapped window implicitly receives WS_CAPTION. Use a resizable popup as the taskbar window.
+    constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
+    return CreateWindowExW(WS_EX_APPWINDOW, ClassName, L"Still Terminal", style,
+                           x, y, width, height, nullptr, nullptr, instance, &state);
+}
+
+void openWindow(std::wstring directory) {
+    if (const HWND window = createWindow(std::move(directory))) {
+        ShowWindow(window, SW_SHOWNORMAL);
+        UpdateWindow(window);
+    }
+}
+
+#ifdef STILL_WINDOW_TESTS
+#include "window_scenarios.inl"
+#endif
+
+Window::Window(std::wstring directory) : config_(readConfig()), bindings_(readBindings(config_.shortcuts)),
+    points_(config_.points) {
+    sessions_.initialDirectory_ = std::move(directory);
+    sessions_.tabs_.reserve(32);
+    sessions_.retired_.reserve(32);
+}
+
+Window::~Window() = default;
+
+bool registerWindowClass(HINSTANCE module) {
+    instance = module;
+    auto icon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+    WNDCLASSEXW window{};
+    window.cbSize = sizeof(window);
+    window.style = CS_DBLCLKS;
+    window.lpfnWndProc = Window::procedure;
+    window.hInstance = instance;
+    window.hIcon = window.hIconSm = icon;
+    window.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    window.lpszClassName = ClassName;
+    return RegisterClassExW(&window) != 0;
+}
+
+int runWindowApplication(std::wstring directory) {
+    openWindow(std::move(directory));
+    if (!windows) return 1;
+    MSG message{};
+    BOOL status;
+    ULONGLONG nextMaintenance = 0;
+    for (;;) {
+        if ((timerFallback || closingWindows) && GetTickCount64() >= nextMaintenance) {
+            nextMaintenance = GetTickCount64() + 100;
+            timerFallback = false;
+            EnumThreadWindows(GetCurrentThreadId(), Window::maintainTimers, reinterpret_cast<LPARAM>(&timerFallback));
+        }
+        if (timerFallback || closingWindows) {
+            if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+                MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                continue;
+            }
+            status = message.message != WM_QUIT;
+        } else {
+            status = GetMessageW(&message, nullptr, 0, 0);
+        }
+        if (status <= 0) break;
+        auto root = GetAncestor(message.hwnd, GA_ROOT);
+        auto* state = root ? reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA)) : nullptr;
+        if (state && state->pretranslate(message)) continue;
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return status < 0 ? 1 : static_cast<int>(message.wParam);
+}
+}

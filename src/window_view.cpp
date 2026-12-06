@@ -1,0 +1,244 @@
+#include "window.h"
+
+#include <cmath>
+#include <utility>
+
+namespace still {
+void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame) {
+    if (!pane.terminal) {
+        paintPane(*pane.first, backgroundPane, backgroundFrame);
+        paintPane(*pane.second, backgroundPane, backgroundFrame);
+        graphics_.fill(bounds(pane.divider), blend(config_.background, config_.foreground,
+                                                   PtInRect(&pane.divider, input_.hover_) ? 30 : 13));
+        return;
+    }
+    if (pane.terminal->valid()) {
+        const auto& frame = &pane == backgroundPane ? *backgroundFrame : pane.terminal->frame();
+        hasBlinkingText_ |= frame.hasBlinkingText;
+        graphics_.terminal(pane.terminal->id(), frame, pane.area, padding(), &pane == focus() &&
+                           activated_ && GetFocus() == window_, blink_, textBlink_);
+        if (const auto delay = pane.terminal->frameDelay())
+            frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;
+    }
+    if (const auto* warning = pane.terminal->warning(); warning && !pane.terminal->finished()) {
+        auto area = bounds(pane.area);
+        area.top = std::max(area.top, area.bottom - scale(28));
+        graphics_.fill(area, config_.background);
+        graphics_.label(warning, area, config_.foreground);
+    }
+    if (auto status = pane.terminal->status(); !status.empty()) {
+        auto area = bounds(pane.area);
+        float x = area.left + scale(19), y = area.top + scale(16);
+        graphics_.label(status, {x, y, area.right - scale(12), y + scale(28)}, config_.foreground);
+        const auto button = recoveryButtonRect(pane);
+        if (!IsRectEmpty(&button)) {
+            auto label = bounds(button);
+            graphics_.round(label,
+                            static_cast<float>(scale(5)), blend(config_.background, config_.foreground, 13));
+            label.left += scale(9);
+            label.right -= scale(2);
+            if (label.left < label.right)
+                graphics_.label(recoveryLabel(pane.terminal->recovery()), label, config_.foreground);
+        }
+    }
+}
+
+void Window::paint(HDC dc) {
+    frameDelay_ = 0;
+    RECT client{};
+    GetClientRect(window_, &client);
+    Pane* backgroundPane = sessions_.tabs_.empty() ? nullptr : sessions_.tabs_[sessions_.active_].root.get();
+    while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
+    const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
+        ? &backgroundPane->terminal->frame() : nullptr;
+    const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
+    const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
+    const auto muted = blend(background, foreground, 68);
+    if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
+        HBRUSH brush = CreateSolidBrush(winColor(config_.background));
+        FillRect(dc, &client, brush);
+        DeleteObject(brush);
+        if (++graphicsFailures_ < 3) SetTimer(window_, FrameTimer, 100, nullptr);
+        else {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(232, 234, 239));
+            constexpr wchar_t error[] = L"Direct2D graphics could not start.";
+            TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
+        }
+        return;
+    }
+    graphicsFailures_ = 0;
+    const auto chromeEdge = blend(background, foreground, 14);
+    const float corner = static_cast<float>(scale(6));
+    for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
+        auto& tab = sessions_.tabs_[i];
+        if (IsRectEmpty(&tab.hit)) continue;
+        const bool hovered = PtInRect(&tab.hit, input_.hover_) != FALSE;
+        const bool selected = i == sessions_.active_;
+        if (selected) {
+            graphics_.round(bounds(tab.hit), corner, blend(background, foreground, 7));
+            graphics_.roundOutline(bounds(tab.hit), corner, chromeEdge);
+        } else if (hovered) {
+            graphics_.round(bounds(tab.hit), corner, blend(background, foreground, 4));
+        }
+        auto rect = bounds(tab.hit);
+        rect.left += scale(9);
+        rect.right = IsRectEmpty(&tab.close) ? rect.right - scale(9) : static_cast<float>(tab.close.left);
+        if (rect.right - rect.left >= scale(50)) {
+            const float x = std::floor(rect.left + 0.5f) + 0.5f;
+            const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
+            const auto ink = selected ? blend(background, foreground, 82) : muted;
+            graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
+                                   static_cast<float>(scale(2)), ink);
+            graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
+            graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
+            graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
+            rect.left += scale(19);
+        }
+        if (tab.attention) {
+            const float y = (rect.top + rect.bottom) / 2;
+            graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
+                            static_cast<float>(scale(3)), foreground);
+            rect.left += scale(10);
+        }
+        graphics_.label(tab.focus->terminal->title(), rect, selected ? foreground : muted);
+        if (!IsRectEmpty(&tab.close) && (hovered || selected)) {
+            if (PtInRect(&tab.close, input_.hover_))
+                graphics_.round(bounds(tab.close), static_cast<float>(scale(4)),
+                                blend(background, foreground, 22));
+            float x = (tab.close.left + tab.close.right) / 2.f;
+            float y = (tab.close.top + tab.close.bottom) / 2.f;
+            float radius = static_cast<float>(scale(3));
+            graphics_.line(x - radius, y - radius, x + radius, y + radius, muted);
+            graphics_.line(x - radius, y + radius, x + radius, y - radius, muted);
+        }
+    }
+    const bool plusHovered = PtInRect(&chrome_.plus, input_.hover_) != FALSE;
+    const bool menuHovered = PtInRect(&chrome_.shellMenu, input_.hover_) != FALSE;
+    if (plusHovered || menuHovered) {
+        auto hover = bounds(plusHovered ? chrome_.plus : chrome_.shellMenu);
+        hover.left += 1;
+        hover.top += 1;
+        hover.right -= 1;
+        hover.bottom -= 1;
+        graphics_.round(hover, static_cast<float>(scale(4)), blend(background, foreground, 9));
+    }
+    const auto controls = bounds({chrome_.plus.left, chrome_.plus.top, chrome_.shellMenu.right, chrome_.shellMenu.bottom});
+    graphics_.roundOutline(controls, corner, chromeEdge);
+    const float divider = static_cast<float>(chrome_.shellMenu.left) + 0.5f;
+    graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
+    float px = (chrome_.plus.left + chrome_.plus.right) / 2.f, py = (chrome_.plus.top + chrome_.plus.bottom) / 2.f;
+    float radius = static_cast<float>(scale(4));
+    px = std::floor(px) + 0.5f;
+    py = std::floor(py) + 0.5f;
+    graphics_.line(px - radius, py, px + radius, py, plusHovered ? foreground : muted);
+    graphics_.line(px, py - radius, px, py + radius, plusHovered ? foreground : muted);
+    const float sx = (chrome_.shellMenu.left + chrome_.shellMenu.right) / 2.f;
+    const float arrow = static_cast<float>(scale(3));
+    graphics_.line(sx - arrow, py - arrow / 2, sx, py + arrow / 2, menuHovered ? foreground : muted);
+    graphics_.line(sx, py + arrow / 2, sx + arrow, py - arrow / 2, menuHovered ? foreground : muted);
+    graphics_.label(L"‹", bounds(chrome_.previous), muted);
+    graphics_.label(L"›", bounds(chrome_.next), muted);
+    for (int i = 0; i < 3; ++i) {
+        auto button = bounds(chrome_.caption[i]);
+        float x = std::floor((button.left + button.right) / 2.f) + 0.5f;
+        float y = std::floor((button.top + button.bottom) / 2.f) + 0.5f;
+        float d = static_cast<float>(scale(4));
+        uint32_t ink = muted;
+        if (input_.captionHot_ == i) {
+            graphics_.fill(button, i == 2 ? 0xc42b1c : blend(background, foreground, input_.captionPressed_ == i ? 26 : 15));
+            ink = i == 2 ? 0xffffff : foreground;
+        }
+        if (i == 0) graphics_.line(x - d, y, x + d, y, ink);
+        if (i == 1 && !IsZoomed(window_)) graphics_.outline({x - d, y - d, x + d, y + d}, ink);
+        if (i == 1 && IsZoomed(window_)) {
+            graphics_.line(x - d + 2, y - d - 2, x + d + 2, y - d - 2, ink);
+            graphics_.line(x + d + 2, y - d - 2, x + d + 2, y + d - 2, ink);
+            graphics_.outline({x - d, y - d, x + d, y + d}, ink);
+        }
+        if (i == 2) {
+            graphics_.line(x - d, y - d, x + d, y + d, ink);
+            graphics_.line(x - d, y + d, x + d, y - d, ink);
+        }
+    }
+    if (searchInput_ && IsWindowVisible(searchInput_)) {
+        RECT end{};
+        GetWindowRect(searchClose_, &end);
+        POINT right{end.right, end.top};
+        ScreenToClient(window_, &right);
+        graphics_.label(searchStatus_, {static_cast<float>(right.x + scale(10)), static_cast<float>(header()),
+                                        static_cast<float>(client.right), static_cast<float>(header() + scale(36))},
+                        foreground);
+    }
+    const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
+    if (!sessions_.tabs_.empty()) paintPane(*sessions_.tabs_[sessions_.active_].root, backgroundPane, backgroundFrame);
+    if (sessions_.shutdownWarning_) {
+        const auto banner = bounds(sizeRect(0, client.bottom - scale(28), client.right, scale(28)));
+        graphics_.fill(banner, background);
+        graphics_.label(L"A terminal session is taking longer than expected to close.", banner, foreground);
+    }
+    if (hasBlinkingText_ != hadBlinkingText) {
+        if (hasBlinkingText_) SetTimer(window_, TextBlinkTimer, 500, nullptr);
+        else {
+            KillTimer(window_, TextBlinkTimer);
+            textBlink_ = true;
+        }
+    }
+    const bool presented = graphics_.end();
+    if (!presented) {
+        if (benchmarkEnabled()) benchmarkEvent(L"present-failed");
+        SetTimer(window_, FrameTimer, 100, nullptr);
+    }
+    KillTimer(window_, FrameDeadlineTimer);
+    frameFallbackAt_ = 0;
+    if (frameDelay_ && !SetTimer(window_, FrameDeadlineTimer, frameDelay_, nullptr)) {
+        frameFallbackAt_ = GetTickCount64() + frameDelay_;
+        timerFallback = true;
+    }
+    if (presented && benchmarkEnabled()) recordBenchmarkFrame(backgroundPane, backgroundFrame);
+}
+
+void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
+    POINT origin{};
+    ClientToScreen(window_, &origin);
+    const bool visible = IsWindowVisible(window_) && !IsIconic(window_);
+    auto screenRect = [&](RECT rectangle) {
+        if (!visible || IsRectEmpty(&rectangle)) return RECT{};
+        OffsetRect(&rectangle, origin.x, origin.y);
+        return rectangle;
+    };
+    auto& root = snapshot.items.emplace_back();
+    root.name = L"Still Terminal";
+    if (visible) GetWindowRect(window_, &root.screen);
+    for (size_t index = 0; index < sessions_.tabs_.size(); ++index) {
+        const auto& tab = sessions_.tabs_[index];
+        auto& item = snapshot.items.emplace_back();
+        item.kind = AccessibleItem::Tab;
+        item.id = tab.id;
+        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.focus->terminal->title();
+        if (tab.attention) item.name += L", attention requested";
+        item.selected = index == sessions_.active_;
+        item.screen = screenRect(tab.hit);
+    }
+    if (sessions_.tabs_.empty()) return;
+    size_t number = 0;
+    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+        auto& item = snapshot.items.emplace_back();
+        item.kind = AccessibleItem::Pane;
+        item.id = pane.terminal->id();
+        item.name = L"Terminal pane " + std::to_wstring(++number);
+        item.screen = screenRect(pane.area);
+        item.focused = &pane == focus() && activated_ && GetFocus() == window_;
+        const auto recovery = screenRect(recoveryButtonRect(pane));
+        if (!IsRectEmpty(&recovery)) {
+            auto& button = snapshot.items.emplace_back();
+            button.kind = AccessibleItem::Recovery;
+            button.id = pane.terminal->id();
+            button.name = recoveryLabel(pane.terminal->recovery());
+            button.screen = recovery;
+        }
+    });
+}
+
+
+}

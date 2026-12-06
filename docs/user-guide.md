@@ -49,11 +49,13 @@ paste=none
 
 ## Configure Still
 
+The installer’s **Default shell** page lists the shells it detects on your computer. A fresh installation preselects Windows PowerShell. During an upgrade, **Keep my current default** retains your settings. Choosing a shell on this page also switches the default away from any custom launch profile.
+
 Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. Still opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and creates it from the built-in defaults when needed. Keep its UTF-16 LE encoding when editing non-ASCII paths or font names. Save and restart Still to apply changes. The installer and portable ZIP both use this file for the current Windows account.
 
 | Setting in `[terminal]` | Default | Accepted values or purpose |
 | --- | --- | --- |
-| `shell` | `powershell` | `bash`, `cmd`, or `powershell` (Windows PowerShell). A `bash` preference falls back to Windows PowerShell when Git Bash is unavailable. |
+| `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
 | `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
 | `directory` | `%USERPROFILE%` | Fallback starting folder |
 | `font` | `Consolas` | Font family |
@@ -64,6 +66,7 @@ Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. 
 | `shortcut-style` | `mac` | `mac`, `windows`, or `tui` |
 | `bell` | `on` | Set to `off` to disable the background-tab marker. |
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
+| `input-mode` | `native` | Use `vt` for the standard VT compatibility path, or override it in a launch profile. |
 | `default-profile` | Empty | Name of the launch profile to use by default |
 
 See the [example configuration](../config.ini.example) for a ready-to-edit starting point.
@@ -73,12 +76,12 @@ See the [example configuration](../config.ini.example) for a ready-to-edit start
 Define a `[profile:Name]` section, then select its name from the menu next to **+**. Set `default-profile=Name` under `[terminal]` to use it for standard launches and the **+** button. Splitting or restarting a failed session reuses its profile.
 
 ```ini
-[profile:PowerShell 7]
+[profile:PowerShell 7 (custom)]
 executable=pwsh.exe
 arguments=-NoLogo
 directory=%USERPROFILE%
 
-[environment:PowerShell 7]
+[environment:PowerShell 7 (custom)]
 EDITOR=notepad.exe
 ```
 
@@ -87,6 +90,8 @@ EDITOR=notepad.exe
 ### Terminal apps
 
 For apps such as Codex CLI and Claude Code, use the `tui` preset when you need their own keybindings. Set `shift-enter=ctrl-j` in a profile if the app uses Ctrl+J for a line break. Set `clipboard-write=on` for a trusted profile to allow OSC 52 text writes from its focused pane.
+
+When a client negotiates Kitty keyboard mode, Still uses that encoding. In `input-mode=vt`, Shift+Tab and Esc use standard VT sequences. Shift/Ctrl+Enter without an explicit mapping is suppressed to avoid submitting the command as a plain Enter.
 
 When a TUI has mouse reporting enabled, the `tui` preset passes `Ctrl+wheel` to the app. Use `Shift+wheel` to scroll terminal history. Use the app’s own history controls while it occupies the alternate screen.
 
@@ -104,6 +109,7 @@ Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and O
 
 ## Troubleshooting
 
+- **Copy diagnostics.** Use `Left Alt+Shift+F12` in Mac style or `Ctrl+Shift+F12` in Windows and TUI styles. The summary contains application and dependency versions and recent error codes. For startup failures, `Still.exe --dependency-report` prints dependency details when stdout is redirected.
 - **Git Bash is missing from the menu.** Select **Add Git Bash…** or fill in `bash` under `[terminal]`. Use the `bin\bash.exe` from Git for Windows.
 - **A dependency error appears at startup.** Extract or reinstall the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` beside `Still.exe` from the same release.
 - **A session starts in a different folder.** Check the profile’s `directory`, the shell’s startup scripts, and whether the previous session reported a local path via OSC 7.

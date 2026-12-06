@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "diagnostics.h"
 #include <bcrypt.h>
 #include <delayimp.h>
 
@@ -139,37 +140,6 @@ bool reportsMouse(GhosttyTerminal terminal) {
            hasMode(terminal, GHOSTTY_MODE_MOUSE_EVENT_ANY);
 }
 
-std::string_view nativeSpecialKey(std::array<char, 64>& buffer, GhosttyKey key, GhosttyMods mods,
-                                  GhosttyKeyAction action) {
-    const auto chord = mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
-    unsigned vk = 0, scan = 0, character = 0;
-    unsigned state = (mods & GHOSTTY_MODS_NUM_LOCK ? NUMLOCK_ON : 0) |
-                     (mods & GHOSTTY_MODS_CAPS_LOCK ? CAPSLOCK_ON : 0);
-    if ((key == GHOSTTY_KEY_ENTER || key == GHOSTTY_KEY_NUMPAD_ENTER) &&
-        (chord == GHOSTTY_MODS_SHIFT || chord == GHOSTTY_MODS_CTRL)) {
-        vk = VK_RETURN;
-        scan = 28;
-        character = '\r';
-        state |= chord == GHOSTTY_MODS_SHIFT ? SHIFT_PRESSED : LEFT_CTRL_PRESSED;
-        if (key == GHOSTTY_KEY_NUMPAD_ENTER) state |= ENHANCED_KEY;
-    } else if (key == GHOSTTY_KEY_TAB && chord == GHOSTTY_MODS_SHIFT) {
-        vk = VK_TAB;
-        scan = 15;
-        character = '\t';
-        state |= SHIFT_PRESSED;
-    } else if (key == GHOSTTY_KEY_ESCAPE && !chord) {
-        vk = VK_ESCAPE;
-        scan = 1;
-        character = 27;
-    }
-    if (!vk) return {};
-    // OpenConsole decodes this CSI into a Win32 KEY_EVENT_RECORD.
-    const auto length = std::snprintf(buffer.data(), buffer.size(), "\x1b[%u;%u;%u;%u;%u;1_",
-                                      vk, scan, character, unsigned(action != GHOSTTY_KEY_ACTION_RELEASE), state);
-    return length > 0 && static_cast<size_t>(length) < buffer.size()
-        ? std::string_view(buffer.data(), length) : std::string_view{};
-}
-
 HMODULE verifiedGhostty = nullptr;
 
 std::wstring dependencyPath(const wchar_t* name) {
@@ -183,7 +153,11 @@ std::wstring dependencyPath(const wchar_t* name) {
     return path;
 }
 
-bool verifyDependency(const std::wstring& path, std::string_view expected, Handle& file) {
+bool verifyDependency(const std::wstring& path, std::string_view expected, Handle& file, DiagnosticOperation operation) {
+    const auto fail = [operation](DiagnosticDomain domain, uint32_t code) {
+        diagnose(operation, domain, code);
+        return false;
+    };
     Handle mapping;
     file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
@@ -191,13 +165,14 @@ bool verifyDependency(const std::wstring& path, std::string_view expected, Handl
     LARGE_INTEGER size{};
     if (file.value == INVALID_HANDLE_VALUE ||
         !GetFileInformationByHandleEx(file.value, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
-        attributes.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) ||
-        !GetFileSizeEx(file.value, &size) || size.QuadPart <= 0 || size.QuadPart > 64 * 1024 * 1024)
-        return false;
+        !GetFileSizeEx(file.value, &size)) return fail(DiagnosticDomain::Win32, GetLastError());
+    if ((attributes.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+        size.QuadPart <= 0 || size.QuadPart > 64 * 1024 * 1024)
+        return fail(DiagnosticDomain::Integrity, ERROR_INVALID_DATA);
     mapping.value = CreateFileMappingW(file.value, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!mapping.value) return false;
+    if (!mapping.value) return fail(DiagnosticDomain::Win32, GetLastError());
     auto* bytes = MapViewOfFile(mapping.value, FILE_MAP_READ, 0, 0, 0);
-    if (!bytes) return false;
+    if (!bytes) return fail(DiagnosticDomain::Win32, GetLastError());
     BCRYPT_ALG_HANDLE algorithm{};
     std::array<uint8_t, 32> actual{};
     bool valid = false;
@@ -207,11 +182,11 @@ bool verifyDependency(const std::wstring& path, std::string_view expected, Handl
         BCryptCloseAlgorithmProvider(algorithm, 0);
     }
     UnmapViewOfFile(bytes);
-    if (!valid) return false;
+    if (!valid) return fail(DiagnosticDomain::Integrity, ERROR_INVALID_DATA);
     constexpr char hex[] = "0123456789abcdef";
     for (size_t i = 0; i < actual.size(); ++i) {
         if (expected[i * 2] != hex[actual[i] >> 4] || expected[i * 2 + 1] != hex[actual[i] & 15])
-            return false;
+            return fail(DiagnosticDomain::Integrity, ERROR_CRC);
     }
     return true;
 }
@@ -219,8 +194,10 @@ bool verifyDependency(const std::wstring& path, std::string_view expected, Handl
 HMODULE loadGhostty() {
     const auto path = dependencyPath(L"ghostty-vt.dll");
     Handle file;
-    if (!verifyDependency(path, GHOSTTY_DLL_SHA256, file)) return nullptr;
-    return LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!verifyDependency(path, GHOSTTY_DLL_SHA256, file, DiagnosticOperation::Ghostty)) return nullptr;
+    const auto module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!module) diagnose(DiagnosticOperation::Ghostty, DiagnosticDomain::Win32, GetLastError());
+    return module;
 }
 
 const ConptyApi& conptyApi() {
@@ -228,13 +205,15 @@ const ConptyApi& conptyApi() {
     static const auto api = [] {
         const auto path = dependencyPath(L"conpty.dll");
         Handle dllFile;
-        if (!verifyDependency(dependencyPath(L"OpenConsole.exe"), CONPTY_HOST_SHA256, hostFile) ||
-            !verifyDependency(path, CONPTY_DLL_SHA256, dllFile)) {
+        if (!verifyDependency(dependencyPath(L"OpenConsole.exe"), CONPTY_HOST_SHA256, hostFile,
+                              DiagnosticOperation::OpenConsole) ||
+            !verifyDependency(path, CONPTY_DLL_SHA256, dllFile, DiagnosticOperation::Conpty)) {
             hostFile.reset();
             return ConptyApi{};
         }
         const auto module = LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
         if (!module) {
+            diagnose(DiagnosticOperation::Conpty, DiagnosticDomain::Win32, GetLastError());
             hostFile.reset();
             return ConptyApi{};
         }
@@ -244,6 +223,7 @@ const ConptyApi& conptyApi() {
             reinterpret_cast<decltype(&ClosePseudoConsole)>(GetProcAddress(module, "ConptyClosePseudoConsole")),
         };
         if (!functions) {
+            diagnose(DiagnosticOperation::Conpty, DiagnosticDomain::Win32, ERROR_PROC_NOT_FOUND);
             FreeLibrary(module);
             hostFile.reset();
         }
@@ -278,14 +258,24 @@ bool checkConpty() {
 
 bool checkVt() {
     if (!verifiedGhostty) verifiedGhostty = loadGhostty();
-    if (!verifiedGhostty || !resolveGhosttyImports()) return false;
+    if (!verifiedGhostty) return false;
+    if (!resolveGhosttyImports()) {
+        diagnose(DiagnosticOperation::Ghostty, DiagnosticDomain::Win32, ERROR_PROC_NOT_FOUND);
+        return false;
+    }
     const auto* version = ghostty_version();
-    if (!version || std::string_view(version) != GHOSTTY_EXPECTED_VERSION) return false;
+    if (!version || std::string_view(version) != GHOSTTY_EXPECTED_VERSION) {
+        diagnose(DiagnosticOperation::Ghostty, DiagnosticDomain::Version, ERROR_REVISION_MISMATCH);
+        return false;
+    }
     for (auto feature : {GHOSTTY_BUILD_INFO_FEATURE_RENDER_STATE, GHOSTTY_BUILD_INFO_FEATURE_INPUT_ENCODE,
                          GHOSTTY_BUILD_INFO_FEATURE_SELECTION, GHOSTTY_BUILD_INFO_FEATURE_SEARCH,
                          GHOSTTY_BUILD_INFO_FEATURE_FORMATTER, GHOSTTY_BUILD_INFO_FEATURE_GRID_INTROSPECTION}) {
         bool enabled = false;
-        if (ghostty_build_info(feature, &enabled) != GHOSTTY_SUCCESS || !enabled) return false;
+        if (ghostty_build_info(feature, &enabled) != GHOSTTY_SUCCESS || !enabled) {
+            diagnose(DiagnosticOperation::Ghostty, DiagnosticDomain::Version, static_cast<uint32_t>(feature));
+            return false;
+        }
     }
     return true;
 }
@@ -301,8 +291,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_render_state_new(nullptr, &snapshot_) == GHOSTTY_SUCCESS &&
         ghostty_render_state_row_iterator_new(nullptr, &rows_) == GHOSTTY_SUCCESS &&
         ghostty_render_state_row_cells_new(nullptr, &cells_) == GHOSTTY_SUCCESS &&
-        ghostty_key_encoder_new(nullptr, &keyEncoder_) == GHOSTTY_SUCCESS &&
-        ghostty_key_event_new(nullptr, &keyEvent_) == GHOSTTY_SUCCESS &&
+        keyboard_.initialize() &&
         ghostty_mouse_encoder_new(nullptr, &mouseEncoder_) == GHOSTTY_SUCCESS &&
         ghostty_mouse_event_new(nullptr, &mouseEvent_) == GHOSTTY_SUCCESS;
     if (!ready_) {
@@ -334,7 +323,10 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 return;
             }
             try { self.pasteBuffer_->append(view({bytes, size})); }
-            catch (...) { self.pasteOverflow_ = true; }
+            catch (...) {
+                diagnoseException(DiagnosticOperation::WriteInput, self.id_);
+                self.pasteOverflow_ = true;
+            }
         }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
@@ -366,7 +358,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                     self.notify();
                     GhosttyClipboardWriteReply reply{sizeof(reply), GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS, false};
                     request->reply(request, &reply);
-                } catch (...) {}
+                } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
                 return;
             }
         };
@@ -379,7 +371,10 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             std::lock_guard lock(self.snapshotMutex_);
             if (ghostty_render_state_update(self.snapshot_, term) != GHOSTTY_SUCCESS)
                 self.snapshotBlocked_ = true;
-        } catch (...) { self.snapshotBlocked_ = true; }
+        } catch (...) {
+            diagnoseException(DiagnosticOperation::Snapshot, self.id_);
+            self.snapshotBlocked_ = true;
+        }
         if (!active) {
             self.holdDeadline_ = 0;
             self.snapshotBlocked_ = false;
@@ -399,8 +394,6 @@ Terminal::~Terminal() {
     if (search_) ghostty_search_free(search_);
     if (mouseEvent_) ghostty_mouse_event_free(mouseEvent_);
     if (mouseEncoder_) ghostty_mouse_encoder_free(mouseEncoder_);
-    if (keyEvent_) ghostty_key_event_free(keyEvent_);
-    if (keyEncoder_) ghostty_key_encoder_free(keyEncoder_);
     if (cells_) ghostty_render_state_row_cells_free(cells_);
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
@@ -413,13 +406,14 @@ void Terminal::start() {
     try {
         worker_ = std::thread([this] {
             try { run(); }
-            catch (...) { ioFailed_ = true; }
+            catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
             // Run's local process, console and pipe owners are gone before the GUI may join.
             done_ = true;
             notify();
         });
     }
     catch (...) {
+        diagnoseException(DiagnosticOperation::SessionWorker, id_);
         ioFailed_ = true;
         done_ = true;
         notify();
@@ -458,7 +452,7 @@ PasteResult Terminal::send(std::string_view bytes, bool motion) noexcept {
     auto result = PasteResult::QueueFull;
     try {
         if (bytes.size() <= InputCapacity) result = queueInput(std::string(bytes), InteractiveReserve, motion);
-    } catch (...) {}
+    } catch (...) { diagnoseException(DiagnosticOperation::WriteInput, id_); }
     if (result == PasteResult::QueueFull) {
         const auto now = GetTickCount64();
         if (inputWarningUntil_ <= now) {
@@ -555,15 +549,18 @@ void Terminal::run() {
         return;
     }
     if (executable.empty()) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_FILE_NOT_FOUND, id_);
         finish(name + L" was not found.", executableRecovery);
         return;
     }
     if (!directoryExists(initialDirectory_)) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_DIRECTORY, id_);
         finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
         return;
     }
 
     auto reportLaunchError = [&](DWORD error) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
         if (error == ERROR_DIRECTORY || !directoryExists(initialDirectory_)) {
             finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
@@ -575,19 +572,22 @@ void Terminal::run() {
             finish(L"Could not start " + name + detail);
         }
     };
-    // Inspect the image before creating a console or asking Windows to launch it.
+    const bool alias = !profile_ && shell_ == Shell::PowerShell7 && isAppExecutionAlias(executable);
+    // App execution aliases have a reparse tag instead of an executable image.
     DWORD binaryType = 0;
-    if (!GetBinaryTypeW(executable.c_str(), &binaryType)) {
+    if (!alias && !GetBinaryTypeW(executable.c_str(), &binaryType)) {
         const auto error = GetLastError();
         if (error == ERROR_BAD_FORMAT || error == ERROR_BAD_EXE_FORMAT ||
             error == ERROR_INVALID_EXE_SIGNATURE || error == ERROR_EXE_MARKED_INVALID) {
+            diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
             finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
         } else {
             reportLaunchError(error);
         }
         return;
     }
-    if (binaryType != SCS_32BIT_BINARY && binaryType != SCS_64BIT_BINARY) {
+    if (!alias && binaryType != SCS_32BIT_BINARY && binaryType != SCS_64BIT_BINARY) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_BAD_EXE_FORMAT, id_);
         finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
         return;
     }
@@ -602,10 +602,18 @@ void Terminal::run() {
     }
     COORD size{static_cast<SHORT>(initialSize.columns), static_cast<SHORT>(initialSize.rows)};
     if (!CreatePipe(&inputRead.value, &inputWrite.value, nullptr, 0) ||
-        !CreatePipe(&outputRead.value, &outputWrite.value, nullptr, 0) ||
-        !checkConpty() || FAILED(conptyApi().create(size, inputRead.value, outputWrite.value,
-                                                   ConptyGraphemeWidth, &console.value))) {
-        finish(L"Could not create a Windows pseudoconsole.");
+        !CreatePipe(&outputRead.value, &outputWrite.value, nullptr, 0)) {
+        const auto error = GetLastError();
+        diagnose(DiagnosticOperation::CreatePipes, DiagnosticDomain::Win32, error, id_);
+        finish(L"Could not create console pipes (Windows error " + std::to_wstring(error) + L").");
+        return;
+    }
+    const auto createdConsole = checkConpty() ? conptyApi().create(size, inputRead.value, outputWrite.value,
+                                                                   ConptyGraphemeWidth, &console.value)
+                                              : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+    if (FAILED(createdConsole)) {
+        diagnose(DiagnosticOperation::CreatePseudoconsole, DiagnosticDomain::HResult, createdConsole, id_);
+        finish(L"Could not create a Windows pseudoconsole. Copy diagnostics for the error code.");
         return;
     }
     inputRead.reset();
@@ -655,7 +663,8 @@ void Terminal::run() {
     DWORD error = 0;
     {
         ConsoleHandles handles;
-        if (handles.ready) created = CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+        // Windows resolves an app execution alias from the quoted command line.
+        if (handles.ready) created = CreateProcessW(alias ? nullptr : executable.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                                 environment.data(), initialDirectory_.c_str(), &startup.StartupInfo, &child);
         if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;
@@ -680,11 +689,12 @@ void Terminal::run() {
         ioFailed_ = true;
         SetEvent(control_);
     };
-    const auto reportPipeFailureIfRunning = [&](std::atomic<DWORD>& error, DWORD code) {
+    const auto reportPipeFailureIfRunning = [&](DiagnosticOperation operation, std::atomic<DWORD>& error, DWORD code) {
         // Pipe closure can precede the child process handle becoming signaled.
         const DWORD exitGrace = code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA ? 150 : 0;
         if (!stopping_ && WaitForSingleObject(process.value, exitGrace) == WAIT_TIMEOUT && !stopping_) {
             error = code;
+            diagnose(operation, DiagnosticDomain::Win32, code, id_);
             signalIoFailure();
         }
     };
@@ -698,12 +708,13 @@ void Terminal::run() {
                                            static_cast<DWORD>(buffer.size()), &count, nullptr);
                 if (!read || !count) {
                     const auto code = read ? ERROR_BROKEN_PIPE : GetLastError();
-                    if (!abortRead) reportPipeFailureIfRunning(readError_, code);
+                    if (!abortRead) reportPipeFailureIfRunning(DiagnosticOperation::ReadOutput, readError_, code);
                     return;
                 }
 #ifdef STILL_SMOKE_TESTS
                 if (failNextRead_.exchange(false)) {
                     readError_ = ERROR_READ_FAULT;
+                    diagnose(DiagnosticOperation::ReadOutput, DiagnosticDomain::Win32, ERROR_READ_FAULT, id_);
                     signalIoFailure();
                     return;
                 }
@@ -718,6 +729,7 @@ void Terminal::run() {
                 }
             }
         } catch (...) {
+            diagnoseException(DiagnosticOperation::ReadOutput, id_);
             signalIoFailure();
         }
         });
@@ -737,7 +749,8 @@ void Terminal::run() {
                     const bool written = WriteFile(inputWrite.value, bytes.data() + sent,
                                                    static_cast<DWORD>(bytes.size() - sent), &count, nullptr);
                     if (!written || !count) {
-                        reportPipeFailureIfRunning(writeError_, written ? ERROR_BROKEN_PIPE : GetLastError());
+                        reportPipeFailureIfRunning(DiagnosticOperation::WriteInput, writeError_,
+                                                   written ? ERROR_BROKEN_PIPE : GetLastError());
                         return;
                     }
                     sent += count;
@@ -746,10 +759,12 @@ void Terminal::run() {
                 inputBytes_ -= bytes.size();
             }
         } catch (...) {
+            diagnoseException(DiagnosticOperation::WriteInput, id_);
             signalIoFailure();
         } });
         started = !stopping_ && ResumeThread(mainThread.value) != DWORD(-1);
     } catch (...) {
+        diagnoseException(DiagnosticOperation::SessionWorker, id_);
         started = false;
     }
     if (started) try {
@@ -773,13 +788,15 @@ void Terminal::run() {
         while (!stopping_ && !ioFailed_) {
             const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
             if (result == WAIT_FAILED) {
-                waitError_ = GetLastError();
+                const auto waitError = GetLastError();
+                waitError_ = waitError;
+                diagnose(DiagnosticOperation::WaitForChild, DiagnosticDomain::Win32, waitError, id_);
                 ioFailed_ = true;
             }
             if (result != WAIT_OBJECT_0 + 1 || stopping_ || ioFailed_) break;
             updateSize(size, console.value);
         }
-    } catch (...) { ioFailed_ = true; }
+    } catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
     stop();
     DWORD exitCode = 0;
     GetExitCodeProcess(process.value, &exitCode);
@@ -851,7 +868,11 @@ void Terminal::updateSize(COORD& confirmed, HPCON console) {
 #ifdef STILL_SMOKE_TESTS
                 if (!failNextResize_.exchange(false))
 #endif
-                    confirmedRequest = SUCCEEDED(conptyApi().resize(console, next));
+                {
+                    const auto result = conptyApi().resize(console, next);
+                    confirmedRequest = SUCCEEDED(result);
+                    if (!confirmedRequest) diagnose(DiagnosticOperation::ResizeConsole, DiagnosticDomain::HResult, result, id_);
+                }
             }
             if (confirmedRequest) {
                 confirmed = next;
@@ -872,7 +893,8 @@ const Frame& Terminal::frame() {
     const auto now = GetTickCount64();
     if (frameRetry_ > now) return frame_;
     frameRetry_ = 0;
-    auto retry = [&]() -> const Frame& {
+    auto retry = [&](GhosttyResult result = GHOSTTY_INVALID_VALUE) -> const Frame& {
+        diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Ghostty, result, id_);
         frameRetry_ = now + 100;
         return frame_;
     };
@@ -896,7 +918,7 @@ const Frame& Terminal::frame() {
         const auto begin = update ? ghostty_render_state_begin_update(snapshot_, terminal_) : GHOSTTY_SUCCESS;
         capture.unlock();
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
-        if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry();
+        if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
         GhosttyRenderStateColors colors{};
         colors.size = sizeof(colors);
         GhosttyRenderStateCursor cursor{};
@@ -999,7 +1021,11 @@ const Frame& Terminal::frame() {
                                              [](const Frame::RowState& row) { return row.blinking; });
         ghostty_render_state_clean(snapshot_);
         return frame_;
-    } catch (...) { return retry(); }
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::Snapshot, id_);
+        frameRetry_ = now + 100;
+        return frame_;
+    }
 }
 
 UINT Terminal::frameDelay() const {
@@ -1025,8 +1051,7 @@ std::wstring Terminal::title() {
     for (auto& character : result) if (character < L' ') character = L' ';
     if (profile_) return result.empty() ? profile_->name : result;
     const auto slash = result.find_last_of(L"/\\");
-    const auto* executable = shell_ == Shell::Bash ? L"bash.exe" :
-        shell_ == Shell::Cmd ? L"cmd.exe" : L"powershell.exe";
+    const auto* executable = shellExecutableName(shell_);
     if (result.empty() || _wcsicmp(result.c_str() + (slash == result.npos ? 0 : slash + 1), executable) == 0)
         return shellName(shell_);
     return result;
@@ -1073,51 +1098,12 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
                           uint32_t baseCodepoint) {
     if (!ready_ || done_) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
-    const auto chord = mods & (GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER);
-    bool newline = false;
-    if (profile_ && profile_->shiftEnterAsCtrlJ && key == GHOSTTY_KEY_ENTER) {
-        if (action == GHOSTTY_KEY_ACTION_PRESS) newlineKeyDown_ = chord == GHOSTTY_MODS_SHIFT;
-        if (action == GHOSTTY_KEY_ACTION_RELEASE && std::exchange(newlineKeyDown_, false))
-            return PasteResult::Queued;
-        newline = newlineKeyDown_;
-    }
-    if (newline) {
-        const auto result = send("\n");
-        followInput(result);
-        return result;
-    }
-    GhosttyKittyKeyFlags kitty{};
-    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &kitty) == GHOSTTY_SUCCESS &&
-        !kitty) {
-        std::array<char, 64> buffer{};
-        const auto sequence = nativeSpecialKey(buffer, key, mods, action);
-        if (!sequence.empty()) {
-            const auto result = send(sequence);
-            if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(result);
-            return result;
-        }
-    }
-    ghostty_key_encoder_set_from_terminal(keyEncoder_, terminal_);
-    ghostty_key_event_set_key(keyEvent_, key);
-    ghostty_key_event_set_mods(keyEvent_, mods);
-    ghostty_key_event_set_action(keyEvent_, action);
-    ghostty_key_event_set_utf8(keyEvent_, vtString(text));
-    if (!baseCodepoint && key >= GHOSTTY_KEY_A && key <= GHOSTTY_KEY_Z)
-        baseCodepoint = 'a' + key - GHOSTTY_KEY_A;
-    ghostty_key_event_set_unshifted_codepoint(keyEvent_, baseCodepoint);
-    uint8_t buffer[128];
-    size_t written = 0;
-    auto result = ghostty_key_encoder_encode(keyEncoder_, keyEvent_, buffer, sizeof(buffer), &written);
-    std::vector<uint8_t> extra;
-    const uint8_t* bytes = buffer;
-    if (result == GHOSTTY_OUT_OF_SPACE) {
-        extra.resize(written);
-        result = ghostty_key_encoder_encode(keyEncoder_, keyEvent_, extra.data(), extra.size(), &written);
-        bytes = extra.data();
-    }
-    if (result != GHOSTTY_SUCCESS) return PasteResult::Unavailable;
-    if (!written) return PasteResult::Queued;
-    const auto queued = send(view({bytes, written}));
+    const auto mode = profile_ ? profile_->keyboardMode.value_or(config_.keyboardMode) : config_.keyboardMode;
+    const auto encoded = keyboard_.encode(terminal_, mode, profile_ && profile_->shiftEnterAsCtrlJ,
+                                          key, mods, action, text, baseCodepoint);
+    if (!encoded) return PasteResult::Unavailable;
+    if (encoded->empty()) return PasteResult::Queued;
+    const auto queued = send(*encoded);
     if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(queued);
     return queued;
 }
