@@ -311,11 +311,18 @@ int wmain(int argc, wchar_t** argv) {
             TerminalTestAccess::output(reflow, "History A\r\nHistory B\r\nHEAD\r\nCENTER\r\nFOOT");
             require(screen(reflow).starts_with(L"HEAD"), "Initial viewport begins below its history");
             require(TerminalTestAccess::resizeGrid(reflow, 40, 6), "Grow the renderer grid");
+            const auto previousRows = reflow.frame().rowStates;
             TerminalTestAccess::output(reflow, "\x1b[2;1H\x1b[2KUPDATE");
-            const auto& rows = reflow.frame().rows;
+            const auto& updated = reflow.frame();
+            const auto& rows = updated.rows;
             require(rows[0][0].text == L"H" && rows[1][0].text == L"U" && rows[2][0].text == L"F" &&
                     screen(reflow).find(L"History") == std::wstring::npos,
                     "A partial ConPTY repaint after growing keeps its rows aligned");
+            require(previousRows.size() == 6 && updated.rowStates.size() == 6 &&
+                    previousRows[0].revision == updated.rowStates[0].revision &&
+                    previousRows[1].revision != updated.rowStates[1].revision &&
+                    previousRows[2].revision == updated.rowStates[2].revision,
+                    "Only the changed row advances its render revision");
             reflow.scroll(-6);
             require(screen(reflow).find(L"History A") != std::wstring::npos, "Growing the grid preserves scrollback");
         }
