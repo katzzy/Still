@@ -1,8 +1,8 @@
 # Terminal capabilities / 终端能力
 
-Still advertises `TERM=xterm-256color` and `COLORTERM=truecolor` to Git Bash. These values let applications select terminal capabilities through terminfo. The table describes the effects Still implements through its pinned Ghostty VT library and Windows ConPTY.
+Still advertises `TERM=xterm-256color` and `COLORTERM=truecolor` to shell sessions. These values let applications select terminal capabilities through terminfo. The table describes the effects Still implements through its pinned Ghostty VT library and Windows ConPTY.
 
-Still 向 Git Bash 声明 `TERM=xterm-256color` 和 `COLORTERM=truecolor`。应用通常通过 terminfo 选择终端能力，实际效果还受 Windows ConPTY 转发行为影响。
+Still 向 Shell 会话声明 `TERM=xterm-256color` 和 `COLORTERM=truecolor`。应用通常通过 terminfo 选择终端能力，实际效果还受 Windows ConPTY 转发行为影响。
 
 | Area / 范围 | Behavior / 行为 |
 |---|---|
@@ -12,6 +12,6 @@ Still 向 Git Bash 声明 `TERM=xterm-256color` 和 `COLORTERM=truecolor`。应�
 | Desktop effects / 桌面行为 | OSC 7 can report a local directory as the starting-folder suggestion for a later user action. Clipboard interaction is available through the app's explicit copy and paste controls. OSC clipboard access, desktop notifications, and application-driven window resizing are disabled. / OSC 7 可提供后续新会话的本地目录建议。剪贴板由用户显式复制和粘贴操作控制。OSC 剪贴板访问、桌面通知及应用发起的窗口调整均禁用。 |
 | Accessibility / 辅助功能 | UI Automation exposes tab navigation, the visible pane structure, and session recovery actions. Search and paste review also use native Win32 controls. / UI Automation 提供标签导航、可见分屏结构和会话恢复操作。搜索与粘贴编辑使用原生 Win32 控件。 |
 
-The integration suite exercises Git Bash, Vim, less, true color, wide glyphs, scrollback and search, resize, paste editing, Ctrl+C, and shutdown. Synthetic VT cases cover render styles and failure recovery at the frame boundary.
+The integration suite exercises Git Bash, CMD, Windows PowerShell, Vim, less, true color, wide glyphs, scrollback and search, resize, paste editing, Ctrl+C, and shutdown. Synthetic VT cases cover render styles and failure recovery at the frame boundary.
 
-集成测试覆盖 Git Bash、Vim、less、真彩、双宽字符、历史与搜索、调整尺寸、粘贴编辑、Ctrl+C 和退出。合成 VT 用例验证渲染样式与帧更新恢复。
+集成测试覆盖 Git Bash、CMD、Windows PowerShell、Vim、less、真彩、双宽字符、历史与搜索、调整尺寸、粘贴编辑、Ctrl+C 和退出。合成 VT 用例验证渲染样式与帧更新恢复。

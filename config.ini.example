@@ -1,4 +1,5 @@
 [terminal]
+shell=bash
 bash=
 directory=%USERPROFILE%
 font=Consolas
