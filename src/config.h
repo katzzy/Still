@@ -24,7 +24,7 @@ struct LaunchProfile {
 };
 
 struct Config {
-    Shell shell = Shell::Bash;
+    Shell shell = Shell::PowerShell;
     std::wstring bash;
     std::wstring directory;
     std::wstring font = L"Consolas";
@@ -49,6 +49,7 @@ std::wstring configPath();
 bool ensureConfigFile(const std::wstring& path);
 Config readConfig();
 bool saveBashPath(const std::wstring& path);
+bool isWindowsExecutable(const std::wstring& path);
 const wchar_t* shellName(Shell shell);
 std::wstring shellPath(Shell shell, const Config& config);
 std::wstring localDirectory(std::string_view reported);

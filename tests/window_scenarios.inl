@@ -3,7 +3,7 @@ bool testShellMenuAppearance(HWND owner) {
     const Config config;
     ShellPopup popup(96, config);
     const std::wstring label = L"Build & Test";
-    popup.append(label, true);
+    popup.append(label, 0, true);
     POINT anchor{};
     ClientToScreen(owner, &anchor);
     if (!popup.show(owner, anchor)) return false;
@@ -13,12 +13,12 @@ bool testShellMenuAppearance(HWND owner) {
     const bool borderless = !(GetWindowLongPtrW(popup.window, GWL_STYLE) & (WS_BORDER | WS_DLGFRAME));
     SendMessageW(popup.list, WM_KEYDOWN, VK_ESCAPE, 0);
     if (!borderless || !hasLabel || popup.window) return false;
-    popup.append(L"Windows PowerShell", false);
+    popup.append(L"Windows PowerShell", 2);
     if (!popup.show(owner, anchor)) return false;
     SendMessageW(popup.list, LB_SETCURSEL, 1, 0);
     SendMessageW(popup.list, WM_KEYDOWN, VK_RETURN, 0);
     MSG choice{};
-    if (popup.window || !PeekMessageW(&choice, owner, ShellChosen, ShellChosen, PM_REMOVE) || choice.wParam != 1)
+    if (popup.window || !PeekMessageW(&choice, owner, ShellChosen, ShellChosen, PM_REMOVE) || choice.wParam != 2)
         return false;
 
     const int width = popup.width(owner), height = popup.scale(28);
@@ -193,7 +193,7 @@ int runWindowTests(bool simulateTimeout) {
         };
         const Config defaultConfig;
         const bool seeded = ensureConfigFile(settings) && configValue(L"font") == defaultConfig.font &&
-                            configValue(L"shell") == L"bash" &&
+                            configValue(L"shell") == L"powershell" &&
                             configValue(L"font-size") == std::to_wstring(static_cast<int>(defaultConfig.points)) &&
                             configValue(L"padding") == std::to_wstring(defaultConfig.padding) &&
                             configValue(L"scrollback-mib") == std::to_wstring(defaultConfig.scrollback / (1024 * 1024)) &&
@@ -228,6 +228,8 @@ int runWindowTests(bool simulateTimeout) {
             WritePrivateProfileStringW(L"profile:编码助手", L"shift-enter", L"ctrl-j", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"environment:编码助手", L"STILL_PROBE", L"some value", longConfig.c_str());
         const auto configured = readConfig();
+        const bool wroteLegacy = WritePrivateProfileStringW(L"terminal", L"shell", L"bash", longConfig.c_str());
+        const auto legacy = readConfig();
         SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
         DeleteFileW(longConfig.c_str());
         RemoveDirectoryW((L"\\\\?\\" + (longBase / L"Still Terminal").wstring()).c_str());
@@ -236,14 +238,29 @@ int runWindowTests(bool simulateTimeout) {
         RemoveDirectoryW(configFolder.c_str());
         if (!require(validWritten && defaults.points == Config{}.points && defaults.padding == Config{}.padding &&
                      defaults.scrollback == Config{}.scrollback && configured.points == 19.f &&
-                     defaults.shell == Shell::Bash && configured.shell == Shell::Cmd,
-                     "Long config paths preserve valid values and default older config files to Bash")) return false;
+                     defaults.shell == Shell::PowerShell && configured.shell == Shell::Cmd && wroteLegacy &&
+                     legacy.shell == Shell::Bash,
+                     "Config defaults to PowerShell and preserves explicit shell settings")) return false;
         if (!require(configured.shortcutStyle == ShortcutStyle::Tui && configured.shortcuts.size() == 1 &&
                      configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
                      configured.profiles[0].arguments == L"--no-alt-screen" &&
                      configured.profiles[0].shiftEnterAsCtrlJ &&
                      configured.profiles[0].environment == Settings{{L"STILL_PROBE", L"some value"}},
                      "Existing INI handling supports Unicode launch profiles and shortcut overrides")) return false;
+        {
+            auto saved = std::exchange(window.config_, legacy);
+            window.config_.defaultProfile.clear();
+            ShellPopup missing(96, window.config_), installed(96, window.config_);
+            window.populateShellMenu(missing, false);
+            window.populateShellMenu(installed, true);
+            window.config_ = std::move(saved);
+            if (!require(missing.items.size() == 4 && missing.items[0].command == 1 &&
+                         missing.items[1].command == 2 && missing.defaultIndex == 1 &&
+                         missing.items[2].command == 3 && missing.items.back().command == AddGitBash &&
+                         installed.items.size() == 4 && installed.items[0].label == L"Git Bash" &&
+                         installed.items[0].command == 0 && installed.defaultIndex == 0,
+                         "The menu offers Git Bash only when detected and keeps profile commands stable")) return false;
+        }
 
         const auto originalSession = window.terminal()->id();
         window.newTab((configFolder / L"missing").wstring());

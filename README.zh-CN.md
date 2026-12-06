@@ -17,7 +17,7 @@ Still Terminal 支持 **Windows 10 22H2 和 Windows 11（x64）**。使用 Git B
 | `Still-Terminal-<版本>-win-x64-setup.exe` | 为当前 Windows 用户运行安装程序，然后从开始菜单打开 **Still Terminal**。 |
 | `Still-Terminal-<版本>-win-x64.zip` | 完整解压 ZIP，再运行解压目录中的 `Still.exe`。 |
 
-默认 Shell 是 Git Bash。如果 Still 找不到它，点击 **Locate Git Bash…**，选择 Git for Windows 安装目录中的 `bin\bash.exe`。也可以点击 **+** 旁的箭头，打开命令提示符或 Windows PowerShell。
+全新安装默认打开 Windows PowerShell。点击 **+** 旁的箭头可以打开命令提示符，检测到 Git Bash 后也会显示相应选项。如果 Still 没找到已安装的 Git for Windows，可以点 **Add Git Bash…**，手动选择安装目录中的 `bin\bash.exe`。
 
 ## 快速上手
 

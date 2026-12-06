@@ -114,8 +114,8 @@ Config readConfig() {
     };
     constexpr size_t MiB = 1024 * 1024;
     const auto shell = setting(L"shell");
+    if (_wcsicmp(shell.c_str(), L"bash") == 0) config.shell = Shell::Bash;
     if (_wcsicmp(shell.c_str(), L"cmd") == 0) config.shell = Shell::Cmd;
-    if (_wcsicmp(shell.c_str(), L"powershell") == 0) config.shell = Shell::PowerShell;
     config.bash = expand(setting(L"bash"));
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
@@ -204,9 +204,15 @@ bool saveBashPath(const std::wstring& path) {
     return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str());
 }
 
+bool isWindowsExecutable(const std::wstring& path) {
+    if (!fileExists(path)) return false;
+    DWORD type{};
+    return GetBinaryTypeW(path.c_str(), &type) && (type == SCS_32BIT_BINARY || type == SCS_64BIT_BINARY);
+}
+
 namespace {
 std::wstring findBash(const Config& config) {
-    if (fileExists(config.bash)) return config.bash;
+    if (isWindowsExecutable(config.bash)) return config.bash;
     std::wstring rootBuffer(32768, L'\0');
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
         for (auto view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
@@ -214,14 +220,14 @@ std::wstring findBash(const Config& config) {
             if (RegGetValueW(hive, L"SOFTWARE\\GitForWindows", L"InstallPath",
                              RRF_RT_REG_SZ | view, nullptr, rootBuffer.data(), &size) != ERROR_SUCCESS) continue;
             auto bash = std::wstring(rootBuffer.c_str()) + L"\\bin\\bash.exe";
-            if (fileExists(bash)) return bash;
+            if (isWindowsExecutable(bash)) return bash;
         }
     }
     for (auto key : {L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {
         auto root = environment(key);
         if (root.empty()) continue;
         auto bash = root + (std::wstring_view(key) == L"LOCALAPPDATA" ? L"\\Programs" : L"") + L"\\Git\\bin\\bash.exe";
-        if (fileExists(bash)) return bash;
+        if (isWindowsExecutable(bash)) return bash;
     }
     auto paths = environment(L"PATH");
     for (size_t start = 0; start < paths.size();) {
@@ -234,7 +240,7 @@ std::wstring findBash(const Config& config) {
         if (!folder.is_absolute() || !fileExists((folder / L"git.exe").wstring())) continue;
         for (const auto& root : {folder, folder.parent_path(), folder.parent_path().parent_path()}) {
             auto bash = (root / L"bin" / L"bash.exe").wstring();
-            if (fileExists(bash)) return bash;
+            if (isWindowsExecutable(bash)) return bash;
         }
     }
     return {};

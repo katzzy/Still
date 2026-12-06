@@ -17,7 +17,7 @@ Get a package from [GitHub Releases](https://github.com/katzzy/Still/releases).
 | `Still-Terminal-<version>-win-x64-setup.exe` | Run the installer for your Windows account, then open **Still Terminal** from Start. |
 | `Still-Terminal-<version>-win-x64.zip` | Extract the whole archive, then open `Still.exe` in the extracted folder. |
 
-Git Bash is the default shell. If Still cannot find it, select **Locate Git Bash…** and choose the `bin\bash.exe` from your Git for Windows installation. You can also open Command Prompt or Windows PowerShell from the arrow beside **+**.
+Windows PowerShell is the default shell on a fresh install. The arrow beside **+** also opens Command Prompt and shows Git Bash when Still detects it. For a Git for Windows installation that Still cannot find, select **Add Git Bash…** and choose its `bin\bash.exe`.
 
 ## Get started
 
