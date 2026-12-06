@@ -7,10 +7,14 @@
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <array>
+#include <list>
 #include <unordered_map>
 
 class Graphics {
 public:
+    Graphics() = default;
+    Graphics(const Graphics&) = delete;
+    Graphics& operator=(const Graphics&) = delete;
     bool initialize(HWND window, const Config& config);
     bool setFont(float points, UINT dpi);
     bool begin(UINT width, UINT height, uint32_t background);
@@ -30,12 +34,30 @@ public:
     int labelWidth(std::wstring_view value) const;
     void clip(D2D1_RECT_F rectangle);
     void unclip();
-    void terminal(const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn, bool textBlinkOn);
+    void terminal(UINT_PTR session, const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn,
+                  bool textBlinkOn);
 
 private:
+    friend struct GraphicsTestAccess;
+    struct PaneSurface {
+        Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
+        D2D1_SIZE_U size{};
+        std::vector<uint64_t> revisions;
+        uint32_t background = 0;
+        int padding = 0;
+        bool seen = false;
+        bool textBlinkOn = true;
+    };
+    struct Glyph {
+        std::wstring key;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    };
     bool createDevice();
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
+    bool drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn);
+    void drawRow(const std::vector<Cell>& row, float left, float top, uint32_t background, bool textBlinkOn);
+    void drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn);
 
     HWND window_{};
     std::wstring font_;
@@ -52,5 +74,11 @@ private:
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
-    std::unordered_map<std::wstring, Microsoft::WRL::ComPtr<IDWriteTextLayout>> glyphs_;
+    std::list<Glyph> glyphs_;
+    // Keys are views into list nodes. Remove the view before releasing its node.
+    std::unordered_map<std::wstring_view, std::list<Glyph>::iterator> glyphIndex_;
+    std::unordered_map<UINT_PTR, PaneSurface> paneSurfaces_;
+#ifdef STILL_WINDOW_TESTS
+    size_t paintedRows_ = 0;
+#endif
 };

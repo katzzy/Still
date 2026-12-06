@@ -1,4 +1,68 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool testRetainedRendering(Graphics& graphics) {
+    Frame frame;
+    frame.background = 0x111923;
+    frame.cursorColor = 0xddeeff;
+    frame.rows.resize(4, std::vector<Cell>(10));
+    frame.rowStates.resize(frame.rows.size(), {1, false});
+    for (auto& row : frame.rows) {
+        for (auto& cell : row) {
+            cell.text = L"X";
+            cell.foreground = 0xe0c38c;
+            cell.background = frame.background;
+        }
+    }
+    frame.rows[1][2].text = L"中";
+    frame.rows[1][2].width = 2;
+    frame.rows[1][3].text.clear();
+    frame.rows[1][3].width = 0;
+    frame.rows[2][4].foreground = 0x80c8e9;
+    frame.rows[2][4].flags = GHOSTTY_STYLE_FLAG_BLINK;
+    frame.rowStates[2].blinking = true;
+    frame.cursor.visible = frame.cursor.viewport_has_value = true;
+    frame.cursor.visual_style = GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
+    frame.cursor.blinking = true;
+    frame.cursor.viewport_x = 2;
+    frame.cursor.viewport_y = 1;
+
+    const auto compare = [&](RECT area, size_t rows, bool cursorOn, bool textOn) {
+        constexpr UINT width = 320, height = 190;
+        constexpr uint32_t outside = 0x314257;
+        if (!graphics.begin(width, height, outside)) return false;
+        graphics.terminal(1, frame, area, 4, true, cursorOn, textOn);
+        const auto redrawn = GraphicsTestAccess::paintedRows(graphics);
+        const auto cached = GraphicsTestAccess::readFrame(graphics);
+        if (cached.empty() || redrawn != rows || !graphics.begin(width, height, outside)) return false;
+        auto full = frame;
+        full.rowStates.clear();
+        graphics.terminal(2, full, area, 4, true, cursorOn, textOn);
+        const auto direct = GraphicsTestAccess::readFrame(graphics);
+        // The alpha channel of the swap-chain target is ignored by the window compositor.
+        return std::equal(cached.begin(), cached.end(), direct.begin(), direct.end(),
+                          [](uint32_t a, uint32_t b) { return (a & 0xffffff) == (b & 0xffffff); });
+    };
+
+    const RECT area{7, 10, 264, 164};
+    if (!compare(area, 4, true, true) || !compare(area, 0, false, true)) return false;
+    frame.rows[1][2].text = L"字";
+    frame.rows[1][2].background = 0x575172;
+    frame.rowStates[1].revision = 2;
+    if (!compare(area, 1, true, true) || !compare(area, 1, true, false)) return false;
+    const RECT moved{20, 17, 277, 171};
+    if (!compare(moved, 0, true, false)) return false;
+    for (auto& row : frame.rowStates) row.revision = 3;
+    if (!compare(moved, 4, true, false) || GraphicsTestAccess::retained(graphics, 1)) return false;
+    frame.rowStates[0].revision = 4;
+    if (!compare(moved, 4, true, false) || !GraphicsTestAccess::retained(graphics, 1) ||
+        !compare(moved, 0, true, false)) return false;
+    frame.background = 0x302018;
+    if (!compare(moved, 4, true, false) || !compare({20, 17, 296, 171}, 4, true, false)) return false;
+    if (!graphics.begin(320, 190, 0) || !graphics.end() || GraphicsTestAccess::surfaces(graphics)) return false;
+    if (!compare(area, 4, true, true)) return false;
+    graphics.resetDevice();
+    return compare(area, 4, true, true);
+}
+
 bool testShellMenuAppearance(HWND owner) {
     const Config config;
     ShellPopup popup(96, config);
@@ -147,6 +211,10 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (!require(testRetainedRendering(window.graphics_), "Retained rows match direct rendering after edits and invalidation"))
+            return false;
+        if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))
+            return false;
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
         const auto compactHeader = [&] {

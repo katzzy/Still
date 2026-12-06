@@ -54,11 +54,14 @@ bool Graphics::setFont(float points, UINT dpi) {
     dpi_ = dpi;
     cellWidth_ = std::max(1, static_cast<int>(width));
     cellHeight_ = std::max(1, static_cast<int>(height));
+    glyphIndex_.clear();
     glyphs_.clear();
+    paneSurfaces_.clear();
     return true;
 }
 
 void Graphics::resetDevice() {
+    paneSurfaces_.clear();
     target_.Reset();
     brush_.Reset();
     context_.Reset();
@@ -122,6 +125,10 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     }
     context_->BeginDraw();
     context_->Clear(D2D1::ColorF(background));
+    for (auto& [session, pane] : paneSurfaces_) pane.seen = false;
+#ifdef STILL_WINDOW_TESTS
+    paintedRows_ = 0;
+#endif
     return true;
 }
 
@@ -130,6 +137,7 @@ bool Graphics::end() {
         resetDevice();
         return false;
     }
+    std::erase_if(paneSurfaces_, [](const auto& entry) { return !entry.second.seen; });
     return true;
 }
 
@@ -174,87 +182,181 @@ void Graphics::clip(D2D1_RECT_F rect) { context_->PushAxisAlignedClip(rect, D2D1
 void Graphics::unclip() { context_->PopAxisAlignedClip(); }
 
 ComPtr<IDWriteTextLayout> Graphics::glyph(const Cell& cell) {
+    constexpr size_t MaxCachedGlyphs = 4096;
+    constexpr size_t MaxCachedTextLength = 128;
     unsigned format = ((cell.flags & GHOSTTY_STYLE_FLAG_BOLD) ? 1u : 0u) |
                       ((cell.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? 2u : 0u);
-    std::wstring key(1, static_cast<wchar_t>(format * 2 + cell.width));
-    key += cell.text;
-    if (auto existing = glyphs_.find(key); existing != glyphs_.end()) return existing->second;
+    std::wstring key;
+    const bool cacheable = cell.text.size() <= MaxCachedTextLength;
+    if (cacheable) {
+        key.push_back(static_cast<wchar_t>(format * 2 + cell.width));
+        key += cell.text;
+        if (const auto found = glyphIndex_.find(key); found != glyphIndex_.end()) {
+            glyphs_.splice(glyphs_.begin(), glyphs_, found->second);
+            return found->second->layout;
+        }
+    }
     ComPtr<IDWriteTextLayout> layout;
     if (FAILED(write_->CreateTextLayout(cell.text.data(), static_cast<UINT32>(cell.text.size()),
                                         mono_[format].Get(), static_cast<float>(cellWidth_ * cell.width),
                                         static_cast<float>(cellHeight_), &layout))) return {};
-    if (glyphs_.size() >= 4096) glyphs_.clear();
-    glyphs_.emplace(std::move(key), layout);
+    if (cacheable) {
+        glyphs_.push_front({std::move(key), layout});
+        try {
+            glyphIndex_.emplace(glyphs_.front().key, glyphs_.begin());
+        } catch (...) {
+            glyphs_.pop_front();
+            throw;
+        }
+        if (glyphs_.size() > MaxCachedGlyphs) {
+            glyphIndex_.erase(glyphs_.back().key);
+            glyphs_.pop_back();
+        }
+    }
     return layout;
 }
 
-void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn, bool textBlinkOn) {
-    auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
-                              static_cast<float>(area.right), static_cast<float>(area.bottom));
-    clip(bounds);
-    fill(bounds, frame.background);
-    float left = bounds.left + padding;
-    float top = bounds.top + padding;
-    for (const auto& row : frame.rows) {
-        for (size_t first = 0; first < row.size();) {
-            size_t end = first + 1;
-            while (end < row.size() && row[end].background == row[first].background) ++end;
-            if (row[first].background != frame.background)
-                fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
-                     row[first].background);
-            first = end;
-        }
-        float x = left;
-        for (const auto& cell : row) {
-            if ((cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
-                (!textBlinkOn && (cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
-                x += cellWidth_;
-                continue;
-            }
-            if (!cell.text.empty() && cell.text != L" ") {
-                if (auto text = glyph(cell)) {
-                    color(cell.foreground);
-                    if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
-                    context_->DrawTextLayout(D2D1::Point2F(x, top), text.Get(), brush_.Get(),
-                                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    brush_->SetOpacity(1);
-                }
-            }
-            const float end = x + cell.width * cellWidth_;
-            const float underlineY = top + cellHeight_ - 2.f;
-            if (cell.underline && cell.width) {
-                switch (cell.underline) {
-                case GHOSTTY_SGR_UNDERLINE_CURLY:
-                    for (float offset = x; offset < end; offset += 2.f) {
-                        const bool down = (static_cast<int>((offset - x) / 2) % 2) != 0;
-                        const float y = down ? underlineY + 1 : underlineY - 1;
-                        line(offset, y, std::min(end, offset + 2), 2 * underlineY - y, cell.underlineColor);
-                    }
-                    break;
-                case GHOSTTY_SGR_UNDERLINE_DOTTED:
-                case GHOSTTY_SGR_UNDERLINE_DASHED: {
-                    const float length = cell.underline == GHOSTTY_SGR_UNDERLINE_DOTTED ? 1.f : 4.f;
-                    for (float offset = x; offset < end; offset += length + 2)
-                        line(offset, underlineY, std::min(end, offset + length), underlineY, cell.underlineColor);
-                    break;
-                }
-                case GHOSTTY_SGR_UNDERLINE_DOUBLE:
-                    line(x, underlineY - 2, end, underlineY - 2, cell.underlineColor);
-                    [[fallthrough]];
-                default:
-                    line(x, underlineY, end, underlineY, cell.underlineColor);
-                }
-            }
-            if (cell.width && (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH))
-                line(x, top + cellHeight_ * 0.53f, end, top + cellHeight_ * 0.53f, cell.foreground);
-            x += cellWidth_;
-        }
-        top += cellHeight_;
+bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn) {
+    if (frame.rowStates.size() != frame.rows.size()) return false;
+    const auto size = D2D1::SizeU(static_cast<UINT>(bounds.right - bounds.left),
+                                 static_cast<UINT>(bounds.bottom - bounds.top));
+    auto& pane = paneSurfaces_[session];
+    const bool sizeChanged = pane.size.width != size.width || pane.size.height != size.height;
+    const bool full = !pane.bitmap || sizeChanged || pane.background != frame.background || pane.padding != padding ||
+                      pane.revisions.size() != frame.rows.size();
+    const bool blinkChanged = pane.textBlinkOn != textBlinkOn;
+    pane.size = size;
+    pane.background = frame.background;
+    pane.padding = padding;
+    pane.textBlinkOn = textBlinkOn;
+    pane.seen = true;
+
+    const auto needsPaint = [blinkChanged](uint64_t revision, const Frame::RowState& row) {
+        return revision != row.revision || (blinkChanged && row.blinking);
+    };
+    // A fully changed grid gains no reuse from an intermediate bitmap. Keep its row revisions so a later
+    // sparse update can rebuild the surface and resume incremental painting.
+    if (frame.rows.size() > 1 && pane.revisions.size() == frame.rowStates.size() &&
+        std::equal(pane.revisions.begin(), pane.revisions.end(), frame.rowStates.begin(), needsPaint)) {
+        std::transform(frame.rowStates.begin(), frame.rowStates.end(), pane.revisions.begin(),
+                       [](const Frame::RowState& row) { return row.revision; });
+        pane.bitmap.Reset();
+        return false;
     }
+    if (!pane.bitmap || sizeChanged) {
+        pane.bitmap.Reset();
+        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(context_->CreateBitmap(size, nullptr, 0, &properties, &pane.bitmap))) return false;
+    }
+    pane.revisions.resize(frame.rows.size());
+    bool drawing = full;
+    if (full) {
+        context_->SetTarget(pane.bitmap.Get());
+        context_->Clear(D2D1::ColorF(frame.background));
+    }
+    for (size_t row = 0; row < frame.rows.size(); ++row) {
+        const auto& state = frame.rowStates[row];
+        if (!full && !needsPaint(pane.revisions[row], state)) continue;
+        if (!drawing) {
+            context_->SetTarget(pane.bitmap.Get());
+            drawing = true;
+        }
+        const float top = static_cast<float>(padding) + row * cellHeight_;
+        if (!full) fill(D2D1::RectF(0, top, static_cast<float>(size.width), top + cellHeight_), frame.background);
+        drawRow(frame.rows[row], static_cast<float>(padding), top, frame.background, textBlinkOn);
+        pane.revisions[row] = state.revision;
+    }
+    if (drawing) context_->SetTarget(target_.Get());
+    context_->DrawBitmap(pane.bitmap.Get(), bounds, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    return true;
+}
+
+void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn,
+                        bool textBlinkOn) {
+    if (IsRectEmpty(&area)) return;
+    const auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
+                                   static_cast<float>(area.right), static_cast<float>(area.bottom));
+    const float left = bounds.left + padding, top = bounds.top + padding;
+    if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
+        clip(bounds);
+        fill(bounds, frame.background);
+        float y = top;
+        for (const auto& row : frame.rows) {
+            drawRow(row, left, y, frame.background, textBlinkOn);
+            y += cellHeight_;
+        }
+        unclip();
+    }
+    clip(bounds);
+    drawCursor(frame, left, top, active, cursorBlinkOn, textBlinkOn);
+    unclip();
+}
+
+void Graphics::drawRow(const std::vector<Cell>& row, float left, float top, uint32_t background, bool textBlinkOn) {
+#ifdef STILL_WINDOW_TESTS
+    ++paintedRows_;
+#endif
+    for (size_t first = 0; first < row.size();) {
+        size_t end = first + 1;
+        while (end < row.size() && row[end].background == row[first].background) ++end;
+        if (row[first].background != background)
+            fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
+                 row[first].background);
+        first = end;
+    }
+    float x = left;
+    for (const auto& cell : row) {
+        if ((cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
+            (!textBlinkOn && (cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
+            x += cellWidth_;
+            continue;
+        }
+        if (!cell.text.empty() && cell.text != L" ") {
+            if (auto text = glyph(cell)) {
+                color(cell.foreground);
+                if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
+                context_->DrawTextLayout(D2D1::Point2F(x, top), text.Get(), brush_.Get(),
+                                         D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
+                brush_->SetOpacity(1);
+            }
+        }
+        const float end = x + cell.width * cellWidth_;
+        const float underlineY = top + cellHeight_ - 2.f;
+        if (cell.underline && cell.width) {
+            switch (cell.underline) {
+            case GHOSTTY_SGR_UNDERLINE_CURLY:
+                for (float offset = x; offset < end; offset += 2.f) {
+                    const bool down = (static_cast<int>((offset - x) / 2) % 2) != 0;
+                    const float y = down ? underlineY + 1 : underlineY - 1;
+                    line(offset, y, std::min(end, offset + 2), 2 * underlineY - y, cell.underlineColor);
+                }
+                break;
+            case GHOSTTY_SGR_UNDERLINE_DOTTED:
+            case GHOSTTY_SGR_UNDERLINE_DASHED: {
+                const float length = cell.underline == GHOSTTY_SGR_UNDERLINE_DOTTED ? 1.f : 4.f;
+                for (float offset = x; offset < end; offset += length + 2)
+                    line(offset, underlineY, std::min(end, offset + length), underlineY, cell.underlineColor);
+                break;
+            }
+            case GHOSTTY_SGR_UNDERLINE_DOUBLE:
+                line(x, underlineY - 2, end, underlineY - 2, cell.underlineColor);
+                [[fallthrough]];
+            default:
+                line(x, underlineY, end, underlineY, cell.underlineColor);
+            }
+        }
+        if (cell.width && (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH))
+            line(x, top + cellHeight_ * 0.53f, end, top + cellHeight_ * 0.53f, cell.foreground);
+        x += cellWidth_;
+    }
+}
+
+void Graphics::drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn) {
     const auto& cursor = frame.cursor;
     if (cursor.visible && cursor.viewport_has_value && (!active || !cursor.blinking || cursorBlinkOn)) {
         float x = left + cursor.viewport_x * cellWidth_;
-        float y = bounds.top + padding + cursor.viewport_y * cellHeight_;
+        float y = top + cursor.viewport_y * cellHeight_;
         auto box = D2D1::RectF(x + 0.5f, y + 0.5f, x + cellWidth_ - 0.5f, y + cellHeight_ - 0.5f);
         if (!active || cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW) outline(box, frame.cursorColor);
         else if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_BAR)
@@ -275,5 +377,4 @@ void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active,
             }
         }
     }
-    unclip();
 }
