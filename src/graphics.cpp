@@ -204,14 +204,37 @@ void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active,
                     color(cell.foreground);
                     if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
                     context_->DrawTextLayout(D2D1::Point2F(x, top), text.Get(), brush_.Get(),
-                                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+                                             D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     brush_->SetOpacity(1);
                 }
             }
-            if (cell.underline && cell.width)
-                line(x, top + cellHeight_ - 2.f, x + cell.width * cellWidth_, top + cellHeight_ - 2.f, cell.foreground);
-            if (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH)
-                line(x, top + cellHeight_ * 0.53f, x + cellWidth_, top + cellHeight_ * 0.53f, cell.foreground);
+            const float end = x + cell.width * cellWidth_;
+            const float underlineY = top + cellHeight_ - 2.f;
+            if (cell.underline && cell.width) {
+                switch (cell.underline) {
+                case GHOSTTY_SGR_UNDERLINE_CURLY:
+                    for (float offset = x; offset < end; offset += 2.f) {
+                        const bool down = (static_cast<int>((offset - x) / 2) % 2) != 0;
+                        const float y = down ? underlineY + 1 : underlineY - 1;
+                        line(offset, y, std::min(end, offset + 2), 2 * underlineY - y, cell.underlineColor);
+                    }
+                    break;
+                case GHOSTTY_SGR_UNDERLINE_DOTTED:
+                case GHOSTTY_SGR_UNDERLINE_DASHED: {
+                    const float length = cell.underline == GHOSTTY_SGR_UNDERLINE_DOTTED ? 1.f : 4.f;
+                    for (float offset = x; offset < end; offset += length + 2)
+                        line(offset, underlineY, std::min(end, offset + length), underlineY, cell.underlineColor);
+                    break;
+                }
+                case GHOSTTY_SGR_UNDERLINE_DOUBLE:
+                    line(x, underlineY - 2, end, underlineY - 2, cell.underlineColor);
+                    [[fallthrough]];
+                default:
+                    line(x, underlineY, end, underlineY, cell.underlineColor);
+                }
+            }
+            if (cell.width && (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH))
+                line(x, top + cellHeight_ * 0.53f, end, top + cellHeight_ * 0.53f, cell.foreground);
             x += cellWidth_;
         }
         top += cellHeight_;
@@ -233,7 +256,8 @@ void Graphics::terminal(const Frame& frame, RECT area, int padding, bool active,
                 if (!cell.text.empty() && (textBlinkOn || !(cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
                     if (auto text = glyph(cell)) {
                         color(frame.background);
-                        context_->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush_.Get());
+                        context_->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush_.Get(),
+                                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
                     }
                 }
             }

@@ -55,13 +55,32 @@ bool testPasteReview(HWND owner) {
     return true;
 }
 
-int runWindowTests() {
+int runWindowTests(bool simulateTimeout) {
     const auto hwnd = createWindow({});
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
         return 1;
     }
     auto& window = *reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (simulateTimeout) {
+        const auto start = GetTickCount64() + 3000;
+        while (!window.terminal()->status().empty()) {
+            if (window.terminal()->finished() || GetTickCount64() >= start) return 2;
+            Sleep(10);
+        }
+        TerminalTestAccess::stallShutdown(*window.terminal());
+        SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        // Exercise the normal maintenance path after simulating a failed window timer.
+        KillTimer(hwnd, ReapTimer);
+        window.reapFallback_ = true;
+        const auto deadline = GetTickCount64() + 7000;
+        while (IsWindow(hwnd) && GetTickCount64() < deadline) {
+            bool fallback = false;
+            Window::maintainTimers(hwnd, reinterpret_cast<LPARAM>(&fallback));
+            Sleep(40);
+        }
+        return 3;
+    }
     const auto require = [](bool success, const char* message) {
         if (!success) std::fprintf(stderr, "%s\n", message);
         return success;
@@ -114,6 +133,37 @@ int runWindowTests() {
         if (!require(seeded && preserved, "Opening configuration seeds the example and keeps existing Unicode settings"))
             return false;
 
+        const auto longBase = configFolder / std::wstring(140, L'a') / std::wstring(140, L'b');
+        const auto previousLocal = environment(L"LOCALAPPDATA");
+        if (!require(SetEnvironmentVariableW(L"LOCALAPPDATA", longBase.c_str()), "Set isolated config root")) return false;
+        const auto longConfig = L"\\\\?\\" + configPath();
+        const bool longCreated = ensureConfigFile(configPath());
+        const bool invalidWritten = longCreated &&
+            WritePrivateProfileStringW(L"terminal", L"font-size", L"17junk", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"padding", L"", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"scrollback-mib", L"999999999999", longConfig.c_str());
+        const auto defaults = readConfig();
+        const bool validWritten = invalidWritten &&
+            WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str());
+        const auto configured = readConfig();
+        SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
+        DeleteFileW(longConfig.c_str());
+        RemoveDirectoryW((L"\\\\?\\" + (longBase / L"Still Terminal").wstring()).c_str());
+        RemoveDirectoryW((L"\\\\?\\" + longBase.wstring()).c_str());
+        RemoveDirectoryW(longBase.parent_path().c_str());
+        RemoveDirectoryW(configFolder.c_str());
+        if (!require(validWritten && defaults.points == Config{}.points && defaults.padding == Config{}.padding &&
+                     defaults.scrollback == Config{}.scrollback && configured.points == 19.f,
+                     "Long config paths preserve valid values and reject malformed numbers")) return false;
+
+        constexpr LPARAM keypadUp = 0x48LL << 16;
+        constexpr LPARAM extended = 1LL << 24;
+        if (!require(physicalKey(VK_UP, keypadUp) == GHOSTTY_KEY_NUMPAD_UP &&
+                     physicalKey(VK_UP, keypadUp | extended) == GHOSTTY_KEY_ARROW_UP &&
+                     physicalKey(VK_RETURN, extended) == GHOSTTY_KEY_NUMPAD_ENTER &&
+                     physicalKey(VK_NUMPAD8, keypadUp) == GHOSTTY_KEY_NUMPAD_8,
+                     "Num Lock and extended scans preserve physical keypad identity")) return false;
+
         if (!require(!shortcutFor(ShortcutStyle::Mac, 'C', GHOSTTY_MODS_CTRL) &&
                      !shortcutFor(ShortcutStyle::Mac, 'T', windowsShortcut) &&
                      shortcutFor(ShortcutStyle::Mac, 'C', shortcut) == ShortcutAction::Copy &&
@@ -146,6 +196,14 @@ int runWindowTests() {
                      "Key routing preserves right Alt, AltGr, and Alt+Space, and consumes the left Alt shortcut")) return false;
         const auto second = window.terminal()->id();
         if (!require(window.tabs_.size() == 2 && second != original, "New tab is active")) return false;
+        AccessibilitySnapshot accessibility;
+        window.readAccessibility(accessibility);
+        if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&
+                     accessibility.items[2].selected && accessibility.items[3].kind == AccessibleItem::Pane,
+                     "Accessibility exposes tab selection and the visible pane")) return false;
+        SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Tab, accessibility.items[1].id);
+        if (!require(window.terminal()->id() == original, "Accessible tab activation selects its session")) return false;
+        SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Tab, accessibility.items[2].id);
 
         window.shortcut(VK_OEM_4, shifted);
         if (!require(window.terminal()->id() == original, "Alt+Shift+[ selects the previous tab")) return false;
@@ -184,6 +242,27 @@ int runWindowTests() {
         if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
+        auto paneCenter = [](const Pane& pane) {
+            return POINT{(pane.area.left + pane.area.right) / 2, (pane.area.top + pane.area.bottom) / 2};
+        };
+        auto right = paneCenter(*root.second);
+        auto left = paneCenter(*root.first);
+        TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002h\x1b[?1006h");
+        window.click(right, GHOSTTY_MOUSE_BUTTON_LEFT, false);
+        window.click(right, GHOSTTY_MOUSE_BUTTON_RIGHT, false);
+        const bool twoButtons = window.appMouseDrag_ && window.pointerButtons_.count() == 2;
+        window.release(right, GHOSTTY_MOUSE_BUTTON_LEFT);
+        const bool retained = window.appMouseDrag_ && window.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
+        window.release(right, GHOSTTY_MOUSE_BUTTON_RIGHT);
+        TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002l\x1b[?1006l");
+        if (!require(twoButtons && retained && canceled(), "Mouse capture retains each pressed application button"))
+            return false;
+        ClientToScreen(hwnd, &left);
+        ClientToScreen(hwnd, &right);
+        window.wheel(left, WHEEL_DELTA / 2);
+        window.wheel(right, WHEEL_DELTA / 2);
+        if (!require(window.wheelTarget_ == root.second->terminal->id() && window.wheelDelta_ == WHEEL_DELTA / 2,
+                     "Precision wheel fractions cannot trigger a step in another pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
         if (!require(window.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
         window.shortcut('W', shortcut);

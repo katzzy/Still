@@ -16,7 +16,8 @@ struct Cell {
     uint32_t background = 0;
     GhosttyStyleFlags flags = 0;
     uint8_t width = 1;
-    bool underline = false;
+    GhosttySgrUnderline underline = GHOSTTY_SGR_UNDERLINE_NONE;
+    uint32_t underlineColor = 0;
 };
 
 struct Frame {
@@ -41,16 +42,22 @@ public:
     void start();
     void stop();
     bool finished() const { return done_; }
+    bool shutdownOverdue() const;
     UINT_PTR id() const { return id_; }
+    static bool hasCapacity() { return instances_ < 32; }
+    void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame();
+    UINT frameDelay() const;
     std::wstring title();
     std::wstring directory();
     std::wstring retryDirectory();
     std::wstring status();
+    const wchar_t* warning() const;
+    bool applicationKeypad();
     RecoveryAction recovery() const { return recovery_; }
-    void key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {});
+    PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {});
     bool mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                float x, float y, bool held);
     void focus(bool focused);
@@ -64,14 +71,17 @@ public:
     bool valid() const { return ready_; }
 
 private:
+    friend struct TerminalTestAccess;
     void run();
-    void notify();
-    void send(std::string_view bytes);
-    PasteResult queueInput(std::string bytes);
+    void notify() noexcept;
+    PasteResult send(std::string_view bytes) noexcept;
+    PasteResult queueInput(std::string bytes, size_t reserve = 0);
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     void stopWriter();
     void reportReady(std::string_view bytes);
+    void consumeOutput(const uint8_t* bytes, size_t size);
+    void updateSize(COORD& size, HPCON console);
 
     HWND window_;
     UINT_PTR id_;
@@ -96,7 +106,16 @@ private:
     std::vector<bool> blinkingRows_;
     uint16_t columns_ = 80, lines_ = 24;
     uint32_t cellWidth_ = 8, cellHeight_ = 16;
+    struct Size {
+        uint16_t columns = 80, rows = 24;
+        uint32_t width = 8, height = 16;
+        bool operator==(const Size&) const = default;
+    };
+    Size desiredSize_;
+    bool focused_ = false, focusReporting_ = false;
     ULONGLONG renderHold_ = 0;
+    bool snapshotBlocked_ = false;
+    std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     bool ready_ = false;
 
     HANDLE control_ = nullptr;
@@ -109,10 +128,22 @@ private:
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
     std::atomic_bool stopping_{false}, done_{false}, notified_{false};
+    std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0};
+    std::atomic_bool resizeFailed_{false}, ioFailed_{false};
+    inline static std::atomic_uint instances_{0};
+    std::atomic_bool visible_{true};
+#ifdef STILL_SMOKE_TESTS
+    std::atomic_bool failNextResize_{false};
+    std::atomic_bool failNextRead_{false};
+    bool failNextFrame_ = false;
+#endif
+#ifdef STILL_WINDOW_TESTS
+    std::atomic_bool stallShutdown_{false};
+#endif
     std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
     bool benchmark_ = false, readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
     std::string benchmarkTail_;
 };
 
 bool checkVt();
-void benchmarkEvent(const wchar_t* name);
+void benchmarkEvent(const wchar_t* name) noexcept;
