@@ -35,7 +35,7 @@ enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 class Terminal {
 public:
     Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
-             std::optional<Shell> shell = std::nullopt);
+             std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr);
     ~Terminal();
     Terminal(const Terminal&) = delete;
     Terminal& operator=(const Terminal&) = delete;
@@ -46,6 +46,9 @@ public:
     bool shutdownOverdue() const;
     UINT_PTR id() const { return id_; }
     Shell shell() const { return shell_; }
+    const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
+    bool takeBell() { return bellPending_.exchange(false); }
+    std::wstring takeClipboardWrite();
     static bool hasCapacity() { return instances_ < 32; }
     void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
@@ -59,9 +62,13 @@ public:
     const wchar_t* warning() const;
     bool applicationKeypad();
     RecoveryAction recovery() const { return recovery_; }
-    PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {});
+    PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {},
+                    uint32_t baseCodepoint = 0);
+    PasteResult commitText(std::string_view text);
     bool mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                float x, float y, bool held);
+    void wheel(bool positive, GhosttyMods mods, float x, float y, bool held, bool horizontal = false);
+    bool mouseReporting();
     void focus(bool focused);
     void scroll(int lines);
     void select(int column, int row, bool begin, bool word = false);
@@ -71,19 +78,27 @@ public:
     std::optional<std::wstring> find(std::wstring_view text, bool backward);
     std::optional<std::wstring> advanceSearch();
     bool valid() const { return ready_; }
+    bool benchmarkStress() const { return benchmarkStress_; }
 
 private:
     friend struct TerminalTestAccess;
     void run();
     void notify() noexcept;
-    PasteResult send(std::string_view bytes) noexcept;
-    PasteResult queueInput(std::string bytes, size_t reserve = 0);
+    PasteResult send(std::string_view bytes, bool motion = false) noexcept;
+    PasteResult queueInput(std::string bytes, size_t reserve = 0, bool motion = false);
+    void followInput(PasteResult result);
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     void stopWriter();
     void reportReady(std::string_view bytes);
     void consumeOutput(const uint8_t* bytes, size_t size);
     void clearSearchSelectionLocked();
+    struct Size {
+        uint16_t columns = 80, rows = 24;
+        uint32_t width = 8, height = 16;
+        bool operator==(const Size&) const = default;
+    };
+    bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
 
     HWND window_;
@@ -91,6 +106,7 @@ private:
     Config config_;
     std::wstring initialDirectory_;
     Shell shell_;
+    std::optional<LaunchProfile> profile_;
     std::wstring status_;
     std::mutex terminalMutex_;
     std::mutex snapshotMutex_;
@@ -108,15 +124,9 @@ private:
     bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
     Frame frame_;
     std::vector<bool> blinkingRows_;
-    uint16_t columns_ = 80, lines_ = 24;
-    uint32_t cellWidth_ = 8, cellHeight_ = 16;
-    struct Size {
-        uint16_t columns = 80, rows = 24;
-        uint32_t width = 8, height = 16;
-        bool operator==(const Size&) const = default;
-    };
-    Size desiredSize_;
+    Size appliedSize_, desiredSize_;
     bool focused_ = false, focusReporting_ = false;
+    bool newlineKeyDown_ = false;
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     bool ready_ = false;
@@ -128,13 +138,18 @@ private:
     std::deque<std::string> input_;
     size_t inputBytes_ = 0;
     bool writerStopped_ = false;
+    bool lastInputMotion_ = false;
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
     std::atomic_bool stopping_{false}, done_{false}, notified_{false};
     std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0};
     std::atomic_bool resizeFailed_{false}, ioFailed_{false};
+    std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};
     std::atomic_bool visible_{true};
+    std::atomic_bool bellPending_{false};
+    std::mutex clipboardMutex_;
+    std::wstring clipboardWrite_;
 #ifdef STILL_SMOKE_TESTS
     std::atomic_bool failNextResize_{false};
     std::atomic_bool failNextRead_{false};
@@ -148,9 +163,11 @@ private:
 #endif
     std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
     bool readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
+    std::atomic_bool benchmarkStress_{false};
     std::string benchmarkTail_;
 };
 
 bool checkVt();
+bool checkConpty();
 bool benchmarkEnabled() noexcept;
 void benchmarkEvent(const wchar_t* name) noexcept;
