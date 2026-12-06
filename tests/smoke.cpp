@@ -156,6 +156,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             invalidBash.start();
             waitUntil([&] { return invalidBash.finished(); }, "Invalid executable is reported");
             require(invalidBash.recovery() == RecoveryAction::LocateBash, "Invalid executable offers the Bash picker");
+            require(invalidBash.status() == L"The selected Git Bash file is not a Windows executable.",
+                    "Malformed image is rejected before launching a Windows process");
             std::filesystem::remove(invalidImage);
         }
         {

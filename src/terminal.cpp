@@ -395,6 +395,8 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
 
 void Terminal::run() {
     if (stopping_) return;
+    // Startup errors belong in the session status, including on unattended desktops.
+    SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, nullptr);
     const auto comparisonFile = environment(L"STILL_BENCH_COMPARE_FILE");
     const bool comparison = !comparisonFile.empty();
     const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
@@ -411,9 +413,39 @@ void Terminal::run() {
         finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
         return;
     }
-    Handle inputRead, inputWrite, outputWrite, job, process, mainThread;
+
+    auto reportLaunchError = [this](DWORD error) {
+        const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
+        if (error == ERROR_DIRECTORY || !directoryExists(initialDirectory_)) {
+            finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
+        } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            finish(L"The Git Bash executable was not found" + detail, RecoveryAction::LocateBash);
+        } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
+            finish(L"The Git Bash executable is incompatible" + detail, RecoveryAction::LocateBash);
+        } else {
+            finish(L"Could not start Git Bash" + detail);
+        }
+    };
+    // Inspect the image before creating a console or asking Windows to launch it.
+    DWORD binaryType = 0;
+    if (!GetBinaryTypeW(bash.c_str(), &binaryType)) {
+        const auto error = GetLastError();
+        if (error == ERROR_BAD_FORMAT || error == ERROR_BAD_EXE_FORMAT ||
+            error == ERROR_INVALID_EXE_SIGNATURE || error == ERROR_EXE_MARKED_INVALID) {
+            finish(L"The selected Git Bash file is not a Windows executable.", RecoveryAction::LocateBash);
+        } else {
+            reportLaunchError(error);
+        }
+        return;
+    }
+    if (binaryType != SCS_32BIT_BINARY && binaryType != SCS_64BIT_BINARY) {
+        finish(L"The selected Git Bash file is not a Windows executable.", RecoveryAction::LocateBash);
+        return;
+    }
+
+    // On startup failure the pipe owners must close before the pseudoconsole.
     Pseudoconsole console;
-    Handle outputRead;
+    Handle inputRead, inputWrite, outputRead, outputWrite, job, process, mainThread;
     COORD size{};
     {
         std::lock_guard lock(terminalMutex_);
@@ -468,16 +500,7 @@ void Terminal::run() {
         if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;
     }
     if (!created) {
-        const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
-        if (error == ERROR_DIRECTORY || !directoryExists(initialDirectory_)) {
-            finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
-        } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-            finish(L"The Git Bash executable was not found" + detail, RecoveryAction::LocateBash);
-        } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
-            finish(L"The Git Bash executable is incompatible" + detail, RecoveryAction::LocateBash);
-        } else {
-            finish(L"Could not start Git Bash" + detail);
-        }
+        reportLaunchError(error);
         return;
     }
     process.value = child.hProcess;
