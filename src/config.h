@@ -12,6 +12,8 @@ enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class KeyboardMode { Native, Vt };
+inline constexpr wchar_t DefaultTerminalFont[] = L"Consolas";
+inline constexpr int MinFontPoints = 8, MaxFontPoints = 36;
 
 using Settings = std::vector<std::pair<std::wstring, std::wstring>>;
 
@@ -30,7 +32,7 @@ struct Config {
     Shell shell = Shell::PowerShell;
     std::wstring bash;
     std::wstring directory;
-    std::wstring font = L"Consolas";
+    std::wstring font = DefaultTerminalFont;
     float points = 12;
     int padding = 12;
     size_t scrollback = 16 * 1024 * 1024;
@@ -43,6 +45,13 @@ struct Config {
     std::wstring defaultProfile;
     bool bell = true;
     bool scrollOnInput = true;
+};
+
+struct LaunchOptions {
+    std::wstring directory;
+    std::optional<Shell> shell;
+    std::wstring profile;
+    bool help = false;
 };
 
 std::wstring widen(std::string_view text);
@@ -61,6 +70,7 @@ const wchar_t* shellName(Shell shell);
 const wchar_t* shellExecutableName(Shell shell);
 std::wstring shellPath(Shell shell, const Config& config);
 std::wstring localDirectory(std::string_view reported);
-std::optional<std::wstring> launchDirectory(const wchar_t* commandLine);
+std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
+const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
 std::vector<wchar_t> shellEnvironment(Shell shell, const LaunchProfile* profile = nullptr);

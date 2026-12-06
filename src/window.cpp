@@ -13,6 +13,7 @@
 #include <array>
 #include <bitset>
 #include <cmath>
+#include <cwchar>
 #include <cwctype>
 #include <functional>
 #include <memory>
@@ -23,6 +24,7 @@
 #include <filesystem>
 
 struct GraphicsTestAccess {
+    static const std::wstring& font(const Graphics& graphics) { return graphics.font_; }
     static size_t paintedRows(const Graphics& graphics) { return graphics.paintedRows_; }
     static auto atlas(const Graphics& graphics) { return graphics.textAtlas_.counters(); }
     static auto atlasPages(const Graphics& graphics) { return graphics.textAtlas_.pageCount(); }
@@ -72,7 +74,8 @@ struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view bytes) {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
-    static void stallShutdown(Terminal& terminal) { terminal.stallShutdown_ = true; }
+    static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
+    static void expireShutdown(Terminal& terminal) { terminal.stopTime_ = GetTickCount64() - SessionShutdownGraceMs; }
     static auto requestedSize(Terminal& terminal) {
         std::lock_guard lock(terminal.terminalMutex_);
         return terminal.desiredSize_;
@@ -88,6 +91,7 @@ HINSTANCE instance;
 int windows = 0;
 int closingWindows = 0;
 bool timerFallback = false;
+static ULONGLONG shutdownDeadline = 0;
 
 uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
     uint32_t color = 0;
@@ -493,7 +497,8 @@ void Window::openConfig() {
 }
 
 void Window::zoomFont(int delta) {
-    const float points = delta ? std::clamp(points_ + static_cast<float>(delta), 7.f, 48.f) : config_.points;
+    const float points = delta ? std::clamp(points_ + static_cast<float>(delta), static_cast<float>(MinFontPoints),
+                                           static_cast<float>(MaxFontPoints)) : config_.points;
     if (!graphicsReady_) return;
     if (!graphics_.setFont(points, dpi_)) {
         OutputDebugStringW(L"Still Terminal: could not change font size.\n");
@@ -559,8 +564,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         BOOL dark = TRUE;
         DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
         DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
-        newTab(std::move(sessions_.initialDirectory_));
+        auto launch = std::move(sessions_.initialLaunch_);
+        newTab(std::move(launch.directory), launch.shell, findLaunchProfile(config_, launch.profile));
         ++windows;
+        shutdownDeadline = 0;
         counted_ = true;
         auto blinkTime = GetCaretBlinkTime();
         if (blinkTime && blinkTime != INFINITE) SetTimer(window_, BlinkTimer, blinkTime, nullptr);
@@ -751,6 +758,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CLOSE:
         if (!destroyed_ && shellPopup_) shellPopup_->close(false);
         closeWindowSessions();
+        // Start the process-wide grace period after the final window has stopped its sessions.
+        if (!shutdownDeadline && closingWindows && closingWindows == windows)
+            shutdownDeadline = GetTickCount64() + SessionShutdownGraceMs;
         return 0;
     case WM_DESTROY:
         if (destroyed_) --closingWindows;
@@ -809,9 +819,36 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
     return TRUE;
 }
 
-HWND createWindow(std::wstring directory) {
+BOOL CALLBACK Window::reportShutdownTimeouts(HWND window, LPARAM timedOut) {
+    if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
+    const auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!state || !state->destroyed_) return TRUE;
+    for (const auto& session : state->sessions_.retired_) {
+        if (session->finished()) continue;
+        *reinterpret_cast<bool*>(timedOut) = true;
+        diagnose(DiagnosticOperation::WaitForChild, DiagnosticDomain::Win32, ERROR_TIMEOUT, session->id());
+        wchar_t message[96]{};
+        swprintf_s(message, L"Still Terminal: shutdown timed out for session %llu.\n",
+                   static_cast<unsigned long long>(session->id()));
+        OutputDebugStringW(message);
+    }
+    return TRUE;
+}
+
+void Window::maintainWindows() {
+    const auto thread = GetCurrentThreadId();
+    timerFallback = false;
+    EnumThreadWindows(thread, maintainTimers, reinterpret_cast<LPARAM>(&timerFallback));
+    if (shutdownDeadline && closingWindows && closingWindows == windows && GetTickCount64() >= shutdownDeadline) {
+        bool timedOut = false;
+        EnumThreadWindows(thread, reportShutdownTimeouts, reinterpret_cast<LPARAM>(&timedOut));
+        if (timedOut) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+    }
+}
+
+HWND createWindow(LaunchOptions options, Config config) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
-    auto state = std::make_unique<Window>(std::move(directory));
+    auto state = std::make_unique<Window>(std::move(options), std::move(config));
     UINT dpi = GetDpiForSystem();
     int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
     POINT pointer{};
@@ -830,8 +867,8 @@ HWND createWindow(std::wstring directory) {
                            x, y, width, height, nullptr, nullptr, instance, &state);
 }
 
-void openWindow(std::wstring directory) {
-    if (const HWND window = createWindow(std::move(directory))) {
+void openWindow(LaunchOptions options, Config config) {
+    if (const HWND window = createWindow(std::move(options), std::move(config))) {
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
     }
@@ -841,9 +878,9 @@ void openWindow(std::wstring directory) {
 #include "window_scenarios.inl"
 #endif
 
-Window::Window(std::wstring directory) : config_(readConfig()), bindings_(readBindings(config_.shortcuts)),
+Window::Window(LaunchOptions options, Config config) : config_(std::move(config)), bindings_(readBindings(config_.shortcuts)),
     points_(config_.points) {
-    sessions_.initialDirectory_ = std::move(directory);
+    sessions_.initialLaunch_ = std::move(options);
     sessions_.tabs_.reserve(32);
     sessions_.retired_.reserve(32);
 }
@@ -864,8 +901,8 @@ bool registerWindowClass(HINSTANCE module) {
     return RegisterClassExW(&window) != 0;
 }
 
-int runWindowApplication(std::wstring directory) {
-    openWindow(std::move(directory));
+int runWindowApplication(LaunchOptions options, Config config) {
+    openWindow(std::move(options), std::move(config));
     if (!windows) return 1;
     MSG message{};
     BOOL status;
@@ -873,8 +910,7 @@ int runWindowApplication(std::wstring directory) {
     for (;;) {
         if ((timerFallback || closingWindows) && GetTickCount64() >= nextMaintenance) {
             nextMaintenance = GetTickCount64() + 100;
-            timerFallback = false;
-            EnumThreadWindows(GetCurrentThreadId(), Window::maintainTimers, reinterpret_cast<LPARAM>(&timerFallback));
+            Window::maintainWindows();
         }
         if (timerFallback || closingWindows) {
             if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {

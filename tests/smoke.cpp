@@ -189,17 +189,34 @@ int wmain(int argc, wchar_t** argv) {
             require(static_cast<bool>(rc), "Write controlled Git Bash startup file");
         }
         constexpr wchar_t prefix[] = L"\"C:\\Program Files\\Still Terminal\\Still.exe\" --working-directory \"";
-        const auto directory = launchDirectory((prefix + scratch.wstring() + L"\\.\"").c_str());
-        require(directory && *directory == scratch.wstring(), "Quoted Explorer folder command");
+        std::wstring launchError;
+        const auto parse = [&](const std::wstring& command) { return parseLaunchOptions(command.c_str(), launchError); };
+        const auto explorer = parse(prefix + scratch.wstring() + L"\\.\"");
+        require(explorer && explorer->directory == scratch.wstring(), "Quoted Explorer folder command");
         const auto root = scratch.root_path().wstring();
-        require(launchDirectory((prefix + root + L"\\.\"").c_str()) == root, "Explorer command at drive root");
-        require(launchDirectory(L"Still.exe") == L"", "Default startup directory");
-        require(!launchDirectory(L"Still.exe --working-directory"), "Missing startup directory argument");
-        require(!launchDirectory((prefix + (scratch / L"missing").wstring() + L"\"").c_str()),
+        const auto drive = parse(prefix + root + L"\\.\"");
+        require(drive && drive->directory == root, "Explorer command at drive root");
+        const auto defaults = parse(L"Still.exe");
+        require(defaults && defaults->directory.empty() && !defaults->shell && defaults->profile.empty(),
+                "Default launch options");
+        const auto help = parse(L"Still.exe --help");
+        require(help && help->help, "Help option");
+        const auto shellLaunch = parse(L"Still.exe --shell CMD --working-directory .");
+        const auto profileLaunch = parse(prefix + scratch.wstring() + L"\\.\" --profile \"开发 Shell\"");
+        require(shellLaunch && shellLaunch->shell == Shell::Cmd && !shellLaunch->directory.empty() &&
+                profileLaunch && profileLaunch->profile == L"开发 Shell" && profileLaunch->directory == scratch.wstring(),
+                "Shell and quoted profile options combine with working directory in either order");
+        require(!parse(L"Still.exe --working-directory") && !parse(L"Still.exe --profile \"\""),
+                "Missing option values");
+        require(!parse(L"Still.exe --shell unknown") && !parse(L"Still.exe --unknown") &&
+                !parse(L"Still.exe --shell cmd --profile work") && !parse(L"Still.exe --shell cmd --shell bash") &&
+                !parse(L"Still.exe --working-directory . --working-directory ."),
+                "Unknown and conflicting launch options");
+        require(!parse(prefix + (scratch / L"missing").wstring() + L"\""),
                 "Nonexistent startup directory");
         Config config;
         config.shell = Shell::Bash;
-        config.directory = *directory;
+        config.directory = explorer->directory;
         config.bash = environment(L"STILL_TEST_BASH");
         const auto inheritedTerminal = environment(L"WT_SESSION");
         SetEnvironmentVariableW(L"WT_SESSION", L"parent-terminal-fixture");

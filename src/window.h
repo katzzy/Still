@@ -41,7 +41,7 @@ void visitLeaves(Pane& pane, const Visit& visit) {
 }
 
 struct WindowSessions {
-    std::wstring initialDirectory_;
+    LaunchOptions initialLaunch_;
     std::vector<Tab> tabs_;
     std::vector<std::unique_ptr<Terminal>> retired_;
     size_t active_ = 0;
@@ -107,26 +107,28 @@ bool highContrastEnabled();
 const wchar_t* recoveryLabel(RecoveryAction action);
 bool writeClipboard(HWND window, std::wstring_view text);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
-HWND createWindow(std::wstring directory);
-void openWindow(std::wstring directory = {});
+HWND createWindow(LaunchOptions options, Config config = readConfig());
+void openWindow(LaunchOptions options, Config config = readConfig());
 bool registerWindowClass(HINSTANCE module);
-int runWindowApplication(std::wstring directory);
+int runWindowApplication(LaunchOptions options, Config config);
 #ifdef STILL_WINDOW_TESTS
 int runWindowTests(bool simulateTimeout);
 #endif
 
 class Window {
 public:
-    explicit Window(std::wstring directory);
+    Window(LaunchOptions options, Config config);
     ~Window();
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-    static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
+    static void maintainWindows();
     bool pretranslate(const MSG& message);
 
 private:
 #ifdef STILL_WINDOW_TESTS
     friend int runWindowTests(bool);
 #endif
+    static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
+    static BOOL CALLBACK reportShutdownTimeouts(HWND window, LPARAM timedOut);
     int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
     int padding() const { return scale(config_.padding); }
     int header() const { return scale(34); }

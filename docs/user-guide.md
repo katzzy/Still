@@ -10,7 +10,12 @@ To choose the first session’s working directory, use **Open Still here** in Fi
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
+.\Still.exe --shell cmd --working-directory "C:\Projects\My Project"
+.\Still.exe --profile "Build Tools"
+.\Still.exe --help
 ```
+
+`--shell` accepts `bash`, `cmd`, `powershell`, and `pwsh`. `--profile` accepts a launch profile name from `config.ini`. Choose one of the two for the first tab. An explicit `--working-directory` takes precedence over the profile's directory, followed by the general fallback.
 
 A shell can report its current local directory to Still via OSC 7. Still uses that directory for ordinary new tabs, panes, and windows when available. A new tab with a launch profile uses the profile’s `directory` if set, and a split of a profile session can reuse its original starting folder. Set `directory` under `[terminal]` for the general fallback.
 
@@ -58,8 +63,8 @@ Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. 
 | `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
 | `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
 | `directory` | `%USERPROFILE%` | Fallback starting folder |
-| `font` | `Consolas` | Font family |
-| `font-size` | `12` | Integer points, 8–36 |
+| `font` | `Consolas` | Installed monospaced font family with consistent cell widths across styles. Still uses Consolas for unavailable or incompatible fonts, or Courier New if Consolas is unavailable. |
+| `font-size` | `12` | Integer points, 8–36. Zoom uses the same range. |
 | `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | Hex RGB colors |
 | `scrollback-mib` | `16` | History budget per session, 1–128 MiB |

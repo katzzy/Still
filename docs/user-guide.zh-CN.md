@@ -10,7 +10,12 @@
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
+.\Still.exe --shell cmd --working-directory "C:\Projects\My Project"
+.\Still.exe --profile "Build Tools"
+.\Still.exe --help
 ```
+
+`--shell` 支持 `bash`、`cmd`、`powershell` 和 `pwsh`。也可以用 `--profile` 指定 `config.ini` 中的启动配置名称。两项只能选其一，且仅作用于首个标签页。起始目录按 `--working-directory`、启动配置目录、通用后备目录的顺序选择。
 
 Shell 可通过 OSC 7 向 Still 报告当前本地目录。普通新标签页、分屏和窗口会优先使用这个目录。通过启动配置新建标签页时，如果该配置指定了 `directory`，则使用该目录。拆分使用启动配置的会话时，还可以沿用该会话的原始起始目录。`[terminal]` 下的 `directory` 是通用后备目录。
 
@@ -58,8 +63,8 @@ paste=none
 | `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
 | `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
 | `directory` | `%USERPROFILE%` | 后备起始目录 |
-| `font` | `Consolas` | 字体族 |
-| `font-size` | `12` | 整数磅值，范围 8–36 |
+| `font` | `Consolas` | 本机已安装、各字形样式格宽一致的等宽字体族。指定的字体不可用或不兼容时，依次回退到 Consolas、Courier New。 |
+| `font-size` | `12` | 整数磅值，配置和缩放范围均为 8–36 |
 | `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | 十六进制 RGB 颜色 |
 | `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |

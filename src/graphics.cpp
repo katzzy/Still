@@ -9,6 +9,62 @@
 
 using Microsoft::WRL::ComPtr;
 
+namespace {
+DWRITE_FONT_WEIGHT terminalWeight(unsigned style) {
+    return (style & 1) ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL;
+}
+
+DWRITE_FONT_STYLE terminalStyle(unsigned style) {
+    return (style & 2) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
+}
+
+HRESULT terminalFontAdvance(IDWriteFontCollection* fonts, const wchar_t* name, double& advance) {
+    UINT32 index{};
+    BOOL exists{};
+    auto hr = fonts->FindFamilyName(name, &index, &exists);
+    if (FAILED(hr)) return hr;
+    if (!exists) return DWRITE_E_NOFONT;
+    ComPtr<IDWriteFontFamily> family;
+    if (FAILED(hr = fonts->GetFontFamily(index, &family))) return hr;
+
+    // The VT grid assigns one column to printable ASCII in all four styles.
+    std::array<UINT32, 95> characters{};
+    for (UINT32 i = 0; i < characters.size(); ++i) characters[i] = 0x20 + i;
+    UINT32 cellAdvance = 0;
+    UINT16 unitsPerEm = 0;
+    for (unsigned style = 0; style < 4; ++style) {
+        ComPtr<IDWriteFont> font;
+        ComPtr<IDWriteFontFace> face;
+        ComPtr<IDWriteFontFace1> face1;
+        if (FAILED(hr = family->GetFirstMatchingFont(terminalWeight(style), DWRITE_FONT_STRETCH_NORMAL,
+                                                     terminalStyle(style), &font)) ||
+            FAILED(hr = font->CreateFontFace(&face)) || FAILED(hr = face.As(&face1))) return hr;
+        if (!face1->IsMonospacedFont()) return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+
+        constexpr auto count = static_cast<UINT32>(characters.size());
+        std::array<UINT16, count> glyphs{};
+        std::array<DWRITE_GLYPH_METRICS, count> metrics{};
+        DWRITE_FONT_METRICS fontMetrics{};
+        face->GetMetrics(&fontMetrics);
+        if (FAILED(hr = face->GetGlyphIndices(characters.data(), count, glyphs.data())) ||
+            FAILED(hr = face->GetDesignGlyphMetrics(glyphs.data(), count, metrics.data()))) return hr;
+        const auto width = metrics.front().advanceWidth;
+        if (!width || !fontMetrics.designUnitsPerEm ||
+            std::find(glyphs.begin(), glyphs.end(), 0) != glyphs.end() ||
+            std::any_of(metrics.begin(), metrics.end(), [width](const auto& glyph) { return glyph.advanceWidth != width; }))
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        if (!style) {
+            cellAdvance = width;
+            unitsPerEm = fontMetrics.designUnitsPerEm;
+        } else if (uint64_t{width} * unitsPerEm != uint64_t{cellAdvance} * fontMetrics.designUnitsPerEm) {
+            return HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED);
+        }
+    }
+    advance = static_cast<double>(cellAdvance) / unitsPerEm;
+    return S_OK;
+}
+}
+
 bool Graphics::initialize(HWND window, const Config& config) {
     window_ = window;
     font_ = config.font;
@@ -17,6 +73,22 @@ bool Graphics::initialize(HWND window, const Config& config) {
                                     reinterpret_cast<IUnknown**>(write_.ReleaseAndGetAddressOf()))) ||
         FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf())))
         return false;
+    ComPtr<IDWriteFontCollection> fonts;
+    if (FAILED(write_->GetSystemFontCollection(&fonts))) return false;
+    const auto hr = terminalFontAdvance(fonts.Get(), font_.c_str(), fontAdvance_);
+    if (FAILED(hr)) {
+        const auto requested = font_;
+        font_ = DefaultTerminalFont;
+        if (FAILED(terminalFontAdvance(fonts.Get(), font_.c_str(), fontAdvance_))) {
+            font_ = L"Courier New";
+            if (FAILED(terminalFontAdvance(fonts.Get(), font_.c_str(), fontAdvance_))) return false;
+        }
+        const auto reason = hr == DWRITE_E_NOFONT ? L" is not installed" :
+                            hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) ? L" has incompatible glyph advances" :
+                            L" could not be loaded";
+        diagnose(DiagnosticOperation::TerminalFont, DiagnosticDomain::HResult, static_cast<uint32_t>(hr), 0,
+                 L"\"" + requested.substr(0, 72) + L"\"" + reason + L". Using " + font_ + L".");
+    }
     return setFont(config.points, GetDpiForWindow(window));
 }
 
@@ -27,8 +99,7 @@ bool Graphics::setFont(float points, UINT dpi) {
     ComPtr<IDWriteTextFormat> ui;
     for (unsigned i = 0; i != mono.size(); ++i) {
         if (FAILED(write_->CreateTextFormat(font_.c_str(), nullptr,
-                   (i & 1) ? DWRITE_FONT_WEIGHT_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-                   (i & 2) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL,
+                   terminalWeight(i), terminalStyle(i),
                    DWRITE_FONT_STRETCH_NORMAL, size, L"", &mono[i])) ||
             FAILED(mono[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return false;
     }
@@ -45,7 +116,7 @@ bool Graphics::setFont(float points, UINT dpi) {
     DWRITE_TEXT_METRICS metrics{};
     if (FAILED(write_->CreateTextLayout(L"M", 1, mono[0].Get(), 500, 500, &sample)) ||
         FAILED(sample->GetMetrics(&metrics))) return false;
-    const double width = std::round(static_cast<double>(metrics.width));
+    const double width = std::round(size * fontAdvance_);
     const double height = std::ceil(metrics.height + dpi / 96.0);
     constexpr auto limit = std::numeric_limits<int>::max();
     if (!(width >= 0 && width <= limit && height >= 0 && height <= limit)) return false;

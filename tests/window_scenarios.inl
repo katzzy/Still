@@ -292,31 +292,67 @@ bool testPasteReview(HWND owner) {
     return true;
 }
 
+bool testTerminalFonts(HWND hwnd) {
+    Config config;
+    config.font = L"Courier New";
+    Graphics fixed, baseline;
+    if (!fixed.initialize(hwnd, config) || GraphicsTestAccess::font(fixed) != config.font) return false;
+    config.font = DefaultTerminalFont;
+    if (!baseline.initialize(hwnd, config) || GraphicsTestAccess::font(baseline) != config.font) return false;
+    for (const auto* candidate : {L"Segoe UI", L"Still Test Missing Font"}) {
+        config.font = candidate;
+        Graphics fallback;
+        if (!fallback.initialize(hwnd, config) || GraphicsTestAccess::font(fallback) != DefaultTerminalFont ||
+            !fallback.setFont(config.points, 144) || !baseline.setFont(config.points, 144) ||
+            fallback.cellWidth() != baseline.cellWidth() || fallback.cellHeight() != baseline.cellHeight() ||
+            diagnosticSummary().find(candidate) == std::wstring::npos) return false;
+    }
+    return true;
+}
+
 int runWindowTests(bool simulateTimeout) {
-    const auto hwnd = createWindow({});
+    LaunchOptions options;
+    if (simulateTimeout) options.shell = Shell::Cmd;
+    const auto hwnd = createWindow(options);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
         return 1;
     }
     auto& window = *reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (simulateTimeout) {
+        const auto other = createWindow(options);
+        if (!other) return 2;
+        auto& last = *reinterpret_cast<Window*>(GetWindowLongPtrW(other, GWLP_USERDATA));
         const auto start = GetTickCount64() + 3000;
-        while (!window.terminal()->status().empty()) {
-            if (window.terminal()->finished() || GetTickCount64() >= start) return 2;
+        while (!window.terminal()->status().empty() || !last.terminal()->status().empty()) {
+            if (window.terminal()->finished() || last.terminal()->finished() || GetTickCount64() >= start) return 2;
             Sleep(10);
         }
-        TerminalTestAccess::stallShutdown(*window.terminal());
+        TerminalTestAccess::delayShutdown(*window.terminal(), 15000);
+        TerminalTestAccess::delayShutdown(*last.terminal(), 500);
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
+        TerminalTestAccess::expireShutdown(*window.sessions_.retired_.front());
+        Window::maintainWindows();
+        if (!IsWindow(hwnd) || !window.sessions_.retired_.front()->shutdownOverdue()) return 3;
+        SendMessageW(other, WM_CLOSE, 0, 0);
         // Exercise the normal maintenance path after simulating a failed window timer.
         KillTimer(hwnd, ReapTimer);
         window.sessions_.reapFallback_ = true;
-        const auto deadline = GetTickCount64() + 7000;
-        while (IsWindow(hwnd) && GetTickCount64() < deadline) {
-            bool fallback = false;
-            Window::maintainTimers(hwnd, reinterpret_cast<LPARAM>(&fallback));
+        const auto completeBy = GetTickCount64() + 4000;
+        while (IsWindow(other) && GetTickCount64() < completeBy) {
+            Window::maintainWindows();
             Sleep(40);
         }
-        return 3;
+        if (IsWindow(other)) return 4;
+        constexpr char result[] = "Final window finished cleaning up\n";
+        DWORD written{};
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result, sizeof(result) - 1, &written, nullptr);
+        const auto deadline = GetTickCount64() + SessionShutdownGraceMs + 2000;
+        while (IsWindow(hwnd) && GetTickCount64() < deadline) {
+            Window::maintainWindows();
+            Sleep(40);
+        }
+        return 5;
     }
     const auto require = [](bool success, const char* message) {
         if (!success) std::fprintf(stderr, "%s\n", message);
@@ -333,6 +369,37 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (!require(testTerminalFonts(hwnd), "Terminal fonts preserve fixed grid metrics and diagnose fallback"))
+            return false;
+        const auto startup = [&](LaunchOptions launch, const wchar_t* expectedProfile, const std::wstring& directory) {
+            Config config;
+            config.directory = environment(L"SystemRoot");
+            config.defaultProfile = L"Build Tools";
+            config.profiles.push_back({.name = config.defaultProfile, .executable = shellPath(Shell::Cmd, config),
+                                       .directory = config.directory});
+            const auto started = createWindow(std::move(launch), std::move(config));
+            if (!started) return false;
+            auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(started, GWLP_USERDATA));
+            auto* terminal = state.terminal();
+            const auto* profile = terminal->profile();
+            const bool first = terminal->retryDirectory() == directory &&
+                (expectedProfile ? profile && profile->name == expectedProfile : !profile && terminal->shell() == Shell::Cmd);
+            state.newTab();
+            profile = state.terminal()->profile();
+            const bool next = profile && profile->name == L"Build Tools";
+            SendMessageW(started, WM_CLOSE, 0, 0);
+            const auto deadline = GetTickCount64() + 3000;
+            while (IsWindow(started) && GetTickCount64() < deadline) {
+                Window::maintainWindows();
+                Sleep(10);
+            }
+            return first && next && !IsWindow(started);
+        };
+        const auto explicitDirectory = std::filesystem::current_path().wstring();
+        if (!require(startup({.directory = explicitDirectory, .shell = Shell::Cmd}, nullptr, explicitDirectory) &&
+                     startup({.directory = explicitDirectory, .profile = L"build tools"}, L"Build Tools", explicitDirectory) &&
+                     startup({.profile = L"Build Tools"}, L"Build Tools", environment(L"SystemRoot")),
+                     "Startup options select the first tab and preserve configured defaults for later tabs")) return false;
         if (!require(testWindowGeometry(), "Pure layout keeps overflow controls and splits aligned across DPI")) return false;
         if (!require(testTextAtlas(window.graphics_), "Atlas batches cold glyphs, reuses warm glyphs and preserves complex fallback"))
             return false;
@@ -367,6 +434,13 @@ int runWindowTests(bool simulateTimeout) {
                      "A failed font update retained DPI and metrics")) return false;
         if (!require(window.graphics_.setFont(window.points_ + 4, dpi) && window.graphics_.cellHeight() > height,
                      "A successful font update committed the new grid")) return false;
+        window.zoomFont(-100);
+        const bool zoomMin = window.points_ == MinFontPoints;
+        window.zoomFont(100);
+        const bool zoomMax = window.points_ == MaxFontPoints;
+        window.zoomFont(0);
+        if (!require(zoomMin && zoomMax && window.points_ == window.config_.points,
+                     "Zoom clamps to the configured font-size range and resets to the configured size")) return false;
 
         constexpr auto shortcut = GHOSTTY_MODS_ALT;
         constexpr auto shifted = GHOSTTY_MODS_ALT | GHOSTTY_MODS_SHIFT;

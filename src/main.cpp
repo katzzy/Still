@@ -6,9 +6,45 @@
 using namespace still;
 
 namespace {
-bool installerShellAvailable(Shell shell, const Config& config) {
+bool shellAvailable(Shell shell, const Config& config) {
     const auto path = shellPath(shell, config);
     return shell == Shell::PowerShell7 ? !path.empty() : isWindowsExecutable(path);
+}
+
+constexpr wchar_t Usage[] =
+    L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>]\r\n"
+    L"Still.exe --help\r\n\r\n"
+    L"Shells: bash, cmd, powershell, pwsh.\r\n"
+    L"A profile is a named [profile:<name>] section in config.ini.\r\n"
+    L"Launch options apply to the first tab.";
+
+void showCommandLineMessage(const std::wstring& message, bool error) {
+    const auto line = message + L"\r\n";
+    const DWORD stream = error ? STD_ERROR_HANDLE : STD_OUTPUT_HANDLE;
+    const auto write = [&] {
+        const auto output = GetStdHandle(stream);
+        DWORD mode{}, written{};
+        if (!output || output == INVALID_HANDLE_VALUE) return false;
+        if (GetConsoleMode(output, &mode))
+            return WriteConsoleW(output, line.data(), static_cast<DWORD>(line.size()), &written, nullptr) != FALSE;
+        const auto utf8 = narrow(line);
+        return WriteFile(output, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != FALSE;
+    };
+    if (write() || (AttachConsole(ATTACH_PARENT_PROCESS) && write())) return;
+    MessageBoxW(nullptr, message.c_str(), L"Still Terminal", MB_OK | (error ? MB_ICONERROR : MB_ICONINFORMATION));
+}
+
+std::wstring validateLaunchTarget(const LaunchOptions& options, const Config& config) {
+    if (options.shell && !shellAvailable(*options.shell, config))
+        return std::wstring(L"Shell is unavailable: ") + shellName(*options.shell);
+    if (options.profile.empty()) return {};
+    const auto* profile = findLaunchProfile(config, options.profile);
+    if (!profile) return L"Unknown launch profile: " + options.profile;
+    if (!isWindowsExecutable(profileExecutable(*profile)))
+        return L"Executable is unavailable or invalid for launch profile: " + profile->name;
+    if (options.directory.empty() && !profile->directory.empty() && !directoryExists(profile->directory))
+        return L"Starting folder is unavailable for launch profile: " + profile->directory;
+    return {};
 }
 }
 
@@ -19,13 +55,13 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         // The installer uses the low bits for BuiltinShells and 0x100 to recognize a valid result.
         int result = 0x100;
         for (size_t i = 0; i < std::size(BuiltinShells); ++i)
-            if (installerShellAvailable(BuiltinShells[i], config)) result |= 1 << i;
+            if (shellAvailable(BuiltinShells[i], config)) result |= 1 << i;
         return result;
     }
     constexpr std::wstring_view setDefault = L"--installer-default-shell ";
     if (command.starts_with(setDefault)) {
         const auto shell = parseShell(command.substr(setDefault.size()));
-        return shell && installerShellAvailable(*shell, readConfig()) && saveDefaultShell(*shell) ? 0 : 1;
+        return shell && shellAvailable(*shell, readConfig()) && saveDefaultShell(*shell) ? 0 : 1;
     }
     if (std::wstring_view(arguments) == L"--check-dependencies") return checkVt() && checkConpty() ? 0 : 1;
     if (std::wstring_view(arguments) == L"--dependency-report") {
@@ -35,17 +71,27 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), report.data(), static_cast<DWORD>(report.size()), &written, nullptr);
         return vt && conpty ? 0 : 1;
     }
-    if (benchmarkEnabled()) benchmarkEvent(L"entry");
+    std::wstring error;
 #ifdef STILL_WINDOW_TESTS
     const bool simulateTimeout = std::wstring_view(arguments) == L"--shutdown-timeout";
-    auto directory = simulateTimeout ? std::optional<std::wstring>(std::in_place)
-                                     : launchDirectory(GetCommandLineW());
+    auto options = simulateTimeout ? std::optional<LaunchOptions>(std::in_place)
+                                   : parseLaunchOptions(GetCommandLineW(), error);
 #else
-    auto directory = launchDirectory(GetCommandLineW());
+    auto options = parseLaunchOptions(GetCommandLineW(), error);
 #endif
-    if (!directory) {
-        MessageBoxW(nullptr, L"Specify an existing folder with Still.exe --working-directory \"folder\".",
-                    L"Still Terminal", MB_OK | MB_ICONERROR);
+    if (!options) {
+        showCommandLineMessage(error + L"\r\n\r\n" + Usage, true);
+        return 2;
+    }
+    if (options->help) {
+        showCommandLineMessage(Usage, false);
+        return 0;
+    }
+    if (benchmarkEnabled()) benchmarkEvent(L"entry");
+    auto config = readConfig();
+    error = validateLaunchTarget(*options, config);
+    if (!error.empty()) {
+        showCommandLineMessage(error, true);
         return 2;
     }
     if (!checkVt()) {
@@ -64,7 +110,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
 #ifdef STILL_WINDOW_TESTS
     return runWindowTests(simulateTimeout);
 #else
-    return runWindowApplication(std::move(*directory));
+    return runWindowApplication(std::move(*options), std::move(config));
 #endif
 } catch (...) {
     diagnoseException(DiagnosticOperation::Startup);

@@ -8,6 +8,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <map>
+#include <memory>
 
 std::wstring environment(const wchar_t* key) {
     DWORD size = GetEnvironmentVariableW(key, nullptr, 0);
@@ -129,7 +130,8 @@ Config readConfig() {
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
     if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
     config.font = setting(L"font", config.font.c_str());
-    config.points = static_cast<float>(number(setting(L"font-size"), static_cast<long>(config.points), 8, 36));
+    config.points = static_cast<float>(number(setting(L"font-size"), static_cast<long>(config.points),
+                                              MinFontPoints, MaxFontPoints));
     config.padding = static_cast<int>(number(setting(L"padding"), config.padding, 0, 40));
     config.scrollback = static_cast<size_t>(number(setting(L"scrollback-mib"),
                                                    static_cast<long>(config.scrollback / MiB), 1, 128)) * MiB;
@@ -398,26 +400,57 @@ std::wstring localDirectory(std::string_view reported) {
     return directoryExists(path) ? path : std::wstring{};
 }
 
-std::optional<std::wstring> launchDirectory(const wchar_t* commandLine) {
+std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error) {
     int count = 0;
-    auto args = CommandLineToArgvW(commandLine, &count);
-    if (!args) return std::nullopt;
+    std::unique_ptr<wchar_t*[], decltype(&LocalFree)> args(CommandLineToArgvW(commandLine, &count), LocalFree);
+    error.clear();
+    const auto fail = [&](std::wstring message) -> std::optional<LaunchOptions> {
+        error = std::move(message);
+        return std::nullopt;
+    };
+    if (!args) return fail(L"Could not read the command line.");
 
-    std::optional<std::wstring> path;
-    if (count == 1) path.emplace();
-    if (count == 3 && std::wstring_view(args[1]) == L"--working-directory" && args[2][0]) {
-        const DWORD size = GetFullPathNameW(args[2], 0, nullptr, nullptr);
-        if (size) {
+    LaunchOptions options;
+    for (int i = 1; i < count; ++i) {
+        const std::wstring option(args[i]);
+        if (option == L"--help") {
+            if (count != 2) return fail(L"Use --help by itself.");
+            options.help = true;
+            break;
+        }
+        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile")
+            return fail(L"Unknown option: " + option);
+        if (++i == count || !*args[i])
+            return fail(L"Missing value for " + option + L".");
+        const std::wstring value(args[i]);
+        if (option == L"--working-directory") {
+            if (!options.directory.empty()) return fail(L"Specify --working-directory only once.");
+            const DWORD size = GetFullPathNameW(value.c_str(), 0, nullptr, nullptr);
+            if (!size) return fail(L"Invalid working directory: " + value);
             std::wstring resolved(size, L'\0');
-            const DWORD written = GetFullPathNameW(args[2], size, resolved.data(), nullptr);
-            if (written && written < size) {
-                resolved.resize(written);
-                if (directoryExists(resolved)) path = std::move(resolved);
+            const DWORD written = GetFullPathNameW(value.c_str(), size, resolved.data(), nullptr);
+            if (!written || written >= size) return fail(L"Invalid working directory: " + value);
+            resolved.resize(written);
+            if (!directoryExists(resolved)) return fail(L"Working directory is unavailable: " + resolved);
+            options.directory = std::move(resolved);
+        } else {
+            if (options.shell || !options.profile.empty()) return fail(L"Specify one --shell or --profile.");
+            if (option == L"--shell") {
+                options.shell = parseShell(value);
+                if (!options.shell) return fail(L"Unknown shell: " + value);
+            } else {
+                options.profile = value;
             }
         }
     }
-    LocalFree(args);
-    return path;
+    return options;
+}
+
+const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name) {
+    const auto found = std::find_if(config.profiles.begin(), config.profiles.end(), [&](const LaunchProfile& profile) {
+        return _wcsicmp(profile.name.c_str(), name.c_str()) == 0;
+    });
+    return found == config.profiles.end() ? nullptr : &*found;
 }
 
 std::wstring profileExecutable(const LaunchProfile& profile) {

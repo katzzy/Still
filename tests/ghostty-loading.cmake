@@ -12,6 +12,17 @@ file(WRITE "${SCRATCH}/invalid-ghostty/ghostty-vt.dll" "invalid library")
 file(WRITE "${SCRATCH}/invalid-host/OpenConsole.exe" "invalid host")
 file(WRITE "${SCRATCH}/invalid-conpty/conpty.dll" "invalid library")
 
+execute_process(COMMAND "${SCRATCH}/missing-ghostty/probe.exe" --help TIMEOUT 8
+  RESULT_VARIABLE status OUTPUT_VARIABLE usage)
+if(NOT status STREQUAL "0" OR NOT usage MATCHES "--working-directory.*--shell.*--profile")
+  message(FATAL_ERROR "Command-line help must work without the runtime dependencies: ${status} ${usage}")
+endif()
+execute_process(COMMAND "${SCRATCH}/missing-ghostty/probe.exe" --shell unknown TIMEOUT 8
+  RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status STREQUAL "2" OR NOT error MATCHES "Unknown shell: unknown")
+  message(FATAL_ERROR "Invalid launch target must report a specific command-line error: ${status} ${error}")
+endif()
+
 foreach(case IN LISTS cases)
   set(expected 1)
   if(case STREQUAL "complete")
