@@ -64,6 +64,7 @@ private:
 
     HWND window_{};
     std::wstring font_;
+    double fontAdvance_ = 0;
     UINT dpi_ = 96, width_ = 0, height_ = 0;
     int cellWidth_ = 10, cellHeight_ = 20;
     bool software_ = false;

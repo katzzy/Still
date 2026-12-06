@@ -38,12 +38,7 @@ void Window::finishSessionSwitch() {
 void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
     if (!shell && !profile && benchmarkEnabled()) shell = Shell::Bash;
-    if (!shell && !profile && !config_.defaultProfile.empty()) {
-        const auto found = std::find_if(config_.profiles.begin(), config_.profiles.end(), [&](const LaunchProfile& item) {
-            return _wcsicmp(item.name.c_str(), config_.defaultProfile.c_str()) == 0;
-        });
-        if (found != config_.profiles.end()) profile = &*found;
-    }
+    if (!shell && !profile && !config_.defaultProfile.empty()) profile = findLaunchProfile(config_, config_.defaultProfile);
     if (directory.empty() && profile) directory = profile->directory;
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
     auto root = pane(std::move(directory), shell.value_or(config_.shell), profile);
@@ -191,9 +186,6 @@ void Window::reapSessions() {
         }
     }
     if (delayed != wasDelayed && !destroyed_) redraw();
-    if (delayed && destroyed_ && closingWindows == windows) {
-        TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
-    }
     if (sessions_.retired_.empty()) {
         sessions_.reapFallback_ = sessions_.shutdownWarning_ = false;
         KillTimer(window_, ReapTimer);

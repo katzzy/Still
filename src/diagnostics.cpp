@@ -12,15 +12,16 @@ struct Event {
     uint32_t code = 0;
     UINT_PTR session = 0;
     size_t occurrences = 0;
+    wchar_t detail[160]{};
 };
 constexpr const wchar_t* Operations[]{
     L"libghostty-vt.dll", L"conpty.dll", L"OpenConsole.exe", L"Create console pipes", L"Create pseudoconsole",
     L"Start shell process", L"Session worker", L"Read console output", L"Write console input", L"Wait for child",
     L"Resize console", L"Update render snapshot", L"Create graphics device", L"Resize swap chain", L"Draw frame",
-    L"Present frame", L"Dispatch window message", L"Handle keyboard message", L"Start Still",
+    L"Present frame", L"Dispatch window message", L"Handle keyboard message", L"Start Still", L"Select terminal font",
 };
 constexpr const wchar_t* Domains[]{L"Win32", L"HRESULT", L"Ghostty", L"Integrity", L"Version", L"Exception"};
-static_assert(std::size(Operations) == static_cast<size_t>(DiagnosticOperation::Startup) + 1);
+static_assert(std::size(Operations) == static_cast<size_t>(DiagnosticOperation::TerminalFont) + 1);
 static_assert(std::size(Domains) == static_cast<size_t>(DiagnosticDomain::Exception) + 1);
 
 SRWLOCK lock = SRWLOCK_INIT;
@@ -28,13 +29,17 @@ std::array<Event, 32> recent{};
 size_t next = 0, used = 0;
 }
 
-void diagnose(DiagnosticOperation operation, DiagnosticDomain domain, uint32_t code, UINT_PTR session) noexcept {
+void diagnose(DiagnosticOperation operation, DiagnosticDomain domain, uint32_t code, UINT_PTR session,
+              std::wstring_view detail) noexcept {
     AcquireSRWLockExclusive(&lock);
     auto& last = recent[(next + recent.size() - 1) % recent.size()];
-    if (used && last.operation == operation && last.domain == domain && last.code == code && last.session == session) {
+    detail = detail.substr(0, std::size(last.detail) - 1);
+    if (used && last.operation == operation && last.domain == domain && last.code == code && last.session == session &&
+        detail == last.detail) {
         ++last.occurrences;
     } else {
         recent[next] = {operation, domain, code, session, 1};
+        if (!detail.empty()) detail.copy(recent[next].detail, detail.size());
         next = (next + 1) % recent.size();
         if (used < recent.size()) ++used;
     }
@@ -73,6 +78,7 @@ std::wstring diagnosticSummary() {
         result += std::wstring(Operations[static_cast<size_t>(event.operation)]) + L" [" +
                   Domains[static_cast<size_t>(event.domain)] + L" " + code + L"]";
         if (event.session) result += L" session " + std::to_wstring(event.session);
+        if (*event.detail) result += L" " + std::wstring(event.detail);
         if (event.occurrences > 1) result += L" (" + std::to_wstring(event.occurrences) + L" occurrences)";
         result += L"\r\n";
     }
