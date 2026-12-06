@@ -65,7 +65,8 @@ $verified = $false
 try {
     Expand-Archive -LiteralPath $packages['.zip'] -DestinationPath $portable
     $app = Join-Path $portable 'Still.exe'
-    foreach ($file in @('Still.exe', 'ghostty-vt.dll', 'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'config.ini.example')) {
+    foreach ($file in @('Still.exe', 'ghostty-vt.dll', 'conpty.dll', 'OpenConsole.exe',
+                        'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'config.ini.example')) {
         if (!(Test-Path -LiteralPath (Join-Path $portable $file) -PathType Leaf)) { throw "Missing payload: $file" }
     }
     Invoke-Checked $app @('--check-dependencies')

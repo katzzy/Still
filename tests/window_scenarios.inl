@@ -164,7 +164,14 @@ int runWindowTests(bool simulateTimeout) {
         const auto defaults = readConfig();
         const bool validWritten = invalidWritten &&
             WritePrivateProfileStringW(L"terminal", L"shell", L"CMD", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str());
+            WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"shortcut-style", L"tui", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"default-profile", L"编码助手", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"shortcuts", L"search", L"Ctrl+Shift+F", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"profile:编码助手", L"executable", L"codex.exe", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"profile:编码助手", L"arguments", L"--no-alt-screen", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"profile:编码助手", L"shift-enter", L"ctrl-j", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"environment:编码助手", L"STILL_PROBE", L"some value", longConfig.c_str());
         const auto configured = readConfig();
         SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
         DeleteFileW(longConfig.c_str());
@@ -176,6 +183,12 @@ int runWindowTests(bool simulateTimeout) {
                      defaults.scrollback == Config{}.scrollback && configured.points == 19.f &&
                      defaults.shell == Shell::Bash && configured.shell == Shell::Cmd,
                      "Long config paths preserve valid values and default older config files to Bash")) return false;
+        if (!require(configured.shortcutStyle == ShortcutStyle::Tui && configured.shortcuts.size() == 1 &&
+                     configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
+                     configured.profiles[0].arguments == L"--no-alt-screen" &&
+                     configured.profiles[0].shiftEnterAsCtrlJ &&
+                     configured.profiles[0].environment == Settings{{L"STILL_PROBE", L"some value"}},
+                     "Existing INI handling supports Unicode launch profiles and shortcut overrides")) return false;
 
         const auto originalSession = window.terminal()->id();
         window.newTab((configFolder / L"missing").wstring());
@@ -235,6 +248,16 @@ int runWindowTests(bool simulateTimeout) {
                      shortcutFor(ShortcutStyle::Mac, 'V', shortcut) == ShortcutAction::Paste &&
                      shortcutFor(ShortcutStyle::Mac, 'F', shortcut) == ShortcutAction::Search,
                      "Mac-style commands leave Ctrl chords available to Bash")) return false;
+        const auto bindings = readBindings({{L"search", L"Ctrl+Shift+S"}, {L"paste", L"none"},
+                                            {L"zoom-in", L"invalid"}});
+        if (!require(!shortcutFor(ShortcutStyle::Mac, bindings, 'F', shortcut) &&
+                     !shortcutFor(ShortcutStyle::Mac, bindings, 'V', shortcut) &&
+                     shortcutFor(ShortcutStyle::Mac, bindings, 'S', windowsShortcut) == ShortcutAction::Search &&
+                     shortcutFor(ShortcutStyle::Mac, bindings, VK_OEM_PLUS, shortcut) == ShortcutAction::ZoomIn &&
+                     !shortcutFor(ShortcutStyle::Tui, 'D', shortcut) &&
+                     !shortcutFor(ShortcutStyle::Tui, VK_TAB, GHOSTTY_MODS_SHIFT) &&
+                     !shortcutFor(ShortcutStyle::Tui, VK_PRIOR, GHOSTTY_MODS_SHIFT),
+                     "Overrides replace preset chords and the TUI preset preserves app navigation")) return false;
 
         BYTE originalKeys[256]{};
         if (!require(GetKeyboardState(originalKeys), "Read the keyboard state")) return false;
@@ -254,13 +277,37 @@ int runWindowTests(bool simulateTimeout) {
         const auto original = window.terminal()->id();
         keyMessage.wParam = 'T';
         const bool leftAltHandled = leftAltSet && window.pretranslate(keyMessage);
+        const auto tabsAfterPress = window.tabs_.size();
+        keyMessage.lParam |= 1 << 30;
+        const bool repeatHandled = window.pretranslate(keyMessage) && window.tabs_.size() == tabsAfterPress;
         const bool restored = SetKeyboardState(originalKeys) != FALSE;
         keyMessage.message = WM_SYSKEYUP;
         const bool releaseHandled = window.pretranslate(keyMessage);
-        if (!require(rightAltPasses && altGrPasses && systemShortcutPasses && leftAltHandled && restored && releaseHandled,
-                     "Key routing preserves right Alt, AltGr, and Alt+Space, and consumes the left Alt shortcut")) return false;
+        if (!require(rightAltPasses && altGrPasses && systemShortcutPasses && leftAltHandled &&
+                     repeatHandled && restored && releaseHandled,
+                     "Key routing preserves right Alt, AltGr, and Alt+Space, and runs one-shot shortcuts once")) return false;
         const auto second = window.terminal()->id();
         if (!require(window.tabs_.size() == 2 && second != original, "New tab is active")) return false;
+        constexpr LPARAM f24Press = (0x76 << 16) | 1;
+        const MSG f24{hwnd, WM_KEYDOWN, VK_F24, f24Press};
+        const auto f24Slot = keySlot(f24.wParam, f24.lParam);
+        if (!require(window.pretranslate(f24) && window.pressedKeys_[f24Slot].key == GHOSTTY_KEY_F24,
+                     "The active pane owns an extended physical key")) return false;
+        const MSG pending{hwnd, WM_KEYDOWN, 'A', (0x1e << 16) | 1};
+        if (!require(!window.pretranslate(pending) && window.pendingTextKey_.has_value(),
+                     "A printable key is pending Windows translation")) return false;
+        window.selectTab(0);
+        if (!require(!window.pendingTextKey_ && window.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+                     "Switching panes releases physical keys and drops pending translated text")) return false;
+        SendMessageW(hwnd, WM_CHAR, 'a', pending.lParam);
+        SendMessageW(hwnd, WM_KEYUP, VK_F24, f24Press | (1ull << 31));
+        if (!require(window.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+                     "Late text and key-up do not become owned by the new pane")) return false;
+        window.selectTab(1);
+        TerminalTestAccess::output(*window.tabs_[0].focus->terminal, "\a");
+        SendMessageW(hwnd, SessionUpdate, original, 0);
+        if (!require(window.tabs_[0].attention && !window.tabs_[1].attention,
+                     "A background bell marks its own tab")) return false;
         AccessibilitySnapshot accessibility;
         window.readAccessibility(accessibility);
         if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&
@@ -357,8 +404,42 @@ int runWindowTests(bool simulateTimeout) {
         mouse(WM_LBUTTONDOWN, cell);
         mouse(WM_MOUSEMOVE, end);
         mouse(WM_LBUTTONUP, end);
-        return require(canceled() && window.terminal()->frame().rows.at(4).at(4).background != background,
-                       "Dragging across cells still highlights the selection");
+        if (!require(canceled() && window.terminal()->frame().rows.at(4).at(4).background != background,
+                     "Dragging across cells still highlights the selection")) return false;
+
+        ShowWindow(hwnd, SW_SHOWNORMAL);
+        auto* session = window.terminal();
+        const auto originalSize = TerminalTestAccess::requestedSize(*session);
+        SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
+        SetWindowPos(hwnd, nullptr, 0, 0, 640, 400, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+        const bool preservedDuringDrag = TerminalTestAccess::requestedSize(*session) == originalSize;
+        SendMessageW(hwnd, WM_EXITSIZEMOVE, 0, 0);
+        if (!require(preservedDuringDrag && TerminalTestAccess::requestedSize(*session) != originalSize,
+                     "A window drag sends only its final grid to ConPTY")) return false;
+
+        for (int round = 0; round < 3; ++round) {
+            ShowWindow(hwnd, SW_MAXIMIZE);
+            if (!require(IsZoomed(hwnd), "Maximize the real window")) return false;
+            const auto maximized = TerminalTestAccess::requestedSize(*session);
+            ShowWindow(hwnd, SW_MINIMIZE);
+            SendMessageW(hwnd, WM_TIMER, StartupTimer, 0);
+            if (!require(IsIconic(hwnd) && TerminalTestAccess::requestedSize(*session) == maximized,
+                         "Minimize and relayout preserve the last nonzero terminal grid")) return false;
+            ShowWindow(hwnd, SW_RESTORE);
+            if (IsZoomed(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+            UpdateWindow(hwnd);
+            if (!require(!IsIconic(hwnd) && window.terminal() == session && !session->finished(),
+                         "Restoring the window keeps the original session alive")) return false;
+        }
+        const auto restoredGrid = TerminalTestAccess::requestedSize(*session);
+        const auto deadline = GetTickCount64() + 3000;
+        do {
+            const auto& rows = session->frame().rows;
+            if (rows.size() == restoredGrid.rows && !rows.empty() && rows.front().size() == restoredGrid.columns)
+                return true;
+            Sleep(10);
+        } while (GetTickCount64() < deadline);
+        return require(false, "The restored session publishes a frame at the final grid size");
     };
 
     const bool passed = tests();

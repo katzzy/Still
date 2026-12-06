@@ -69,10 +69,33 @@ for ($Index = 1; $Index -le $Count; $Index++) {
         $Process.Refresh()
         $Frames = $null
         $StressMs = $null
+        $StressFailedPresents = $null
+        $StressMaxPresentGapMs = $null
+        $StressKeyMs = @()
         if ($StressBegin -and $StressEnd) {
-            $Frames = @($Events | Where-Object { $_.Name -eq 'present' -and
-                $_.Tick -ge $StressBegin.Tick -and $_.Tick -le $StressEnd.Tick }).Count
+            $StressEvents = @($Events | Where-Object {
+                $_.Tick -ge $StressBegin.Tick -and $_.Tick -le $StressEnd.Tick })
+            $Presents = @($StressEvents | Where-Object Name -eq 'present')
+            $Frames = $Presents.Count
+            $StressFailedPresents = @($StressEvents | Where-Object Name -eq 'present-failed').Count
+            if ($Frames -gt 1) {
+                $MaxGap = 0L
+                for ($FrameIndex = 1; $FrameIndex -lt $Frames; $FrameIndex++) {
+                    $Gap = $Presents[$FrameIndex].Tick - $Presents[$FrameIndex - 1].Tick
+                    $MaxGap = [math]::Max($MaxGap, $Gap)
+                }
+                $StressMaxPresentGapMs = Convert-Ms $MaxGap
+            }
             $StressMs = Convert-Ms ($StressEnd.Tick - $StressBegin.Tick)
+            $KeyTick = $null
+            foreach ($Event in $Events) {
+                if ($Event.Name -eq 'stress-key') { $KeyTick = $Event.Tick }
+                if ($Event.Name -eq 'stress-key-present' -and $null -ne $KeyTick) {
+                    $StressKeyMs += Convert-Ms ($Event.Tick - $KeyTick)
+                    $KeyTick = $null
+                }
+            }
+            if (!$StressKeyMs.Count) { throw "Launch $Index did not present any input echoes. Log: $Log" }
         }
         $Samples += [pscustomobject]@{
             FirstFrameMs = Convert-Ms ($Frame.Tick - $Started)
@@ -82,6 +105,10 @@ for ($Index = 1; $Index -le $Count; $Index++) {
             IdleCpuMsPer750ms = [math]::Round($Process.TotalProcessorTime.TotalMilliseconds - $CpuStart, 2)
             StressMs = $StressMs
             StressPresents = $Frames
+            StressFailedPresents = $StressFailedPresents
+            StressMaxPresentGapMs = $StressMaxPresentGapMs
+            StressInputSamplesMs = $StressKeyMs
+            StressInputP95Ms = Get-Percentile $StressKeyMs 0.95
         }
     } finally {
         if (!$Process.HasExited) {
@@ -105,6 +132,7 @@ $Report = [pscustomobject]@{
     BashP95Ms = Get-Percentile $Samples.BashMs 0.95
     WorkingSetMedianMiB = Get-Percentile $Samples.WorkingSetMiB 0.5
     IdleCpuMedianMsPer750ms = Get-Percentile $Samples.IdleCpuMsPer750ms 0.5
+    StressInputP95Ms = Get-Percentile (@($Samples | ForEach-Object { $_.StressInputSamplesMs })) 0.95
     Samples = $Samples
 }
 $Json = $Report | ConvertTo-Json -Depth 4

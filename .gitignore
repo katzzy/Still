@@ -3,3 +3,10 @@
 /dist/
 /.vs/
 /PERFORMANCE.md
+
+# Local CMake settings and in-source configuration output
+/CMakeUserPresets.json
+/CMakeCache.txt
+/CMakeFiles/
+/CTestTestfile.cmake
+/cmake_install.cmake

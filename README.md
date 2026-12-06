@@ -9,7 +9,7 @@ Still Terminal is a native Windows terminal for Git Bash, Command Prompt (CMD), 
 **Requirements** · Windows 10 22H2 or Windows 11 (x64). Git Bash requires Git for Windows.
 
 - **Installer** · Run `Still-Terminal-<version>-win-x64-setup.exe` to install for your Windows account and add a Start menu shortcut.
-- **Portable ZIP** · Extract the entire archive and run `Still.exe`. Keep `ghostty-vt.dll` in the same directory.
+- **Portable ZIP** · Extract the entire archive and run `Still.exe`. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` in the same directory.
 - **First launch** · If Still cannot find Git Bash, click **Locate Git Bash…** and select `bin\bash.exe` in your Git for Windows installation.
 
 ### Open in a specific folder
@@ -55,6 +55,16 @@ Set `shortcut-style=windows` in `[terminal]` to restore the Windows-style key bi
 
 Set `shell=bash`, `shell=cmd`, or `shell=powershell` in `[terminal]` to choose the shell for startup, new windows, and the **+** button. Git Bash is the default. `shell=powershell` launches the built-in Windows PowerShell (`powershell.exe`).
 
+### Codex CLI, Claude Code, and other TUIs
+
+- Set `shortcut-style=tui` in `[terminal]` to pass Alt letter keys, Ctrl+Tab, and Shift+PageUp/PageDown to the application. Use Ctrl+Shift+C/V for terminal copy and paste, Ctrl+Shift+PageUp/PageDown for tabs, and Ctrl+Shift+[/] for panes. Use the `[shortcuts]` section to replace a preset binding, for example with `search=Ctrl+Shift+F`, or disable it with `paste=none`.
+- Hold Shift to select text or scroll terminal history when an app is reporting mouse events. Set `scroll-on-input=off` to keep the current scrollback position while typing. Use the application's history controls in the alternate screen.
+- Define a `[profile:Name]` section with `executable` (an absolute path or a Windows executable on PATH) and optional `arguments` and `directory`. Arguments use Windows command-line quoting. Use `[environment:Name]` to override environment variables. Pick the profile from the menu beside **+**, or set `default-profile=Name`. Splits and session recovery reuse the profile. For a `.cmd` launcher, set the executable to `cmd.exe` and invoke the launcher through its arguments.
+- Set `shift-enter=ctrl-j` in a launch profile to send LF for Shift+Enter when the app uses Ctrl+J for a line break. Multiline paste opens a review dialog.
+- A BEL from a background session marks its tab. Set `bell=off` to disable the indicator. Set `clipboard-write=on` in a launch profile to allow OSC 52 text writes from its focused pane.
+
+See the [example configuration](config.ini.example) for PowerShell 7, Codex, and Claude Code profiles and the [terminal capabilities](TERMINAL-CAPABILITIES.md) for binding names and test coverage.
+
 ## Build and test
 
 Install Visual Studio or Build Tools with **Desktop development with C++** and the Windows SDK. Use CMake 3.24 or newer with Visual Studio 2022, or CMake 4.2 or newer with Visual Studio 2026. The build script selects the generator for the installed toolchain. Install Git for Windows to run the shell integration test. Packaging also requires Inno Setup 6.3 or newer.
@@ -75,4 +85,4 @@ See [terminal capabilities](TERMINAL-CAPABILITIES.md) for protocol, rendering, a
 
 ## License
 
-Still Terminal is available under the [MIT License](LICENSE). See [third-party licenses](THIRD-PARTY-LICENSES.txt) for the bundled Ghostty library.
+Still Terminal is available under the [MIT License](LICENSE). See [third-party licenses](THIRD-PARTY-LICENSES.txt) for the bundled Ghostty library and Microsoft ConPTY runtime.

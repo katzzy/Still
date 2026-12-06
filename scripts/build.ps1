@@ -84,6 +84,28 @@ if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $AssetHash) 
 }
 Expand-Archive -LiteralPath $Archive -DestinationPath $Deps -Force
 
+$Conpty = Get-Content -LiteralPath (Join-Path $Project 'conpty-dependency.json') -Raw | ConvertFrom-Json
+$ConptyVersion = $Conpty.version
+$ConptyName = 'microsoft.windows.console.conpty'
+$ConptyRoot = Join-Path $Deps "$ConptyName-$ConptyVersion"
+$ConptyArchive = "$ConptyRoot.nupkg"
+if (!(Test-Path -LiteralPath $ConptyArchive -PathType Leaf)) {
+    $Download = "$ConptyArchive.download"
+    $Url = "https://api.nuget.org/v3-flatcontainer/$ConptyName/$ConptyVersion/$ConptyName.$ConptyVersion.nupkg"
+    & curl.exe --fail --location --silent --show-error --retry 2 $Url -o $Download
+    if ($LASTEXITCODE -ne 0) { throw "Microsoft ConPTY download failed ($LASTEXITCODE)." }
+    if ((Get-FileHash -LiteralPath $Download -Algorithm SHA256).Hash -ne $Conpty.archiveSha256) {
+        throw 'Microsoft ConPTY package SHA-256 mismatch.'
+    }
+    Move-Item -LiteralPath $Download -Destination $ConptyArchive
+}
+if ((Get-FileHash -LiteralPath $ConptyArchive -Algorithm SHA256).Hash -ne $Conpty.archiveSha256) {
+    throw 'Cached Microsoft ConPTY package SHA-256 mismatch.'
+}
+New-Item -ItemType Directory -Force -Path $ConptyRoot | Out-Null
+& tar.exe -xf $ConptyArchive -C $ConptyRoot runtimes/win-x64/native/conpty.dll build/native/runtimes/x64/OpenConsole.exe
+if ($LASTEXITCODE -ne 0) { throw "Microsoft ConPTY extraction failed ($LASTEXITCODE)." }
+
 function Invoke-CMake([string[]]$Arguments) {
     & $CMake @Arguments
     if ($LASTEXITCODE -ne 0) { throw "CMake failed ($LASTEXITCODE)." }
@@ -91,7 +113,7 @@ function Invoke-CMake([string[]]$Arguments) {
 
 Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
-    "-DGHOSTTY_ROOT=$Library", '-DBUILD_TESTING=ON')
+    "-DGHOSTTY_ROOT=$Library", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON')
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 if (!$SkipTests) {
     if ($env:STILL_TEST_BASH) {

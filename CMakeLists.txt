@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.2.1 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.3.0 LANGUAGES CXX RC)
 
 if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -29,18 +29,36 @@ if(NOT GHOSTTY_DLL_HASH STREQUAL GHOSTTY_DLL_EXPECTED_HASH)
   message(FATAL_ERROR "Unexpected libghostty-vt DLL SHA-256.")
 endif()
 
+set(CONPTY_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/conpty-dependency.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CONPTY_METADATA}")
+file(READ "${CONPTY_METADATA}" CONPTY_PIN)
+string(JSON CONPTY_DLL_EXPECTED_HASH GET "${CONPTY_PIN}" dllSha256)
+string(JSON CONPTY_HOST_EXPECTED_HASH GET "${CONPTY_PIN}" hostSha256)
+set(CONPTY_ROOT "" CACHE PATH "Extracted Microsoft.Windows.Console.ConPTY NuGet package")
+if(NOT CONPTY_ROOT)
+  message(FATAL_ERROR "Set CONPTY_ROOT to the extracted Microsoft.Windows.Console.ConPTY package or use scripts/build.ps1.")
+endif()
+set(CONPTY_DLL "${CONPTY_ROOT}/runtimes/win-x64/native/conpty.dll")
+set(CONPTY_HOST "${CONPTY_ROOT}/build/native/runtimes/x64/OpenConsole.exe")
+file(SHA256 "${CONPTY_DLL}" CONPTY_DLL_HASH)
+file(SHA256 "${CONPTY_HOST}" CONPTY_HOST_HASH)
+if(NOT CONPTY_DLL_HASH STREQUAL CONPTY_DLL_EXPECTED_HASH OR NOT CONPTY_HOST_HASH STREQUAL CONPTY_HOST_EXPECTED_HASH)
+  message(FATAL_ERROR "Unexpected Microsoft ConPTY runtime SHA-256.")
+endif()
+
 function(configure_still_target target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00 GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
-    GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}")
+    GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}" STILL_VERSION=L"${PROJECT_VERSION}"
+    CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}")
   target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
   set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
   add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:${target}>")
+    "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>")
 endfunction()
 
 configure_file(src/still.manifest.in still.manifest @ONLY)
@@ -60,12 +78,12 @@ endfunction()
 
 add_still_window(Still)
 install(TARGETS Still RUNTIME DESTINATION .)
-install(FILES "${GHOSTTY_DLL}" config.ini.example README.md README.zh-CN.md TERMINAL-CAPABILITIES.md
+install(FILES "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" config.ini.example README.md README.zh-CN.md TERMINAL-CAPABILITIES.md
   LICENSE THIRD-PARTY-LICENSES.txt DESTINATION .)
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-smoke WIN32 tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp)
+  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp)
   configure_still_target(still-smoke)
   target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS)
   target_include_directories(still-smoke PRIVATE src)
@@ -75,6 +93,7 @@ if(BUILD_TESTING)
   set_tests_properties(git-bash-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
   add_test(NAME ghostty-loading COMMAND "${CMAKE_COMMAND}"
     "-DAPP=$<TARGET_FILE:Still>" "-DDLL=${GHOSTTY_DLL}"
+    "-DCONPTY_DLL=${CONPTY_DLL}" "-DCONPTY_HOST=${CONPTY_HOST}"
     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/加载验证" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ghostty-loading.cmake")
 
   add_still_window(still-window-tests)

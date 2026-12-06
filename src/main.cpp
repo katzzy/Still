@@ -10,8 +10,10 @@
 #include <shobjidl.h>
 #include <windowsx.h>
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cmath>
+#include <cwctype>
 #include <functional>
 #include <memory>
 #include <utility>
@@ -24,6 +26,10 @@ struct TerminalTestAccess {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
     static void stallShutdown(Terminal& terminal) { terminal.stallShutdown_ = true; }
+    static auto requestedSize(Terminal& terminal) {
+        std::lock_guard lock(terminal.terminalMutex_);
+        return terminal.desiredSize_;
+    }
 };
 #endif
 
@@ -64,6 +70,7 @@ struct Tab {
     Pane* focus = nullptr;
     RECT hit{}, close{};
     UINT_PTR id = 0;
+    bool attention = false;
 };
 
 Pane* paneAt(Pane& pane, POINT point) {
@@ -106,11 +113,72 @@ enum class ShortcutAction {
     Search, Copy, Paste, OpenConfig, ShellMenu, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown,
 };
 
+constexpr const wchar_t* shortcutNames[] = {
+    L"next-tab", L"previous-tab", L"next-pane", L"previous-pane", L"new-tab", L"new-window", L"close",
+    L"split-right", L"split-down", L"search", L"copy", L"paste", L"open-config", L"shell-menu",
+    L"zoom-in", L"zoom-out", L"reset-zoom", L"scroll-up", L"scroll-down",
+};
+static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::ScrollDown) + 1);
+
+constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
+    GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
+
+struct ShortcutBinding {
+    ShortcutAction action;
+    WPARAM key = 0;
+    GhosttyMods mods = 0;
+};
+
+std::vector<ShortcutBinding> readBindings(const Settings& settings) {
+    const std::pair<const wchar_t*, WPARAM> namedKeys[] = {
+        {L"Tab", VK_TAB}, {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, {L"Up", VK_UP},
+        {L"Down", VK_DOWN}, {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Enter", VK_RETURN},
+        {L"Esc", VK_ESCAPE}, {L"Insert", VK_INSERT}, {L"Delete", VK_DELETE}, {L"Home", VK_HOME},
+        {L"End", VK_END}, {L"Backspace", VK_BACK}, {L"Space", VK_SPACE}, {L",", VK_OEM_COMMA},
+        {L"[", VK_OEM_4}, {L"]", VK_OEM_6}, {L"=", VK_OEM_PLUS}, {L"-", VK_OEM_MINUS},
+    };
+    std::vector<ShortcutBinding> bindings;
+    for (const auto& [name, configured] : settings) {
+        const auto action = std::find_if(std::begin(shortcutNames), std::end(shortcutNames),
+            [&](const wchar_t* option) { return _wcsicmp(name.c_str(), option) == 0; });
+        if (action == std::end(shortcutNames)) continue;
+        ShortcutBinding binding{static_cast<ShortcutAction>(action - std::begin(shortcutNames))};
+        if (_wcsicmp(configured.c_str(), L"none") == 0) {
+            bindings.push_back(binding);
+            continue;
+        }
+        auto chord = configured;
+        std::transform(chord.begin(), chord.end(), chord.begin(), [](wchar_t c) { return std::towupper(c); });
+        bool valid = true;
+        for (auto plus = chord.find(L'+'); plus != chord.npos; plus = chord.find(L'+')) {
+            const auto modifier = chord.substr(0, plus);
+            if (modifier == L"CTRL") binding.mods |= GHOSTTY_MODS_CTRL;
+            else if (modifier == L"SHIFT") binding.mods |= GHOSTTY_MODS_SHIFT;
+            else if (modifier == L"ALT") binding.mods |= GHOSTTY_MODS_ALT;
+            else { valid = false; break; }
+            chord.erase(0, plus + 1);
+        }
+        if (!valid) continue;
+        if (chord.size() == 1 && ((chord[0] >= L'A' && chord[0] <= L'Z') ||
+                                 (chord[0] >= L'0' && chord[0] <= L'9'))) binding.key = chord[0];
+        for (const auto& [label, key] : namedKeys)
+            if (_wcsicmp(chord.c_str(), label) == 0) binding.key = key;
+        if (chord.size() >= 2 && chord.size() <= 3 && chord.front() == L'F' &&
+            chord.find_first_not_of(L"0123456789", 1) == chord.npos) {
+            const auto function = std::wcstol(chord.c_str() + 1, nullptr, 10);
+            if (function >= 1 && function <= 24) binding.key = VK_F1 + function - 1;
+        }
+        if (binding.key && (binding.mods || (binding.key >= VK_F1 && binding.key <= VK_F24)))
+            bindings.push_back(binding);
+    }
+    return bindings;
+}
+
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {
     constexpr GhosttyMods alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
     if (style == ShortcutStyle::Mac && (mods & GHOSTTY_MODS_ALT_SIDE)) return std::nullopt;
-    mods &= alt | ctrl | shift | GHOSTTY_MODS_SUPER;
-    if (mods == shift) {
+    mods &= ShortcutModifiers;
+    if (style != ShortcutStyle::Tui && mods == shift) {
         if (key == VK_PRIOR) return ShortcutAction::ScrollUp;
         if (key == VK_NEXT) return ShortcutAction::ScrollDown;
     }
@@ -129,14 +197,20 @@ std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, Ghost
         if (key == VK_OEM_6) return shifted ? ShortcutAction::NextTab : ShortcutAction::NextPane;
         if (key == 'D') return shifted ? ShortcutAction::SplitDown : ShortcutAction::SplitRight;
     }
+    if (style == ShortcutStyle::Tui && mods == (ctrl | shift)) {
+        if (key == VK_PRIOR) return ShortcutAction::PreviousTab;
+        if (key == VK_NEXT) return ShortcutAction::NextTab;
+        if (key == VK_OEM_4) return ShortcutAction::PreviousPane;
+        if (key == VK_OEM_6) return ShortcutAction::NextPane;
+    }
     if (style == ShortcutStyle::Windows && (mods == ctrl || mods == (ctrl | shift))) {
         if (key == VK_TAB) return (mods & shift) ? ShortcutAction::PreviousTab : ShortcutAction::NextTab;
         if (key == VK_OEM_4) return ShortcutAction::PreviousPane;
         if (key == VK_OEM_6) return ShortcutAction::NextPane;
-        if (mods & shift) {
-            if (key == 'D') return ShortcutAction::SplitRight;
-            if (key == 'E') return ShortcutAction::SplitDown;
-        }
+    }
+    if (style != ShortcutStyle::Mac && mods == (ctrl | shift)) {
+        if (key == 'D') return ShortcutAction::SplitRight;
+        if (key == 'E') return ShortcutAction::SplitDown;
     }
 
     const GhosttyMods command = style == ShortcutStyle::Mac ? alt : (ctrl | shift);
@@ -151,6 +225,18 @@ std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, Ghost
     case 'V': return ShortcutAction::Paste;
     default: return std::nullopt;
     }
+}
+
+std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, const std::vector<ShortcutBinding>& bindings,
+                                          WPARAM key, GhosttyMods mods) {
+    if ((mods & GHOSTTY_MODS_ALT_SIDE) && (mods & GHOSTTY_MODS_CTRL)) return std::nullopt;
+    for (const auto& binding : bindings)
+        if (binding.key == key && binding.mods == (mods & ShortcutModifiers)) return binding.action;
+    const auto preset = shortcutFor(style, key, mods);
+    if (std::any_of(bindings.begin(), bindings.end(), [&](const ShortcutBinding& item) {
+        return item.action == preset;
+    })) return std::nullopt;
+    return preset;
 }
 
 GhosttyKey physicalKey(WPARAM key, LPARAM extra) {
@@ -171,7 +257,7 @@ GhosttyKey physicalKey(WPARAM key, LPARAM extra) {
     }
     if (key >= 'A' && key <= 'Z') return static_cast<GhosttyKey>(GHOSTTY_KEY_A + key - 'A');
     if (key >= '0' && key <= '9') return static_cast<GhosttyKey>(GHOSTTY_KEY_DIGIT_0 + key - '0');
-    if (key >= VK_F1 && key <= VK_F12) return static_cast<GhosttyKey>(GHOSTTY_KEY_F1 + key - VK_F1);
+    if (key >= VK_F1 && key <= VK_F24) return static_cast<GhosttyKey>(GHOSTTY_KEY_F1 + key - VK_F1);
     if (key >= VK_NUMPAD0 && key <= VK_NUMPAD9)
         return static_cast<GhosttyKey>(GHOSTTY_KEY_NUMPAD_0 + key - VK_NUMPAD0);
     switch (key) {
@@ -201,6 +287,7 @@ GhosttyKey physicalKey(WPARAM key, LPARAM extra) {
     case VK_OEM_MINUS: return GHOSTTY_KEY_MINUS;
     case VK_OEM_PERIOD: return GHOSTTY_KEY_PERIOD;
     case VK_OEM_COMMA: return GHOSTTY_KEY_COMMA;
+    case VK_OEM_102: return GHOSTTY_KEY_INTL_BACKSLASH;
     case VK_ADD: return GHOSTTY_KEY_NUMPAD_ADD;
     case VK_SUBTRACT: return GHOSTTY_KEY_NUMPAD_SUBTRACT;
     case VK_MULTIPLY: return GHOSTTY_KEY_NUMPAD_MULTIPLY;
@@ -216,7 +303,22 @@ bool textKey(WPARAM key) {
            (key >= VK_NUMPAD0 && key <= VK_DIVIDE) ||
            (key >= VK_OEM_1 && key <= VK_OEM_3) || (key >= VK_OEM_4 && key <= VK_OEM_7) ||
            key == VK_OEM_PLUS || key == VK_OEM_MINUS || key == VK_OEM_PERIOD ||
-           key == VK_OEM_COMMA || key == VK_SPACE || key == VK_PACKET || key == VK_PROCESSKEY;
+           key == VK_OEM_COMMA || key == VK_OEM_102 || key == VK_SPACE || key == VK_PACKET || key == VK_PROCESSKEY;
+}
+
+unsigned keyScan(LPARAM flags) {
+    return static_cast<unsigned>((flags >> 16) & 0x1ff);
+}
+
+size_t keySlot(WPARAM vk, LPARAM flags) {
+    const auto scan = keyScan(flags);
+    return scan ? scan : 512 + (vk & 0xff);
+}
+
+uint32_t baseCodepoint(WPARAM vk) {
+    const auto character = MapVirtualKeyExW(static_cast<UINT>(vk), MAPVK_VK_TO_CHAR, GetKeyboardLayout(0));
+    if (character < 0x20 || character == 0x7f || character > 0xffff) return 0;
+    return character >= 'A' && character <= 'Z' ? character + ('a' - 'A') : character;
 }
 
 uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
@@ -269,7 +371,8 @@ std::wstring chooseFolder(HWND owner) {
 
 class Window {
 public:
-    explicit Window(std::wstring directory) : config_(readConfig()), points_(config_.points),
+    explicit Window(std::wstring directory) : config_(readConfig()), bindings_(readBindings(config_.shortcuts)),
+        points_(config_.points),
         initialDirectory_(std::move(directory)) {
         tabs_.reserve(32);
         retired_.reserve(32);
@@ -287,11 +390,12 @@ private:
     int header() const { return scale(34); }
     Pane* focus() { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
-    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell);
-    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell);
+    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr);
+    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr);
     void beginSessionSwitch();
     void finishSessionSwitch();
-    void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt);
+    void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
+                const LaunchProfile* profile = nullptr);
     void openShellMenu();
     void selectTab(size_t index);
     void closeTab(size_t index);
@@ -313,9 +417,12 @@ private:
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
     void cancelDrag();
-    void wheel(POINT point, int delta);
+    void wheel(POINT point, int delta, bool horizontal = false);
     void updateIme();
-    void insertText(std::wstring_view text, GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED);
+    void insertText(std::wstring_view text);
+    void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
+                 uint32_t codepoint, std::string_view text = {});
+    void releaseKeys();
     void copy();
     void paste();
     void locate();
@@ -327,13 +434,14 @@ private:
     void resetSearch();
     void showSearchResult(std::optional<std::wstring> result);
     bool searching() const { return searchInput_ && IsWindowVisible(searchInput_); }
-    bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr);
+    bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr, bool repeat = false);
     void openConfig();
     void zoomFont(int delta);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
     Config config_;
+    std::vector<ShortcutBinding> bindings_;
     Graphics graphics_;
     float points_;
     std::wstring initialDirectory_;
@@ -351,15 +459,20 @@ private:
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
     bool textBlink_ = true, hasBlinkingText_ = false;
     bool draggingTab_ = false, destroyed_ = false, counted_ = false;
+    bool sizingWindow_ = false;
     bool reapFallback_ = false, shutdownWarning_ = false;
     ULONGLONG frameFallbackAt_ = 0;
     std::bitset<256> shortcutKeys_;
     bool imeComposing_ = false;
+    UINT_PTR imeSession_ = 0;
     wchar_t highSurrogate_ = 0;
+    unsigned surrogateScan_ = 0;
     UINT dpi_ = 96;
     int wheelDelta_ = 0, graphicsFailures_ = 0;
     UINT frameDelay_ = 0;
     UINT_PTR wheelTarget_ = 0;
+    bool wheelHorizontal_ = false;
+    GhosttyMods wheelMods_ = 0;
     int zoomWheelDelta_ = 0;
     std::bitset<8> pointerButtons_;
     RECT plus_{}, shellMenu_{}, tabPrevious_{}, tabNext_{};
@@ -369,35 +482,55 @@ private:
     GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
     GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
     GhosttyMods textMods_ = 0;
+    uint32_t textBase_ = 0;
+    struct PressedKey {
+        GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
+        GhosttyMods mods = 0;
+        uint32_t codepoint = 0;
+    };
+    std::array<PressedKey, 768> pressedKeys_{};
+    std::optional<size_t> pendingTextKey_;
+    wchar_t benchmarkKey_ = L'a';
+    bool benchmarkPending_ = false;
 };
 
-std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell) {
-    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell);
+std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile) {
+    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile);
 }
 
-std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell) {
+std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const LaunchProfile* profile) {
     auto result = std::make_unique<Pane>();
-    result->terminal = newTerminal(std::move(directory), shell);
+    result->terminal = newTerminal(std::move(directory), shell, profile);
     return result;
 }
 
 void Window::beginSessionSwitch() {
     cancelDrag();
     resetSearch();
+    releaseKeys();
     if (terminal()) terminal()->focus(false);
 }
 
 void Window::finishSessionSwitch() {
     if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+    if (activated_ && !tabs_.empty()) tabs_[active_].attention = false;
     blink_ = true;
     if (searching()) search(false);
     redraw();
 }
 
-void Window::newTab(std::wstring directory, std::optional<Shell> shell) {
+void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
+    if (!shell && !profile && benchmarkEnabled()) shell = Shell::Bash;
+    if (!shell && !profile && !config_.defaultProfile.empty()) {
+        const auto found = std::find_if(config_.profiles.begin(), config_.profiles.end(), [&](const LaunchProfile& item) {
+            return _wcsicmp(item.name.c_str(), config_.defaultProfile.c_str()) == 0;
+        });
+        if (found != config_.profiles.end()) profile = &*found;
+    }
+    if (directory.empty() && profile) directory = profile->directory;
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
-    auto root = pane(std::move(directory), shell.value_or(config_.shell));
+    auto root = pane(std::move(directory), shell.value_or(config_.shell), profile);
     auto* leaf = root.get();
     const auto id = leaf->terminal->id();
     beginSessionSwitch();
@@ -415,15 +548,29 @@ void Window::openShellMenu() {
     constexpr Shell shells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell};
     for (UINT i = 0; i < std::size(shells); ++i) {
         AppendMenuW(menu, MF_STRING, i + 1, shellName(shells[i]));
-        if (shells[i] == config_.shell) SetMenuDefaultItem(menu, i + 1, FALSE);
+        if (config_.defaultProfile.empty() && shells[i] == config_.shell) SetMenuDefaultItem(menu, i + 1, FALSE);
+    }
+    if (!config_.profiles.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    for (UINT i = 0; i < config_.profiles.size(); ++i) {
+        const auto& profile = config_.profiles[i];
+        const auto command = std::size(shells) + i + 1;
+        auto label = profile.name;
+        for (size_t at = 0; (at = label.find(L'&', at)) != label.npos; at += 2) label.insert(at, 1, L'&');
+        AppendMenuW(menu, MF_STRING, command, label.c_str());
+        if (_wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0)
+            SetMenuDefaultItem(menu, static_cast<UINT>(command), FALSE);
     }
     POINT anchor{shellMenu_.left, shellMenu_.bottom};
     ClientToScreen(window_, &anchor);
     const auto selected = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
                                            anchor.x, anchor.y, window_, nullptr);
     DestroyMenu(menu);
-    if (selected > 0 && selected <= static_cast<int>(std::size(shells)) && !destroyed_)
+    if (selected <= 0 || destroyed_) return;
+    if (static_cast<size_t>(selected) <= std::size(shells))
         newTab({}, shells[selected - 1]);
+    else if (const auto index = static_cast<size_t>(selected) - std::size(shells) - 1;
+             index < config_.profiles.size())
+        newTab({}, std::nullopt, &config_.profiles[index]);
 }
 
 void Window::selectTab(size_t index) {
@@ -468,7 +615,9 @@ void Window::split(bool stacked) {
     auto* leaf = focus();
     if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
         leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
-    auto second = pane(leaf->terminal->directory(), leaf->terminal->shell());
+    auto& current = *leaf->terminal;
+    auto second = pane(current.profile() ? current.retryDirectory() : current.directory(),
+                       current.shell(), current.profile());
     auto first = std::make_unique<Pane>();
     beginSessionSwitch();
     leaf->first = std::move(first);
@@ -526,6 +675,7 @@ void Window::layoutPane(Pane& pane, RECT area) {
     pane.area = area;
     int width = area.right - area.left, height = area.bottom - area.top;
     if (pane.terminal) {
+        if (sizingWindow_ || width <= 0 || height <= 0) return;
         auto columns = std::clamp((width - 2 * padding()) / graphics_.cellWidth(), 1, 1000);
         auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
         pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
@@ -549,7 +699,7 @@ void Window::layoutPane(Pane& pane, RECT area) {
 
 void Window::layout() {
     RECT client{};
-    GetClientRect(window_, &client);
+    if (IsIconic(window_) || !GetClientRect(window_, &client) || IsRectEmpty(&client)) return;
     int buttonWidth = scale(41);
     int reserve = buttonWidth * 3;
     for (int i = 0; i < 3; ++i)
@@ -580,7 +730,7 @@ void Window::layout() {
     }
     for (size_t i = 0; i < tabs_.size(); ++i) {
         auto& tab = tabs_[i];
-        visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setVisible(i == active_ && !IsIconic(window_)); });
+        visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setVisible(i == active_); });
         tab.hit = tab.close = {};
         if (i < tabOffset_ || i >= tabOffset_ + capacity) continue;
         tab.hit = sizeRect(x, scale(4), tabWidth - scale(3), scale(26));
@@ -711,6 +861,12 @@ void Window::paint(HDC dc) {
             graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
             rect.left += scale(19);
         }
+        if (tab.attention) {
+            const float y = (rect.top + rect.bottom) / 2;
+            graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
+                            static_cast<float>(scale(3)), foreground);
+            rect.left += scale(10);
+        }
         graphics_.label(tab.focus->terminal->title(), rect, selected ? foreground : muted);
         if (!IsRectEmpty(&tab.close) && (hovered || selected)) {
             if (PtInRect(&tab.close, hover_))
@@ -795,7 +951,10 @@ void Window::paint(HDC dc) {
         }
     }
     const bool presented = graphics_.end();
-    if (!presented) SetTimer(window_, FrameTimer, 100, nullptr);
+    if (!presented) {
+        if (benchmarkEnabled()) benchmarkEvent(L"present-failed");
+        SetTimer(window_, FrameTimer, 100, nullptr);
+    }
     KillTimer(window_, FrameDeadlineTimer);
     frameFallbackAt_ = 0;
     if (frameDelay_ && !SetTimer(window_, FrameDeadlineTimer, frameDelay_, nullptr)) {
@@ -803,6 +962,28 @@ void Window::paint(HDC dc) {
         timerFallback = true;
     }
     if (presented && benchmarkEnabled()) {
+        if (backgroundFrame && backgroundPane->terminal->benchmarkStress()) {
+            if (benchmarkPending_) {
+                auto marker = std::wstring(L"STILL-INPUT-") + benchmarkKey_;
+                for (const auto& row : backgroundFrame->rows) {
+                    if (row.size() < marker.size()) continue;
+                    if (!std::equal(marker.begin(), marker.end(), row.begin(), [](wchar_t c, const Cell& cell) {
+                        return cell.text.size() == 1 && cell.text.front() == c;
+                    })) continue;
+                    benchmarkEvent(L"stress-key-present");
+                    benchmarkPending_ = false;
+                    benchmarkKey_ = benchmarkKey_ == L'a' ? L'b' : L'a';
+                    break;
+                }
+            }
+            if (!benchmarkPending_) {
+                const char key = static_cast<char>(benchmarkKey_);
+                const auto physical = key == 'a' ? GHOSTTY_KEY_A : GHOSTTY_KEY_B;
+                benchmarkEvent(L"stress-key");
+                benchmarkPending_ = backgroundPane->terminal->key(physical, 0, GHOSTTY_KEY_ACTION_PRESS,
+                                                                  {&key, 1}) == PasteResult::Queued;
+            }
+        }
         if (!firstFrame) {
             firstFrame = true;
             benchmarkEvent(graphics_.software() ? L"frame-warp" : L"frame-hardware");
@@ -985,11 +1166,15 @@ void Window::cancelDrag() {
     if (GetCapture() == window_) ReleaseCapture();
 }
 
-void Window::wheel(POINT point, int delta) {
+void Window::wheel(POINT point, int delta, bool horizontal) {
     if (tabs_.empty()) return;
     ScreenToClient(window_, &point);
     auto mod = modifiers();
-    if (mod & GHOSTTY_MODS_CTRL) {
+    auto* selected = pointerButtons_.any() ? pointerPane_ : paneAt(*tabs_[active_].root, point);
+    const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
+    if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
+        (config_.shortcutStyle != ShortcutStyle::Tui || !target ||
+         (mod & GHOSTTY_MODS_SHIFT) || !selected->terminal->mouseReporting())) {
         wheelDelta_ = 0;
         zoomWheelDelta_ += delta;
         const int steps = zoomWheelDelta_ / WHEEL_DELTA;
@@ -998,9 +1183,10 @@ void Window::wheel(POINT point, int delta) {
         return;
     }
     zoomWheelDelta_ = 0;
-    auto* selected = paneAt(*tabs_[active_].root, point);
-    const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
-    if (std::exchange(wheelTarget_, target) != target) wheelDelta_ = 0;
+    if (wheelTarget_ != target || wheelHorizontal_ != horizontal || wheelMods_ != mod) wheelDelta_ = 0;
+    wheelTarget_ = target;
+    wheelHorizontal_ = horizontal;
+    wheelMods_ = mod;
     if (!target) return;
     wheelDelta_ += delta;
     int steps = wheelDelta_ / WHEEL_DELTA;
@@ -1008,10 +1194,8 @@ void Window::wheel(POINT point, int delta) {
     const auto [x, y] = contentPoint(*selected, point);
     while (steps) {
         bool up = steps > 0;
-        if (!selected->terminal->mouse(GHOSTTY_MOUSE_ACTION_PRESS,
-            up ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE, mod,
-            static_cast<float>(x), static_cast<float>(y), false))
-            selected->terminal->scroll(up ? -3 : 3);
+        selected->terminal->wheel(up, mod, static_cast<float>(x), static_cast<float>(y), pointerButtons_.any(),
+                                  horizontal);
         steps += up ? -1 : 1;
     }
     redraw();
@@ -1037,18 +1221,44 @@ void Window::updateIme() {
     ImmReleaseContext(window_, context);
 }
 
-void Window::insertText(std::wstring_view text, GhosttyKey key) {
+void Window::insertText(std::wstring_view text) {
     if (!terminal() || text.empty()) return;
-    auto bytes = narrow(text);
-    terminal()->key(key, key == GHOSTTY_KEY_UNIDENTIFIED ? 0 : textMods_, textAction_, bytes);
+    terminal()->commitText(narrow(text));
     blink_ = true;
     redraw();
 }
 
-void Window::copy() {
-    if (!terminal()) return;
-    auto text = terminal()->copy();
-    if (text.empty() || !OpenClipboard(window_)) return;
+void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
+                     uint32_t codepoint, std::string_view text) {
+    auto* current = terminal();
+    if (!current) return;
+    if (action == GHOSTTY_KEY_ACTION_REPEAT && pressedKeys_[slot].key == GHOSTTY_KEY_UNIDENTIFIED) return;
+    if (current->key(key, mods, action, text, codepoint) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS)
+        pressedKeys_[slot] = {key, mods, codepoint};
+    blink_ = true;
+    redraw();
+}
+
+void Window::releaseKeys() {
+    pendingTextKey_.reset();
+    highSurrogate_ = 0;
+    imeSession_ = 0;
+    if (std::exchange(imeComposing_, false)) {
+        if (auto context = ImmGetContext(window_)) {
+            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
+            ImmReleaseContext(window_, context);
+        }
+    }
+    auto* current = terminal();
+    for (auto& entry : pressedKeys_) {
+        const auto pressed = std::exchange(entry, {});
+        if (current && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
+            current->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint);
+    }
+}
+
+void writeClipboard(HWND window, std::wstring_view text) {
+    if (text.empty() || !OpenClipboard(window)) return;
     auto memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
     if (memory) {
         if (auto* buffer = static_cast<wchar_t*>(GlobalLock(memory))) {
@@ -1060,6 +1270,10 @@ void Window::copy() {
         if (memory) GlobalFree(memory);
     }
     CloseClipboard();
+}
+
+void Window::copy() {
+    if (terminal()) writeClipboard(window_, terminal()->copy());
 }
 
 struct PasteReview {
@@ -1329,7 +1543,7 @@ void Window::retry(std::wstring directory) {
     auto* selected = focus();
     if (!selected || !selected->terminal->finished()) return;
     if (directory.empty()) directory = selected->terminal->retryDirectory();
-    auto replacement = newTerminal(std::move(directory), selected->terminal->shell());
+    auto replacement = newTerminal(std::move(directory), selected->terminal->shell(), selected->terminal->profile());
     beginSessionSwitch();
     selected->terminal = std::move(replacement);
     layout();
@@ -1369,7 +1583,8 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Tab;
         item.id = tab.id;
-        item.name = L"Tab " + std::to_wstring(index + 1);
+        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.focus->terminal->title();
+        if (tab.attention) item.name += L", attention requested";
         item.selected = index == active_;
         item.screen = screenRect(tab.hit);
     }
@@ -1478,9 +1693,11 @@ void Window::zoomFont(int delta) {
     redraw();
 }
 
-bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source) {
-    const auto action = shortcutFor(config_.shortcutStyle, key, mods);
+bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
+    const auto action = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
     if (!action) return false;
+    if (repeat && *action != ShortcutAction::ZoomIn && *action != ShortcutAction::ZoomOut &&
+        *action != ShortcutAction::ScrollUp && *action != ShortcutAction::ScrollDown) return true;
     switch (*action) {
     case ShortcutAction::NewTab: newTab(); break;
     case ShortcutAction::ShellMenu: openShellMenu(); break;
@@ -1535,10 +1752,12 @@ bool Window::pretranslate(const MSG& message) try {
     if ((mods & GHOSTTY_MODS_ALT) && (key == VK_TAB || key == VK_SPACE)) return false;
 
     // A focus change can send the release to a different window. A fresh press clears the old record.
-    if (trackKey && !(message.lParam & (1 << 30))) shortcutKeys_.reset(key);
+    const bool repeat = (message.lParam & (1 << 30)) != 0;
+    if (trackKey && !repeat) shortcutKeys_.reset(key);
     if (key == VK_OEM_COMMA && shortcutKeys_[key]) return true;
-    if ((message.hwnd == window_ || config_.shortcutStyle == ShortcutStyle::Mac || key == VK_OEM_COMMA) &&
-        shortcut(key, mods, message.hwnd)) {
+    if ((!repeat || (trackKey && shortcutKeys_[key])) &&
+        (message.hwnd == window_ || config_.shortcutStyle == ShortcutStyle::Mac || key == VK_OEM_COMMA) &&
+        shortcut(key, mods, message.hwnd, repeat)) {
         if (trackKey) shortcutKeys_.set(key);
         return true;
     }
@@ -1551,15 +1770,20 @@ bool Window::pretranslate(const MSG& message) try {
     }
     textPhysical_ = physicalKey(key, message.lParam);
     textMods_ = mods;
-    textAction_ = (message.lParam & (1 << 30)) ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
+    textBase_ = textPhysical_ == GHOSTTY_KEY_UNIDENTIFIED ? 0 : baseCodepoint(key);
+    textAction_ = repeat ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
     const bool keypad = textPhysical_ >= GHOSTTY_KEY_NUMPAD_0 && textPhysical_ <= GHOSTTY_KEY_NUMPAD_PAGE_DOWN;
     const bool appKeypad = keypad && terminal() && terminal()->applicationKeypad();
-    if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL) && !appKeypad) || key == VK_PROCESSKEY || imeComposing_)
+    pendingTextKey_.reset();
+    if (key != VK_PACKET) highSurrogate_ = 0;
+    if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL) && !appKeypad) ||
+        key == VK_PROCESSKEY || imeComposing_) {
+        if (!imeComposing_ && textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED)
+            pendingTextKey_ = keySlot(key, message.lParam);
         return false;
+    }
     if (terminal() && textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED) {
-        terminal()->key(textPhysical_, mods, textAction_);
-        blink_ = true;
-        redraw();
+        sendKey(keySlot(key, message.lParam), textPhysical_, mods, textAction_, textBase_);
         return true;
     }
     return false;
@@ -1688,9 +1912,23 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         redraw();
         return 0;
     }
+    case WM_ENTERSIZEMOVE:
+        sizingWindow_ = true;
+        return 0;
+    case WM_EXITSIZEMOVE:
+        sizingWindow_ = false;
+        layout();
+        redraw();
+        return 0;
     case WM_SIZE:
-        if (wparam != SIZE_MINIMIZED) { layout(); redraw(); }
-        else for (auto& tab : tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
+        if (wparam == SIZE_MINIMIZED) {
+            KillTimer(window_, FrameTimer);
+            framePending_ = false;
+            for (auto& tab : tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
+        } else {
+            layout();
+            redraw();
+        }
         return 0;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
@@ -1705,16 +1943,25 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case SessionUpdate: {
-        auto acknowledge = [&](auto&& visit, Pane& pane) -> bool {
+        auto acknowledge = [&](auto&& visit, Pane& pane) -> Terminal* {
             if (pane.terminal) {
-                if (pane.terminal->id() != wparam) return false;
-                pane.terminal->acknowledge();
-                return true;
+                return pane.terminal->id() == wparam ? pane.terminal.get() : nullptr;
             }
-            return visit(visit, *pane.first) || visit(visit, *pane.second);
+            if (auto* first = visit(visit, *pane.first)) return first;
+            return visit(visit, *pane.second);
         };
         for (size_t i = 0; i < tabs_.size(); ++i) {
-            if (!acknowledge(acknowledge, *tabs_[i].root)) continue;
+            auto* updated = acknowledge(acknowledge, *tabs_[i].root);
+            if (!updated) continue;
+            updated->acknowledge();
+            const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
+            if (updated->takeBell() && !foreground) {
+                tabs_[i].attention = true;
+                redraw();
+            }
+            auto clipboard = updated->takeClipboardWrite();
+            if (foreground && GetFocus() == window_ && !clipboard.empty())
+                writeClipboard(window_, clipboard);
             if (i == active_ && !framePending_ && !IsIconic(window_)) {
                 framePending_ = true;
                 if (!SetTimer(window_, FrameTimer, 10, nullptr)) {
@@ -1806,15 +2053,21 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CANCELMODE:
         cancelDrag();
         break;
-    case WM_MOUSEWHEEL:
-        wheel({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, GET_WHEEL_DELTA_WPARAM(wparam));
+    case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+        wheel({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, GET_WHEEL_DELTA_WPARAM(wparam), message == WM_MOUSEHWHEEL);
         return 0;
     case WM_ACTIVATE:
         activated_ = LOWORD(wparam) != WA_INACTIVE;
+        if (!activated_) {
+            cancelDrag();
+            releaseKeys();
+        }
+        if (activated_ && !tabs_.empty()) tabs_[active_].attention = false;
         if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
         redraw();
         break;
     case WM_SETFOCUS: case WM_KILLFOCUS:
+        if (message == WM_KILLFOCUS) releaseKeys();
         if (terminal()) terminal()->focus(activated_ && message == WM_SETFOCUS);
         blink_ = true;
         redraw();
@@ -1828,36 +2081,70 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (LOWORD(wparam) == SearchClose) toggleSearch(false);
         return 0;
     case WM_KEYUP: case WM_SYSKEYUP: {
-        const auto key = physicalKey(wparam, lparam);
-        if (terminal() && key != GHOSTTY_KEY_UNIDENTIFIED &&
-            !(message == WM_SYSKEYUP && (wparam == VK_SPACE || wparam == VK_F4)))
-            terminal()->key(key, modifiers(), GHOSTTY_KEY_ACTION_RELEASE);
+        const auto slot = keySlot(wparam, lparam);
+        const auto pressed = std::exchange(pressedKeys_[slot], {});
+        if (pendingTextKey_ == slot) pendingTextKey_.reset();
+        if (terminal() && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
+            terminal()->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint);
         break;
     }
     case WM_CHAR: case WM_SYSCHAR: {
         auto character = static_cast<wchar_t>(wparam);
-        if (character < L' ') break;
-        if (IS_HIGH_SURROGATE(character)) { highSurrogate_ = character; return 0; }
-        if (IS_LOW_SURROGATE(character) && highSurrogate_) {
-            wchar_t text[]{std::exchange(highSurrogate_, L'\0'), character};
-            insertText({text, 2}, textPhysical_);
+        if (character < L' ' || character == 0x7f) return 0;
+        const auto scan = keyScan(lparam);
+        if (IS_HIGH_SURROGATE(character)) {
+            highSurrogate_ = character;
+            surrogateScan_ = scan;
+            return 0;
+        }
+        wchar_t text[]{character, 0};
+        size_t length = 1;
+        const auto leading = std::exchange(highSurrogate_, L'\0');
+        if (IS_LOW_SURROGATE(character)) {
+            if (!leading || surrogateScan_ != scan) return 0;
+            text[0] = leading;
+            text[1] = character;
+            length = 2;
+        }
+        if (pendingTextKey_ && (!scan || scan == *pendingTextKey_)) {
+            sendKey(*pendingTextKey_, textPhysical_, textMods_, textAction_, textBase_, narrow({text, length}));
+            return 0;
+        }
+        if (!scan && message == WM_CHAR) insertText({text, length});
+        return 0;
+    }
+    case WM_UNICHAR: {
+        if (wparam == UNICODE_NOCHAR) return TRUE;
+        if (wparam < 0x20 || wparam == 0x7f || wparam > 0x10ffff ||
+            (wparam >= 0xd800 && wparam <= 0xdfff)) return 0;
+        if (wparam <= 0xffff) {
+            const auto unit = static_cast<wchar_t>(wparam);
+            insertText({&unit, 1});
         } else {
-            highSurrogate_ = 0;
-            insertText({&character, 1}, textPhysical_);
+            const auto scalar = wparam - 0x10000;
+            const wchar_t units[]{static_cast<wchar_t>(0xd800 + (scalar >> 10)),
+                                  static_cast<wchar_t>(0xdc00 + (scalar & 0x3ff))};
+            insertText({units, 2});
         }
         return 0;
     }
-    case WM_IME_STARTCOMPOSITION: imeComposing_ = true; updateIme(); break;
-    case WM_IME_ENDCOMPOSITION: imeComposing_ = false; break;
+    case WM_IME_STARTCOMPOSITION:
+        imeComposing_ = true;
+        imeSession_ = terminal() ? terminal()->id() : 0;
+        pendingTextKey_.reset();
+        highSurrogate_ = 0;
+        updateIme();
+        break;
+    case WM_IME_ENDCOMPOSITION: imeComposing_ = false; imeSession_ = 0; break;
     case WM_IME_COMPOSITION:
         updateIme();
         if (lparam & GCS_RESULTSTR) {
-            if (auto context = ImmGetContext(window_)) {
+            if (auto context = terminal() && terminal()->id() == imeSession_ ? ImmGetContext(window_) : nullptr) {
                 LONG size = ImmGetCompositionStringW(context, GCS_RESULTSTR, nullptr, 0);
                 if (size > 0) {
                     std::wstring text(size / sizeof(wchar_t), L'\0');
-                    ImmGetCompositionStringW(context, GCS_RESULTSTR, text.data(), size);
-                    insertText(text);
+                    if (ImmGetCompositionStringW(context, GCS_RESULTSTR, text.data(), size) == size)
+                        insertText(text);
                 }
                 ImmReleaseContext(window_, context);
             }
@@ -1966,7 +2253,7 @@ void openWindow(std::wstring directory) {
 }
 
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
-    if (std::wstring_view(arguments) == L"--check-dependencies") return checkVt() ? 0 : 1;
+    if (std::wstring_view(arguments) == L"--check-dependencies") return checkVt() && checkConpty() ? 0 : 1;
     if (benchmarkEnabled()) benchmarkEvent(L"entry");
     instance = module;
 #ifdef STILL_WINDOW_TESTS
@@ -1984,6 +2271,11 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     if (!checkVt()) {
         MessageBoxW(nullptr, L"Still Terminal requires the full libghostty-vt Windows release, version "
                     GHOSTTY_EXPECTED_VERSION L".",
+                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        return 1;
+    }
+    if (!checkConpty()) {
+        MessageBoxW(nullptr, L"Restore conpty.dll and OpenConsole.exe from the Still Terminal package.",
                     L"Still Terminal", MB_OK | MB_ICONERROR);
         return 1;
     }

@@ -9,7 +9,7 @@ Still Terminal 是支持 Git Bash、命令提示符（CMD）和 Windows PowerShe
 **系统要求**　Windows 10 22H2 或 Windows 11（x64）。使用 Git Bash 需要安装 Git for Windows。
 
 - **安装版**　运行 `Still-Terminal-<版本>-win-x64-setup.exe`，为当前 Windows 用户安装并添加开始菜单快捷方式。
-- **便携版**　完整解压 ZIP 后运行 `Still.exe`。请将 `ghostty-vt.dll` 与程序放在同一目录。
+- **便携版**　完整解压 ZIP 后运行 `Still.exe`。请将 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与程序放在同一目录。
 - **首次启动**　如果未自动找到 Git Bash，点击 **Locate Git Bash…**，选择 Git for Windows 安装目录中的 `bin\bash.exe`。
 
 ### 在指定目录打开
@@ -55,6 +55,16 @@ Still Terminal 是支持 Git Bash、命令提示符（CMD）和 Windows PowerShe
 
 在 `[terminal]` 段设置 `shell=bash`、`shell=cmd` 或 `shell=powershell`，可为启动、新窗口和 **+** 按钮选择默认 Shell。默认使用 Git Bash。`shell=powershell` 启动系统自带的 Windows PowerShell（`powershell.exe`）。
 
+### Codex CLI、Claude Code 和其他 TUI
+
+- 在 `[terminal]` 中设置 `shortcut-style=tui`。终端复制和粘贴用 `Ctrl+Shift+C/V`，切换标签用 `Ctrl+Shift+PageUp/PageDown`，切换分屏用 `Ctrl+Shift+[/]`。Alt 字母键、`Ctrl+Tab` 和 `Shift+PageUp/PageDown` 交给应用。用 `[shortcuts]` 按动作重绑，例如 `search=Ctrl+Shift+F`，或用 `paste=none` 禁用终端粘贴快捷键。已配置的绑定优先于预设。
+- 按住 `Shift` 可在应用接管鼠标时拖选文字或滚动终端历史。设置 `scroll-on-input=off` 可以在输入时保留当前历史位置。备用屏幕里的对话可用应用自己的滚动和搜索功能。
+- 用 `[profile:名称]` 配置启动入口。填写 `executable`（绝对路径，或 PATH 中的 Windows 可执行文件名）、可选的 `arguments` 和 `directory`。参数按 Windows 命令行规则解析。用同名的 `[environment:名称]` 覆盖环境变量。启动配置出现在 **+** 旁的菜单中，`default-profile=名称` 可将它设为默认项。分屏和恢复会沿用当前启动配置。只有 `.cmd` 启动器时，可以将 `cmd.exe` 作为可执行文件，并在参数中显式调用该启动器。
+- 如果 Windows 把 `Shift+Enter` 和普通 Enter 混在一起，在该启动配置中设置 `shift-enter=ctrl-j`。这会发送 LF，适用于把 `Ctrl+J` 用作换行的应用。多行粘贴会先打开确认窗口。
+- 应用发送 BEL 时，后台会话的标签会显示圆点。可用 `bell=off` 关闭。为当前前台分屏允许应用通过 OSC 52 写入文本剪贴板时，在启动配置中设置 `clipboard-write=on`。
+
+PowerShell 7、Codex 和 Claude Code 启动配置见[配置示例](config.ini.example)。完整快捷键动作和测试范围见[终端能力清单](TERMINAL-CAPABILITIES.md)。
+
 ## 构建与测试
 
 安装 Visual Studio 或 Build Tools 的**使用 C++ 的桌面开发**工作负载及 Windows SDK。Visual Studio 2022 需要 CMake 3.24 或更新版本，Visual Studio 2026 需要 CMake 4.2 或更新版本。构建脚本会根据实际安装的工具链选择生成器。运行 Shell 集成测试需要 Git for Windows，打包另需 Inno Setup 6.3 或更新版本。
@@ -75,4 +85,4 @@ Still Terminal 是支持 Git Bash、命令提示符（CMD）和 Windows PowerShe
 
 ## 许可证
 
-Still Terminal 采用 [MIT 许可证](LICENSE)。随包分发的 Ghostty 库许可见[第三方许可证](THIRD-PARTY-LICENSES.txt)。
+Still Terminal 采用 [MIT 许可证](LICENSE)。随包分发的 Ghostty 库和微软 ConPTY 组件许可见[第三方许可证](THIRD-PARTY-LICENSES.txt)。

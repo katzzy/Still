@@ -9,3 +9,32 @@ background=#15171b
 foreground=#e2e4e9
 scrollback-mib=16
 shortcut-style=mac
+bell=on
+scroll-on-input=on
+default-profile=
+
+; Use shortcut-style=tui to leave Alt letter keys and Shift+PageUp/PageDown to apps.
+; Override a terminal action with a chord or disable it with none.
+[shortcuts]
+; search=Ctrl+Shift+F
+; split-right=Ctrl+Shift+D
+; paste=Ctrl+Shift+V
+
+; Uncomment a profile to add it to the + menu.
+; [profile:PowerShell 7]
+; executable=pwsh.exe
+; arguments=-NoLogo
+
+; [profile:Codex]
+; executable=codex.exe
+; arguments=--no-alt-screen
+; directory=%USERPROFILE%
+; shift-enter=ctrl-j
+
+; [profile:Claude Code]
+; executable=claude.exe
+; shift-enter=ctrl-j
+; clipboard-write=on
+
+; [environment:Codex]
+; EDITOR=notepad.exe

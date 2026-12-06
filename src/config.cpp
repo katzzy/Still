@@ -62,6 +62,21 @@ uint32_t color(std::wstring value, uint32_t fallback) {
         return fallback;
     return static_cast<uint32_t>(std::wcstoul(value.c_str(), nullptr, 16));
 }
+
+Settings readSection(const std::wstring& path, const std::wstring& section) {
+    std::wstring buffer(32768, L'\0');
+    const auto size = GetPrivateProfileSectionW(section.c_str(), buffer.data(),
+                                               static_cast<DWORD>(buffer.size()), path.c_str());
+    Settings settings;
+    if (size == buffer.size() - 2) return settings;
+    for (auto* entry = buffer.c_str(); *entry; entry += std::wcslen(entry) + 1) {
+        const std::wstring_view line(entry);
+        const auto separator = line.find(L'=');
+        if (separator != line.npos && separator)
+            settings.emplace_back(line.substr(0, separator), line.substr(separator + 1));
+    }
+    return settings;
+}
 }
 
 std::wstring widen(std::string_view text) {
@@ -114,6 +129,32 @@ Config readConfig() {
     config.foreground = color(setting(L"foreground"), config.foreground);
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
         config.shortcutStyle = ShortcutStyle::Windows;
+    if (_wcsicmp(setting(L"shortcut-style").c_str(), L"tui") == 0)
+        config.shortcutStyle = ShortcutStyle::Tui;
+    config.shortcuts = readSection(path, L"shortcuts");
+    config.defaultProfile = setting(L"default-profile");
+    config.bell = setting(L"bell") != L"off";
+    config.scrollOnInput = setting(L"scroll-on-input") != L"off";
+
+    const auto size = GetPrivateProfileSectionNamesW(buffer.data(), static_cast<DWORD>(buffer.size()), path.c_str());
+    if (size == buffer.size() - 2) return config;
+    constexpr std::wstring_view prefix = L"profile:";
+    for (auto* entry = buffer.c_str(); *entry && config.profiles.size() < 32; entry += std::wcslen(entry) + 1) {
+        std::wstring section(entry);
+        if (section.size() <= prefix.size() || _wcsnicmp(entry, prefix.data(), prefix.size()) != 0) continue;
+        LaunchProfile profile;
+        profile.name = section.substr(prefix.size());
+        for (const auto& [key, value] : readSection(path, section)) {
+            if (_wcsicmp(key.c_str(), L"executable") == 0) profile.executable = expand(value);
+            else if (_wcsicmp(key.c_str(), L"arguments") == 0) profile.arguments = value;
+            else if (_wcsicmp(key.c_str(), L"directory") == 0) profile.directory = expand(value);
+            else if (_wcsicmp(key.c_str(), L"clipboard-write") == 0) profile.clipboardWrite = value == L"on";
+            else if (_wcsicmp(key.c_str(), L"shift-enter") == 0) profile.shiftEnterAsCtrlJ = value == L"ctrl-j";
+        }
+        if (profile.executable.empty()) continue;
+        profile.environment = readSection(path, L"environment:" + profile.name);
+        config.profiles.push_back(std::move(profile));
+    }
     return config;
 }
 
@@ -277,7 +318,23 @@ std::optional<std::wstring> launchDirectory(const wchar_t* commandLine) {
     return path;
 }
 
-std::vector<wchar_t> shellEnvironment(Shell shell) {
+std::wstring profileExecutable(const LaunchProfile& profile) {
+    const auto& path = profile.executable;
+    if (path.find_first_of(L":/\\") != path.npos)
+        return std::filesystem::path(path).is_absolute() ? path : std::wstring{};
+    auto searchPath = environment(L"PATH");
+    for (const auto& [key, value] : profile.environment)
+        if (_wcsicmp(key.c_str(), L"PATH") == 0) searchPath = expand(value);
+    if (searchPath.empty()) return {};
+    std::wstring resolved(32768, L'\0');
+    const auto size = SearchPathW(searchPath.c_str(), path.c_str(), L".exe",
+                                  static_cast<DWORD>(resolved.size()), resolved.data(), nullptr);
+    if (!size || size >= resolved.size()) return {};
+    resolved.resize(size);
+    return resolved;
+}
+
+std::vector<wchar_t> shellEnvironment(Shell shell, const LaunchProfile* profile) {
     struct Less {
         bool operator()(const std::wstring& left, const std::wstring& right) const {
             return _wcsicmp(left.c_str(), right.c_str()) < 0;
@@ -294,9 +351,17 @@ std::vector<wchar_t> shellEnvironment(Shell shell) {
     }
     entries[L"TERM"] = L"xterm-256color";
     entries[L"COLORTERM"] = L"truecolor";
-    if (shell == Shell::Bash) {
+    // The new console belongs to Still, even when Still was started inside another terminal.
+    for (const auto* key : {L"WT_SESSION", L"WT_PROFILE_ID", L"VTE_VERSION", L"TMUX", L"TMUX_PANE"})
+        entries.erase(key);
+    entries[L"TERM_PROGRAM"] = L"Still";
+    entries[L"TERM_PROGRAM_VERSION"] = STILL_VERSION;
+    if (!profile && shell == Shell::Bash) {
         entries[L"CHERE_INVOKING"] = L"1";
         entries.erase(L"MSYSTEM");
+    }
+    if (profile) {
+        for (const auto& [key, value] : profile->environment) entries[key] = expand(value);
     }
     std::vector<wchar_t> output;
     for (const auto& [key, value] : entries) {
