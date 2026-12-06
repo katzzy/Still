@@ -9,6 +9,11 @@
 #include <utility>
 
 namespace {
+const std::wstring& benchmarkPath() {
+    static const auto path = environment(L"STILL_BENCH_LOG");
+    return path;
+}
+
 struct Event {
     std::array<char, 128> name{};
     LONGLONG ticks = 0;
@@ -42,34 +47,37 @@ public:
         if (!WideCharToMultiByte(CP_UTF8, 0, name, -1, event.name.data(),
                                  static_cast<int>(event.name.size()), nullptr, nullptr)) return;
         std::lock_guard lock(mutex_);
-        if (count_ == pending_.size()) {
+        auto& pending = buffers_[pending_];
+        if (count_ == pending.size()) {
             ++dropped_;
             return;
         }
-        pending_[count_++] = event;
+        pending[count_++] = event;
     }
 private:
     void flush() noexcept {
         try {
-            auto batch = std::make_unique<decltype(pending_)>();
             std::string output;
-            output.reserve(batch->size() * 150);
+            output.reserve(buffers_.front().size() * 150);
             for (;;) {
+                size_t batch = 0;
                 size_t count = 0, dropped = 0;
                 bool stopping = false;
                 {
                     std::unique_lock lock(mutex_);
                     wake_.wait_for(lock, std::chrono::milliseconds(40), [this] { return stopping_; });
-                    batch->swap(pending_);
+                    if (!count_ && !dropped_ && !stopping_) continue;
+                    batch = pending_;
+                    pending_ = 1 - pending_;
                     count = std::exchange(count_, 0);
                     dropped = std::exchange(dropped_, 0);
                     stopping = stopping_;
                 }
                 output.clear();
                 for (size_t i = 0; i < count; ++i) {
-                    output += (*batch)[i].name.data();
+                    output += buffers_[batch][i].name.data();
                     output += ' ';
-                    output += std::to_string((*batch)[i].ticks);
+                    output += std::to_string(buffers_[batch][i].ticks);
                     output += '\n';
                 }
                 if (dropped) output += "dropped " + std::to_string(dropped) + "\n";
@@ -85,17 +93,23 @@ private:
     HANDLE file_ = INVALID_HANDLE_VALUE;
     std::mutex mutex_;
     std::condition_variable wake_;
-    std::array<Event, 128> pending_{};
+    std::array<std::array<Event, 128>, 2> buffers_{};
+    size_t pending_ = 0;
     std::thread worker_;
     size_t count_ = 0, dropped_ = 0;
     bool stopping_ = false;
 };
 }
 
+bool benchmarkEnabled() noexcept {
+    try { return !benchmarkPath().empty(); }
+    catch (...) { return false; }
+}
+
 void benchmarkEvent(const wchar_t* name) noexcept {
     try {
         static auto log = []() -> std::unique_ptr<BenchmarkLog> {
-            const auto path = environment(L"STILL_BENCH_LOG");
+            const auto& path = benchmarkPath();
             return path.empty() ? nullptr : std::make_unique<BenchmarkLog>(path);
         }();
         if (log) log->record(name);
