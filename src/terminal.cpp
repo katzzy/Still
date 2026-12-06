@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <cwctype>
 #include <memory>
 #include <utility>
 
@@ -124,6 +125,17 @@ GhosttyPoint viewportPoint(int x, int y) {
     point.tag = GHOSTTY_POINT_TAG_VIEWPORT;
     point.value.coordinate = {static_cast<uint16_t>(x), static_cast<uint32_t>(y)};
     return point;
+}
+
+std::wstring webLink(std::wstring url) {
+    size_t start = 0;
+    if (_wcsnicmp(url.c_str(), L"https://", 8) == 0) start = 8;
+    else if (_wcsnicmp(url.c_str(), L"http://", 7) == 0) start = 7;
+    if (!start || start == url.size() || url.find_first_of(L"/?#", start) == start ||
+        std::any_of(url.begin(), url.end(), [](wchar_t c) {
+            return c < L' ' || c == 0x7f || std::iswspace(c) || c == L'\\' || c == L'"';
+        })) return {};
+    return url;
 }
 
 bool hasMode(GhosttyTerminal terminal, GhosttyMode mode) {
@@ -1200,6 +1212,88 @@ void Terminal::scroll(int lines) {
     scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = lines;
     ghostty_terminal_scroll_viewport(terminal_, scroll);
+}
+
+std::wstring Terminal::webLinkAt(int column, int row) {
+    if (!ready_ || column < 0 || row < 0) return {};
+    std::lock_guard lock(terminalMutex_);
+    if (column >= appliedSize_.columns || row >= appliedSize_.rows) return {};
+    GhosttyGridRef ref{};
+    if (ghostty_terminal_grid_ref(terminal_, viewportPoint(column, row), &ref) != GHOSTTY_SUCCESS) return {};
+
+    constexpr size_t maxUrlLength = 8192;
+    size_t size = 0;
+    const auto result = ghostty_grid_ref_hyperlink_uri(&ref, nullptr, 0, &size);
+    if (result == GHOSTTY_OUT_OF_SPACE) {
+        if (size > maxUrlLength) return {};
+        std::string uri(size, '\0');
+        if (ghostty_grid_ref_hyperlink_uri(&ref, reinterpret_cast<uint8_t*>(uri.data()), uri.size(), &size)
+                != GHOSTTY_SUCCESS) return {};
+        return webLink(widen(std::string_view(uri.data(), size)));
+    }
+    if (result != GHOSTTY_SUCCESS) return {};
+
+    // Screen coordinates let a soft-wrapped URL extend past the viewport edge.
+    GhosttyPoint point{GHOSTTY_POINT_TAG_SCREEN, {}};
+    if (ghostty_terminal_point_from_grid_ref(terminal_, &ref, point.tag, &point.value.coordinate)
+            != GHOSTTY_SUCCESS) return {};
+    const auto character = [&](const GhosttyGridRef& cell) -> wchar_t {
+        uint32_t codepoint = 0;
+        size_t count = 0;
+        if (ghostty_grid_ref_graphemes(&cell, &codepoint, 1, &count) != GHOSTTY_SUCCESS || count != 1 ||
+            codepoint <= ' ' || codepoint >= 0x7f ||
+            std::wstring_view(L"\"'<>`").find(static_cast<wchar_t>(codepoint)) != std::wstring_view::npos) return 0;
+        return static_cast<wchar_t>(codepoint);
+    };
+    const auto readNeighbor = [&](GhosttyPoint& cellPoint, int step) -> wchar_t {
+        auto& [x, y] = cellPoint.value.coordinate;
+        const int next = x + step;
+        if (next < 0 || next >= appliedSize_.columns) {
+            GhosttyGridRef edge{};
+            GhosttyRow line{};
+            bool wrapped = false;
+            if ((step < 0 && y == 0) ||
+                ghostty_terminal_grid_ref(terminal_, cellPoint, &edge) != GHOSTTY_SUCCESS ||
+                ghostty_grid_ref_row(&edge, &line) != GHOSTTY_SUCCESS ||
+                ghostty_row_get(line, step < 0 ? GHOSTTY_ROW_DATA_WRAP_CONTINUATION : GHOSTTY_ROW_DATA_WRAP,
+                               &wrapped) != GHOSTTY_SUCCESS || !wrapped) return 0;
+            x = step < 0 ? appliedSize_.columns - 1 : 0;
+            y = step < 0 ? y - 1 : y + 1;
+        } else x = static_cast<uint16_t>(next);
+        GhosttyGridRef neighbor{};
+        if (ghostty_terminal_grid_ref(terminal_, cellPoint, &neighbor) != GHOSTTY_SUCCESS) return 0;
+        return character(neighbor);
+    };
+
+    const auto clicked = character(ref);
+    if (!clicked) return {};
+    std::wstring token;
+    auto left = point;
+    while (const auto c = readNeighbor(left, -1)) {
+        if (token.size() == maxUrlLength) return {};
+        token.push_back(c);
+    }
+    const size_t hit = token.size();
+    std::reverse(token.begin(), token.end());
+    token.push_back(clicked);
+    while (const auto c = readNeighbor(point, 1)) {
+        if (token.size() >= maxUrlLength) return {};
+        token.push_back(c);
+    }
+    const auto first = token.find_first_not_of(L"([{");
+    if (first == token.npos || hit < first) return {};
+    constexpr std::wstring_view closing = L")]}", opening = L"([{";
+    std::array<ptrdiff_t, closing.size()> unmatched{};
+    for (size_t i = 0; i < closing.size(); ++i)
+        unmatched[i] = std::count(token.begin() + first, token.end(), closing[i]) -
+                       std::count(token.begin() + first, token.end(), opening[i]);
+    while (token.size() > hit) {
+        const auto pair = closing.find(token.back());
+        if (pair != token.npos && unmatched[pair] > 0) --unmatched[pair];
+        else if (std::wstring_view(L".,;:!?").find(token.back()) == token.npos) break;
+        token.pop_back();
+    }
+    return hit < token.size() ? webLink(token.substr(first)) : std::wstring{};
 }
 
 void Terminal::select(int column, int row, bool begin, bool word) {

@@ -55,6 +55,7 @@ struct WindowInputState {
     POINT dragStart_{}, hover_{-1, -1};
     Pane* dividerDrag_ = nullptr;
     Pane* pointerPane_ = nullptr;
+    std::wstring pressedLink_;
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
     std::bitset<256> shortcutKeys_;
@@ -165,6 +166,8 @@ private:
     void release(POINT point, GhosttyMouseButton button);
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
+    std::wstring webLinkAt(Pane& pane, POINT point) const;
+    bool pastDragThreshold(POINT point) const;
     void cancelDrag();
     void wheel(POINT point, int delta, bool horizontal = false);
     void updateIme();

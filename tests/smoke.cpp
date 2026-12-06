@@ -390,6 +390,26 @@ int wmain(int argc, wchar_t** argv) {
             require(screen(scroll).find(L"ALTERNATE") == std::wstring::npos, "Exiting fullscreen restores the main grid");
         }
         {
+            Terminal links(window, 7, config, config.directory);
+            require(TerminalTestAccess::resizeGrid(links, 24, 4), "Create a grid for link hit testing");
+            TerminalTestAccess::output(links, "(https://example.test/path).\r\n"
+                "https://\r\nexample.test");
+            require(links.webLinkAt(1, 0) == L"https://example.test/path" &&
+                    links.webLinkAt(0, 1) == L"https://example.test/path" &&
+                    links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
+                    links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
+                    "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
+            TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
+                "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
+            require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
+                    links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
+                    "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
+            require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
+            require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
+            links.scroll(-20);
+            require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
+        }
+        {
             LaunchProfile profile;
             profile.name = L"Clipboard probe";
             Terminal denied(window, 11, config, config.directory, std::nullopt, &profile);
