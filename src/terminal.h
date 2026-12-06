@@ -81,6 +81,7 @@ private:
     void stopWriter();
     void reportReady(std::string_view bytes);
     void consumeOutput(const uint8_t* bytes, size_t size);
+    void clearSearchSelectionLocked();
     void updateSize(COORD& size, HPCON console);
 
     HWND window_;
@@ -113,7 +114,6 @@ private:
     };
     Size desiredSize_;
     bool focused_ = false, focusReporting_ = false;
-    ULONGLONG renderHold_ = 0;
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     bool ready_ = false;
@@ -138,14 +138,16 @@ private:
     std::wstring smokeRcPath_;
     bool holdOutputWriter_ = false;
     bool failNextFrame_ = false;
+    bool failNextHoldRelease_ = false;
 #endif
 #ifdef STILL_WINDOW_TESTS
     std::atomic_bool stallShutdown_{false};
 #endif
     std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
-    bool benchmark_ = false, readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
+    bool readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
     std::string benchmarkTail_;
 };
 
 bool checkVt();
+bool benchmarkEnabled() noexcept;
 void benchmarkEvent(const wchar_t* name) noexcept;

@@ -18,6 +18,10 @@ struct TerminalTestAccess {
         terminal.smokeRcPath_ = path.generic_wstring();
     }
     static void holdOutputWriter(Terminal& terminal) { terminal.holdOutputWriter_ = true; }
+    static void expireHoldWithFailure(Terminal& terminal) {
+        terminal.holdDeadline_ = GetTickCount64();
+        terminal.failNextHoldRelease_ = true;
+    }
     static const auto& input(Terminal& terminal) { return terminal.input_; }
 };
 
@@ -74,16 +78,19 @@ void command(Terminal& term, std::wstring_view text) {
 }
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
-    if (std::wstring_view(arguments) == L"--dependency-check") return checkVt() ? 0 : 1;
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     SmokeDeadline deadline;
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
     const auto invalidImage = scratch / L"invalid-bash.exe";
     const auto shellRc = scratch / L"smoke.bashrc";
     const auto gridReport = scratch / L"smoke-grid.txt";
+    bool ownsScratch = false;
+    HWND window = nullptr;
+    int result = 0;
     try {
         require(checkVt(), "Verified libghostty-vt features");
-        std::filesystem::create_directory(scratch);
+        ownsScratch = std::filesystem::create_directory(scratch);
+        require(ownsScratch, "Create the smoke fixture directory");
         {
             std::ofstream rc(shellRc, std::ios::binary);
             rc << "export PATH=/usr/bin:/ucrt64/bin:/mingw64/bin:\"$PATH\"\n"
@@ -103,8 +110,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
         Config config;
         config.directory = *directory;
         config.bash = environment(L"STILL_TEST_BASH");
-        auto window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
-                                      nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
+                                 nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
         {
             Terminal rendering(window, 5, config, config.directory);
@@ -139,6 +146,14 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             require(rendering.frameDelay() > 0 && screen(rendering).starts_with(L"NEW"),
                     "Synchronized output retains the previous frame and schedules a deadline");
             waitUntil([&] { return screen(rendering).starts_with(L"HOLD"); }, "An unmatched hold expires");
+            TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HEARLY\x1b[?2026l");
+            require(rendering.frameDelay() == 0 && screen(rendering).starts_with(L"EARLY"),
+                    "Explicit release cancels the hold deadline and commits the frame");
+            TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HRETRY");
+            TerminalTestAccess::expireHoldWithFailure(rendering);
+            require(screen(rendering).starts_with(L"EARLY") && rendering.frameDelay() > 0,
+                    "Failed hold expiry preserves the previous frame and a retry");
+            waitUntil([&] { return screen(rendering).starts_with(L"RETRY"); }, "An expired hold retries after release failure");
         }
         {
             Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
@@ -158,12 +173,17 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             require(invalidBash.recovery() == RecoveryAction::LocateBash, "Invalid executable offers the Bash picker");
             require(invalidBash.status() == L"The selected Git Bash file is not a Windows executable.",
                     "Malformed image is rejected before launching a Windows process");
-            std::filesystem::remove(invalidImage);
         }
         {
             Terminal buffered(window, 2, config, config.directory);
             // No writer is running, so queue capacity stays deterministic between pastes.
             constexpr size_t capacity = 8 * 1024 * 1024;
+            const auto tooLargeMultiline = std::wstring(capacity / 3 + 1, L'中') + L"\n";
+            require(buffered.paste(tooLargeMultiline, false) == PasteResult::QueueFull,
+                    "UTF-8 capacity takes precedence over confirmation for multiline text");
+            require(buffered.paste(L"中文\U0001F642\r\n", false) == PasteResult::NeedsConfirmation &&
+                    buffered.paste(L"\n", false) == PasteResult::NeedsConfirmation &&
+                    TerminalTestAccess::input(buffered).empty(), "Multiline confirmation leaves input untouched");
             require(buffered.paste(std::wstring(capacity - 4, L'x'), false) == PasteResult::Queued,
                     "Queue near capacity");
             require(buffered.paste(L"12345", false) == PasteResult::QueueFull, "Reject paste that cannot fit");
@@ -322,19 +342,22 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             waitUntil([&] { return term.finished(); }, "Close ConPTY with an active child and delayed output EOF");
             require(GetTickCount64() - closing < 5000, "Shutdown with delayed output EOF meets the five-second deadline");
         }
-        DestroyWindow(window);
-        std::filesystem::remove(gridReport);
-        std::filesystem::remove(shellRc);
-        std::filesystem::remove(scratch);
-        std::cout << "Passed Git Bash, Vim, less, true color, wide text, OSC 7, selection, search, resize and shutdown.\n";
-        return 0;
     } catch (const std::exception& error) {
-        std::error_code ignored;
-        std::filesystem::remove(invalidImage, ignored);
-        std::filesystem::remove(gridReport, ignored);
-        std::filesystem::remove(shellRc, ignored);
-        std::filesystem::remove(scratch, ignored);
         std::cerr << error.what() << '\n';
-        return 1;
+        result = 1;
     }
+    if (window) DestroyWindow(window);
+    if (ownsScratch) {
+        for (const auto& path : {invalidImage, gridReport, shellRc, scratch}) {
+            std::error_code error;
+            std::filesystem::remove(path, error);
+            if (error) {
+                std::cerr << "Fixture cleanup failed: " << error.message() << '\n';
+                result = 1;
+            }
+        }
+    }
+    if (!result)
+        std::cout << "Passed Git Bash, Vim, less, true color, wide text, OSC 7, selection, search, resize and shutdown.\n";
+    return result;
 }
