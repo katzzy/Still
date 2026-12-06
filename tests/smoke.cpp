@@ -113,6 +113,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
+        for (const auto shell : {Shell::Cmd, Shell::PowerShell}) {
+            Config nativeConfig = config;
+            nativeConfig.shell = shell;
+            Terminal native(window, 9, nativeConfig, config.directory);
+            require(native.title() == shellName(shell), "The new session displays its shell name");
+            native.resize(132, 24, 8, 16);
+            native.start();
+            const auto directoryTail = L"100% " + std::to_wstring(GetCurrentProcessId());
+            try {
+                waitUntil([&] { return screen(native).find(directoryTail) != std::wstring::npos; },
+                          "Native shell prompt appears in the starting directory");
+            } catch (...) {
+                std::cerr << narrow(native.status()) << '\n' << narrow(screen(native)) << std::endl;
+                throw;
+            }
+            if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK");
+            else command(native, L"'STILL_' + 'POWERSHELL_OK'");
+            const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK" : L"STILL_POWERSHELL_OK";
+            waitUntil([&] { return screen(native).find(marker) != std::wstring::npos; },
+                      "Native shell executes a command through ConPTY");
+            command(native, L"exit 7");
+            waitUntil([&] { return native.finished(); }, "Native shell exits cleanly");
+            require(native.status() == std::wstring(shellName(shell)) + L" exited (7).",
+                    "The native session reports the shell name and exit code");
+        }
         {
             Terminal rendering(window, 5, config, config.directory);
             rendering.focus(true);
