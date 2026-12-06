@@ -136,6 +136,7 @@ bool Graphics::setFont(float points, UINT dpi) {
 void Graphics::resetDevice() {
     textAtlas_.reset();
     paneSurfaces_.clear();
+    imageBitmaps_.clear();
     target_.Reset();
     brush_.Reset();
     context_.Reset();
@@ -205,6 +206,7 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     context_->BeginDraw();
     context_->Clear(D2D1::ColorF(background));
     for (auto& [session, pane] : paneSurfaces_) pane.seen = false;
+    for (auto& [generation, image] : imageBitmaps_) image.seen = false;
 #ifdef STILL_WINDOW_TESTS
     paintedRows_ = 0;
 #endif
@@ -224,6 +226,7 @@ bool Graphics::end() {
         return false;
     }
     std::erase_if(paneSurfaces_, [](const auto& entry) { return !entry.second.seen; });
+    std::erase_if(imageBitmaps_, [](const auto& entry) { return !entry.second.seen; });
     return true;
 }
 
@@ -369,6 +372,30 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
     const auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
                                    static_cast<float>(area.right), static_cast<float>(area.bottom));
     const float left = bounds.left + padding, top = bounds.top + padding;
+    if (!frame.images.empty()) {
+        fill(bounds, frame.background);
+        const auto columns = frame.rows.empty() ? 0 : frame.rows.front().size();
+        const auto right = std::min(bounds.right, left + columns * cellWidth_);
+        const auto bottom = std::min(bounds.bottom, top + frame.rows.size() * cellHeight_);
+        if (left >= right || top >= bottom) return;
+        clip(D2D1::RectF(left, top, right, bottom));
+        drawImages(frame, GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, left, top);
+        float y = top;
+        for (const auto& row : frame.rows) {
+            drawRowBackground({&row, y}, left, frame.background);
+            y += cellHeight_;
+        }
+        drawImages(frame, GHOSTTY_IMAGE_LAYER_BELOW_TEXT, left, top);
+        y = top;
+        for (const auto& row : frame.rows) {
+            drawRow({&row, y}, left, textBlinkOn, {});
+            y += cellHeight_;
+        }
+        drawCursor(frame, left, top, active, cursorBlinkOn, textBlinkOn);
+        drawImages(frame, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, left, top);
+        unclip();
+        return;
+    }
     if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
         fill(bounds, frame.background);
         float y = top;
@@ -384,6 +411,28 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
     unclip();
 }
 
+void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float left, float top) {
+    for (const auto& image : frame.images) {
+        if (image.layer != layer || !image.pixels || !image.width || !image.height ||
+            !image.sourceWidth || !image.sourceHeight) continue;
+        auto& entry = imageBitmaps_[image.generation];
+        if (!entry.bitmap) {
+            const auto& pixels = *image.pixels;
+            const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+            if (FAILED(context_->CreateBitmap(D2D1::SizeU(pixels.width, pixels.height), pixels.bgra.data(),
+                                              pixels.width * 4, &properties, &entry.bitmap))) continue;
+        }
+        entry.seen = true;
+        const float x = left + static_cast<float>(image.column) * cellWidth_ + image.offsetX;
+        const float y = top + static_cast<float>(image.row) * cellHeight_ + image.offsetY;
+        const auto destination = D2D1::RectF(x, y, x + image.width, y + image.height);
+        const auto source = D2D1::RectF(static_cast<float>(image.sourceX), static_cast<float>(image.sourceY),
+            static_cast<float>(image.sourceX) + image.sourceWidth, static_cast<float>(image.sourceY) + image.sourceHeight);
+        context_->DrawBitmap(entry.bitmap.Get(), destination, 1.f, D2D1_INTERPOLATION_MODE_LINEAR, source);
+    }
+}
+
 void Graphics::drawRows(D2D1_RECT_F bounds, float left, uint32_t background, bool textBlinkOn) {
     if (paintRows_.empty()) return;
     const bool batched =
@@ -396,29 +445,33 @@ void Graphics::drawRows(D2D1_RECT_F bounds, float left, uint32_t background, boo
     clip(bounds);
     for (const auto& row : paintRows_) {
         const size_t length = row.cells->size();
-        drawRow(row, left, background, textBlinkOn, batched ? drawn.first(length) : std::span<const uint8_t>{});
+        if (!batched) drawRowBackground(row, left, background);
+        drawRow(row, left, textBlinkOn, batched ? drawn.first(length) : std::span<const uint8_t>{});
         if (batched) drawn = drawn.subspan(length);
     }
     unclip();
 }
 
-void Graphics::drawRow(const TextRow& run, float left, uint32_t background, bool textBlinkOn,
+void Graphics::drawRowBackground(const TextRow& run, float left, uint32_t background) {
+    const auto& row = *run.cells;
+    const float top = run.top;
+    for (size_t first = 0; first < row.size();) {
+        size_t end = first + 1;
+        while (end < row.size() && row[end].background == row[first].background) ++end;
+        if (row[first].background != background)
+            fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
+                 row[first].background);
+        first = end;
+    }
+}
+
+void Graphics::drawRow(const TextRow& run, float left, bool textBlinkOn,
                        std::span<const uint8_t> atlasDrawn) {
 #ifdef STILL_WINDOW_TESTS
     ++paintedRows_;
 #endif
     const auto& row = *run.cells;
     const float top = run.top;
-    if (atlasDrawn.empty()) {
-        for (size_t first = 0; first < row.size();) {
-            size_t end = first + 1;
-            while (end < row.size() && row[end].background == row[first].background) ++end;
-            if (row[first].background != background)
-                fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
-                     row[first].background);
-            first = end;
-        }
-    }
     for (size_t column = 0; column < row.size(); ++column) {
         const auto& cell = row[column];
         const float x = left + column * cellWidth_;

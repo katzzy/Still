@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.4.0 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.4.1 LANGUAGES CXX RC)
 
 if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -72,9 +72,10 @@ function(configure_still_target target)
     CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}"
     CONPTY_EXPECTED_VERSION="${CONPTY_VERSION}")
   target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
+  target_sources(${target} PRIVATE src/clipboard.cpp src/png.cpp)
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
   set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt version)
+  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt version windowscodecs ole32)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
   add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>")
@@ -89,11 +90,11 @@ function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
     src/accessibility.cpp src/diagnostics.cpp src/keyboard.cpp src/window.cpp src/window_layout.cpp
     src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
-    src/window_benchmark.cpp
+    src/window_benchmark.cpp src/image_command.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi
-    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore)
+    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore crypt32)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
 
@@ -101,7 +102,7 @@ add_still_window(Still)
 install(TARGETS Still RUNTIME DESTINATION .)
 install(FILES "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" config.ini.example README.md README.zh-CN.md
   LICENSE THIRD-PARTY-LICENSES.txt DESTINATION .)
-install(FILES docs/development.md docs/user-guide.md docs/user-guide.zh-CN.md docs/still-terminal.jpg DESTINATION docs)
+install(FILES docs/user-guide.md docs/user-guide.zh-CN.md docs/still-terminal.jpg DESTINATION docs)
 
 include(CTest)
 if(BUILD_TESTING)

@@ -13,6 +13,7 @@ shortcut-style=mac
 input-mode=native
 bell=on
 scroll-on-input=on
+kitty-image-previews=on
 default-profile=
 
 ; Use shortcut-style=tui to leave Alt letter keys and Shift+PageUp/PageDown to apps.
@@ -37,6 +38,7 @@ default-profile=
 ; executable=claude.exe
 ; shift-enter=ctrl-j
 ; clipboard-write=on
+; clipboard-read=on
 
 ; [environment:Codex]
 ; EDITOR=notepad.exe
