@@ -1,4 +1,108 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool testTextAtlas(Graphics& graphics) {
+    constexpr UINT width = 450, height = 115;
+    constexpr uint32_t background = 0x17191d;
+    constexpr uint32_t accent = 0x27413a;
+    Frame frame;
+    frame.background = background;
+    auto& row = frame.rows.emplace_back();
+    for (const wchar_t* text : {L"H", L"W", L"中", L"", L"e\u0301", L"\U0001F642", L"", L"H", L"H", L"J"}) {
+        const auto column = row.size();
+        auto& cell = row.emplace_back();
+        cell.text = text;
+        cell.foreground = 0xeeeeee;
+        cell.background = column == 7 ? accent : background;
+        cell.width = column == 2 || column == 5 ? 2 : cell.text.empty() ? 0 : 1;
+        if (column == 8) cell.flags = GHOSTTY_STYLE_FLAG_FAINT;
+        if (column == 9) cell.flags = GHOSTTY_STYLE_FLAG_BOLD | GHOSTTY_STYLE_FLAG_ITALIC;
+    }
+    const auto render = [&](bool direct) {
+        std::vector<uint32_t> pixels;
+        GraphicsTestAccess::directText(graphics, direct);
+        if (graphics.begin(width, height, background)) {
+            graphics.terminal(0, frame, {0, 0, width, height}, 4, false, false, true);
+            pixels = GraphicsTestAccess::readFrame(graphics);
+        }
+        GraphicsTestAccess::directText(graphics, false);
+        return pixels;
+    };
+    graphics.resetDevice();
+    const auto first = render(false);
+    const auto cold = GraphicsTestAccess::atlas(graphics);
+    const auto second = render(false);
+    const auto warm = GraphicsTestAccess::atlas(graphics);
+    const auto direct = render(true);
+    if (first.empty() || first != second || direct.size() != first.size() || cold.rasters < 4 || !cold.shapedRuns ||
+        cold.rasters <= cold.shapedRuns || cold.batches < 2 || warm.hits < 6 || warm.rasters || warm.shapedRuns) {
+        std::fprintf(stderr, "Atlas cold %zu glyphs / %zu runs / %zu batches, warm %zu hits / %zu rasters.\n",
+                     cold.rasters, cold.shapedRuns, cold.batches, warm.hits, warm.rasters);
+        return false;
+    }
+
+    const auto cellWidth = graphics.cellWidth(), cellHeight = graphics.cellHeight();
+    for (const size_t column : {0u, 1u, 2u, 8u, 9u}) {
+        const int span = row[column].width * cellWidth;
+        const int x = 4 + static_cast<int>(column) * cellWidth;
+        size_t ink = 0;
+        for (int y = 4; y < 4 + cellHeight; ++y)
+            for (int offset = 0; offset < span; ++offset)
+                ink += (first[y * width + x + offset] & 0xffffff) != background;
+        if (!ink) return false;
+    }
+    // Complex clusters use the same DirectWrite layout, including color glyph runs.
+    for (int y = 4; y < 4 + cellHeight; ++y) {
+        for (int x = 4 + 4 * cellWidth; x < 4 + 7 * cellWidth; ++x) {
+            if ((first[y * width + x] & 0xffffff) != (direct[y * width + x] & 0xffffff)) return false;
+        }
+    }
+    unsigned normal = 0, faint = 0;
+    for (int y = 4; y < 4 + cellHeight; ++y) {
+        for (int x = 0; x < cellWidth; ++x) {
+            normal = std::max(normal, first[y * width + 4 + x] & 0xff);
+            faint = std::max(faint, first[y * width + 4 + 8 * cellWidth + x] & 0xff);
+        }
+    }
+    return faint > (background & 0xff) && faint < normal &&
+           (first[4 * width + 4 + 7 * cellWidth] & 0xffffff) == accent;
+}
+
+bool testAtlasEviction(Graphics& graphics, float points) {
+    const UINT dpi = graphics.fontDpi();
+    if (!graphics.setFont(96, dpi)) return false;
+    constexpr uint32_t background = 0x17191d;
+    Frame frame;
+    frame.background = background;
+    frame.rows.resize(32, std::vector<Cell>(40));
+    const auto fillText = [&](wchar_t start) {
+        for (auto& row : frame.rows) {
+            for (size_t column = 0; column < row.size(); ++column) {
+                auto& cell = row[column];
+                cell.background = background;
+                cell.foreground = 0xffffff;
+                cell.width = column % 2 ? 0 : 2;
+                if (cell.width) cell.text.assign(1, start++);
+            }
+        }
+    };
+    const auto render = [&] {
+        if (!graphics.begin(530, 320, background)) return std::vector<uint32_t>{};
+        graphics.terminal(0, frame, {0, 0, 530, 320}, 4, false, false, true);
+        return GraphicsTestAccess::readFrame(graphics);
+    };
+    fillText(0x4e00);
+    const auto first = render();
+    const auto pages = GraphicsTestAccess::atlasPages(graphics);
+    fillText(0x5600);
+    const auto recycled = render();
+    const auto after = GraphicsTestAccess::atlasPages(graphics);
+    graphics.resetDevice();
+    const auto fresh = render();
+    const bool restored = graphics.setFont(points, dpi);
+    return restored && !first.empty() && !fresh.empty() && pages == 8 && after == pages &&
+           std::equal(recycled.begin(), recycled.end(), fresh.begin(), fresh.end(),
+                      [](uint32_t a, uint32_t b) { return (a & 0xffffff) == (b & 0xffffff); });
+}
+
 bool testRetainedRendering(Graphics& graphics) {
     Frame frame;
     frame.background = 0x111923;
@@ -211,6 +315,10 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (!require(testTextAtlas(window.graphics_), "Atlas batches cold glyphs, reuses warm glyphs and preserves complex fallback"))
+            return false;
+        if (!require(testAtlasEviction(window.graphics_, window.points_), "Recycled atlas tiles match fresh rasterization"))
+            return false;
         if (!require(testRetainedRendering(window.graphics_), "Retained rows match direct rendering after edits and invalidation"))
             return false;
         if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))

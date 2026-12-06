@@ -24,6 +24,9 @@
 
 struct GraphicsTestAccess {
     static size_t paintedRows(const Graphics& graphics) { return graphics.paintedRows_; }
+    static auto atlas(const Graphics& graphics) { return graphics.textAtlas_.counters(); }
+    static auto atlasPages(const Graphics& graphics) { return graphics.textAtlas_.pageCount(); }
+    static void directText(Graphics& graphics, bool value) { graphics.forceDirectText_ = value; }
     static size_t surfaces(const Graphics& graphics) { return graphics.paneSurfaces_.size(); }
     static bool retained(const Graphics& graphics, UINT_PTR session) {
         const auto pane = graphics.paneSurfaces_.find(session);
