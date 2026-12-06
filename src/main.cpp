@@ -19,7 +19,51 @@
 #include <utility>
 #ifdef STILL_WINDOW_TESTS
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+
+struct GraphicsTestAccess {
+    static size_t paintedRows(const Graphics& graphics) { return graphics.paintedRows_; }
+    static size_t surfaces(const Graphics& graphics) { return graphics.paneSurfaces_.size(); }
+    static bool retained(const Graphics& graphics, UINT_PTR session) {
+        const auto pane = graphics.paneSurfaces_.find(session);
+        return pane != graphics.paneSurfaces_.end() && pane->second.bitmap;
+    }
+    static bool lru(Graphics& graphics) {
+        Cell hot{L"A"}, cold{L"B"};
+        const auto hotLayout = graphics.glyph(hot), coldLayout = graphics.glyph(cold);
+        if (!hotLayout || !coldLayout) return false;
+        for (wchar_t character = 0x4e00; character < 0x6000; ++character) {
+            Cell cell{std::wstring(1, character)};
+            if (!graphics.glyph(cell) || graphics.glyph(hot).Get() != hotLayout.Get()) return false;
+        }
+        return graphics.glyphs_.size() == 4096 && graphics.glyphIndex_.size() == graphics.glyphs_.size() &&
+               graphics.glyph(cold).Get() != coldLayout.Get();
+    }
+    static std::vector<uint32_t> readFrame(Graphics& graphics) {
+        if (FAILED(graphics.context_->EndDraw())) return {};
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> buffer, staging;
+        Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext;
+        if (FAILED(graphics.swap_->GetBuffer(0, IID_PPV_ARGS(&buffer)))) return {};
+        graphics.d3d_->GetImmediateContext(&d3dContext);
+        D3D11_TEXTURE2D_DESC description{};
+        buffer->GetDesc(&description);
+        description.Usage = D3D11_USAGE_STAGING;
+        description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        description.BindFlags = description.MiscFlags = 0;
+        if (FAILED(graphics.d3d_->CreateTexture2D(&description, nullptr, &staging))) return {};
+        std::vector<uint32_t> pixels(static_cast<size_t>(description.Width) * description.Height);
+        d3dContext->CopyResource(staging.Get(), buffer.Get());
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (FAILED(d3dContext->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return {};
+        for (UINT row = 0; row < description.Height; ++row)
+            std::memcpy(pixels.data() + static_cast<size_t>(row) * description.Width,
+                        static_cast<const char*>(mapped.pData) + static_cast<size_t>(row) * mapped.RowPitch,
+                        static_cast<size_t>(description.Width) * sizeof(uint32_t));
+        d3dContext->Unmap(staging.Get(), 0);
+        return pixels;
+    }
+};
 
 struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view bytes) {
@@ -1016,7 +1060,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
     if (pane.terminal->valid()) {
         const auto& frame = &pane == backgroundPane ? *backgroundFrame : pane.terminal->frame();
         hasBlinkingText_ |= frame.hasBlinkingText;
-        graphics_.terminal(frame, pane.area, padding(), &pane == focus() &&
+        graphics_.terminal(pane.terminal->id(), frame, pane.area, padding(), &pane == focus() &&
                            activated_ && GetFocus() == window_, blink_, textBlink_);
         if (const auto delay = pane.terminal->frameDelay())
             frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;

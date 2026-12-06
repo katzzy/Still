@@ -18,10 +18,16 @@ struct Cell {
     uint8_t width = 1;
     GhosttySgrUnderline underline = GHOSTTY_SGR_UNDERLINE_NONE;
     uint32_t underlineColor = 0;
+    bool operator==(const Cell&) const = default;
 };
 
 struct Frame {
+    struct RowState {
+        uint64_t revision = 0;
+        bool blinking = false;
+    };
     std::vector<std::vector<Cell>> rows;
+    std::vector<RowState> rowStates;
     uint32_t background = 0;
     uint32_t foreground = 0;
     uint32_t cursorColor = 0;
@@ -123,7 +129,7 @@ private:
     std::string needle_;
     bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
     Frame frame_;
-    std::vector<bool> blinkingRows_;
+    uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
     bool focused_ = false, focusReporting_ = false;
     bool newlineKeyDown_ = false;

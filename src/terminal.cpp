@@ -981,18 +981,22 @@ const Frame& Terminal::frame() {
             }
         }
         frame_.rows.reserve(lines);
-        blinkingRows_.reserve(lines);
+        frame_.rowStates.reserve(lines);
         frame_.rows.resize(lines);
-        blinkingRows_.resize(lines);
+        frame_.rowStates.resize(lines);
+        if (!updates.empty()) ++rowRevision_;
         for (auto& change : updates) {
+            // Ghostty can invalidate more rows than visually changed, for example after a grid resize.
+            if (frame_.rows[change.index] == change.cells) continue;
             frame_.rows[change.index] = std::move(change.cells);
-            blinkingRows_[change.index] = change.blinking;
+            frame_.rowStates[change.index] = {rowRevision_, change.blinking};
         }
         frame_.background = rgb(colors.background);
         frame_.foreground = rgb(colors.foreground);
         frame_.cursorColor = colors.cursor_has_value ? rgb(colors.cursor) : frame_.foreground;
         frame_.cursor = cursor;
-        frame_.hasBlinkingText = std::any_of(blinkingRows_.begin(), blinkingRows_.end(), [](bool value) { return value; });
+        frame_.hasBlinkingText = std::any_of(frame_.rowStates.begin(), frame_.rowStates.end(),
+                                             [](const Frame::RowState& row) { return row.blinking; });
         ghostty_render_state_clean(snapshot_);
         return frame_;
     } catch (...) { return retry(); }
