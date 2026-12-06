@@ -27,6 +27,12 @@ The script selects a Visual Studio generator, downloads and verifies the pinned 
 
 To repeat the tests after a build, use the same CMake installation’s CTest. Set `STILL_TEST_BASH` to a Git for Windows `bin\bash.exe` to select a specific Git Bash installation. Set `STILL_TEST_CODEX` to the absolute path of an installed Codex CLI executable to include its sign-in-screen and quit check with a temporary Codex configuration directory.
 
+With `STILL_TEST_CODEX` set, run `.\build\Release\still-smoke.exe --private-clipboard` to check Win32 Unicode and HTML clipboard formats and Codex image attachment. The probe creates a private Windows clipboard and uses a local Codex test configuration.
+
+Use `--private-clipboard-preview` with a Codex release that supports Kitty previews to verify it sends thumbnail pixels with Still's default configuration.
+
+Use `still-smoke.exe --image-command <Still.exe> <large.png>` to check that a large PNG remains visible after two consecutive native previews in the same PowerShell 7 pane. The source-only PowerShell protocol fixture can be tested with `--image-script <show-image.ps1> <large.png>`.
+
 ```powershell
 ctest --test-dir build -C Release --output-on-failure
 ```

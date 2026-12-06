@@ -1,15 +1,18 @@
 #include "terminal.h"
 #include "diagnostics.h"
+#include "png.h"
 #include <bcrypt.h>
 #include <delayimp.h>
 
 #include <algorithm>
 #include <array>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cwctype>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 
 namespace {
@@ -118,6 +121,44 @@ uint32_t rgb(GhosttyColorRgb color) {
 GhosttyColorRgb rgb(uint32_t value) {
     return {static_cast<uint8_t>(value >> 16), static_cast<uint8_t>(value >> 8),
             static_cast<uint8_t>(value)};
+}
+
+void inlineHtmlPalette(GhosttyTerminal terminal, std::string& html) {
+    constexpr std::string_view paletteStyle = "<style>:root{--vt-palette-";
+    if (!html.starts_with(paletteStyle)) return;
+    std::array<GhosttyColorRgb, 256> palette{};
+    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE, palette.data()) != GHOSTTY_SUCCESS)
+        return;
+    const auto styleEnd = html.find("</style>");
+    if (styleEnd == html.npos) return;
+    html.erase(0, styleEnd + std::string_view("</style>").size());
+
+    // Some clipboard consumers only preserve inline colors.
+    constexpr std::string_view variable = "var(--vt-palette-";
+    for (size_t tag = 0; (tag = html.find(" style=\"", tag)) != html.npos;) {
+        tag += std::string_view(" style=\"").size();
+        auto end = html.find('"', tag);
+        if (end == html.npos) break;
+        auto color = tag;
+        while ((color = html.find(variable, color)) < end) {
+            const auto start = color + variable.size();
+            const auto close = html.find(')', start);
+            if (close >= end) break;
+            unsigned index = 0;
+            const auto parsed = std::from_chars(html.data() + start, html.data() + close, index);
+            if (parsed.ec != std::errc{} || parsed.ptr != html.data() + close || index >= palette.size()) {
+                color = close + 1;
+                continue;
+            }
+            char value[8];
+            std::snprintf(value, sizeof(value), "#%06x", rgb(palette[index]));
+            const auto length = close + 1 - color;
+            html.replace(color, length, value);
+            end -= length - 7;
+            color += 7;
+        }
+        tag = end + 1;
+    }
 }
 
 GhosttyPoint viewportPoint(int x, int y) {
@@ -289,6 +330,8 @@ bool checkVt() {
             return false;
         }
     }
+    static const auto png = ghostty_sys_set(GHOSTTY_SYS_OPT_DECODE_PNG, reinterpret_cast<const void*>(&decodePng));
+    if (png != GHOSTTY_SUCCESS) return false;
     return true;
 }
 
@@ -300,6 +343,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ready_ = control_ &&
         ghostty_terminal_new(nullptr, &terminal_, appliedSize_.columns, appliedSize_.rows) == GHOSTTY_SUCCESS &&
+        ghostty_terminal_resize(terminal_, appliedSize_.columns, appliedSize_.rows,
+                                appliedSize_.width, appliedSize_.height) == GHOSTTY_SUCCESS &&
         ghostty_render_state_new(nullptr, &snapshot_) == GHOSTTY_SUCCESS &&
         ghostty_render_state_row_iterator_new(nullptr, &rows_) == GHOSTTY_SUCCESS &&
         ghostty_render_state_row_cells_new(nullptr, &cells_) == GHOSTTY_SUCCESS &&
@@ -310,6 +355,10 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         done_ = true;
         ++instances_;
         return;
+    }
+    if (ghostty_render_state_image_iterator_new(nullptr, &images_) == GHOSTTY_SUCCESS) {
+        const uint64_t imageBudget = 32 * 1024 * 1024;
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageBudget);
     }
     auto foreground = rgb(config.foreground);
     auto background = rgb(config.background);
@@ -323,6 +372,10 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     GhosttyTerminalModeConfig keypad{};
     keypad.mode = GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &keypad);
+    GhosttyTerminalModeConfig graphemes{};
+    graphemes.mode = GHOSTTY_MODE_GRAPHEME_CLUSTER;
+    graphemes.value = true;
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
     GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) noexcept {
         auto& self = *static_cast<Terminal*>(data);
@@ -377,12 +430,53 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                              reinterpret_cast<const void*>(clipboard));
     }
+    if (profile_ && profile_->clipboardRead) {
+        GhosttyTerminalClipboardReadFn clipboard = [](GhosttyTerminal, void* data,
+                                                      const GhosttyClipboardRead* request) noexcept {
+            auto& self = *static_cast<Terminal*>(data);
+            constexpr std::string_view mime = "text/plain";
+            if (!self.focused_ || request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD ||
+                request->name.len || request->mimes_len != 1 || view(request->mimes[0]) != mime ||
+                request->list || request->can_remember || request->granted) return;
+            try {
+                constexpr size_t limit = 1024 * 1024;
+                std::wstring text;
+                GhosttyClipboardReadReply reply{};
+                reply.size = sizeof(reply);
+                const auto result = self.readFocusedClipboard(text, limit);
+                const auto bytes = narrow(text);
+                const GhosttyClipboardContent content{vtString(mime), vtString(bytes)};
+                switch (result) {
+                case still::ClipboardRead::Success:
+                    if (bytes.size() > limit) return;
+                    reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS;
+                    reply.contents = &content;
+                    reply.contents_len = 1;
+                    break;
+                case still::ClipboardRead::Busy: reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_BUSY; break;
+                case still::ClipboardRead::Denied: reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_DENIED; break;
+                default: reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_IO_ERROR; break;
+                }
+                request->reply(request, &reply);
+            } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
+        };
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+                             reinterpret_cast<const void*>(clipboard));
+    }
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (active && !self.holdDeadline_) try {
             std::lock_guard lock(self.snapshotMutex_);
             if (ghostty_render_state_update(self.snapshot_, term) != GHOSTTY_SUCCESS)
                 self.snapshotBlocked_ = true;
+            else {
+                GhosttyKittyGraphics graphics{};
+                uint64_t storageGeneration = 0;
+                ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics);
+                if (graphics)
+                    ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
+                self.captureImages(graphics, storageGeneration);
+            }
         } catch (...) {
             diagnoseException(DiagnosticOperation::Snapshot, self.id_);
             self.snapshotBlocked_ = true;
@@ -398,6 +492,26 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ++instances_;
 }
 
+still::ClipboardRead Terminal::readFocusedClipboard(std::wstring& text, size_t limit) const {
+#ifdef STILL_SMOKE_TESTS
+    if (clipboardReadFixture_) {
+        if (clipboardReadFixture_->size() > limit) return still::ClipboardRead::TooLarge;
+        text = *clipboardReadFixture_;
+        return still::ClipboardRead::Success;
+    }
+#endif
+    // The callback runs on the output worker. Query focus on the window's UI thread.
+    const auto thread = GetWindowThreadProcessId(window_, nullptr);
+    const auto foreground = [&] {
+        GUITHREADINFO gui{sizeof(gui)};
+        return thread && GetForegroundWindow() == window_ && GetGUIThreadInfo(thread, &gui) &&
+               gui.hwndFocus == window_;
+    };
+    if (!foreground()) return still::ClipboardRead::Denied;
+    const auto result = still::readClipboardText(window_, limit, text);
+    return foreground() ? result : still::ClipboardRead::Denied;
+}
+
 Terminal::~Terminal() {
     stop();
     if (worker_.joinable()) worker_.join();
@@ -407,6 +521,7 @@ Terminal::~Terminal() {
     if (mouseEvent_) ghostty_mouse_event_free(mouseEvent_);
     if (mouseEncoder_) ghostty_mouse_encoder_free(mouseEncoder_);
     if (cells_) ghostty_render_state_row_cells_free(cells_);
+    if (images_) ghostty_render_state_image_iterator_free(images_);
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
     if (terminal_) ghostty_terminal_free(terminal_);
@@ -655,6 +770,9 @@ void Terminal::run() {
     STARTUPINFOEXW startup{};
     startup.StartupInfo.cb = sizeof(startup);
     startup.lpAttributeList = attributes.list;
+#ifdef STILL_SMOKE_TESTS
+    if (!smokeDesktop_.empty()) startup.StartupInfo.lpDesktop = smokeDesktop_.data();
+#endif
     PROCESS_INFORMATION child{};
     auto command = L"\"" + executable + L"\"";
     if (profile_ && !profile_->arguments.empty()) command += L" " + profile_->arguments;
@@ -669,7 +787,7 @@ void Terminal::run() {
         command += arguments;
         if (comparison) command += L" \"" + script + L"\"";
     }
-    auto environment = shellEnvironment(shell_, profile());
+    auto environment = shellEnvironment(shell_, config_, profile());
     if (stopping_) return;
     BOOL created = FALSE;
     DWORD error = 0;
@@ -900,6 +1018,85 @@ void Terminal::updateSize(COORD& confirmed, HPCON console) {
     notify();
 }
 
+void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration) {
+    if (!images_) return;
+    uint64_t generation = 0;
+    if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION, &generation)
+        != GHOSTTY_SUCCESS ||
+        (generation == imagePlacementsGeneration_ && storageGeneration == imageStorageGeneration_)) return;
+    if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &images_)
+        != GHOSTTY_SUCCESS) return;
+
+    std::unordered_map<uint64_t, std::shared_ptr<const Frame::Image::Pixels>> pixels;
+    for (const auto& image : snapshotImages_) pixels.try_emplace(image.generation, image.pixels);
+    std::vector<Frame::Image> placements;
+    while (ghostty_render_state_image_iterator_next(images_)) {
+        Frame::Image image;
+        uint32_t id = 0;
+        const auto get = [this](GhosttyRenderStateImageData key, auto& value) {
+            return ghostty_render_state_image_get(images_, key, &value) == GHOSTTY_SUCCESS;
+        };
+        if (!get(GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_ID, id) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_IMAGE_GENERATION, image.generation) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_LAYER, image.layer) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_COL, image.column) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_VIEWPORT_ROW, image.row) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_X, image.offsetX) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y, image.offsetY) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH, image.width) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT, image.height) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X, image.sourceX) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, image.sourceY) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH, image.sourceWidth) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT, image.sourceHeight)) continue;
+
+        if (const auto found = pixels.find(image.generation); found != pixels.end()) {
+            image.pixels = found->second;
+        } else {
+            const auto stored = ghostty_kitty_graphics_image(graphics, id);
+            if (!stored) continue;
+            auto decoded = std::make_shared<Frame::Image::Pixels>();
+            GhosttyKittyImageFormat format{};
+            GhosttyString raw{};
+            if (ghostty_kitty_graphics_image_get(stored, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_WIDTH, &decoded->width)
+                    != GHOSTTY_SUCCESS ||
+                ghostty_kitty_graphics_image_get(stored, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_HEIGHT, &decoded->height)
+                    != GHOSTTY_SUCCESS ||
+                ghostty_kitty_graphics_image_get(stored, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_FORMAT, &format)
+                    != GHOSTTY_SUCCESS ||
+                ghostty_kitty_graphics_image_get(stored, GHOSTTY_KITTY_GRAPHICS_IMAGE_DATA_PIXELS, &raw)
+                    != GHOSTTY_SUCCESS) continue;
+            const bool gray = format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY ||
+                              format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA;
+            const bool alpha = format == GHOSTTY_KITTY_IMAGE_FORMAT_RGBA ||
+                               format == GHOSTTY_KITTY_IMAGE_FORMAT_GRAY_ALPHA;
+            const size_t channels = (gray ? 1u : 3u) + alpha;
+            if (!decoded->width || !decoded->height || decoded->width > 8192 || decoded->height > 8192) continue;
+            const auto count = size_t{decoded->width} * decoded->height;
+            if (raw.len != count * channels) continue;
+            decoded->bgra.resize(count * 4);
+            for (size_t i = 0; i < count; ++i) {
+                const auto* src = raw.ptr + i * channels;
+                auto* dst = decoded->bgra.data() + i * 4;
+                const unsigned opacity = alpha ? src[channels - 1] : 255;
+                const auto premultiply = [opacity](uint8_t value) {
+                    return static_cast<uint8_t>((value * opacity + 127) / 255);
+                };
+                dst[0] = premultiply(src[gray ? 0 : 2]);
+                dst[1] = premultiply(src[gray ? 0 : 1]);
+                dst[2] = premultiply(src[0]);
+                dst[3] = static_cast<uint8_t>(opacity);
+            }
+            image.pixels = std::move(decoded);
+            pixels.emplace(image.generation, image.pixels);
+        }
+        placements.push_back(std::move(image));
+    }
+    snapshotImages_ = std::move(placements);
+    imagePlacementsGeneration_ = generation;
+    imageStorageGeneration_ = storageGeneration;
+}
+
 const Frame& Terminal::frame() {
     if (!ready_) return frame_;
     const auto now = GetTickCount64();
@@ -927,10 +1124,18 @@ const Frame& Terminal::frame() {
         }
         if (snapshotBlocked_) return frame_;
         const bool update = !holdDeadline_;
+        GhosttyKittyGraphics graphics{};
+        uint64_t storageGeneration = 0;
+        if (update && images_ &&
+            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS)
+            ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
         const auto begin = update ? ghostty_render_state_begin_update(snapshot_, terminal_) : GHOSTTY_SUCCESS;
-        capture.unlock();
+        // Pixel buffers belong to the terminal, so keep it locked until those pixels are copied.
+        if (!storageGeneration) capture.unlock();
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
+        if (update) captureImages(capture.owns_lock() ? graphics : nullptr, storageGeneration);
+        if (capture.owns_lock()) capture.unlock();
         GhosttyRenderStateColors colors{};
         colors.size = sizeof(colors);
         GhosttyRenderStateCursor cursor{};
@@ -1016,6 +1221,7 @@ const Frame& Terminal::frame() {
         }
         frame_.rows.reserve(lines);
         frame_.rowStates.reserve(lines);
+        frame_.images = snapshotImages_;
         frame_.rows.resize(lines);
         frame_.rowStates.resize(lines);
         if (!updates.empty()) ++rowRevision_;
@@ -1335,7 +1541,8 @@ void Terminal::clearSearchSelectionLocked() {
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
 }
 
-std::wstring Terminal::copy() {
+std::wstring Terminal::copy(std::string* html) {
+    if (html) html->clear();
     if (!ready_) return {};
     std::lock_guard lock(terminalMutex_);
     GhosttySelection selection{};
@@ -1345,13 +1552,41 @@ std::wstring Terminal::copy() {
     ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection);
     bool unwrap = true;
     ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
-    uint8_t* output = nullptr;
-    size_t size = 0;
-    const auto result = ghostty_formatter_format_alloc(formatter, nullptr, &output, &size);
-    ghostty_formatter_free(formatter);
-    const auto freeOutput = [size](uint8_t* bytes) { ghostty_free(nullptr, bytes, size); };
-    std::unique_ptr<uint8_t, decltype(freeOutput)> owned(output, freeOutput);
-    return result == GHOSTTY_SUCCESS ? widen(view({output, size})) : std::wstring{};
+    const auto freeFormatter = [](GhosttyFormatter value) { ghostty_formatter_free(value); };
+    const std::unique_ptr<std::remove_pointer_t<GhosttyFormatter>, decltype(freeFormatter)>
+        ownedFormatter(formatter, freeFormatter);
+    const auto format = [&](GhosttyFormatterFormat emit) -> std::string {
+        if (ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit) != GHOSTTY_SUCCESS) return {};
+        uint8_t* output = nullptr;
+        size_t size = 0;
+        const auto result = ghostty_formatter_format_alloc(formatter, nullptr, &output, &size);
+        const auto freeOutput = [size](uint8_t* bytes) { ghostty_free(nullptr, bytes, size); };
+        const std::unique_ptr<uint8_t, decltype(freeOutput)> owned(output, freeOutput);
+        return result == GHOSTTY_SUCCESS ? std::string(view({output, size})) : std::string{};
+    };
+    auto text = widen(format(GHOSTTY_FORMATTER_FORMAT_PLAIN));
+    if (html && !text.empty()) {
+        *html = format(GHOSTTY_FORMATTER_FORMAT_HTML);
+        inlineHtmlPalette(terminal_, *html);
+    }
+    return text;
+}
+
+PasteResult Terminal::pasteFromClipboard(std::wstring& text, size_t limit) {
+    switch (still::readClipboardText(window_, limit, text, true)) {
+    case still::ClipboardRead::Success:
+        return paste(text, false);
+    case still::ClipboardRead::Image: {
+        constexpr auto mods = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT;
+        const auto result = key(GHOSTTY_KEY_V, mods, GHOSTTY_KEY_ACTION_PRESS);
+        if (result == PasteResult::Queued) key(GHOSTTY_KEY_V, mods, GHOSTTY_KEY_ACTION_RELEASE);
+        return result;
+    }
+    case still::ClipboardRead::TooLarge:
+        return PasteResult::QueueFull;
+    default:
+        return PasteResult::Queued;
+    }
 }
 
 PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {

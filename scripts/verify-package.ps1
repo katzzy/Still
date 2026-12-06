@@ -65,10 +65,14 @@ $verified = $false
 try {
     Expand-Archive -LiteralPath $packages['.zip'] -DestinationPath $portable
     $app = Join-Path $portable 'Still.exe'
-    foreach ($file in @('Still.exe', 'ghostty-vt.dll', 'conpty.dll', 'OpenConsole.exe',
-                        'LICENSE', 'THIRD-PARTY-LICENSES.txt', 'config.ini.example')) {
-        if (!(Test-Path -LiteralPath (Join-Path $portable $file) -PathType Leaf)) { throw "Missing payload: $file" }
+    $payload = @('Still.exe', 'ghostty-vt.dll', 'conpty.dll', 'OpenConsole.exe', 'LICENSE',
+                 'THIRD-PARTY-LICENSES.txt', 'config.ini.example', 'README.md', 'README.zh-CN.md',
+                 'docs/user-guide.md', 'docs/user-guide.zh-CN.md', 'docs/still-terminal.jpg')
+    $files = Get-ChildItem -LiteralPath $portable -Recurse -File -Force | ForEach-Object {
+        [IO.Path]::GetRelativePath($portable, $_.FullName).Replace('\', '/')
     }
+    $unexpected = Compare-Object -ReferenceObject $payload -DifferenceObject @($files) -CaseSensitive
+    if ($unexpected) { throw "Unexpected package contents: $($unexpected | Out-String)" }
     Invoke-Checked $app @('--check-dependencies')
     foreach ($file in @($app, $packages['.exe'])) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file
@@ -105,6 +109,12 @@ try {
         Invoke-Inno $packages['.exe'] $setupArgs (Join-Path $work 'reinstall.log')
         $installedApp = Join-Path $install 'Still.exe'
         Invoke-Checked $installedApp @('--check-dependencies') $install
+        foreach ($file in $payload) {
+            if (!(Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) { throw "Missing installed payload: $file" }
+        }
+        if (Test-Path -LiteralPath (Join-Path $install 'show-image.ps1')) {
+            throw 'The installer left the retired image display script in place.'
+        }
         if (!(Test-Path -LiteralPath $uninstallKey)) { throw 'Per-user uninstall entry is missing.' }
         foreach ($verb in $verbs) {
             $command = (Get-Item -LiteralPath "$verb\command").GetValue('')

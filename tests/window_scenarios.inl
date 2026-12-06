@@ -17,6 +17,40 @@ bool testWindowGeometry() {
     return true;
 }
 
+bool testKittyCompositing(Graphics& graphics) {
+    constexpr uint32_t background = 0x202020, cellBackground = 0x102030;
+    const int cellWidth = graphics.cellWidth(), cellHeight = graphics.cellHeight();
+    const int width = cellWidth * 4, height = cellHeight * 2;
+    Frame frame;
+    frame.background = background;
+    auto& row = frame.rows.emplace_back(2);
+    row[0].background = cellBackground;
+    row[1].background = background;
+    auto pixels = std::make_shared<Frame::Image::Pixels>();
+    pixels->width = pixels->height = 1;
+    pixels->bgra = {0, 0, 255, 255};
+    auto& image = frame.images.emplace_back();
+    image.generation = 1;
+    image.pixels = pixels;
+    image.width = cellWidth * 3;
+    image.height = cellHeight;
+    image.sourceWidth = image.sourceHeight = 1;
+    const auto matches = [&](GhosttyImageLayer layer, uint32_t firstCell) {
+        image.layer = layer;
+        if (!graphics.begin(width, height, background)) return false;
+        graphics.terminal(0, frame, {0, 0, 2 * cellWidth, height}, 0, false, false, true);
+        const auto rendered = GraphicsTestAccess::readFrame(graphics);
+        if (rendered.size() != static_cast<size_t>(width) * height) return false;
+        const auto sample = [&](int column) { return rendered[cellHeight / 2 * width + column] & 0xffffff; };
+        return sample(cellWidth / 2) == firstCell &&
+               sample(cellWidth + cellWidth / 2) == 0xff0000 &&
+               sample(cellWidth * 2) == background;
+    };
+    return matches(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, cellBackground) &&
+           matches(GHOSTTY_IMAGE_LAYER_BELOW_TEXT, 0xff0000) &&
+           matches(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, 0xff0000);
+}
+
 bool testTextAtlas(Graphics& graphics) {
     constexpr UINT width = 450, height = 115;
     constexpr uint32_t background = 0x17191d;
@@ -401,6 +435,8 @@ int runWindowTests(bool simulateTimeout) {
                      startup({.profile = L"Build Tools"}, L"Build Tools", environment(L"SystemRoot")),
                      "Startup options select the first tab and preserve configured defaults for later tabs")) return false;
         if (!require(testWindowGeometry(), "Pure layout keeps overflow controls and splits aligned across DPI")) return false;
+        if (!require(testKittyCompositing(window.graphics_), "Kitty bitmaps respect background layers and split clipping"))
+            return false;
         if (!require(testTextAtlas(window.graphics_), "Atlas batches cold glyphs, reuses warm glyphs and preserves complex fallback"))
             return false;
         if (!require(testAtlasEviction(window.graphics_, window.points_), "Recycled atlas tiles match fresh rasterization"))
@@ -491,6 +527,7 @@ int runWindowTests(bool simulateTimeout) {
             WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"shortcut-style", L"tui", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"input-mode", L"vt", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"kitty-image-previews", L"off", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"default-profile", L"编码助手", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"shortcuts", L"search", L"Ctrl+Shift+F", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"executable", L"codex.exe", longConfig.c_str()) &&
@@ -518,6 +555,7 @@ int runWindowTests(bool simulateTimeout) {
                      "Config defaults to PowerShell and preserves explicit shell settings")) return false;
         if (!require(configured.shortcutStyle == ShortcutStyle::Tui && configured.shortcuts.size() == 1 &&
                      configured.keyboardMode == KeyboardMode::Vt &&
+                     defaults.kittyImagePreviews && !configured.kittyImagePreviews &&
                      configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
                      configured.profiles[0].arguments == L"--no-alt-screen" &&
                      configured.profiles[0].shiftEnterAsCtrlJ &&

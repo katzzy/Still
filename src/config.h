@@ -26,6 +26,7 @@ struct LaunchProfile {
     bool clipboardWrite = false;
     bool shiftEnterAsCtrlJ = false;
     std::optional<KeyboardMode> keyboardMode;
+    bool clipboardRead = false;
 };
 
 struct Config {
@@ -45,6 +46,7 @@ struct Config {
     std::wstring defaultProfile;
     bool bell = true;
     bool scrollOnInput = true;
+    bool kittyImagePreviews = true;
 };
 
 struct LaunchOptions {
@@ -52,6 +54,8 @@ struct LaunchOptions {
     std::optional<Shell> shell;
     std::wstring profile;
     bool help = false;
+    std::wstring imagePath;
+    int imageColumns = 0;
 };
 
 std::wstring widen(std::string_view text);
@@ -73,4 +77,4 @@ std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
-std::vector<wchar_t> shellEnvironment(Shell shell, const LaunchProfile* profile = nullptr);
+std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile = nullptr);
