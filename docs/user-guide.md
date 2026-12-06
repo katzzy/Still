@@ -23,6 +23,7 @@ A shell can report its current local directory to Still via OSC 7. Still uses th
 
 - **Search** opens a text field for the active pane. Press `Enter` for the next match, `Shift+Enter` for the previous match, or `Esc` to close it.
 - **Selection and scrolling** use the mouse. When an app such as Vim captures mouse input, hold `Shift` while dragging to select or while rolling the wheel to scroll the terminal’s history.
+- **Open web links** in your default browser by holding `Left Alt` (`mac`), `Ctrl` (`windows`), or `Ctrl+Shift` (`tui`) and left-clicking a link. This works with printed `http://` and `https://` URLs and OSC 8 hyperlinks to web pages.
 - **Multiline paste** opens an editor. `Enter` inserts a line break, **Paste into terminal** sends the edited text, and `Esc` cancels. Single-line text goes directly to the session.
 
 ## Keyboard shortcuts

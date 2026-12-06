@@ -79,6 +79,7 @@ public:
     bool mouseReporting();
     void focus(bool focused);
     void scroll(int lines);
+    std::wstring webLinkAt(int column, int row);
     void select(int column, int row, bool begin, bool word = false);
     void clearSearch();
     std::wstring copy();
