@@ -193,6 +193,7 @@ int wmain(int argc, wchar_t** argv) {
         require(!launchDirectory((prefix + (scratch / L"missing").wstring() + L"\"").c_str()),
                 "Nonexistent startup directory");
         Config config;
+        config.shell = Shell::Bash;
         config.directory = *directory;
         config.bash = environment(L"STILL_TEST_BASH");
         const auto inheritedTerminal = environment(L"WT_SESSION");
@@ -435,11 +436,15 @@ int wmain(int argc, wchar_t** argv) {
             }
             Config brokenBash = config;
             brokenBash.bash = invalidImage.wstring();
-            Terminal invalidBash(window, 4, brokenBash, config.directory);
-            invalidBash.start();
-            waitUntil([&] { return invalidBash.finished(); }, "Invalid executable is reported");
-            require(invalidBash.recovery() == RecoveryAction::LocateBash, "Invalid executable offers the Bash picker");
-            require(invalidBash.status() == L"The selected Git Bash file is not a Windows executable.",
+            require(shellPath(Shell::Bash, brokenBash) != brokenBash.bash,
+                    "A malformed Git Bash candidate is ignored during detection");
+            LaunchProfile invalidProfile;
+            invalidProfile.name = L"Invalid profile";
+            invalidProfile.executable = invalidImage.wstring();
+            Terminal invalid(window, 4, config, config.directory, std::nullopt, &invalidProfile);
+            invalid.start();
+            waitUntil([&] { return invalid.finished(); }, "Invalid executable is reported");
+            require(invalid.status() == L"The selected Invalid profile file is not a Windows executable.",
                     "Malformed image is rejected before launching a Windows process");
         }
         {

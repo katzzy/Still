@@ -40,6 +40,7 @@ constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6;
 constexpr UINT_PTR FrameDeadlineTimer = 7;
 constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 constexpr UINT ShellChosen = WM_APP + 10;
+constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell};
 constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024;
 constexpr int CaptionHit[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
@@ -344,6 +345,11 @@ bool highContrastEnabled() {
 }
 
 struct ShellPopup {
+    struct Item {
+        std::wstring label;
+        WPARAM command;
+    };
+
     ShellPopup(UINT dpi, const Config& config) : dpi(dpi),
         surface(winColor(blend(config.background, config.foreground, 5))),
         highlight(winColor(blend(config.background, config.foreground, 14))),
@@ -369,9 +375,9 @@ struct ShellPopup {
         if (regular) DeleteObject(regular);
     }
 
-    void append(std::wstring label, bool isDefault) {
-        if (isDefault) defaultIndex = static_cast<int>(labels.size());
-        labels.push_back(std::move(label));
+    void append(std::wstring label, WPARAM command, bool isDefault = false) {
+        if (isDefault) defaultIndex = static_cast<int>(items.size());
+        items.push_back({std::move(label), command});
     }
 
     int scale(int dip) const { return MulDiv(dip, dpi, 96); }
@@ -380,9 +386,9 @@ struct ShellPopup {
         LONG content = 0;
         if (const auto dc = GetDC(parent)) {
             const auto previous = SelectObject(dc, regular);
-            for (const auto& label : labels) {
+            for (const auto& item : items) {
                 SIZE size{};
-                if (GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &size))
+                if (GetTextExtentPoint32W(dc, item.label.c_str(), static_cast<int>(item.label.size()), &size))
                     content = std::max(content, size.cx);
             }
             SelectObject(dc, previous);
@@ -400,8 +406,8 @@ struct ShellPopup {
     }
 
     void draw(const DRAWITEMSTRUCT& draw) const {
-        if (draw.itemID >= labels.size()) return;
-        const auto& label = labels[draw.itemID];
+        if (draw.itemID >= items.size()) return;
+        const auto& label = items[draw.itemID].label;
         const bool selected = (draw.itemState & ODS_SELECTED) != 0;
         const auto dc = draw.hDC;
         RECT row = draw.rcItem;
@@ -411,7 +417,7 @@ struct ShellPopup {
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(NULL_PEN));
         const auto colorBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        if (draw.itemID == std::size(BuiltinShells)) {
+        if (draw.itemID == dividerIndex) {
             const RECT divider{row.left + scale(8), row.top, row.right - scale(8), row.top + 1};
             SetDCBrushColor(dc, edge);
             FillRect(dc, &divider, colorBrush);
@@ -444,11 +450,12 @@ struct ShellPopup {
     HBRUSH brush{};
     HFONT regular{};
     int defaultIndex = -1;
-    std::vector<std::wstring> labels;
+    size_t dividerIndex = SIZE_MAX;
+    std::vector<Item> items;
 };
 
 bool ShellPopup::show(HWND parent, POINT anchor) {
-    if (!brush || !regular || labels.empty()) return false;
+    if (!brush || !regular || items.empty()) return false;
     constexpr wchar_t name[] = L"StillTerminal.ShellPicker";
     WNDCLASSEXW type{sizeof(type)};
     type.lpfnWndProc = procedure;
@@ -463,8 +470,8 @@ bool ShellPopup::show(HWND parent, POINT anchor) {
     const auto& work = monitor.rcWork;
     const int row = scale(28), inset = scale(4);
     const int visible = std::clamp<int>((work.bottom - work.top - 2 * inset) / row, 1,
-                                        static_cast<int>(labels.size()));
-    const bool scroll = visible < static_cast<int>(labels.size());
+                                        static_cast<int>(items.size()));
+    const bool scroll = visible < static_cast<int>(items.size());
     const int height = visible * row + 2 * inset;
     const int widthPx = std::min<int>(width(parent) + (scroll ? GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) : 0),
                                       work.right - work.left);
@@ -485,7 +492,12 @@ bool ShellPopup::show(HWND parent, POINT anchor) {
     }
     SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(regular), FALSE);
     SendMessageW(list, LB_SETITEMHEIGHT, 0, row);
-    for (const auto& label : labels) SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    for (const auto& item : items) {
+        if (SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.label.c_str())) < 0) {
+            DestroyWindow(window);
+            return false;
+        }
+    }
     ShowWindow(window, SW_SHOW);
     SetFocus(list);
     return true;
@@ -550,8 +562,9 @@ LRESULT CALLBACK ShellPopup::listProcedure(HWND list, UINT message, WPARAM wpara
     auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
     if (selected == LB_ERR) selected = std::max(0, popup.defaultIndex);
     const auto owner = popup.owner;
+    const auto command = popup.items[selected].command;
     popup.close(true);
-    PostMessageW(owner, ShellChosen, selected, 0);
+    PostMessageW(owner, ShellChosen, command, 0);
     return 0;
 }
 
@@ -621,6 +634,7 @@ private:
     void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
                 const LaunchProfile* profile = nullptr);
     void openShellMenu();
+    void populateShellMenu(ShellPopup& popup, bool hasBash) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
     void split(bool stacked);
@@ -649,7 +663,7 @@ private:
     void releaseKeys();
     void copy();
     void paste();
-    void locate();
+    bool locateBash();
     void retry(std::wstring directory = {});
     void recover();
     void readAccessibility(AccessibilitySnapshot& snapshot);
@@ -720,6 +734,8 @@ private:
 };
 
 std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile) {
+    if (!profile && shell == Shell::Bash && !benchmarkEnabled() && shellPath(shell, config_).empty())
+        shell = Shell::PowerShell;
     return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile);
 }
 
@@ -773,13 +789,26 @@ void Window::openShellMenu() {
         return;
     }
     auto popup = std::make_unique<ShellPopup>(dpi_, config_);
-    for (const auto shell : BuiltinShells)
-        popup->append(shellName(shell), config_.defaultProfile.empty() && shell == config_.shell);
-    for (const auto& profile : config_.profiles)
-        popup->append(profile.name, _wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0);
+    populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty());
     POINT anchor{plus_.left, shellMenu_.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
     if (popup->show(window_, anchor)) shellPopup_ = std::move(popup);
+}
+
+void Window::populateShellMenu(ShellPopup& popup, bool hasBash) const {
+    const auto defaultShell = config_.shell == Shell::Bash && !hasBash ? Shell::PowerShell : config_.shell;
+    for (size_t i = 0; i < std::size(BuiltinShells); ++i) {
+        const auto shell = BuiltinShells[i];
+        if (shell != Shell::Bash || hasBash)
+            popup.append(shellName(shell), i, config_.defaultProfile.empty() && shell == defaultShell);
+    }
+    popup.dividerIndex = popup.items.size();
+    for (size_t i = 0; i < config_.profiles.size(); ++i) {
+        const auto& profile = config_.profiles[i];
+        popup.append(profile.name, i + std::size(BuiltinShells),
+                     _wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0);
+    }
+    if (!hasBash) popup.append(L"Add Git Bash…", AddGitBash);
 }
 
 void Window::selectTab(size_t index) {
@@ -1722,9 +1751,7 @@ void Window::paste() {
     }
 }
 
-void Window::locate() {
-    if (!terminal()) return;
-    const auto session = terminal()->id();
+bool Window::locateBash() {
     std::wstring path(32768, L'\0');
     OPENFILENAMEW dialog{};
     dialog.lStructSize = sizeof(dialog);
@@ -1732,15 +1759,21 @@ void Window::locate() {
     dialog.lpstrFile = path.data();
     dialog.nMaxFile = static_cast<DWORD>(path.size());
     dialog.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
-    dialog.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0Programs (*.exe)\0*.exe\0";
+    dialog.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&dialog) || !terminal() || terminal()->id() != session) return;
+    if (!GetOpenFileNameW(&dialog) || destroyed_) return false;
     path.resize(std::wcslen(path.c_str()));
+    const auto name = std::wstring_view(path).substr(path.find_last_of(L"/\\") + 1);
+    if (_wcsicmp(name.data(), L"bash.exe") || !isWindowsExecutable(path)) {
+        MessageBoxW(window_, L"Select a valid bin\\bash.exe from Git for Windows.",
+                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
     config_.bash = path;
     if (!saveBashPath(path))
         MessageBoxW(window_, L"The path will be used in this window. The settings file could not be written.",
                     L"Still Terminal", MB_OK | MB_ICONINFORMATION);
-    retry();
+    return true;
 }
 
 void Window::retry(std::wstring directory) {
@@ -1758,7 +1791,11 @@ void Window::retry(std::wstring directory) {
 void Window::recover() {
     if (!terminal() || !terminal()->finished()) return;
     switch (terminal()->recovery()) {
-    case RecoveryAction::LocateBash: locate(); break;
+    case RecoveryAction::LocateBash: {
+        const auto session = terminal()->id();
+        if (locateBash() && terminal() && terminal()->id() == session) retry();
+        break;
+    }
     case RecoveryAction::ChooseFolder: {
         const auto session = terminal()->id();
         auto directory = chooseFolder(window_);
@@ -2000,7 +2037,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case ShellChosen: {
         if (destroyed_) return 0;
-        if (wparam < std::size(BuiltinShells)) newTab({}, BuiltinShells[wparam]);
+        if (wparam == AddGitBash) {
+            if (locateBash()) newTab({}, Shell::Bash);
+        } else if (wparam < std::size(BuiltinShells)) newTab({}, BuiltinShells[wparam]);
         else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
             newTab({}, std::nullopt, &config_.profiles[index]);
         return 0;
