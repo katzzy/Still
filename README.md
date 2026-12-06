@@ -54,7 +54,7 @@ Set `shortcut-style=windows` in `[terminal]` to restore the Windows-style key bi
 
 ## Build and test
 
-Install Visual Studio 2022 Build Tools with **Desktop development with C++**, the Windows SDK, and CMake 3.24 or newer. Install Git for Windows to run the shell integration test. Packaging also requires Inno Setup 6.3 or newer.
+Install Visual Studio or Build Tools with **Desktop development with C++** and the Windows SDK. Use CMake 3.24 or newer with Visual Studio 2022, or CMake 4.2 or newer with Visual Studio 2026. The build script selects the generator for the installed toolchain. Install Git for Windows to run the shell integration test. Packaging also requires Inno Setup 6.3 or newer.
 
 Run from the repository root in PowerShell.
 
