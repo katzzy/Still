@@ -103,7 +103,7 @@ GhosttyMods modifiers() {
 
 enum class ShortcutAction {
     NextTab, PreviousTab, NextPane, PreviousPane, NewTab, NewWindow, Close, SplitRight, SplitDown,
-    Search, Copy, Paste, OpenConfig, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown,
+    Search, Copy, Paste, OpenConfig, ShellMenu, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown,
 };
 
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {
@@ -143,6 +143,7 @@ std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, Ghost
     if (mods != command) return std::nullopt;
     switch (key) {
     case 'T': return ShortcutAction::NewTab;
+    case VK_DOWN: return ShortcutAction::ShellMenu;
     case 'N': return ShortcutAction::NewWindow;
     case 'W': return ShortcutAction::Close;
     case 'F': return ShortcutAction::Search;
@@ -232,9 +233,9 @@ const wchar_t* recoveryLabel(RecoveryAction action) {
     switch (action) {
     case RecoveryAction::LocateBash: return L"Locate Git Bash…";
     case RecoveryAction::ChooseFolder: return L"Choose Folder…";
-    case RecoveryAction::Restart: return L"Restart Git Bash";
+    case RecoveryAction::Restart: return L"Restart Shell";
     }
-    return L"Restart Git Bash";
+    return L"Restart Shell";
 }
 
 std::wstring chooseFolder(HWND owner) {
@@ -249,7 +250,7 @@ std::wstring chooseFolder(HWND owner) {
         if (FAILED(result)) return result;
         if (FAILED(result = dialog->SetOptions(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST |
                                                FOS_NOCHANGEDIR))) return result;
-        if (FAILED(result = dialog->SetTitle(L"Choose a starting folder for Git Bash"))) return result;
+        if (FAILED(result = dialog->SetTitle(L"Choose a starting folder"))) return result;
         if (FAILED(result = dialog->Show(owner))) return result;
         Microsoft::WRL::ComPtr<IShellItem> item;
         if (FAILED(result = dialog->GetResult(&item))) return result;
@@ -286,11 +287,12 @@ private:
     int header() const { return scale(34); }
     Pane* focus() { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
-    std::unique_ptr<Terminal> newTerminal(std::wstring directory);
-    std::unique_ptr<Pane> pane(std::wstring directory);
+    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell);
+    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell);
     void beginSessionSwitch();
     void finishSessionSwitch();
-    void newTab(std::wstring directory = {});
+    void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt);
+    void openShellMenu();
     void selectTab(size_t index);
     void closeTab(size_t index);
     void split(bool stacked);
@@ -360,7 +362,7 @@ private:
     UINT_PTR wheelTarget_ = 0;
     int zoomWheelDelta_ = 0;
     std::bitset<8> pointerButtons_;
-    RECT plus_{}, tabPrevious_{}, tabNext_{};
+    RECT plus_{}, shellMenu_{}, tabPrevious_{}, tabNext_{};
     RECT caption_[3]{};
     int captionHot_ = -1, captionPressed_ = -1;
     std::wstring searchStatus_;
@@ -369,13 +371,13 @@ private:
     GhosttyMods textMods_ = 0;
 };
 
-std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory) {
-    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory));
+std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell) {
+    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell);
 }
 
-std::unique_ptr<Pane> Window::pane(std::wstring directory) {
+std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell) {
     auto result = std::make_unique<Pane>();
-    result->terminal = newTerminal(std::move(directory));
+    result->terminal = newTerminal(std::move(directory), shell);
     return result;
 }
 
@@ -392,10 +394,10 @@ void Window::finishSessionSwitch() {
     redraw();
 }
 
-void Window::newTab(std::wstring directory) {
+void Window::newTab(std::wstring directory, std::optional<Shell> shell) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
-    auto root = pane(std::move(directory));
+    auto root = pane(std::move(directory), shell.value_or(config_.shell));
     auto* leaf = root.get();
     const auto id = leaf->terminal->id();
     beginSessionSwitch();
@@ -405,6 +407,23 @@ void Window::newTab(std::wstring directory) {
     layout();
     leaf->terminal->start();
     finishSessionSwitch();
+}
+
+void Window::openShellMenu() {
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    constexpr Shell shells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell};
+    for (UINT i = 0; i < std::size(shells); ++i) {
+        AppendMenuW(menu, MF_STRING, i + 1, shellName(shells[i]));
+        if (shells[i] == config_.shell) SetMenuDefaultItem(menu, i + 1, FALSE);
+    }
+    POINT anchor{shellMenu_.left, shellMenu_.bottom};
+    ClientToScreen(window_, &anchor);
+    const auto selected = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                           anchor.x, anchor.y, window_, nullptr);
+    DestroyMenu(menu);
+    if (selected > 0 && selected <= static_cast<int>(std::size(shells)) && !destroyed_)
+        newTab({}, shells[selected - 1]);
 }
 
 void Window::selectTab(size_t index) {
@@ -449,7 +468,7 @@ void Window::split(bool stacked) {
     auto* leaf = focus();
     if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
         leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
-    auto second = pane(leaf->terminal->directory());
+    auto second = pane(leaf->terminal->directory(), leaf->terminal->shell());
     auto first = std::make_unique<Pane>();
     beginSessionSwitch();
     leaf->first = std::move(first);
@@ -536,7 +555,7 @@ void Window::layout() {
     for (int i = 0; i < 3; ++i)
         caption_[i] = sizeRect(client.right - reserve + i * buttonWidth, 0, buttonWidth, header());
     int end = std::max(scale(54), static_cast<int>(client.right) - reserve - scale(72));
-    int tabWidth = scale(140), button = scale(32), x = scale(9);
+    int tabWidth = scale(140), button = scale(52), x = scale(9);
     const bool hasTabs = tabs_.size() > 1;
     bool overflow = hasTabs && static_cast<int>(tabs_.size()) * tabWidth > end - x - button;
     tabPrevious_ = tabNext_ = {};
@@ -562,6 +581,7 @@ void Window::layout() {
         x += tabWidth;
     }
     plus_ = sizeRect(overflow ? end - button : x, scale(4), scale(26), scale(26));
+    shellMenu_ = sizeRect(plus_.right, plus_.top, scale(20), scale(26));
     bool searching = searchInput_ && IsWindowVisible(searchInput_);
     int top = header();
     if (searching) {
@@ -695,6 +715,11 @@ void Window::paint(HDC dc) {
     float radius = static_cast<float>(scale(4));
     graphics_.line(px - radius, py, px + radius, py, muted);
     graphics_.line(px, py - radius, px, py + radius, muted);
+    if (PtInRect(&shellMenu_, hover_))
+        graphics_.round(bounds(shellMenu_), static_cast<float>(scale(5)), blend(background, foreground, 12));
+    const float sx = (shellMenu_.left + shellMenu_.right) / 2.f;
+    graphics_.line(sx - radius, py - radius / 2, sx, py + radius / 2, muted);
+    graphics_.line(sx, py + radius / 2, sx + radius, py - radius / 2, muted);
     graphics_.label(L"‹", bounds(tabPrevious_), muted);
     graphics_.label(L"›", bounds(tabNext_), muted);
     for (int i = 0; i < 3; ++i) {
@@ -799,6 +824,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     cancelDrag();
     hover_ = point;
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&plus_, point)) { newTab(); return; }
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&shellMenu_, point)) { openShellMenu(); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&tabPrevious_, point)) {
         if (active_ > 0) selectTab(active_ - 1);
         return;
@@ -1246,7 +1272,7 @@ void Window::paste() {
     }
     if (result != PasteResult::Queued) {
         MessageBoxW(window_, result == PasteResult::QueueFull
-            ? L"The text does not fit in the terminal input queue. Try a smaller paste or wait for Git Bash to catch up."
+            ? L"The text does not fit in the terminal input queue. Try a smaller paste or wait for the shell to catch up."
             : L"The terminal could not accept the paste.", L"Paste failed", MB_OK | MB_ICONWARNING);
     }
 }
@@ -1276,7 +1302,7 @@ void Window::retry(std::wstring directory) {
     auto* selected = focus();
     if (!selected || !selected->terminal->finished()) return;
     if (directory.empty()) directory = selected->terminal->retryDirectory();
-    auto replacement = newTerminal(std::move(directory));
+    auto replacement = newTerminal(std::move(directory), selected->terminal->shell());
     beginSessionSwitch();
     selected->terminal = std::move(replacement);
     layout();
@@ -1430,6 +1456,7 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source) {
     if (!action) return false;
     switch (*action) {
     case ShortcutAction::NewTab: newTab(); break;
+    case ShortcutAction::ShellMenu: openShellMenu(); break;
     case ShortcutAction::NewWindow: openWindow(terminal() ? terminal()->directory() : L""); break;
     case ShortcutAction::Close: closePane(); break;
     case ShortcutAction::SplitRight: split(false); break;
@@ -1587,7 +1614,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (!IsZoomed(window_) && point.y < scale(4)) return HTTOP;
         if (int caption = captionAt(point); caption >= 0) return CaptionHit[caption];
         if (point.y >= header()) return HTCLIENT;
-        if (PtInRect(&plus_, point) || PtInRect(&tabPrevious_, point) || PtInRect(&tabNext_, point)) return HTCLIENT;
+        if (PtInRect(&plus_, point) || PtInRect(&shellMenu_, point) || PtInRect(&tabPrevious_, point) ||
+            PtInRect(&tabNext_, point)) return HTCLIENT;
         for (const auto& tab : tabs_) if (PtInRect(&tab.hit, point)) return HTCLIENT;
         return HTCAPTION;
     }

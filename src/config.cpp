@@ -98,6 +98,9 @@ Config readConfig() {
         return size == buffer.size() - 1 ? std::wstring(fallback) : std::wstring(buffer.data(), size);
     };
     constexpr size_t MiB = 1024 * 1024;
+    const auto shell = setting(L"shell");
+    if (_wcsicmp(shell.c_str(), L"cmd") == 0) config.shell = Shell::Cmd;
+    if (_wcsicmp(shell.c_str(), L"powershell") == 0) config.shell = Shell::PowerShell;
     config.bash = expand(setting(L"bash"));
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
@@ -160,6 +163,7 @@ bool saveBashPath(const std::wstring& path) {
     return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str());
 }
 
+namespace {
 std::wstring findBash(const Config& config) {
     if (fileExists(config.bash)) return config.bash;
     std::wstring rootBuffer(32768, L'\0');
@@ -193,6 +197,24 @@ std::wstring findBash(const Config& config) {
         }
     }
     return {};
+}
+}
+
+const wchar_t* shellName(Shell shell) {
+    switch (shell) {
+    case Shell::Cmd: return L"Command Prompt";
+    case Shell::PowerShell: return L"Windows PowerShell";
+    default: return L"Git Bash";
+    }
+}
+
+std::wstring shellPath(Shell shell, const Config& config) {
+    if (shell == Shell::Bash) return findBash(config);
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, static_cast<UINT>(std::size(system)));
+    if (!length || length >= std::size(system)) return {};
+    return std::wstring(system, length) + (shell == Shell::Cmd ? L"\\cmd.exe"
+        : L"\\WindowsPowerShell\\v1.0\\powershell.exe");
 }
 
 std::wstring localDirectory(std::string_view reported) {
@@ -255,7 +277,7 @@ std::optional<std::wstring> launchDirectory(const wchar_t* commandLine) {
     return path;
 }
 
-std::vector<wchar_t> bashEnvironment() {
+std::vector<wchar_t> shellEnvironment(Shell shell) {
     struct Less {
         bool operator()(const std::wstring& left, const std::wstring& right) const {
             return _wcsicmp(left.c_str(), right.c_str()) < 0;
@@ -272,8 +294,10 @@ std::vector<wchar_t> bashEnvironment() {
     }
     entries[L"TERM"] = L"xterm-256color";
     entries[L"COLORTERM"] = L"truecolor";
-    entries[L"CHERE_INVOKING"] = L"1";
-    entries.erase(L"MSYSTEM");
+    if (shell == Shell::Bash) {
+        entries[L"CHERE_INVOKING"] = L"1";
+        entries.erase(L"MSYSTEM");
+    }
     std::vector<wchar_t> output;
     for (const auto& [key, value] : entries) {
         output.insert(output.end(), key.begin(), key.end());

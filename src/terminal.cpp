@@ -197,8 +197,9 @@ bool checkVt() {
     return true;
 }
 
-Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory)
-    : window_(window), id_(id), config_(config), initialDirectory_(std::move(directory)) {
+Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory, std::optional<Shell> shell)
+    : window_(window), id_(id), config_(config), initialDirectory_(std::move(directory)),
+      shell_(shell.value_or(config.shell)), status_(std::wstring(L"Starting ") + shellName(shell_) + L"…") {
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ready_ = control_ &&
         ghostty_terminal_new(nullptr, &terminal_, columns_, lines_) == GHOSTTY_SUCCESS &&
@@ -331,7 +332,7 @@ PasteResult Terminal::send(std::string_view bytes) noexcept {
 }
 
 const wchar_t* Terminal::warning() const {
-    if (ioFailed_) return L"Session I/O failed. Restart Git Bash.";
+    if (ioFailed_) return L"Session I/O failed. Restart the shell.";
     if (resizeFailed_) return L"Terminal resize failed.";
     if (inputWarningUntil_ > GetTickCount64()) return L"Input queue full. Some input was rejected.";
     return nullptr;
@@ -394,16 +395,18 @@ void Terminal::run() {
     if (stopping_) return;
     // Startup errors belong in the session status, including on unattended desktops.
     SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, nullptr);
-    const auto comparisonFile = environment(L"STILL_BENCH_COMPARE_FILE");
-    const bool comparison = !comparisonFile.empty();
+    const bool bash = shell_ == Shell::Bash;
+    const bool comparison = bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty();
     const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
-    auto bash = comparison ? environment(L"STILL_BENCH_COMPARE_BASH") : findBash(config_);
-    if (comparison && (bash.empty() || script.empty())) {
+    const auto executable = comparison ? environment(L"STILL_BENCH_COMPARE_BASH") : shellPath(shell_, config_);
+    const std::wstring name = shellName(shell_);
+    const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
+    if (comparison && (executable.empty() || script.empty())) {
         finish(L"The comparison requires an explicit Git Bash executable and probe script.");
         return;
     }
-    if (bash.empty()) {
-        finish(L"Git Bash was not found.", RecoveryAction::LocateBash);
+    if (executable.empty()) {
+        finish(name + L" was not found.", executableRecovery);
         return;
     }
     if (!directoryExists(initialDirectory_)) {
@@ -411,32 +414,32 @@ void Terminal::run() {
         return;
     }
 
-    auto reportLaunchError = [this](DWORD error) {
+    auto reportLaunchError = [&](DWORD error) {
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
         if (error == ERROR_DIRECTORY || !directoryExists(initialDirectory_)) {
             finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
         } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-            finish(L"The Git Bash executable was not found" + detail, RecoveryAction::LocateBash);
+            finish(L"The " + name + L" executable was not found" + detail, executableRecovery);
         } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
-            finish(L"The Git Bash executable is incompatible" + detail, RecoveryAction::LocateBash);
+            finish(L"The " + name + L" executable is incompatible" + detail, executableRecovery);
         } else {
-            finish(L"Could not start Git Bash" + detail);
+            finish(L"Could not start " + name + detail);
         }
     };
     // Inspect the image before creating a console or asking Windows to launch it.
     DWORD binaryType = 0;
-    if (!GetBinaryTypeW(bash.c_str(), &binaryType)) {
+    if (!GetBinaryTypeW(executable.c_str(), &binaryType)) {
         const auto error = GetLastError();
         if (error == ERROR_BAD_FORMAT || error == ERROR_BAD_EXE_FORMAT ||
             error == ERROR_INVALID_EXE_SIGNATURE || error == ERROR_EXE_MARKED_INVALID) {
-            finish(L"The selected Git Bash file is not a Windows executable.", RecoveryAction::LocateBash);
+            finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
         } else {
             reportLaunchError(error);
         }
         return;
     }
     if (binaryType != SCS_32BIT_BINARY && binaryType != SCS_64BIT_BINARY) {
-        finish(L"The selected Git Bash file is not a Windows executable.", RecoveryAction::LocateBash);
+        finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
         return;
     }
 
@@ -461,7 +464,7 @@ void Terminal::run() {
     outputWrite.reset();
     Attributes attributes;
     if (!attributes.init(console.value)) {
-        finish(L"Could not prepare the Git Bash process.");
+        finish(L"Could not prepare the " + name + L" process.");
         return;
     }
     job.value = CreateJobObjectW(nullptr, nullptr);
@@ -469,7 +472,7 @@ void Terminal::run() {
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation,
                                                &limits, sizeof(limits))) {
-        finish(L"Could not create the Git Bash session job.");
+        finish(L"Could not create the " + name + L" session job.");
         return;
     }
 
@@ -477,21 +480,25 @@ void Terminal::run() {
     startup.StartupInfo.cb = sizeof(startup);
     startup.lpAttributeList = attributes.list;
     PROCESS_INFORMATION child{};
-    auto command = L"\"" + bash + L"\" --login -i";
+    auto command = L"\"" + executable + L"\"";
+    if (bash) {
+        std::wstring arguments = L" --login -i";
 #ifdef STILL_SMOKE_TESTS
-    if (!smokeRcPath_.empty()) command = L"\"" + bash + L"\" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
+        if (!smokeRcPath_.empty()) arguments = L" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
 #endif
-    wchar_t controlled[2]{};
-    if (benchmarkEnabled() && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
-        command = L"\"" + bash + L"\" --noprofile --norc -i";
-    if (comparison) command += L" \"" + script + L"\"";
-    auto environment = bashEnvironment();
+        wchar_t controlled[2]{};
+        if (benchmarkEnabled() && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
+            arguments = L" --noprofile --norc -i";
+        command += arguments;
+        if (comparison) command += L" \"" + script + L"\"";
+    }
+    auto environment = shellEnvironment(shell_);
     if (stopping_) return;
     BOOL created = FALSE;
     DWORD error = 0;
     {
         ConsoleHandles handles;
-        if (handles.ready) created = CreateProcessW(bash.c_str(), command.data(), nullptr, nullptr, FALSE,
+        if (handles.ready) created = CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                                 environment.data(), initialDirectory_.c_str(), &startup.StartupInfo, &child);
         if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;
@@ -504,7 +511,7 @@ void Terminal::run() {
     mainThread.value = child.hThread;
     if (!AssignProcessToJobObject(job.value, process.value)) {
         TerminateProcess(process.value, 1);
-        finish(L"Could not contain the Git Bash process tree.");
+        finish(L"Could not contain the " + name + L" process tree.");
         return;
     }
 
@@ -625,8 +632,8 @@ void Terminal::run() {
             reader.join();
         }
     }
-    finish(started ? L"Git Bash exited (" + std::to_wstring(exitCode) + L")."
-                   : L"Could not start the Git Bash session.");
+    finish(started ? name + L" exited (" + std::to_wstring(exitCode) + L")."
+                   : L"Could not start the " + name + L" session.");
 }
 
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
@@ -833,8 +840,10 @@ std::wstring Terminal::title() {
     auto result = widen(view(title).substr(0, 256));
     for (auto& character : result) if (character < L' ') character = L' ';
     const auto slash = result.find_last_of(L"/\\");
-    if (result.empty() || (slash != result.npos &&
-        _wcsicmp(result.c_str() + slash + 1, L"bash.exe") == 0)) return L"Git Bash";
+    const auto* executable = shell_ == Shell::Bash ? L"bash.exe" :
+        shell_ == Shell::Cmd ? L"cmd.exe" : L"powershell.exe";
+    if (result.empty() || _wcsicmp(result.c_str() + (slash == result.npos ? 0 : slash + 1), executable) == 0)
+        return shellName(shell_);
     return result;
 }
 

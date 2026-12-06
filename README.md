@@ -2,11 +2,11 @@
 
 [简体中文](README.zh-CN.md)
 
-Still Terminal is a native Windows terminal for Git Bash. Use tabs and split panes to work in several shells in one window, and search scrollback in the active pane. It uses Ghostty's `libghostty-vt` for terminal emulation, Windows ConPTY for shell sessions, and Direct2D and DirectWrite for rendering.
+Still Terminal is a native Windows terminal for Git Bash, Command Prompt (CMD), and Windows PowerShell. Use tabs and split panes to work in several shells in one window, and search scrollback in the active pane. It uses Ghostty's `libghostty-vt` for terminal emulation, Windows ConPTY for shell sessions, and Direct2D and DirectWrite for rendering.
 
 ## Install and launch
 
-**Requirements** · Windows 10 22H2 or Windows 11 (x64), with Git for Windows installed.
+**Requirements** · Windows 10 22H2 or Windows 11 (x64). Git Bash requires Git for Windows.
 
 - **Installer** · Run `Still-Terminal-<version>-win-x64-setup.exe` to install for your Windows account and add a Start menu shortcut.
 - **Portable ZIP** · Extract the entire archive and run `Still.exe`. Keep `ghostty-vt.dll` in the same directory.
@@ -26,11 +26,12 @@ New tabs, panes, and windows inherit the active session's local working director
 
 ## Everyday use
 
-Click **+** to open a tab, drag tabs to reorder them, and drag a split divider to resize the panes. Hold **Shift** while selecting text in programs that capture mouse input, such as Vim.
+Click **+** to open a tab with the default shell, or click the arrow beside it to choose a shell for the new tab. Splitting a pane opens another session of that pane's shell. Drag tabs to reorder them and drag a split divider to resize the panes. Hold **Shift** while selecting text in programs that capture mouse input, such as Vim.
 
 | Action | Mac style (default, left Alt) | Windows style |
 | --- | --- | --- |
 | New tab / new window | `Alt+T` / `Alt+N` | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
+| Choose a shell for a new tab | `Alt+↓` | `Ctrl+Shift+↓` |
 | Next / previous tab | `Alt+Shift+]` / `Alt+Shift+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | Split right / down | `Alt+D` / `Alt+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | Previous / next pane | `Alt+[` / `Alt+]` | `Ctrl+[` / `Ctrl+]` |
@@ -44,13 +45,15 @@ In search, `Enter` moves forward, `Shift+Enter` moves backward, and `Esc` closes
 
 Multiline clipboard text opens an editor before it reaches the terminal. Use `Ctrl+Home` to jump to the start, **Paste into terminal** to send the edited text, or `Esc` to cancel. While editing, `Enter` inserts a line break. A single-line paste goes straight to the terminal.
 
-In Mac style, Git Bash still receives Ctrl chords such as `Ctrl+C`. The right Alt key remains available for terminal input and AltGr characters. Windows still handles shortcuts such as `Alt+Tab` and `Alt+F4`.
+In Mac style, the active shell receives Ctrl chords such as `Ctrl+C`. The right Alt key remains available for terminal input and AltGr characters. Windows still handles shortcuts such as `Alt+Tab` and `Alt+F4`.
 
 ## Configure
 
 Press `Alt+,` (`Ctrl+,` in Windows style) to open `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad. Still creates the file from [`config.ini.example`](config.ini.example) on first use and saves it as UTF-16 LE with a BOM to support non-ASCII paths and font names. Edit the `[terminal]` section to set the Git Bash path, starting directory, font, colors, padding, or scrollback size. Leave `bash` empty for automatic detection. Restart Still Terminal to apply the changes.
 
 Set `shortcut-style=windows` in `[terminal]` to restore the Windows-style key bindings. Use `shortcut-style=mac` for the default Mac-style bindings.
+
+Set `shell=bash`, `shell=cmd`, or `shell=powershell` in `[terminal]` to choose the shell for startup, new windows, and the **+** button. Git Bash is the default. `shell=powershell` launches the built-in Windows PowerShell (`powershell.exe`).
 
 ## Build and test
 

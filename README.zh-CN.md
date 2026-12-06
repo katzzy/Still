@@ -2,11 +2,11 @@
 
 [English](README.md)
 
-Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一窗口中通过标签和分屏使用多个会话，并在当前分屏搜索滚动历史。终端仿真由 Ghostty 的 `libghostty-vt` 提供，通过 Windows ConPTY 启动 Git Bash，使用 Direct2D 和 DirectWrite 渲染。
+Still Terminal 是支持 Git Bash、命令提示符（CMD）和 Windows PowerShell 的 Windows 原生终端。你可以在同一窗口中通过标签和分屏使用多个会话，并在当前分屏搜索滚动历史。终端仿真由 Ghostty 的 `libghostty-vt` 提供，通过 Windows ConPTY 启动 Shell，使用 Direct2D 和 DirectWrite 渲染。
 
 ## 安装与启动
 
-**系统要求**　Windows 10 22H2 或 Windows 11（x64），并已安装 Git for Windows。
+**系统要求**　Windows 10 22H2 或 Windows 11（x64）。使用 Git Bash 需要安装 Git for Windows。
 
 - **安装版**　运行 `Still-Terminal-<版本>-win-x64-setup.exe`，为当前 Windows 用户安装并添加开始菜单快捷方式。
 - **便携版**　完整解压 ZIP 后运行 `Still.exe`。请将 `ghostty-vt.dll` 与程序放在同一目录。
@@ -26,11 +26,12 @@ Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一�
 
 ## 常用操作
 
-点击 **+** 新建标签，拖动标签可排序，拖动分隔线可调整分屏大小。在 Vim 等启用鼠标报告的程序里，按住 **Shift** 可选取终端文本。
+点击 **+** 用默认 Shell 新建标签，或点击旁边的下拉箭头为新标签选择 Shell。分屏会沿用当前窗格的 Shell 类型。拖动标签可排序，拖动分隔线可调整分屏大小。在 Vim 等启用鼠标报告的程序里，按住 **Shift** 可选取终端文本。
 
 | 操作 | Mac 风格（默认，使用左 Alt） | Windows 风格 |
 | --- | --- | --- |
 | 新建标签 / 窗口 | `Alt+T` / `Alt+N` | `Ctrl+Shift+T` / `Ctrl+Shift+N` |
+| 为新标签选择 Shell | `Alt+↓` | `Ctrl+Shift+↓` |
 | 下一个 / 上一个标签 | `Alt+Shift+]` / `Alt+Shift+[` | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
 | 向右 / 向下分屏 | `Alt+D` / `Alt+Shift+D` | `Ctrl+Shift+D` / `Ctrl+Shift+E` |
 | 上一个 / 下一个分屏 | `Alt+[` / `Alt+]` | `Ctrl+[` / `Ctrl+]` |
@@ -44,13 +45,15 @@ Still Terminal 是面向 Git Bash 的 Windows 原生终端。你可以在同一�
 
 粘贴多行内容时会先打开编辑窗口。按 `Ctrl+Home` 跳到全文开头，按 `Enter` 插入换行，点击 **Paste into terminal** 发送编辑后的内容，或按 `Esc` 取消。单行文本直接粘贴到终端。
 
-在 Mac 风格下，`Ctrl+C` 等 Ctrl 组合键仍交给 Git Bash。右 Alt 继续用于终端输入和 AltGr 字符，`Alt+Tab`、`Alt+F4` 等 Windows 系统快捷键照常使用。
+在 Mac 风格下，`Ctrl+C` 等 Ctrl 组合键交给当前 Shell。右 Alt 继续用于终端输入和 AltGr 字符，`Alt+Tab`、`Alt+F4` 等 Windows 系统快捷键照常使用。
 
 ## 配置
 
 按 `Alt+,`（Windows 风格下按 `Ctrl+,`）可在记事本中打开 `%LOCALAPPDATA%\Still Terminal\config.ini`。文件缺失时，Still 会从 [`config.ini.example`](config.ini.example) 创建一份带 BOM 的 UTF-16 LE 配置，支持中文路径和字体名。在 `[terminal]` 段设置 Git Bash 路径、起始目录、字体、颜色、内边距和滚动历史大小。`bash` 留空时自动查找。重启 Still Terminal 后生效。
 
 在 `[terminal]` 段设置 `shortcut-style=windows` 可恢复原来的 Windows 键位。设置 `shortcut-style=mac` 可恢复默认的 Mac 风格。
+
+在 `[terminal]` 段设置 `shell=bash`、`shell=cmd` 或 `shell=powershell`，可为启动、新窗口和 **+** 按钮选择默认 Shell。默认使用 Git Bash。`shell=powershell` 启动系统自带的 Windows PowerShell（`powershell.exe`）。
 
 ## 构建与测试
 

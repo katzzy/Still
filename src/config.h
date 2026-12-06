@@ -8,8 +8,10 @@
 #include <vector>
 
 enum class ShortcutStyle { Mac, Windows };
+enum class Shell { Bash, Cmd, PowerShell };
 
 struct Config {
+    Shell shell = Shell::Bash;
     std::wstring bash;
     std::wstring directory;
     std::wstring font = L"Consolas";
@@ -29,7 +31,8 @@ std::wstring configPath();
 bool ensureConfigFile(const std::wstring& path);
 Config readConfig();
 bool saveBashPath(const std::wstring& path);
-std::wstring findBash(const Config& config);
+const wchar_t* shellName(Shell shell);
+std::wstring shellPath(Shell shell, const Config& config);
 std::wstring localDirectory(std::string_view reported);
 std::optional<std::wstring> launchDirectory(const wchar_t* commandLine);
-std::vector<wchar_t> bashEnvironment();
+std::vector<wchar_t> shellEnvironment(Shell shell);

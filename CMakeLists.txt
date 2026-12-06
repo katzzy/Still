@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.1.1 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.2.0 LANGUAGES CXX RC)
 
 if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -71,6 +71,8 @@ if(BUILD_TESTING)
   target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32)
   add_test(NAME git-bash-integration COMMAND still-smoke)
+  # Let Windows PowerShell find its own modules when CTest was launched from PowerShell 7.
+  set_tests_properties(git-bash-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
   add_test(NAME ghostty-loading COMMAND "${CMAKE_COMMAND}"
     "-DAPP=$<TARGET_FILE:Still>" "-DDLL=${GHOSTTY_DLL}"
     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/加载验证" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ghostty-loading.cmake")

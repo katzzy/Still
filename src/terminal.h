@@ -34,7 +34,8 @@ enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 
 class Terminal {
 public:
-    Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory);
+    Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
+             std::optional<Shell> shell = std::nullopt);
     ~Terminal();
     Terminal(const Terminal&) = delete;
     Terminal& operator=(const Terminal&) = delete;
@@ -44,6 +45,7 @@ public:
     bool finished() const { return done_; }
     bool shutdownOverdue() const;
     UINT_PTR id() const { return id_; }
+    Shell shell() const { return shell_; }
     static bool hasCapacity() { return instances_ < 32; }
     void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
@@ -88,7 +90,8 @@ private:
     UINT_PTR id_;
     Config config_;
     std::wstring initialDirectory_;
-    std::wstring status_ = L"Starting Git Bash…";
+    Shell shell_;
+    std::wstring status_;
     std::mutex terminalMutex_;
     std::mutex snapshotMutex_;
     GhosttyTerminal terminal_{};

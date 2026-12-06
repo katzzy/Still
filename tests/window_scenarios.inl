@@ -125,6 +125,7 @@ int runWindowTests(bool simulateTimeout) {
         };
         const Config defaultConfig;
         const bool seeded = ensureConfigFile(settings) && configValue(L"font") == defaultConfig.font &&
+                            configValue(L"shell") == L"bash" &&
                             configValue(L"font-size") == std::to_wstring(static_cast<int>(defaultConfig.points)) &&
                             configValue(L"padding") == std::to_wstring(defaultConfig.padding) &&
                             configValue(L"scrollback-mib") == std::to_wstring(defaultConfig.scrollback / (1024 * 1024)) &&
@@ -143,11 +144,13 @@ int runWindowTests(bool simulateTimeout) {
         const auto longConfig = L"\\\\?\\" + configPath();
         const bool longCreated = ensureConfigFile(configPath());
         const bool invalidWritten = longCreated &&
+            WritePrivateProfileStringW(L"terminal", L"shell", nullptr, longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"font-size", L"17junk", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"padding", L"", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"scrollback-mib", L"999999999999", longConfig.c_str());
         const auto defaults = readConfig();
         const bool validWritten = invalidWritten &&
+            WritePrivateProfileStringW(L"terminal", L"shell", L"CMD", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str());
         const auto configured = readConfig();
         SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
@@ -157,8 +160,9 @@ int runWindowTests(bool simulateTimeout) {
         RemoveDirectoryW(longBase.parent_path().c_str());
         RemoveDirectoryW(configFolder.c_str());
         if (!require(validWritten && defaults.points == Config{}.points && defaults.padding == Config{}.padding &&
-                     defaults.scrollback == Config{}.scrollback && configured.points == 19.f,
-                     "Long config paths preserve valid values and reject malformed numbers")) return false;
+                     defaults.scrollback == Config{}.scrollback && configured.points == 19.f &&
+                     defaults.shell == Shell::Bash && configured.shell == Shell::Cmd,
+                     "Long config paths preserve valid values and default older config files to Bash")) return false;
 
         const auto originalSession = window.terminal()->id();
         window.newTab((configFolder / L"missing").wstring());
