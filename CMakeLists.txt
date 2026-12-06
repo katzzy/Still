@@ -78,8 +78,9 @@ endfunction()
 
 add_still_window(Still)
 install(TARGETS Still RUNTIME DESTINATION .)
-install(FILES "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" config.ini.example README.md README.zh-CN.md TERMINAL-CAPABILITIES.md
+install(FILES "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" config.ini.example README.md README.zh-CN.md
   LICENSE THIRD-PARTY-LICENSES.txt DESTINATION .)
+install(FILES docs/development.md docs/user-guide.md docs/user-guide.zh-CN.md docs/still-terminal.jpg DESTINATION docs)
 
 include(CTest)
 if(BUILD_TESTING)

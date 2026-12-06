@@ -1,0 +1,80 @@
+# Building and releasing Still Terminal
+
+[Home](../README.md) · [简体中文首页](../README.zh-CN.md)
+
+## Prerequisites
+
+- Windows x64 and Visual Studio or Visual Studio Build Tools with **Desktop development with C++**, including MSVC x64 and a Windows SDK.
+- CMake 3.24 or newer for Visual Studio 2022. Use CMake 4.2 or newer for Visual Studio 2026.
+- Git for Windows for the Git Bash integration test.
+- Inno Setup 6.3 or newer to build the installer and PowerShell 7 to run the package verifier.
+
+## Build and test
+
+From the repository root, run the build script in PowerShell.
+
+```powershell
+.\scripts\build.ps1
+```
+
+If Windows PowerShell blocks local scripts, use `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts\build.ps1`. This applies the policy to that process.
+
+The script selects a Visual Studio generator, downloads and verifies the pinned Ghostty VT archive and Microsoft ConPTY NuGet package, and builds `build\Release\Still.exe` with its runtime files. It runs CTest by default. If you change Visual Studio versions or have an incompatible CMake cache, use a fresh output directory.
+
+```powershell
+.\scripts\build.ps1 -BuildDirectory build\vs-fresh
+```
+
+To repeat the tests after a build, use the same CMake installation’s CTest. Set `STILL_TEST_BASH` to a Git for Windows `bin\bash.exe` to select a specific Git Bash installation. Set `STILL_TEST_CODEX` to the absolute path of an installed Codex CLI executable to include its sign-in-screen and quit check with a temporary Codex configuration directory.
+
+```powershell
+ctest --test-dir build -C Release --output-on-failure
+```
+
+| CTest entry | Coverage |
+| --- | --- |
+| `git-bash-integration` | Shell launch and I/O, representative terminal applications, and native and VT input paths |
+| `ghostty-loading` | Runtime dependency loading and failure handling |
+| `window-regressions` | Rendering, tab and pane behavior, input, search, paste, and window lifecycle |
+| `shutdown-deadline` | Deadline for quitting when a session stalls during shutdown |
+
+For a TUI change, also check interactive typing and keybindings, multiline paste with a trailing newline, selection and scrolling while output arrives, and resizing a split. Exercise both inline and alternate-screen layouts when the app offers them.
+
+## Package and verify
+
+The packaging command builds and tests the application, then creates the portable ZIP, installer, and `SHA256SUMS-<version>.txt`. The version comes from `CMakeLists.txt`. Use a fresh output directory for each version because the verifier expects one checksum manifest per directory.
+
+```powershell
+.\scripts\build.ps1 -Package -OutputDirectory dist\candidate
+pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate
+```
+
+The portable package contains the executable, its runtime files, licenses, sample configuration, and the documentation linked from the README. The verifier checks the package hashes, extracts the ZIP to a path containing spaces and non-ASCII characters, and runs the dependency check.
+
+To verify Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to test an upgrade.
+
+```powershell
+pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate -InstallLifecycle
+```
+
+For signed packages, supply `-SigningThumbprint <thumbprint>`, `-SignTool <path>`, and `-TimestampUrl <url>` to the packaging command along with `-RequireSigned`. The build signs the application and installer before computing package hashes. Pass `-RequireSigned` to the verifier to require valid signatures.
+
+## Source map
+
+| Area | Location |
+| --- | --- |
+| Window, tabs, panes, shortcuts, and dialogs | `src/main.cpp` |
+| Shell sessions, ConPTY, and Ghostty VT | `src/terminal.cpp` |
+| Direct3D 11, Direct2D, and DirectWrite rendering | `src/graphics.cpp` |
+| INI parsing, shell lookup, and environment | `src/config.cpp` |
+| Windows UI Automation providers | `src/accessibility.cpp` |
+| Regression scenarios and Windows CI | `tests/` and `.github/workflows/windows-ci.yml` |
+
+## Measure startup and rendering
+
+```powershell
+.\scripts\benchmark.ps1 -Count 10 -OutputFile build\startup.json
+.\scripts\benchmark.ps1 -Count 10 -Stress -OutputFile build\stress.json
+```
+
+The script measures the first presented frame and when Git Bash can execute a command. `-Stress` adds a stream of terminal output and measures input-to-echo presentation latency, failed presents, and the longest gap between presents. Use `-Executable` for a build outside the default output directory, `-CleanBash` to skip Bash startup files, and `-Warp` to force software rendering. Record the OS, shell version, executable, and benchmark options with any results you share.

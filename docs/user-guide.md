@@ -1,0 +1,109 @@
+# Using Still Terminal
+
+[简体中文](user-guide.zh-CN.md) · [Home](../README.md)
+
+## Tabs, panes, and working directories
+
+Use **+** to start the default session and the adjacent arrow to choose a shell or launch profile. Drag tabs to reorder them. A split starts a separate session using the active pane’s shell or profile. Drag the divider to resize the panes.
+
+To choose the first session’s working directory, use **Open Still here** in File Explorer or run this from the directory containing `Still.exe`.
+
+```powershell
+.\Still.exe --working-directory "C:\Projects\My Project"
+```
+
+A shell can report its current local directory to Still via OSC 7. Still uses that directory for ordinary new tabs, panes, and windows when available. A new tab with a launch profile uses the profile’s `directory` if set, and a split of a profile session can reuse its original starting folder. Set `directory` under `[terminal]` for the general fallback.
+
+## Search, select, and paste
+
+- **Search** opens a text field for the active pane. Press `Enter` for the next match, `Shift+Enter` for the previous match, or `Esc` to close it.
+- **Selection and scrolling** use the mouse. When an app such as Vim captures mouse input, hold `Shift` while dragging to select or while rolling the wheel to scroll the terminal’s history.
+- **Multiline paste** opens an editor. `Enter` inserts a line break, **Paste into terminal** sends the edited text, and `Esc` cancels. Single-line text goes directly to the session.
+
+## Keyboard shortcuts
+
+Choose a preset with `shortcut-style` under `[terminal]`. The default `mac` preset uses the left Alt key and leaves chords such as `Ctrl+C` to the shell. The `tui` preset leaves Alt letter keys, `Ctrl+Tab`, and `Shift+PageUp/PageDown` available to terminal apps.
+
+| Action name | `mac` | `windows` | `tui` |
+| --- | --- | --- | --- |
+| `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
+| `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
+| `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
+| `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
+| `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
+| `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
+| `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
+| `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
+| `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Mouse wheel |
+| `open-config` | Alt+, | Ctrl+, | Ctrl+, |
+| `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+
+Override a preset binding in `[shortcuts]` using an action name from the table. Use `Ctrl`, `Shift`, or `Alt` with a letter, digit, or supported named key such as `PageUp`. Function keys `F1`–`F24` can also be used alone. Set a binding to `none` to disable it.
+
+```ini
+[shortcuts]
+search=Ctrl+Shift+F
+paste=none
+```
+
+## Configure Still
+
+Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. Still opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and creates it from the built-in defaults when needed. Keep its UTF-16 LE encoding when editing non-ASCII paths or font names. Save and restart Still to apply changes. The installer and portable ZIP both use this file for the current Windows account.
+
+| Setting in `[terminal]` | Default | Accepted values or purpose |
+| --- | --- | --- |
+| `shell` | `bash` | `bash`, `cmd`, or `powershell` (Windows PowerShell) |
+| `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
+| `directory` | `%USERPROFILE%` | Fallback starting folder |
+| `font` | `Consolas` | Font family |
+| `font-size` | `12` | Integer points, 8–36 |
+| `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
+| `background` / `foreground` | `#15171b` / `#e2e4e9` | Hex RGB colors |
+| `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
+| `shortcut-style` | `mac` | `mac`, `windows`, or `tui` |
+| `bell` | `on` | Set to `off` to disable the background-tab marker. |
+| `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
+| `default-profile` | Empty | Name of the launch profile to use by default |
+
+See the [example configuration](../config.ini.example) for a ready-to-edit starting point.
+
+### Launch profiles
+
+Define a `[profile:Name]` section, then select its name from the menu next to **+**. Set `default-profile=Name` under `[terminal]` to use it for standard launches and the **+** button. Splitting or restarting a failed session reuses its profile.
+
+```ini
+[profile:PowerShell 7]
+executable=pwsh.exe
+arguments=-NoLogo
+directory=%USERPROFILE%
+
+[environment:PowerShell 7]
+EDITOR=notepad.exe
+```
+
+`executable` can be an absolute path or an executable name on `PATH`. Use Windows command-line quoting in `arguments`. To launch a batch file, set `executable=cmd.exe` and invoke the file from `arguments`. `[environment:Name]` sets environment variables for that profile’s child process.
+
+### Terminal apps
+
+For apps such as Codex CLI and Claude Code, use the `tui` preset when you need their own keybindings. Set `shift-enter=ctrl-j` in a profile if the app uses Ctrl+J for a line break. Set `clipboard-write=on` for a trusted profile to allow OSC 52 text writes from its focused pane.
+
+When a TUI has mouse reporting enabled, the `tui` preset passes `Ctrl+wheel` to the app. Use `Shift+wheel` to scroll terminal history. Use the app’s own history controls while it occupies the alternate screen.
+
+## Terminal compatibility
+
+Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and OpenConsole for shell I/O, and DirectWrite for text. Sessions receive `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Still`.
+
+| Area | Behavior |
+| --- | --- |
+| Text and color | 256 colors, RGB, reverse video, blinking text, and independently colored underline styles. DirectWrite uses system font fallback and lays out graphemes in one or two cells. |
+| Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
+| Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
+| Clipboard | Bracketed paste works when ConPTY forwards the markers. OSC 52 support is limited to text writes from the focused pane of an opted-in profile. |
+| Accessibility | Windows UI Automation exposes tab navigation, the pane structure, and session recovery actions. Search and paste review use native Windows controls. |
+
+## Troubleshooting
+
+- **Git Bash is missing.** Select **Locate Git Bash…** or fill in `bash` under `[terminal]`. Use the `bin\bash.exe` from Git for Windows.
+- **A dependency error appears at startup.** Extract or reinstall the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` beside `Still.exe` from the same release.
+- **A session starts in a different folder.** Check the profile’s `directory`, the shell’s startup scripts, and whether the previous session reported a local path via OSC 7.

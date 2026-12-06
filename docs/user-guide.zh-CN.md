@@ -1,0 +1,109 @@
+# Still Terminal 使用手册
+
+[English](user-guide.md) · [项目首页](../README.zh-CN.md)
+
+## 标签页、分屏和工作目录
+
+点击 **+** 启动默认会话，点击旁边的箭头选择 Shell 或启动配置。拖动标签页可以排序。拆分时，Still 会使用当前分屏的 Shell 或启动配置打开一个独立会话。拖动分隔线可以调整各分屏的大小。
+
+如需指定首个会话的工作目录，可以从文件资源管理器的右键菜单选择 **Open Still here**，也可以在 `Still.exe` 所在目录运行以下命令。
+
+```powershell
+.\Still.exe --working-directory "C:\Projects\My Project"
+```
+
+Shell 可通过 OSC 7 向 Still 报告当前本地目录。普通新标签页、分屏和窗口会优先使用这个目录。通过启动配置新建标签页时，如果该配置指定了 `directory`，则使用该目录。拆分使用启动配置的会话时，还可以沿用该会话的原始起始目录。`[terminal]` 下的 `directory` 是通用后备目录。
+
+## 搜索、选择和粘贴
+
+- **搜索**仅作用于当前分屏。按 `Enter` 跳到下一个匹配项，按 `Shift+Enter` 跳到上一个匹配项，按 `Esc` 关闭搜索。
+- **选择和滚动**可使用鼠标。如果 Vim 等程序捕获了鼠标，按住 `Shift` 再拖动鼠标选择文本，或滚动滚轮查看终端历史。
+- **多行粘贴**会先打开编辑框。按 `Enter` 添加换行，点击 **Paste into terminal** 发送编辑后的文本，按 `Esc` 取消。单行文本会直接发送给会话。
+
+## 快捷键
+
+在 `[terminal]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt 键，并将 `Ctrl+C` 等组合键交给 Shell。`tui` 预设将 Alt 字母组合键、`Ctrl+Tab` 和 `Shift+PageUp/PageDown` 交给终端应用。
+
+| 操作与配置键 | `mac` | `windows` | `tui` |
+| --- | --- | --- | --- |
+| 新建标签页 `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
+| 选择 Shell `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
+| 新建窗口 `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
+| 前后切换标签页 `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
+| 向右或向下分屏 `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
+| 前后切换分屏 `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
+| 关闭当前分屏或标签页 `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
+| 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
+| 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
+| 打开配置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
+| 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+
+在 `[shortcuts]` 中使用表中的配置键覆盖预设。可以用 `Ctrl`、`Shift` 或 `Alt` 搭配字母、数字或 `PageUp` 等按键，也可以单独使用 `F1` 到 `F24`。将绑定设为 `none` 可禁用对应快捷键。
+
+```ini
+[shortcuts]
+search=Ctrl+Shift+F
+paste=none
+```
+
+## 配置文件
+
+按当前预设的 `左 Alt+,` 或 `Ctrl+,`，可在记事本中打开 `%LOCALAPPDATA%\Still Terminal\config.ini`。首次打开时，Still 会用内置默认值生成文件。编辑中文路径或字体名时，请保留 UTF-16 LE 编码。保存后重启 Still 生效。同一 Windows 用户的安装版和便携版共用该文件。
+
+| `[terminal]` 配置项 | 默认值 | 取值或用途 |
+| --- | --- | --- |
+| `shell` | `bash` | `bash`、`cmd` 或 `powershell`（Windows PowerShell） |
+| `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
+| `directory` | `%USERPROFILE%` | 后备起始目录 |
+| `font` | `Consolas` | 字体族 |
+| `font-size` | `12` | 整数磅值，范围 8–36 |
+| `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
+| `background` / `foreground` | `#15171b` / `#e2e4e9` | 十六进制 RGB 颜色 |
+| `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |
+| `shortcut-style` | `mac` | `mac`、`windows` 或 `tui` |
+| `bell` | `on` | 设为 `off` 可关闭后台标签页的提示标记。 |
+| `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
+| `default-profile` | 空 | 默认使用的启动配置名称 |
+
+可参照[配置示例](../config.ini.example)修改。
+
+### 启动配置
+
+定义 `[profile:名称]` 后，可以从 **+** 旁边的菜单启动它。在 `[terminal]` 下设定 `default-profile=名称`，可用于默认启动和 **+** 按钮。拆分或重启失败的会话会沿用原来的启动配置。
+
+```ini
+[profile:PowerShell 7]
+executable=pwsh.exe
+arguments=-NoLogo
+directory=%USERPROFILE%
+
+[environment:PowerShell 7]
+EDITOR=notepad.exe
+```
+
+`executable` 可填写绝对路径或 `PATH` 上的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。如需启动批处理文件，把 `executable` 设为 `cmd.exe`，再通过 `arguments` 指定批处理文件。`[environment:名称]` 为该配置的子进程设置环境变量。
+
+### 终端应用
+
+如果需要使用 Codex CLI、Claude Code 等应用自身的快捷键，可选用 `tui` 预设。若应用以 Ctrl+J 插入换行，可在启动配置中设置 `shift-enter=ctrl-j`。对于受信任的启动配置，设置 `clipboard-write=on` 可允许获得焦点的分屏通过 OSC 52 写入剪贴板文本。
+
+终端应用启用鼠标报告时，`tui` 预设会将 `Ctrl+滚轮` 交给应用。使用 `Shift+滚轮` 可滚动终端历史。应用占用备用屏幕时，请使用应用自己的历史浏览操作。
+
+## 终端兼容性
+
+Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY 和 OpenConsole 处理 Shell 输入输出，DirectWrite 负责绘制文本。会话会收到 `TERM=xterm-256color`、`COLORTERM=truecolor` 和 `TERM_PROGRAM=Still`。
+
+| 范围 | 行为 |
+| --- | --- |
+| 文本与颜色 | 支持 256 色、RGB 真彩、反色、闪烁和可单独设色的下划线样式。DirectWrite 使用系统字体回退，一个字素簇占一格或两格。 |
+| 输出 | 支持备用屏幕、滚动历史和同步输出。如果应用未结束同步更新，Still 会在约一秒后显示待提交的输出。 |
+| 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
+| 剪贴板 | 括号粘贴依赖 ConPTY 转发标记。OSC 52 仅支持已启用该功能的配置从获得焦点的分屏写入文本。 |
+| 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作。搜索和多行粘贴编辑使用原生 Windows 控件。 |
+
+## 常见问题
+
+- **找不到 Git Bash。** 点击 **Locate Git Bash…**，或填写 `[terminal]` 下的 `bash`。请选择 Git for Windows 的 `bin\bash.exe`。
+- **启动时提示缺少或无法加载依赖。** 重新解压或安装完整软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。
+- **会话在其他文件夹启动。** 检查启动配置的 `directory`、Shell 的启动脚本，以及前一会话是否通过 OSC 7 报告了本地目录。
