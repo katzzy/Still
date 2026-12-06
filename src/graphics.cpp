@@ -1,4 +1,5 @@
 #include "graphics.h"
+#include "diagnostics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -84,14 +85,16 @@ bool Graphics::createDevice() {
         description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         description.BufferCount = 2;
         description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        if (FAILED(D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                    nullptr, 0, D3D11_SDK_VERSION, &d3d_, nullptr, nullptr)) ||
-            FAILED(d3d_.As(&dxgi)) || FAILED(dxgi->GetAdapter(&adapter)) ||
-            FAILED(adapter->GetParent(IID_PPV_ARGS(&factory))) ||
-            FAILED(factory_->CreateDevice(dxgi.Get(), &d2d)) ||
-            FAILED(d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context_)) ||
-            FAILED(factory->CreateSwapChainForHwnd(d3d_.Get(), window_, &description, nullptr, nullptr, &swap_)) ||
-            FAILED(context_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
+        HRESULT result;
+        if (FAILED(result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                                              nullptr, 0, D3D11_SDK_VERSION, &d3d_, nullptr, nullptr)) ||
+            FAILED(result = d3d_.As(&dxgi)) || FAILED(result = dxgi->GetAdapter(&adapter)) ||
+            FAILED(result = adapter->GetParent(IID_PPV_ARGS(&factory))) ||
+            FAILED(result = factory_->CreateDevice(dxgi.Get(), &d2d)) ||
+            FAILED(result = d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context_)) ||
+            FAILED(result = factory->CreateSwapChainForHwnd(d3d_.Get(), window_, &description, nullptr, nullptr, &swap_)) ||
+            FAILED(result = context_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
+            diagnose(DiagnosticOperation::GraphicsDevice, DiagnosticDomain::HResult, result);
             resetDevice();
             return false;
         }
@@ -108,7 +111,9 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     if (width_ != width || height_ != height || !target_) {
         context_->SetTarget(nullptr);
         target_.Reset();
-        if (FAILED(swap_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0))) {
+        auto result = swap_->ResizeBuffers(0, width, height, DXGI_FORMAT_UNKNOWN, 0);
+        if (FAILED(result)) {
+            diagnose(DiagnosticOperation::ResizeSwapChain, DiagnosticDomain::HResult, result);
             resetDevice();
             return false;
         }
@@ -116,8 +121,9 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
         D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
-        if (FAILED(swap_->GetBuffer(0, IID_PPV_ARGS(&surface))) ||
-            FAILED(context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &target_))) {
+        if (FAILED(result = swap_->GetBuffer(0, IID_PPV_ARGS(&surface))) ||
+            FAILED(result = context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &target_))) {
+            diagnose(DiagnosticOperation::ResizeSwapChain, DiagnosticDomain::HResult, result);
             resetDevice();
             return false;
         }
@@ -135,7 +141,14 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
 }
 
 bool Graphics::end() {
-    if (FAILED(context_->EndDraw()) || FAILED(swap_->Present(1, 0))) {
+    const auto drawn = context_->EndDraw();
+    const auto result = FAILED(drawn) ? drawn : swap_->Present(1, 0);
+    if (FAILED(result)) {
+        diagnose(FAILED(drawn) ? DiagnosticOperation::Draw : DiagnosticOperation::Present,
+                 DiagnosticDomain::HResult, result);
+        const auto removed = d3d_->GetDeviceRemovedReason();
+        if (FAILED(removed) && removed != result)
+            diagnose(DiagnosticOperation::GraphicsDevice, DiagnosticDomain::HResult, removed);
         resetDevice();
         return false;
     }

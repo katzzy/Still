@@ -6,11 +6,25 @@ if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
   message(FATAL_ERROR "Still Terminal targets Windows x64 with MSVC.")
 endif()
 
-set(GHOSTTY_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/ghostty-dependency.json")
+function(validate_dependency_pin name version)
+  if(NOT version MATCHES "^[0-9]+\\.[0-9]+\\.[0-9]+$")
+    message(FATAL_ERROR "Invalid ${name} dependency version.")
+  endif()
+  foreach(digest IN LISTS ARGN)
+    string(LENGTH "${digest}" length)
+    if(NOT length EQUAL 64 OR NOT digest MATCHES "^[a-f0-9]+$")
+      message(FATAL_ERROR "Invalid ${name} dependency SHA-256.")
+    endif()
+  endforeach()
+endfunction()
+
+set(GHOSTTY_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/ghostty-dependency.json" CACHE FILEPATH "Ghostty dependency manifest")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GHOSTTY_METADATA}")
 file(READ "${GHOSTTY_METADATA}" GHOSTTY_PIN)
 string(JSON GHOSTTY_VERSION GET "${GHOSTTY_PIN}" version)
 string(JSON GHOSTTY_DLL_EXPECTED_HASH GET "${GHOSTTY_PIN}" dllSha256)
+string(JSON GHOSTTY_ARCHIVE_HASH GET "${GHOSTTY_PIN}" archiveSha256)
+validate_dependency_pin(Ghostty "${GHOSTTY_VERSION}" "${GHOSTTY_DLL_EXPECTED_HASH}" "${GHOSTTY_ARCHIVE_HASH}")
 set(GHOSTTY_ROOT "" CACHE PATH "Verified libghostty-vt Windows release directory")
 if(NOT GHOSTTY_ROOT)
   message(FATAL_ERROR "Set GHOSTTY_ROOT to the verified libghostty-vt Windows release directory.")
@@ -29,11 +43,15 @@ if(NOT GHOSTTY_DLL_HASH STREQUAL GHOSTTY_DLL_EXPECTED_HASH)
   message(FATAL_ERROR "Unexpected libghostty-vt DLL SHA-256.")
 endif()
 
-set(CONPTY_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/conpty-dependency.json")
+set(CONPTY_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/conpty-dependency.json" CACHE FILEPATH "ConPTY dependency manifest")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CONPTY_METADATA}")
 file(READ "${CONPTY_METADATA}" CONPTY_PIN)
+string(JSON CONPTY_VERSION GET "${CONPTY_PIN}" version)
 string(JSON CONPTY_DLL_EXPECTED_HASH GET "${CONPTY_PIN}" dllSha256)
 string(JSON CONPTY_HOST_EXPECTED_HASH GET "${CONPTY_PIN}" hostSha256)
+string(JSON CONPTY_ARCHIVE_HASH GET "${CONPTY_PIN}" archiveSha256)
+validate_dependency_pin(ConPTY "${CONPTY_VERSION}" "${CONPTY_DLL_EXPECTED_HASH}"
+  "${CONPTY_HOST_EXPECTED_HASH}" "${CONPTY_ARCHIVE_HASH}")
 set(CONPTY_ROOT "" CACHE PATH "Extracted Microsoft.Windows.Console.ConPTY NuGet package")
 if(NOT CONPTY_ROOT)
   message(FATAL_ERROR "Set CONPTY_ROOT to the extracted Microsoft.Windows.Console.ConPTY package or use scripts/build.ps1.")
@@ -51,11 +69,12 @@ function(configure_still_target target)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
     _WIN32_WINNT=0x0A00 WINVER=0x0A00 GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
     GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}" STILL_VERSION=L"${PROJECT_VERSION}"
-    CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}")
+    CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}"
+    CONPTY_EXPECTED_VERSION="${CONPTY_VERSION}")
   target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
   set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt)
+  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt version)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
   add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>")
@@ -68,7 +87,9 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n
 
 function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
-    src/accessibility.cpp
+    src/accessibility.cpp src/diagnostics.cpp src/keyboard.cpp src/window.cpp src/window_layout.cpp
+    src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
+    src/window_benchmark.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi
@@ -84,7 +105,7 @@ install(FILES docs/development.md docs/user-guide.md docs/user-guide.zh-CN.md do
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp)
+  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
   configure_still_target(still-smoke)
   target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS)
   target_include_directories(still-smoke PRIVATE src)

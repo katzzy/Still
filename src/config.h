@@ -9,7 +9,9 @@
 #include <vector>
 
 enum class ShortcutStyle { Mac, Windows, Tui };
-enum class Shell { Bash, Cmd, PowerShell };
+enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
+inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
+enum class KeyboardMode { Native, Vt };
 
 using Settings = std::vector<std::pair<std::wstring, std::wstring>>;
 
@@ -21,6 +23,7 @@ struct LaunchProfile {
     Settings environment;
     bool clipboardWrite = false;
     bool shiftEnterAsCtrlJ = false;
+    std::optional<KeyboardMode> keyboardMode;
 };
 
 struct Config {
@@ -34,6 +37,7 @@ struct Config {
     uint32_t background = 0x15171b;
     uint32_t foreground = 0xe2e4e9;
     ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
+    KeyboardMode keyboardMode = KeyboardMode::Native;
     Settings shortcuts;
     std::vector<LaunchProfile> profiles;
     std::wstring defaultProfile;
@@ -49,8 +53,12 @@ std::wstring configPath();
 bool ensureConfigFile(const std::wstring& path);
 Config readConfig();
 bool saveBashPath(const std::wstring& path);
+bool saveDefaultShell(Shell shell);
 bool isWindowsExecutable(const std::wstring& path);
+bool isAppExecutionAlias(const std::wstring& path);
+std::optional<Shell> parseShell(std::wstring_view value);
 const wchar_t* shellName(Shell shell);
+const wchar_t* shellExecutableName(Shell shell);
 std::wstring shellPath(Shell shell, const Config& config);
 std::wstring localDirectory(std::string_view reported);
 std::optional<std::wstring> launchDirectory(const wchar_t* commandLine);

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include "keyboard.h"
 #include <ghostty/vt.h>
 #include <atomic>
 #include <condition_variable>
@@ -121,8 +122,7 @@ private:
     GhosttyRenderStateRowIterator rows_{};
     GhosttyRenderStateRowCells cells_{};
     GhosttySearch search_{};
-    GhosttyKeyEncoder keyEncoder_{};
-    GhosttyKeyEvent keyEvent_{};
+    SessionKeyboard keyboard_;
     GhosttyMouseEncoder mouseEncoder_{};
     GhosttyMouseEvent mouseEvent_{};
     GhosttyTrackedGridRef anchor_{};
@@ -132,7 +132,6 @@ private:
     uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
     bool focused_ = false, focusReporting_ = false;
-    bool newlineKeyDown_ = false;
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     bool ready_ = false;

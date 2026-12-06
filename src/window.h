@@ -1,0 +1,209 @@
+#pragma once
+
+#include "graphics.h"
+#include "accessibility.h"
+#include "window_layout.h"
+
+#include <bitset>
+#include <memory>
+
+namespace still {
+inline constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer = 4;
+inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTimer = 7;
+inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
+extern HINSTANCE instance;
+extern int windows, closingWindows;
+extern bool timerFallback;
+
+struct Pane {
+    std::unique_ptr<Terminal> terminal;
+    std::unique_ptr<Pane> first, second;
+    RECT area{}, divider{};
+    bool stacked = false;
+    double ratio = 0.5;
+};
+
+struct Tab {
+    std::unique_ptr<Pane> root;
+    Pane* focus = nullptr;
+    RECT hit{}, close{};
+    UINT_PTR id = 0;
+    bool attention = false;
+};
+
+template <typename Visit>
+void visitLeaves(Pane& pane, const Visit& visit) {
+    if (pane.terminal) visit(pane);
+    else {
+        visitLeaves(*pane.first, visit);
+        visitLeaves(*pane.second, visit);
+    }
+}
+
+struct WindowSessions {
+    std::wstring initialDirectory_;
+    std::vector<Tab> tabs_;
+    std::vector<std::unique_ptr<Terminal>> retired_;
+    size_t active_ = 0;
+    bool reapFallback_ = false, shutdownWarning_ = false;
+
+    Pane* focus() { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
+};
+
+struct WindowInputState {
+    size_t tabDrag_ = SIZE_MAX;
+    POINT dragStart_{}, hover_{-1, -1};
+    Pane* dividerDrag_ = nullptr;
+    Pane* pointerPane_ = nullptr;
+    GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+    bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
+    std::bitset<256> shortcutKeys_;
+    bool imeComposing_ = false;
+    UINT_PTR imeSession_ = 0;
+    wchar_t highSurrogate_ = 0;
+    unsigned surrogateScan_ = 0;
+    int wheelDelta_ = 0, zoomWheelDelta_ = 0;
+    UINT_PTR wheelTarget_ = 0;
+    bool wheelHorizontal_ = false;
+    GhosttyMods wheelMods_ = 0;
+    std::bitset<8> pointerButtons_;
+    int captionHot_ = -1, captionPressed_ = -1;
+    GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
+    GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
+    GhosttyMods textMods_ = 0;
+    uint32_t textBase_ = 0;
+    struct PressedKey {
+        GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
+        GhosttyMods mods = 0;
+        uint32_t codepoint = 0;
+    };
+    std::array<PressedKey, 768> pressedKeys_{};
+    std::optional<size_t> pendingTextKey_;
+};
+
+enum class ShortcutAction {
+    NextTab, PreviousTab, NextPane, PreviousPane, NewTab, NewWindow, Close, SplitRight, SplitDown,
+    Search, Copy, Paste, OpenConfig, ShellMenu, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown, CopyDiagnostics,
+};
+
+struct ShortcutBinding {
+    ShortcutAction action;
+    WPARAM key = 0;
+    GhosttyMods mods = 0;
+};
+
+struct ShellPopup;
+std::vector<ShortcutBinding> readBindings(const Settings& settings);
+std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods);
+std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, const std::vector<ShortcutBinding>& bindings,
+                                         WPARAM key, GhosttyMods mods);
+GhosttyMods modifiers();
+GhosttyKey physicalKey(WPARAM key, LPARAM extra);
+size_t keySlot(WPARAM vk, LPARAM flags);
+Pane* paneAt(Pane& pane, POINT point);
+uint32_t blend(uint32_t base, uint32_t ink, unsigned amount);
+COLORREF winColor(uint32_t color);
+bool highContrastEnabled();
+const wchar_t* recoveryLabel(RecoveryAction action);
+bool writeClipboard(HWND window, std::wstring_view text);
+bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
+HWND createWindow(std::wstring directory);
+void openWindow(std::wstring directory = {});
+bool registerWindowClass(HINSTANCE module);
+int runWindowApplication(std::wstring directory);
+#ifdef STILL_WINDOW_TESTS
+int runWindowTests(bool simulateTimeout);
+#endif
+
+class Window {
+public:
+    explicit Window(std::wstring directory);
+    ~Window();
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
+    bool pretranslate(const MSG& message);
+
+private:
+#ifdef STILL_WINDOW_TESTS
+    friend int runWindowTests(bool);
+#endif
+    int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
+    int padding() const { return scale(config_.padding); }
+    int header() const { return scale(34); }
+    Pane* focus() { return sessions_.focus(); }
+    Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
+    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr);
+    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr);
+    void beginSessionSwitch();
+    void finishSessionSwitch();
+    void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
+                const LaunchProfile* profile = nullptr);
+    void openShellMenu();
+    void populateShellMenu(ShellPopup& popup, bool hasBash, bool hasPowerShell7) const;
+    void selectTab(size_t index);
+    void closeTab(size_t index);
+    void split(bool stacked);
+    void closePane();
+    void retire(std::unique_ptr<Pane> pane);
+    void cyclePane(int direction);
+    void focusPane(Pane* pane);
+    void layout();
+    void layoutPane(Pane& pane, RECT area);
+    void redraw() { InvalidateRect(window_, nullptr, FALSE); }
+    void paint(HDC dc);
+    void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame);
+    void reapSessions();
+    void closeWindowSessions();
+    std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
+    void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    RECT recoveryButtonRect(const Pane& pane) const;
+    int captionAt(POINT point) const;
+    void click(POINT point, GhosttyMouseButton button, bool doubleClick);
+    void move(POINT point);
+    void release(POINT point, GhosttyMouseButton button);
+    void releaseAppButton(POINT point, GhosttyMouseButton button);
+    POINT contentPoint(const Pane& pane, POINT point) const;
+    void cancelDrag();
+    void wheel(POINT point, int delta, bool horizontal = false);
+    void updateIme();
+    void insertText(std::wstring_view text);
+    void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
+                 uint32_t codepoint, std::string_view text = {});
+    void releaseKeys();
+    void copy();
+    void paste();
+    bool locateBash();
+    void retry(std::wstring directory = {});
+    void recover();
+    void readAccessibility(AccessibilitySnapshot& snapshot);
+    void toggleSearch(bool show);
+    void search(bool reverse);
+    void resetSearch();
+    void showSearchResult(std::optional<std::wstring> result);
+    bool searching() const { return searchInput_ && IsWindowVisible(searchInput_); }
+    bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr, bool repeat = false);
+    void openConfig();
+    void zoomFont(int delta);
+    LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
+
+    HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
+    Config config_;
+    std::vector<ShortcutBinding> bindings_;
+    Graphics graphics_;
+    float points_;
+    WindowSessions sessions_;
+    WindowInputState input_;
+    HeaderLayout chrome_;
+    AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();
+    bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
+    bool textBlink_ = true, hasBlinkingText_ = false;
+    bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
+    ULONGLONG frameFallbackAt_ = 0;
+    UINT dpi_ = 96;
+    int graphicsFailures_ = 0;
+    UINT frameDelay_ = 0;
+    std::unique_ptr<ShellPopup> shellPopup_;
+    std::wstring searchStatus_;
+    struct { wchar_t key = L'a'; bool pending = false; } benchmark_;
+};
+}

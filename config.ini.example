@@ -1,4 +1,5 @@
 [terminal]
+; Choose powershell (Windows PowerShell), pwsh (PowerShell 7), cmd, or bash (Git Bash).
 shell=powershell
 bash=
 directory=%USERPROFILE%
@@ -9,6 +10,7 @@ background=#15171b
 foreground=#e2e4e9
 scrollback-mib=16
 shortcut-style=mac
+input-mode=native
 bell=on
 scroll-on-input=on
 default-profile=
@@ -21,7 +23,7 @@ default-profile=
 ; paste=Ctrl+Shift+V
 
 ; Uncomment a profile to add it to the + menu.
-; [profile:PowerShell 7]
+; [profile:PowerShell 7 (custom)]
 ; executable=pwsh.exe
 ; arguments=-NoLogo
 

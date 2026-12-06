@@ -59,12 +59,24 @@ pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate -InstallLifecy
 
 For signed packages, supply `-SigningThumbprint <thumbprint>`, `-SignTool <path>`, and `-TimestampUrl <url>` to the packaging command along with `-RequireSigned`. The build signs the application and installer before computing package hashes. Pass `-RequireSigned` to the verifier to require valid signatures.
 
+## Validate a dependency update
+
+Run **Windows CI** manually and choose `ghostty` or `conpty`. Supply the upstream release version plus independently verified archive and runtime DLL hashes. A ConPTY candidate also needs the hash of `OpenConsole.exe`. The workflow changes one input manifest for the candidate build and runs the native input, rendering, packaging, and disposable-profile installer checks. Push and pull request builds continue to use the checked-in pins.
+
+For a local run, pass the same values to `scripts/dependency-candidate.ps1` with a fresh `-OutputFile`. Supply that file to `scripts/build.ps1 -Package` as `-GhosttyManifest` or `-ConptyManifest`. Use fresh build and package directories, and use `-DependencyDirectory` to isolate the download cache if needed. Run `verify-package.ps1` on the package output. Review the upstream changes and hashes before updating only the matching checked-in manifest. Reverting that manifest and rebuilding restores the previous release combination.
+
 ## Source map
 
 | Area | Location |
 | --- | --- |
-| Window, tabs, panes, shortcuts, and dialogs | `src/main.cpp` |
+| Process entry and HWND message dispatch | `src/main.cpp`, `src/window.cpp` |
+| Header, split geometry, and hit testing | `src/window_layout.cpp`, `src/window_geometry.cpp` |
+| Window keyboard, mouse, and IME routing | `src/window_input.cpp` |
+| Tabs, panes, and session lifetime | `src/window_sessions.cpp` |
+| Window rendering, UIA snapshots, and frame benchmarks | `src/window_view.cpp`, `src/window_benchmark.cpp` |
+| Clipboard and dialogs | `src/window_dialogs.cpp` |
 | Shell sessions, ConPTY, and Ghostty VT | `src/terminal.cpp` |
+| Session keyboard encoding and runtime diagnostics | `src/keyboard.cpp`, `src/diagnostics.cpp` |
 | Direct3D 11, Direct2D, and DirectWrite rendering | `src/graphics.cpp` |
 | INI parsing, shell lookup, and environment | `src/config.cpp` |
 | Windows UI Automation providers | `src/accessibility.cpp` |
