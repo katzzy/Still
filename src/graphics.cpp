@@ -142,6 +142,10 @@ void Graphics::round(D2D1_RECT_F rectangle, float radius, uint32_t value) {
     color(value);
     context_->FillRoundedRectangle(D2D1::RoundedRect(rectangle, radius, radius), brush_.Get());
 }
+void Graphics::roundOutline(D2D1_RECT_F rectangle, float radius, uint32_t value) {
+    color(value);
+    context_->DrawRoundedRectangle(D2D1::RoundedRect(rectangle, radius, radius), brush_.Get());
+}
 void Graphics::outline(D2D1_RECT_F rectangle, uint32_t value) {
     color(value);
     context_->DrawRectangle(rectangle, brush_.Get());

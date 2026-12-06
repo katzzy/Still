@@ -96,6 +96,19 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        const auto compactHeader = [&] {
+            const auto& tab = window.tabs_[0];
+            const auto clientHit = [&](RECT area) {
+                POINT center{(area.left + area.right) / 2, (area.top + area.bottom) / 2};
+                ClientToScreen(hwnd, &center);
+                return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
+            };
+            return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.plus_.left &&
+                   window.plus_.right == window.shellMenu_.left && window.shellMenu_.right < window.caption_[0].left &&
+                   clientHit(tab.hit) && clientHit(window.plus_) && clientHit(window.shellMenu_);
+        };
+        if (!require(compactHeader(), "A single tab and both new-tab controls share the left side of the header"))
+            return false;
         if (!require(testPasteReview(hwnd), "The frameless paste review supports editing, scrolling, and cancellation")) return false;
         const auto dpi = window.graphics_.fontDpi();
         const auto width = window.graphics_.cellWidth(), height = window.graphics_.cellHeight();
@@ -283,7 +296,7 @@ int runWindowTests(bool simulateTimeout) {
                      "Dragging reorders tabs and keeps the dragged session active")) return false;
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.tabs_[0].hit);
-        if (!require(canceled() && window.tabs_.size() == 1 && window.terminal()->id() == second,
+        if (!require(canceled() && window.tabs_.size() == 1 && window.terminal()->id() == second && compactHeader(),
                      "Closing a dragged tab restores focus and cancels capture")) return false;
 
         window.shortcut('D', shortcut);
