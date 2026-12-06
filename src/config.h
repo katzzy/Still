@@ -5,10 +5,23 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
-enum class ShortcutStyle { Mac, Windows };
+enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell };
+
+using Settings = std::vector<std::pair<std::wstring, std::wstring>>;
+
+struct LaunchProfile {
+    std::wstring name;
+    std::wstring executable;
+    std::wstring arguments;
+    std::wstring directory;
+    Settings environment;
+    bool clipboardWrite = false;
+    bool shiftEnterAsCtrlJ = false;
+};
 
 struct Config {
     Shell shell = Shell::Bash;
@@ -21,6 +34,11 @@ struct Config {
     uint32_t background = 0x15171b;
     uint32_t foreground = 0xe2e4e9;
     ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
+    Settings shortcuts;
+    std::vector<LaunchProfile> profiles;
+    std::wstring defaultProfile;
+    bool bell = true;
+    bool scrollOnInput = true;
 };
 
 std::wstring widen(std::string_view text);
@@ -35,4 +53,5 @@ const wchar_t* shellName(Shell shell);
 std::wstring shellPath(Shell shell, const Config& config);
 std::wstring localDirectory(std::string_view reported);
 std::optional<std::wstring> launchDirectory(const wchar_t* commandLine);
-std::vector<wchar_t> shellEnvironment(Shell shell);
+std::wstring profileExecutable(const LaunchProfile& profile);
+std::vector<wchar_t> shellEnvironment(Shell shell, const LaunchProfile* profile = nullptr);
