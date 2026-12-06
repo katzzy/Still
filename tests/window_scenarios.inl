@@ -1,4 +1,55 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool testShellMenuAppearance(HWND owner) {
+    const Config config;
+    ShellPopup popup(96, config);
+    const std::wstring label = L"Build & Test";
+    popup.append(label, true);
+    POINT anchor{};
+    ClientToScreen(owner, &anchor);
+    if (!popup.show(owner, anchor)) return false;
+    wchar_t listText[32]{};
+    const bool hasLabel = SendMessageW(popup.list, LB_GETTEXT, 0, reinterpret_cast<LPARAM>(listText)) ==
+                          static_cast<LRESULT>(label.size()) && listText == label;
+    const bool borderless = !(GetWindowLongPtrW(popup.window, GWL_STYLE) & (WS_BORDER | WS_DLGFRAME));
+    SendMessageW(popup.list, WM_KEYDOWN, VK_ESCAPE, 0);
+    if (!borderless || !hasLabel || popup.window) return false;
+    popup.append(L"Windows PowerShell", false);
+    if (!popup.show(owner, anchor)) return false;
+    SendMessageW(popup.list, LB_SETCURSEL, 1, 0);
+    SendMessageW(popup.list, WM_KEYDOWN, VK_RETURN, 0);
+    MSG choice{};
+    if (popup.window || !PeekMessageW(&choice, owner, ShellChosen, ShellChosen, PM_REMOVE) || choice.wParam != 1)
+        return false;
+
+    const int width = popup.width(owner), height = popup.scale(28);
+    const auto windowDc = GetDC(owner);
+    if (!windowDc) return false;
+    const auto dc = CreateCompatibleDC(windowDc);
+    const auto bitmap = CreateCompatibleBitmap(windowDc, width, height);
+    ReleaseDC(owner, windowDc);
+    bool matched = false;
+    if (dc && bitmap) {
+        const auto previous = SelectObject(dc, bitmap);
+        const auto area = sizeRect(0, 0, width, height);
+        popup.paintFrame(dc, area);
+        const bool frameMatches = GetPixel(dc, 0, 0) == popup.edge && GetPixel(dc, 5, 14) == popup.surface;
+        DRAWITEMSTRUCT draw{ODT_LISTBOX, 0, 0, ODA_DRAWENTIRE, 0, nullptr, dc, area, 0};
+        popup.draw(draw);
+        const auto background = GetPixel(dc, 5, 14), leading = GetPixel(dc, 12, 14);
+        draw.itemState = ODS_SELECTED;
+        popup.draw(draw);
+        const auto hover = GetPixel(dc, 5, 14), margin = GetPixel(dc, 0, 0);
+        matched = frameMatches && background == popup.surface && leading == popup.surface &&
+                  hover == popup.highlight && margin == popup.surface;
+        if (!matched) std::fprintf(stderr, "Menu pixels %08lX %08lX %08lX %08lX, surface %08lX, hover %08lX.\n",
+                                   background, leading, hover, margin, popup.surface, popup.highlight);
+        SelectObject(dc, previous);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    return matched;
+}
+
 bool testPasteReview(HWND owner) {
     struct Scenario {
         bool accept;
@@ -96,6 +147,8 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
+            return false;
         const auto compactHeader = [&] {
             const auto& tab = window.tabs_[0];
             const auto clientHit = [&](RECT area) {
@@ -103,7 +156,9 @@ int runWindowTests(bool simulateTimeout) {
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
+            const auto shellLabel = shellName(tab.focus->terminal->shell());
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.plus_.left &&
+                   tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
                    window.plus_.right == window.shellMenu_.left && window.shellMenu_.right < window.caption_[0].left &&
                    clientHit(tab.hit) && clientHit(window.plus_) && clientHit(window.shellMenu_);
         };

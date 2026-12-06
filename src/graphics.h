@@ -27,6 +27,7 @@ public:
     void outline(D2D1_RECT_F rectangle, uint32_t color);
     void line(float x, float y, float x2, float y2, uint32_t color, float width = 1);
     void label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t color, bool centered = false);
+    int labelWidth(std::wstring_view value) const;
     void clip(D2D1_RECT_F rectangle);
     void unclip();
     void terminal(const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn, bool textBlinkOn);

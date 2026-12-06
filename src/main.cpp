@@ -39,6 +39,8 @@ constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer =
 constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6;
 constexpr UINT_PTR FrameDeadlineTimer = 7;
 constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
+constexpr UINT ShellChosen = WM_APP + 10;
+constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell};
 constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024;
 constexpr int CaptionHit[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
 HINSTANCE instance;
@@ -331,6 +333,228 @@ uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
     return color;
 }
 
+COLORREF winColor(uint32_t color) {
+    return RGB(color >> 16, color >> 8, color);
+}
+
+bool highContrastEnabled() {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+struct ShellPopup {
+    ShellPopup(UINT dpi, const Config& config) : dpi(dpi),
+        surface(winColor(blend(config.background, config.foreground, 5))),
+        highlight(winColor(blend(config.background, config.foreground, 14))),
+        text(winColor(config.foreground)), edge(winColor(blend(config.background, config.foreground, 20))),
+        highlightedText(text) {
+        if (highContrastEnabled()) {
+            surface = GetSysColor(COLOR_MENU);
+            highlight = GetSysColor(COLOR_HIGHLIGHT);
+            text = edge = GetSysColor(COLOR_MENUTEXT);
+            highlightedText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+        }
+        LOGFONTW font{};
+        font.lfHeight = -scale(13);
+        font.lfWeight = FW_NORMAL;
+        wcscpy_s(font.lfFaceName, L"Segoe UI");
+        regular = CreateFontIndirectW(&font);
+        brush = CreateSolidBrush(surface);
+    }
+
+    ~ShellPopup() {
+        if (window) DestroyWindow(window);
+        if (brush) DeleteObject(brush);
+        if (regular) DeleteObject(regular);
+    }
+
+    void append(std::wstring label, bool isDefault) {
+        if (isDefault) defaultIndex = static_cast<int>(labels.size());
+        labels.push_back(std::move(label));
+    }
+
+    int scale(int dip) const { return MulDiv(dip, dpi, 96); }
+
+    int width(HWND parent) const {
+        LONG content = 0;
+        if (const auto dc = GetDC(parent)) {
+            const auto previous = SelectObject(dc, regular);
+            for (const auto& label : labels) {
+                SIZE size{};
+                if (GetTextExtentPoint32W(dc, label.c_str(), static_cast<int>(label.size()), &size))
+                    content = std::max(content, size.cx);
+            }
+            SelectObject(dc, previous);
+            ReleaseDC(parent, dc);
+        }
+        return std::clamp(static_cast<int>(content) + scale(32), scale(166), scale(340));
+    }
+
+    void paintFrame(HDC dc, RECT area) const {
+        FillRect(dc, &area, brush);
+        const auto border = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        const auto previous = SetDCBrushColor(dc, edge);
+        FrameRect(dc, &area, border);
+        SetDCBrushColor(dc, previous);
+    }
+
+    void draw(const DRAWITEMSTRUCT& draw) const {
+        if (draw.itemID >= labels.size()) return;
+        const auto& label = labels[draw.itemID];
+        const bool selected = (draw.itemState & ODS_SELECTED) != 0;
+        const auto dc = draw.hDC;
+        RECT row = draw.rcItem;
+        FillRect(dc, &row, brush);
+        const int saved = SaveDC(dc);
+        if (!saved) return;
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(NULL_PEN));
+        const auto colorBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        if (draw.itemID == std::size(BuiltinShells)) {
+            const RECT divider{row.left + scale(8), row.top, row.right - scale(8), row.top + 1};
+            SetDCBrushColor(dc, edge);
+            FillRect(dc, &divider, colorBrush);
+        }
+        if (selected) {
+            SetDCBrushColor(dc, highlight);
+            const int radius = scale(8);
+            RoundRect(dc, row.left + scale(3), row.top + scale(1), row.right - scale(3), row.bottom - scale(1),
+                      radius, radius);
+        }
+        row.left += scale(14);
+        row.right -= scale(10);
+        SelectObject(dc, regular);
+        SetTextColor(dc, selected ? highlightedText : text);
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, label.c_str(), static_cast<int>(label.size()), &row,
+                  DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        RestoreDC(dc, saved);
+    }
+
+    bool show(HWND parent, POINT anchor);
+    void close(bool restoreFocus);
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
+                                          UINT_PTR id, DWORD_PTR data);
+
+    HWND owner{}, window{}, list{};
+    UINT dpi;
+    COLORREF surface, highlight, text, edge, highlightedText;
+    HBRUSH brush{};
+    HFONT regular{};
+    int defaultIndex = -1;
+    std::vector<std::wstring> labels;
+};
+
+bool ShellPopup::show(HWND parent, POINT anchor) {
+    if (!brush || !regular || labels.empty()) return false;
+    constexpr wchar_t name[] = L"StillTerminal.ShellPicker";
+    WNDCLASSEXW type{sizeof(type)};
+    type.lpfnWndProc = procedure;
+    type.cbWndExtra = sizeof(LONG_PTR);
+    type.hInstance = instance;
+    type.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    type.lpszClassName = name;
+    if (!RegisterClassExW(&type) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
+
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
+    const auto& work = monitor.rcWork;
+    const int row = scale(28), inset = scale(4);
+    const int visible = std::clamp<int>((work.bottom - work.top - 2 * inset) / row, 1,
+                                        static_cast<int>(labels.size()));
+    const bool scroll = visible < static_cast<int>(labels.size());
+    const int height = visible * row + 2 * inset;
+    const int widthPx = std::min<int>(width(parent) + (scroll ? GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) : 0),
+                                      work.right - work.left);
+    anchor.x = std::clamp<LONG>(anchor.x, work.left, work.right - widthPx);
+    if (anchor.y + height > work.bottom) anchor.y -= height + scale(32);
+    anchor.y = std::clamp<LONG>(anchor.y, work.top, std::max(work.top, work.bottom - height));
+    owner = parent;
+    window = CreateWindowExW(WS_EX_TOOLWINDOW, name, L"Choose Shell", WS_POPUP | WS_CLIPCHILDREN,
+                             anchor.x, anchor.y, widthPx, height, parent, nullptr, instance, this);
+    if (!window) return false;
+    const DWORD style = WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
+                        (scroll ? WS_VSCROLL : 0);
+    list = CreateWindowExW(0, L"LISTBOX", L"Shell", style, inset, inset, widthPx - 2 * inset,
+                           height - 2 * inset, window, nullptr, instance, nullptr);
+    if (!list || !SetWindowSubclass(list, listProcedure, 1, reinterpret_cast<DWORD_PTR>(this))) {
+        DestroyWindow(window);
+        return false;
+    }
+    SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(regular), FALSE);
+    SendMessageW(list, LB_SETITEMHEIGHT, 0, row);
+    for (const auto& label : labels) SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    ShowWindow(window, SW_SHOW);
+    SetFocus(list);
+    return true;
+}
+
+void ShellPopup::close(bool restoreFocus) {
+    if (window) DestroyWindow(window);
+    if (restoreFocus && IsWindowVisible(owner)) SetFocus(owner);
+}
+
+LRESULT CALLBACK ShellPopup::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+        SetWindowLongPtrW(window, 0, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+    }
+    auto* popup = reinterpret_cast<ShellPopup*>(GetWindowLongPtrW(window, 0));
+    if (!popup) return DefWindowProcW(window, message, wparam, lparam);
+    switch (message) {
+    case WM_ACTIVATE:
+        if (LOWORD(wparam) == WA_INACTIVE) PostMessageW(window, WM_CLOSE, 0, 0);
+        break;
+    case WM_PAINT: {
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(window, &paint);
+        RECT area{};
+        GetClientRect(window, &area);
+        popup->paintFrame(dc, area);
+        EndPaint(window, &paint);
+        return 0;
+    }
+    case WM_CTLCOLORLISTBOX: return reinterpret_cast<LRESULT>(popup->brush);
+    case WM_DRAWITEM:
+        popup->draw(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        return TRUE;
+    case WM_NCDESTROY:
+        popup->window = popup->list = nullptr;
+        SetWindowLongPtrW(window, 0, 0);
+        break;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+}
+
+LRESULT CALLBACK ShellPopup::listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
+                                           UINT_PTR id, DWORD_PTR data) {
+    auto& popup = *reinterpret_cast<ShellPopup*>(data);
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(list, listProcedure, id);
+    if (message == WM_KEYDOWN && wparam == VK_ESCAPE) {
+        popup.close(true);
+        return 0;
+    }
+    if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) {
+        const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
+        if (!HIWORD(hit)) {
+            const auto index = LOWORD(hit);
+            if (index != SendMessageW(list, LB_GETCURSEL, 0, 0)) SendMessageW(list, LB_SETCURSEL, index, 0);
+        }
+        if (message == WM_LBUTTONUP && HIWORD(hit)) return DefSubclassProc(list, message, wparam, lparam);
+    } else if (message != WM_KEYDOWN || wparam != VK_RETURN) {
+        return DefSubclassProc(list, message, wparam, lparam);
+    }
+    if (message == WM_MOUSEMOVE) return DefSubclassProc(list, message, wparam, lparam);
+    auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (selected == LB_ERR) selected = std::max(0, popup.defaultIndex);
+    const auto owner = popup.owner;
+    popup.close(true);
+    PostMessageW(owner, ShellChosen, selected, 0);
+    return 0;
+}
+
 const wchar_t* recoveryLabel(RecoveryAction action) {
     switch (action) {
     case RecoveryAction::LocateBash: return L"Locate Git Bash…";
@@ -476,6 +700,7 @@ private:
     int zoomWheelDelta_ = 0;
     std::bitset<8> pointerButtons_;
     RECT plus_{}, shellMenu_{}, tabPrevious_{}, tabNext_{};
+    std::unique_ptr<ShellPopup> shellPopup_;
     RECT caption_[3]{};
     int captionHot_ = -1, captionPressed_ = -1;
     std::wstring searchStatus_;
@@ -543,34 +768,18 @@ void Window::newTab(std::wstring directory, std::optional<Shell> shell, const La
 }
 
 void Window::openShellMenu() {
-    const auto menu = CreatePopupMenu();
-    if (!menu) return;
-    constexpr Shell shells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell};
-    for (UINT i = 0; i < std::size(shells); ++i) {
-        AppendMenuW(menu, MF_STRING, i + 1, shellName(shells[i]));
-        if (config_.defaultProfile.empty() && shells[i] == config_.shell) SetMenuDefaultItem(menu, i + 1, FALSE);
+    if (shellPopup_ && shellPopup_->window) {
+        shellPopup_->close(true);
+        return;
     }
-    if (!config_.profiles.empty()) AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    for (UINT i = 0; i < config_.profiles.size(); ++i) {
-        const auto& profile = config_.profiles[i];
-        const auto command = std::size(shells) + i + 1;
-        auto label = profile.name;
-        for (size_t at = 0; (at = label.find(L'&', at)) != label.npos; at += 2) label.insert(at, 1, L'&');
-        AppendMenuW(menu, MF_STRING, command, label.c_str());
-        if (_wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0)
-            SetMenuDefaultItem(menu, static_cast<UINT>(command), FALSE);
-    }
-    POINT anchor{shellMenu_.left, shellMenu_.bottom};
+    auto popup = std::make_unique<ShellPopup>(dpi_, config_);
+    for (const auto shell : BuiltinShells)
+        popup->append(shellName(shell), config_.defaultProfile.empty() && shell == config_.shell);
+    for (const auto& profile : config_.profiles)
+        popup->append(profile.name, _wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0);
+    POINT anchor{plus_.left, shellMenu_.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
-    const auto selected = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                                           anchor.x, anchor.y, window_, nullptr);
-    DestroyMenu(menu);
-    if (selected <= 0 || destroyed_) return;
-    if (static_cast<size_t>(selected) <= std::size(shells))
-        newTab({}, shells[selected - 1]);
-    else if (const auto index = static_cast<size_t>(selected) - std::size(shells) - 1;
-             index < config_.profiles.size())
-        newTab({}, std::nullopt, &config_.profiles[index]);
+    if (popup->show(window_, anchor)) shellPopup_ = std::move(popup);
 }
 
 void Window::selectTab(size_t index) {
@@ -704,9 +913,9 @@ void Window::layout() {
     int reserve = buttonWidth * 3;
     for (int i = 0; i < 3; ++i)
         caption_[i] = sizeRect(client.right - reserve + i * buttonWidth, 0, buttonWidth, header());
-    int end = std::max(scale(54), static_cast<int>(client.right) - reserve - scale(72));
-    int tabWidth = scale(140), button = scale(52), x = scale(9);
     const bool multipleTabs = tabs_.size() > 1;
+    int end = std::max(scale(54), static_cast<int>(client.right) - reserve - scale(multipleTabs ? 72 : 24));
+    int tabWidth = scale(140), button = scale(52), x = scale(9);
     const bool overflow = multipleTabs && static_cast<int>(tabs_.size()) * tabWidth > end - x - button;
     tabPrevious_ = tabNext_ = {};
     size_t capacity = tabs_.size();
@@ -723,8 +932,9 @@ void Window::layout() {
     } else {
         tabOffset_ = 0;
         if (tabs_.size() == 1) {
-            const auto shell = terminal()->shell();
-            const int preferred = scale(shell == Shell::Bash ? 104 : shell == Shell::Cmd ? 138 : 154);
+            const auto title = terminal()->title();
+            const int content = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
+            const int preferred = std::clamp(content + scale(40), scale(104), scale(200));
             tabWidth = std::clamp(end - x - button, scale(45), preferred);
         }
     }
@@ -755,10 +965,6 @@ void Window::layout() {
 int Window::captionAt(POINT point) const {
     for (int i = 0; i < 3; ++i) if (PtInRect(&caption_[i], point)) return i;
     return -1;
-}
-
-COLORREF winColor(uint32_t color) {
-    return RGB(color >> 16, color >> 8, color);
 }
 
 RECT Window::recoveryButtonRect(const Pane& pane) const {
@@ -1279,9 +1485,7 @@ void Window::copy() {
 struct PasteReview {
     PasteReview(const Config& config, float fontPoints)
         : font(config.font), points(fontPoints), background(config.background), foreground(config.foreground) {
-        HIGHCONTRASTW contrast{sizeof(contrast)};
-        highContrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-                       (contrast.dwFlags & HCF_HIGHCONTRASTON);
+        highContrast = highContrastEnabled();
         surface = CreateSolidBrush(color(4, COLOR_WINDOW));
         field = CreateSolidBrush(color(0, COLOR_WINDOW));
         border = CreateSolidBrush(color(23, COLOR_WINDOWTEXT));
@@ -1794,6 +1998,13 @@ bool Window::pretranslate(const MSG& message) try {
 
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
+    case ShellChosen: {
+        if (destroyed_) return 0;
+        if (wparam < std::size(BuiltinShells)) newTab({}, BuiltinShells[wparam]);
+        else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
+            newTab({}, std::nullopt, &config_.profiles[index]);
+        return 0;
+    }
     case WM_GETOBJECT:
         if (static_cast<LONG>(lparam) == UiaRootObjectId)
             return accessibleWindowObject(accessibility_, wparam, lparam);
@@ -2155,6 +2366,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (!destroyed_) {
             destroyed_ = true;
             ++closingWindows;
+            if (shellPopup_) shellPopup_->close(false);
             beginSessionSwitch();
             ShowWindow(window_, SW_HIDE);
             for (auto& tab : tabs_) retire(std::move(tab.root));

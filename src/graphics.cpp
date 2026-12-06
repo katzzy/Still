@@ -162,6 +162,14 @@ void Graphics::label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t in
                        D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
     if (centered) ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
+int Graphics::labelWidth(std::wstring_view value) const {
+    ComPtr<IDWriteTextLayout> layout;
+    DWRITE_TEXT_METRICS metrics{};
+    if (!ui_ || value.empty() ||
+        FAILED(write_->CreateTextLayout(value.data(), static_cast<UINT32>(value.size()), ui_.Get(),
+                                        32768.f, 1024.f, &layout)) || FAILED(layout->GetMetrics(&metrics))) return 0;
+    return static_cast<int>(std::ceil(metrics.width));
+}
 void Graphics::clip(D2D1_RECT_F rect) { context_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED); }
 void Graphics::unclip() { context_->PopAxisAlignedClip(); }
 
