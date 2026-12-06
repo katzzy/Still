@@ -98,8 +98,13 @@ int runInputProbe() {
     if (!WriteFile(output, ready, sizeof(ready) - 1, &count, nullptr)) return 4;
     size_t matched = 0;
     for (INPUT_RECORD record{}; ReadConsoleInputW(input, &record, 1, &count);) {
-        if (!count || record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) continue;
+        if (!count || record.EventType != KEY_EVENT) continue;
         const auto& key = record.Event.KeyEvent;
+        if (!key.bKeyDown) {
+            events << key.wVirtualKeyCode << ' ' << key.dwControlKeyState << ' '
+                   << static_cast<unsigned>(key.uChar.UnicodeChar) << " 0 " << key.wRepeatCount << '\n';
+            continue;
+        }
         const auto character = key.uChar.UnicodeChar;
         if (character == ProbeEnd[matched]) {
             if (++matched == ProbeEnd.size()) return events.good() ? 0 : 5;
@@ -107,7 +112,7 @@ int runInputProbe() {
             matched = character == ProbeEnd.front() ? 1 : 0;
         }
         events << key.wVirtualKeyCode << ' ' << key.dwControlKeyState << ' '
-               << static_cast<unsigned>(key.uChar.UnicodeChar) << std::endl;
+               << static_cast<unsigned>(key.uChar.UnicodeChar) << " 1 " << key.wRepeatCount << '\n';
     }
     return 6;
 }
@@ -211,15 +216,17 @@ int wmain(int argc, wchar_t** argv) {
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
         checkInstalledCodex(window, config, scratch / L"codex-home");
-        for (const auto* mode : {L"on", L"off", L"kitty"}) {
+        for (const auto* mode : {L"on", L"off", L"kitty", L"vt-fallback"}) {
             std::wstring module(32768, L'\0');
             const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
             require(size && size < module.size(), "Resolve input probe executable");
             module.resize(size);
             LaunchProfile profile{L"Input probe", module, L"--input-probe", scratch.wstring(),
                                   {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", mode}}};
-            profile.shiftEnterAsCtrlJ = true;
+            const bool nativeProbe = std::wstring_view(mode) == L"off";
+            profile.shiftEnterAsCtrlJ = !nativeProbe;
             profile.clipboardWrite = true;
+            if (std::wstring_view(mode) == L"vt-fallback") profile.keyboardMode = KeyboardMode::Vt;
             auto tui = config;
             tui.shortcutStyle = ShortcutStyle::Tui;
             Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
@@ -233,11 +240,18 @@ int wmain(int argc, wchar_t** argv) {
             std::cerr << "Native OSC 52 forwarded: " << (probe.takeClipboardWrite() == L"中文") << '\n';
             probe.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a");
             key(probe, GHOSTTY_KEY_ENTER);
-            key(probe, GHOSTTY_KEY_ENTER, GHOSTTY_MODS_SHIFT);
-            key(probe, GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
-            key(probe, GHOSTTY_KEY_NUMPAD_ENTER, GHOSTTY_MODS_SHIFT);
-            key(probe, GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT);
-            key(probe, GHOSTTY_KEY_ESCAPE);
+            const auto probeKey = [&](GhosttyKey physical, GhosttyMods mods) {
+                key(probe, physical, mods);
+                if (nativeProbe) {
+                    probe.key(physical, mods, GHOSTTY_KEY_ACTION_REPEAT);
+                    probe.key(physical, mods, GHOSTTY_KEY_ACTION_RELEASE);
+                }
+            };
+            probeKey(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_SHIFT);
+            probeKey(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
+            probeKey(GHOSTTY_KEY_NUMPAD_ENTER, GHOSTTY_MODS_SHIFT);
+            probeKey(GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT);
+            probeKey(GHOSTTY_KEY_ESCAPE, 0);
             require(probe.commitText(narrow(L"中文")) == PasteResult::Queued, "Queue committed text");
             constexpr std::wstring_view pasted = L"p\r\n\r\nq\r\n";
             require(probe.paste(pasted, false) == PasteResult::NeedsConfirmation, "Multiline paste is reviewed");
@@ -248,20 +262,28 @@ int wmain(int argc, wchar_t** argv) {
             std::ifstream events(scratch / L"input-events.txt");
             std::wstring received;
             std::string record;
-            bool ctrlEnter = false, shiftEnter = false, shiftTab = false, escape = false;
-            for (unsigned vk, mods, character; events >> vk >> mods >> character;) {
-                record += std::to_string(vk) + "/" + std::to_string(mods) + "/" + std::to_string(character) + " ";
+            struct KeyCounts {
+                unsigned presses = 0, releases = 0;
+                void record(unsigned down, unsigned repeat) { (down ? presses : releases) += repeat; }
+                bool complete() const { return presses >= 2 && releases >= 1; }
+            } ctrlEnter, shiftEnter, keypadEnter, shiftTab, escape;
+            for (unsigned vk, mods, character, down, repeat; events >> vk >> mods >> character >> down >> repeat;) {
+                record += std::to_string(vk) + "/" + std::to_string(mods) + "/" + std::to_string(character) +
+                          (down ? "↓ " : "↑ ");
+                if (vk == VK_RETURN && character == L'\r' && (mods & LEFT_CTRL_PRESSED)) ctrlEnter.record(down, repeat);
+                if (vk == VK_RETURN && character == L'\r' && (mods & SHIFT_PRESSED))
+                    (mods & ENHANCED_KEY ? keypadEnter : shiftEnter).record(down, repeat);
+                if (vk == VK_TAB && (mods & SHIFT_PRESSED)) shiftTab.record(down, repeat);
+                if (vk == VK_ESCAPE && character == 27) escape.record(down, repeat);
+                if (!down) continue;
                 if (character) received.push_back(static_cast<wchar_t>(character));
-                ctrlEnter |= vk == VK_RETURN && character == L'\r' && (mods & LEFT_CTRL_PRESSED);
-                shiftEnter |= vk == VK_RETURN && (mods & SHIFT_PRESSED) && (mods & ENHANCED_KEY);
-                shiftTab |= vk == VK_TAB && (mods & SHIFT_PRESSED);
-                escape |= vk == VK_ESCAPE && character == 27;
             }
             std::cerr << "ConPTY input events (VK/modifiers/UTF-16): " << record << '\n';
-            require(received.starts_with(L"a\r\n"), "Shift+Enter fallback reaches native input as LF, distinct from Enter");
-            if (std::wstring_view(mode) == L"off")
-                require(ctrlEnter && shiftEnter && shiftTab && escape,
-                        "ReadConsoleInput receives full Win32 modifiers, keypad identity and Escape");
+            if (nativeProbe)
+                require(received.starts_with(L"a\r\r") && ctrlEnter.complete() && shiftEnter.complete() &&
+                        keypadEnter.complete() && shiftTab.complete() && escape.complete(),
+                        "ReadConsoleInput receives Win32 modifiers, keypad identity, Escape, repeat and release");
+            else require(received.starts_with(L"a\r\n"), "The configured Shift+Enter mapping sends LF after normal Enter");
             if (std::wstring_view(mode) == L"on")
                 require(received.find(L"\x1b[Z") != received.npos, "VT input receives standard back-tab");
             if (std::wstring_view(mode) == L"kitty")
@@ -269,6 +291,9 @@ int wmain(int argc, wchar_t** argv) {
                         received.find(L"\x1b[9;2u") != received.npos &&
                         received.find(L"\x1b[27u") != received.npos,
                         "Kitty negotiation preserves modified Enter, Shift+Tab and Escape in the child stream");
+            if (std::wstring_view(mode) == L"vt-fallback")
+                require(received.starts_with(L"a\r\n\x1b[Z\x1b") && !ctrlEnter.presses && !shiftEnter.presses,
+                        "VT fallback preserves configured LF, back-tab and Escape without submitting modified Enter");
             if (std::wstring_view(mode) != L"off")
                 require(received.find(L"\x1b[200~p\n\nq\n\x1b[201~") != received.npos,
                         "VT paste retains its boundaries, blank line and final newline");
@@ -280,7 +305,8 @@ int wmain(int argc, wchar_t** argv) {
                     received[first + 2] == received[first + 1] && last + 1 < received.size() &&
                     received[last + 1] == received[first + 1], "Native paste preserves blank and final lines");
         }
-        for (const auto shell : {Shell::Cmd, Shell::PowerShell}) {
+        for (const auto shell : {Shell::Cmd, Shell::PowerShell, Shell::PowerShell7}) {
+            if (shell == Shell::PowerShell7 && shellPath(shell, config).empty()) continue;
             Config nativeConfig = config;
             nativeConfig.shell = shell;
             Terminal native(window, 9, nativeConfig, config.directory);
@@ -296,8 +322,10 @@ int wmain(int argc, wchar_t** argv) {
                 throw;
             }
             if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK");
+            else if (shell == Shell::PowerShell7) command(native, L"'STILL_PWSH_' + $PSVersionTable.PSVersion.Major");
             else command(native, L"'STILL_' + 'POWERSHELL_OK'");
-            const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK" : L"STILL_POWERSHELL_OK";
+            const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK" :
+                shell == Shell::PowerShell7 ? L"STILL_PWSH_7" : L"STILL_POWERSHELL_OK";
             waitUntil([&] { return screen(native).find(marker) != std::wstring::npos; },
                       "Native shell executes a command through ConPTY");
             command(native, L"exit 7");

@@ -49,11 +49,13 @@ paste=none
 
 ## 配置文件
 
+安装器的 **Default shell** 页面会列出本机检测到的 Shell。全新安装时预选 Windows PowerShell，升级时预选 **Keep my current default**，保留当前设置。在此页面选定 Shell 后，它会取代原先设为默认项的自定义启动配置。
+
 按当前预设的 `左 Alt+,` 或 `Ctrl+,`，可在记事本中打开 `%LOCALAPPDATA%\Still Terminal\config.ini`。首次打开时，Still 会用内置默认值生成文件。编辑中文路径或字体名时，请保留 UTF-16 LE 编码。保存后重启 Still 生效。同一 Windows 用户的安装版和便携版共用该文件。
 
 | `[terminal]` 配置项 | 默认值 | 取值或用途 |
 | --- | --- | --- |
-| `shell` | `powershell` | `bash`、`cmd` 或 `powershell`（Windows PowerShell）。设为 `bash` 时，如果 Git Bash 不可用，Still 会打开 Windows PowerShell。 |
+| `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
 | `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
 | `directory` | `%USERPROFILE%` | 后备起始目录 |
 | `font` | `Consolas` | 字体族 |
@@ -64,6 +66,7 @@ paste=none
 | `shortcut-style` | `mac` | `mac`、`windows` 或 `tui` |
 | `bell` | `on` | 设为 `off` 可关闭后台标签页的提示标记。 |
 | `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
+| `input-mode` | `native` | 设为 `vt` 使用标准 VT 兼容路径，也可在启动配置中单独设置。 |
 | `default-profile` | 空 | 默认使用的启动配置名称 |
 
 可参照[配置示例](../config.ini.example)修改。
@@ -73,12 +76,12 @@ paste=none
 定义 `[profile:名称]` 后，可以从 **+** 旁边的菜单启动它。在 `[terminal]` 下设定 `default-profile=名称`，可用于默认启动和 **+** 按钮。拆分或重启失败的会话会沿用原来的启动配置。
 
 ```ini
-[profile:PowerShell 7]
+[profile:PowerShell 7 (custom)]
 executable=pwsh.exe
 arguments=-NoLogo
 directory=%USERPROFILE%
 
-[environment:PowerShell 7]
+[environment:PowerShell 7 (custom)]
 EDITOR=notepad.exe
 ```
 
@@ -87,6 +90,8 @@ EDITOR=notepad.exe
 ### 终端应用
 
 如果需要使用 Codex CLI、Claude Code 等应用自身的快捷键，可选用 `tui` 预设。若应用以 Ctrl+J 插入换行，可在启动配置中设置 `shift-enter=ctrl-j`。对于受信任的启动配置，设置 `clipboard-write=on` 可允许获得焦点的分屏通过 OSC 52 写入剪贴板文本。
+
+客户端协商 Kitty 键盘协议时，Still 会使用该协议。在 `input-mode=vt` 下，Shift+Tab 和 Esc 使用标准 VT 序列。未配置映射的 Shift/Ctrl+Enter 会被忽略，避免按普通 Enter 提交命令。
 
 终端应用启用鼠标报告时，`tui` 预设会将 `Ctrl+滚轮` 交给应用。使用 `Shift+滚轮` 可滚动终端历史。应用占用备用屏幕时，请使用应用自己的历史浏览操作。
 
@@ -104,6 +109,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 
 ## 常见问题
 
+- **复制诊断。** Mac 预设用 `左 Alt+Shift+F12`，Windows 和 TUI 预设用 `Ctrl+Shift+F12`。摘要包含应用版本、依赖版本和近期错误码。应用启动失败时，可以重定向 `Still.exe --dependency-report` 的标准输出查看依赖检查结果。
 - **菜单里没有 Git Bash。** 点击 **Add Git Bash…**，或填写 `[terminal]` 下的 `bash`。请选择 Git for Windows 的 `bin\bash.exe`。
 - **启动时提示缺少或无法加载依赖。** 重新解压或安装完整软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。
 - **会话在其他文件夹启动。** 检查启动配置的 `directory`、Shell 的启动脚本，以及前一会话是否通过 OSC 7 报告了本地目录。

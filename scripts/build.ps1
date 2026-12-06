@@ -4,6 +4,9 @@ param(
     [string]$InnoCompiler,
     [string]$BuildDirectory,
     [string]$OutputDirectory,
+    [string]$DependencyDirectory,
+    [string]$GhosttyManifest,
+    [string]$ConptyManifest,
     [string]$SignTool,
     [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningThumbprint,
     [string]$TimestampUrl,
@@ -12,11 +15,32 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Project = Split-Path -Parent $PSScriptRoot
-$Ghostty = Get-Content -LiteralPath (Join-Path $Project 'ghostty-dependency.json') -Raw | ConvertFrom-Json
+
+function Read-DependencyPin([string]$Manifest, [switch]$OpenConsole) {
+    $Pin = Get-Content -LiteralPath $Manifest -Raw | ConvertFrom-Json
+    if ($Pin.version -isnot [string] -or $Pin.version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') {
+        throw "Invalid dependency version in $Manifest"
+    }
+    $Digests = @('archiveSha256', 'dllSha256')
+    if ($OpenConsole) { $Digests += 'hostSha256' }
+    foreach ($Name in $Digests) {
+        if ($Pin.$Name -isnot [string] -or $Pin.$Name -cnotmatch '\A[a-f0-9]{64}\z') {
+            throw "Invalid $Name in $Manifest"
+        }
+    }
+    return $Pin
+}
+
+if (!$GhosttyManifest) { $GhosttyManifest = Join-Path $Project 'ghostty-dependency.json' }
+if (!$ConptyManifest) { $ConptyManifest = Join-Path $Project 'conpty-dependency.json' }
+$GhosttyManifest = (Resolve-Path -LiteralPath $GhosttyManifest).Path
+$ConptyManifest = (Resolve-Path -LiteralPath $ConptyManifest).Path
+$Ghostty = Read-DependencyPin $GhosttyManifest
+$Conpty = Read-DependencyPin $ConptyManifest -OpenConsole
 $GhosttyVersion = $Ghostty.version
 $Asset = "ghostty-vt-$GhosttyVersion-x86_64-windows-gnu"
 $AssetHash = $Ghostty.archiveSha256
-$Deps = Join-Path $Project '.builddeps'
+$Deps = if ($DependencyDirectory) { [IO.Path]::GetFullPath($DependencyDirectory) } else { Join-Path $Project '.builddeps' }
 $Archive = Join-Path $Deps "$Asset.zip"
 $Library = Join-Path $Deps $Asset
 $Build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Project 'build' }
@@ -84,7 +108,6 @@ if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $AssetHash) 
 }
 Expand-Archive -LiteralPath $Archive -DestinationPath $Deps -Force
 
-$Conpty = Get-Content -LiteralPath (Join-Path $Project 'conpty-dependency.json') -Raw | ConvertFrom-Json
 $ConptyVersion = $Conpty.version
 $ConptyName = 'microsoft.windows.console.conpty'
 $ConptyRoot = Join-Path $Deps "$ConptyName-$ConptyVersion"
@@ -113,6 +136,7 @@ function Invoke-CMake([string[]]$Arguments) {
 
 Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
+    "-DGHOSTTY_METADATA=$GhosttyManifest", "-DCONPTY_METADATA=$ConptyManifest",
     "-DGHOSTTY_ROOT=$Library", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON')
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 if (!$SkipTests) {

@@ -1,0 +1,304 @@
+#include "window.h"
+#include "resource.h"
+
+#include <commctrl.h>
+#include <commdlg.h>
+#include <windowsx.h>
+#include <cmath>
+#include <cwctype>
+#include <utility>
+
+namespace still {
+namespace { constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024; }
+
+bool writeClipboard(HWND window, std::wstring_view text) {
+    if (text.empty() || !OpenClipboard(window)) return false;
+    bool copied = false;
+    auto memory = GlobalAlloc(GMEM_MOVEABLE, (text.size() + 1) * sizeof(wchar_t));
+    if (memory) {
+        if (auto* buffer = static_cast<wchar_t*>(GlobalLock(memory))) {
+            std::copy(text.begin(), text.end(), buffer);
+            buffer[text.size()] = 0;
+            GlobalUnlock(memory);
+            if (EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, memory)) {
+                memory = nullptr;
+                copied = true;
+            }
+        }
+        if (memory) GlobalFree(memory);
+    }
+    CloseClipboard();
+    return copied;
+}
+
+void Window::copy() {
+    if (terminal()) writeClipboard(window_, terminal()->copy());
+}
+
+struct PasteReview {
+    PasteReview(const Config& config, float fontPoints)
+        : font(config.font), points(fontPoints), background(config.background), foreground(config.foreground) {
+        highContrast = highContrastEnabled();
+        surface = CreateSolidBrush(color(4, COLOR_WINDOW));
+        field = CreateSolidBrush(color(0, COLOR_WINDOW));
+        border = CreateSolidBrush(color(23, COLOR_WINDOWTEXT));
+    }
+
+    ~PasteReview() {
+        const HGDIOBJ objects[]{surface, field, border, headingFont, editorFont};
+        for (auto object : objects) if (object) DeleteObject(object);
+    }
+
+    COLORREF color(unsigned amount, int systemColor) const {
+        return highContrast ? GetSysColor(systemColor) : winColor(blend(background, foreground, amount));
+    }
+
+    void setFonts(HWND dialog, UINT dpi) {
+        LOGFONTW description{};
+        description.lfHeight = -MulDiv(11, dpi, 72);
+        description.lfWeight = FW_SEMIBOLD;
+        wcscpy_s(description.lfFaceName, L"Segoe UI");
+        auto title = CreateFontIndirectW(&description);
+        description.lfHeight = -static_cast<LONG>(std::lround(points * dpi / 72.f));
+        description.lfWeight = FW_NORMAL;
+        wcsncpy_s(description.lfFaceName, font.c_str(), _TRUNCATE);
+        auto editor = CreateFontIndirectW(&description);
+        if (title) {
+            SendDlgItemMessageW(dialog, IDC_PASTE_HEADING, WM_SETFONT, reinterpret_cast<WPARAM>(title), TRUE);
+            if (headingFont) DeleteObject(headingFont);
+            headingFont = title;
+        }
+        if (editor) {
+            SendDlgItemMessageW(dialog, IDC_PASTE_TEXT, WM_SETFONT, reinterpret_cast<WPARAM>(editor), TRUE);
+            if (editorFont) DeleteObject(editorFont);
+            editorFont = editor;
+        }
+    }
+
+    std::wstring text, font;
+    float points;
+    uint32_t background, foreground;
+    bool highContrast = false;
+    int wheelRemainder = 0;
+    HBRUSH surface{}, field{}, border{};
+    HFONT headingFont{}, editorFont{};
+};
+
+LRESULT CALLBACK pasteReviewEdit(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
+                                 UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, pasteReviewEdit, id);
+    if (message != WM_MOUSEWHEEL) return DefSubclassProc(edit, message, wparam, lparam);
+
+    auto& review = *reinterpret_cast<PasteReview*>(data);
+    const int delta = review.wheelRemainder + GET_WHEEL_DELTA_WPARAM(wparam);
+    const int steps = delta / WHEEL_DELTA;
+    review.wheelRemainder = delta % WHEEL_DELTA;
+    if (steps == 0) return 0;
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    if (lines == WHEEL_PAGESCROLL) {
+        for (int i = 0; i < std::abs(steps); ++i)
+            SendMessageW(edit, EM_SCROLL, steps > 0 ? SB_PAGEUP : SB_PAGEDOWN, 0);
+    } else {
+        SendMessageW(edit, EM_LINESCROLL, 0, -steps * static_cast<int>(lines));
+    }
+    return 0;
+}
+
+void drawPasteButton(const PasteReview& review, const DRAWITEMSTRUCT& button) {
+    const bool primary = button.CtlID == IDC_PASTE_SEND;
+    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
+    const bool focused = (button.itemState & ODS_FOCUS) != 0;
+    const auto dc = button.hDC;
+    const auto saved = SaveDC(dc);
+    auto rect = button.rcItem;
+    FillRect(dc, &rect, review.surface);
+    SelectObject(dc, GetStockObject(DC_BRUSH));
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, review.color((primary ? 22 : 10) + (pressed ? 8 : 0), pressed ? COLOR_HIGHLIGHT : COLOR_BTNFACE));
+    SetDCPenColor(dc, review.color(focused ? 78 : 27, COLOR_BTNTEXT));
+    const int radius = MulDiv(8, GetDpiForWindow(button.hwndItem), 96);
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    auto font = SendMessageW(button.hwndItem, WM_GETFONT, 0, 0);
+    if (font) SelectObject(dc, reinterpret_cast<HFONT>(font));
+    wchar_t label[64]{};
+    GetWindowTextW(button.hwndItem, label, 64);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, review.color(100, pressed ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
+    DrawTextW(dc, label, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER |
+              ((button.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0));
+    RestoreDC(dc, saved);
+}
+
+INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) try {
+    if (message == WM_INITDIALOG) {
+        auto& review = *reinterpret_cast<PasteReview*>(lparam);
+        SetWindowLongPtrW(dialog, DWLP_USER, lparam);
+        wchar_t title[64]{};
+        GetDlgItemTextW(dialog, IDC_PASTE_HEADING, title, 64);
+        SetWindowTextW(dialog, title);
+        review.setFonts(dialog, GetDpiForWindow(dialog));
+        const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+        if (review.highContrast || !SetWindowSubclass(edit, pasteReviewEdit, 1, reinterpret_cast<DWORD_PTR>(&review)))
+            ShowScrollBar(edit, SB_VERT, TRUE);
+        SendMessageW(edit, EM_SETLIMITTEXT, std::max(ClipboardTextLimit, review.text.size()), 0);
+        if (!SetWindowTextW(edit, review.text.c_str()) ||
+            static_cast<size_t>(GetWindowTextLengthW(edit)) != review.text.size()) {
+            EndDialog(dialog, -1);
+            return TRUE;
+        }
+        SendMessageW(edit, EM_SETSEL, 0, 0);
+        SetFocus(edit);
+        return FALSE;
+    }
+    auto* review = reinterpret_cast<PasteReview*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (!review) return FALSE;
+
+    const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+    switch (message) {
+    case WM_ERASEBKGND: {
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        RECT rect{};
+        GetClientRect(dialog, &rect);
+        FillRect(dc, &rect, review->surface);
+        FrameRect(dc, &rect, review->border);
+        GetWindowRect(edit, &rect);
+        MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
+        const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
+        InflateRect(&rect, inset, inset);
+        FillRect(dc, &rect, review->field);
+        FrameRect(dc, &rect, review->border);
+        return TRUE;
+    }
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORSTATIC: {
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        const bool editing = reinterpret_cast<HWND>(lparam) == edit;
+        const bool note = GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_PASTE_NOTE;
+        SetTextColor(dc, review->color(note ? 77 : 100, COLOR_WINDOWTEXT));
+        SetBkMode(dc, editing ? OPAQUE : TRANSPARENT);
+        if (editing) SetBkColor(dc, review->color(0, COLOR_WINDOW));
+        return reinterpret_cast<INT_PTR>(editing ? review->field : review->surface);
+    }
+    case WM_DRAWITEM:
+        drawPasteButton(*review, *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        return TRUE;
+    case WM_DPICHANGED:
+        review->setFonts(dialog, HIWORD(wparam));
+        break;
+    case WM_NCHITTEST: {
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(dialog, &point);
+        if (point.y >= 0 && point.y < MulDiv(42, GetDpiForWindow(dialog), 96)) {
+            SetWindowLongPtrW(dialog, DWLP_MSGRESULT, HTCAPTION);
+            return TRUE;
+        }
+        break;
+    }
+    }
+    if (message == WM_CLOSE || (message == WM_COMMAND && LOWORD(wparam) == IDCANCEL)) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (message != WM_COMMAND || LOWORD(wparam) != IDC_PASTE_SEND) return FALSE;
+
+    const auto length = GetWindowTextLengthW(edit);
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    if (GetWindowTextW(edit, text.data(), length + 1) != length) {
+        EndDialog(dialog, -1);
+        return TRUE;
+    }
+    text.resize(length);
+    review->text = std::move(text);
+    EndDialog(dialog, IDOK);
+    return TRUE;
+} catch (...) {
+    EndDialog(dialog, -1);
+    return TRUE;
+}
+
+bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points) {
+    PasteReview review(config, points);
+    auto& draft = review.text;
+    draft.reserve(text.size());
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == L'\r' || text[i] == L'\n') {
+            if (text[i] == L'\r' && i + 1 < text.size() && text[i + 1] == L'\n') ++i;
+            draft += L"\r\n";
+        } else {
+            draft += text[i];
+        }
+    }
+    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_PASTE_REVIEW), owner, pasteReviewDialog,
+                                        reinterpret_cast<LPARAM>(&review));
+    if (result == -1) {
+        MessageBoxW(owner, L"Could not open the paste editor.", L"Paste failed", MB_OK | MB_ICONWARNING);
+    }
+    if (result != IDOK || draft.empty()) return false;
+    text = std::move(draft);
+    return true;
+}
+
+void Window::paste() {
+    if (!terminal() || !OpenClipboard(window_)) return;
+    std::wstring text;
+    bool oversized = false;
+    {
+        struct ClipboardScope { ~ClipboardScope() { CloseClipboard(); } } clipboard;
+        if (auto memory = GetClipboardData(CF_UNICODETEXT)) {
+            if (auto* buffer = static_cast<const wchar_t*>(GlobalLock(memory))) {
+                struct LockScope {
+                    HGLOBAL memory;
+                    ~LockScope() { GlobalUnlock(memory); }
+                } unlock{memory};
+                const auto limit = std::min(GlobalSize(memory) / sizeof(wchar_t), ClipboardTextLimit + 1);
+                const auto* end = std::find(buffer, buffer + limit, L'\0');
+                oversized = end == buffer + limit;
+                if (!oversized) text.assign(buffer, end);
+            }
+        }
+    }
+    if (!oversized && text.empty()) return;
+    const auto owner = window_;
+    const auto session = terminal()->id();
+    auto result = oversized ? PasteResult::QueueFull : terminal()->paste(text, false);
+    if (result == PasteResult::NeedsConfirmation) {
+        if (!reviewPaste(owner, text, config_, points_) ||
+            reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this ||
+            !terminal() || terminal()->id() != session) return;
+        result = terminal()->paste(text, true);
+    }
+    if (result != PasteResult::Queued) {
+        MessageBoxW(window_, result == PasteResult::QueueFull
+            ? L"The text does not fit in the terminal input queue. Try a smaller paste or wait for the shell to catch up."
+            : L"The terminal could not accept the paste.", L"Paste failed", MB_OK | MB_ICONWARNING);
+    }
+}
+
+bool Window::locateBash() {
+    std::wstring path(32768, L'\0');
+    OPENFILENAMEW dialog{};
+    dialog.lStructSize = sizeof(dialog);
+    dialog.hwndOwner = window_;
+    dialog.lpstrFile = path.data();
+    dialog.nMaxFile = static_cast<DWORD>(path.size());
+    dialog.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
+    dialog.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog) || destroyed_) return false;
+    path.resize(std::wcslen(path.c_str()));
+    const auto name = std::wstring_view(path).substr(path.find_last_of(L"/\\") + 1);
+    if (_wcsicmp(name.data(), L"bash.exe") || !isWindowsExecutable(path)) {
+        MessageBoxW(window_, L"Select a valid bin\\bash.exe from Git for Windows.",
+                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+        return false;
+    }
+    config_.bash = path;
+    if (!saveBashPath(path))
+        MessageBoxW(window_, L"The path will be used in this window. The settings file could not be written.",
+                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+    return true;
+}
+
+
+}

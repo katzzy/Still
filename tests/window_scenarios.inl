@@ -1,4 +1,22 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool testWindowGeometry() {
+    for (const UINT dpi : {96u, 144u}) {
+        const auto width = MulDiv(400, dpi, 96);
+        const auto header = layoutHeader(width, dpi, 12, 10, 0, 0);
+        if (header.offset == 0 || IsRectEmpty(&header.tabs[10].hit) || !IsRectEmpty(&header.tabs[0].hit) ||
+            header.shellMenu.right >= header.caption[0].left ||
+            !header.containsTabControl({header.plus.left + 1, header.plus.top + 1}) ||
+            header.containsTabControl({header.shellMenu.right + 2, header.plus.top + 1})) return false;
+        const RECT area{0, 0, width, 253};
+        const auto horizontal = layoutSplit(area, dpi, false, 0.7);
+        const auto vertical = layoutSplit(area, dpi, true, 0.3);
+        if (horizontal.first.right != horizontal.divider.left || horizontal.divider.right != horizontal.second.left ||
+            horizontal.second.right != area.right || vertical.first.bottom != vertical.divider.top ||
+            vertical.divider.bottom != vertical.second.top || vertical.second.bottom != area.bottom) return false;
+    }
+    return true;
+}
+
 bool testTextAtlas(Graphics& graphics) {
     constexpr UINT width = 450, height = 115;
     constexpr uint32_t background = 0x17191d;
@@ -291,7 +309,7 @@ int runWindowTests(bool simulateTimeout) {
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
         // Exercise the normal maintenance path after simulating a failed window timer.
         KillTimer(hwnd, ReapTimer);
-        window.reapFallback_ = true;
+        window.sessions_.reapFallback_ = true;
         const auto deadline = GetTickCount64() + 7000;
         while (IsWindow(hwnd) && GetTickCount64() < deadline) {
             bool fallback = false;
@@ -305,8 +323,8 @@ int runWindowTests(bool simulateTimeout) {
         return success;
     };
     const auto canceled = [&] {
-        return window.tabDrag_ == SIZE_MAX && !window.draggingTab_ && !window.dividerDrag_ &&
-               !window.pointerPane_ && !window.selectionDrag_ && !window.selectionStarted_ && window.pointerButtons_.none() &&
+        return window.input_.tabDrag_ == SIZE_MAX && !window.input_.draggingTab_ && !window.input_.dividerDrag_ &&
+               !window.input_.pointerPane_ && !window.input_.selectionDrag_ && !window.input_.selectionStarted_ && window.input_.pointerButtons_.none() &&
                GetCapture() != hwnd;
     };
     const auto mouse = [&](UINT message, RECT area) {
@@ -315,6 +333,7 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (!require(testWindowGeometry(), "Pure layout keeps overflow controls and splits aligned across DPI")) return false;
         if (!require(testTextAtlas(window.graphics_), "Atlas batches cold glyphs, reuses warm glyphs and preserves complex fallback"))
             return false;
         if (!require(testAtlasEviction(window.graphics_, window.points_), "Recycled atlas tiles match fresh rasterization"))
@@ -326,17 +345,17 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
         const auto compactHeader = [&] {
-            const auto& tab = window.tabs_[0];
+            const auto& tab = window.sessions_.tabs_[0];
             const auto clientHit = [&](RECT area) {
                 POINT center{(area.left + area.right) / 2, (area.top + area.bottom) / 2};
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
             const auto shellLabel = shellName(tab.focus->terminal->shell());
-            return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.plus_.left &&
+            return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
                    tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
-                   window.plus_.right == window.shellMenu_.left && window.shellMenu_.right < window.caption_[0].left &&
-                   clientHit(tab.hit) && clientHit(window.plus_) && clientHit(window.shellMenu_);
+                   window.chrome_.plus.right == window.chrome_.shellMenu.left && window.chrome_.shellMenu.right < window.chrome_.caption[0].left &&
+                   clientHit(tab.hit) && clientHit(window.chrome_.plus) && clientHit(window.chrome_.shellMenu);
         };
         if (!require(compactHeader(), "A single tab and both new-tab controls share the left side of the header"))
             return false;
@@ -397,15 +416,19 @@ int runWindowTests(bool simulateTimeout) {
             WritePrivateProfileStringW(L"terminal", L"shell", L"CMD", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"shortcut-style", L"tui", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"input-mode", L"vt", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"default-profile", L"编码助手", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"shortcuts", L"search", L"Ctrl+Shift+F", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"executable", L"codex.exe", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"arguments", L"--no-alt-screen", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"shift-enter", L"ctrl-j", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"profile:编码助手", L"input-mode", L"native", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"environment:编码助手", L"STILL_PROBE", L"some value", longConfig.c_str());
         const auto configured = readConfig();
         const bool wroteLegacy = WritePrivateProfileStringW(L"terminal", L"shell", L"bash", longConfig.c_str());
         const auto legacy = readConfig();
+        const bool wrotePowerShell7 = saveDefaultShell(Shell::PowerShell7);
+        const auto powerShell7 = readConfig();
         SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
         DeleteFileW(longConfig.c_str());
         RemoveDirectoryW((L"\\\\?\\" + (longBase / L"Still Terminal").wstring()).c_str());
@@ -415,27 +438,32 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(validWritten && defaults.points == Config{}.points && defaults.padding == Config{}.padding &&
                      defaults.scrollback == Config{}.scrollback && configured.points == 19.f &&
                      defaults.shell == Shell::PowerShell && configured.shell == Shell::Cmd && wroteLegacy &&
-                     legacy.shell == Shell::Bash,
+                     legacy.shell == Shell::Bash && wrotePowerShell7 && powerShell7.shell == Shell::PowerShell7 &&
+                     powerShell7.defaultProfile.empty() && powerShell7.points == configured.points &&
+                     powerShell7.profiles.size() == configured.profiles.size(),
                      "Config defaults to PowerShell and preserves explicit shell settings")) return false;
         if (!require(configured.shortcutStyle == ShortcutStyle::Tui && configured.shortcuts.size() == 1 &&
+                     configured.keyboardMode == KeyboardMode::Vt &&
                      configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
                      configured.profiles[0].arguments == L"--no-alt-screen" &&
                      configured.profiles[0].shiftEnterAsCtrlJ &&
+                     configured.profiles[0].keyboardMode == KeyboardMode::Native &&
                      configured.profiles[0].environment == Settings{{L"STILL_PROBE", L"some value"}},
                      "Existing INI handling supports Unicode launch profiles and shortcut overrides")) return false;
         {
             auto saved = std::exchange(window.config_, legacy);
             window.config_.defaultProfile.clear();
             ShellPopup missing(96, window.config_), installed(96, window.config_);
-            window.populateShellMenu(missing, false);
-            window.populateShellMenu(installed, true);
+            window.populateShellMenu(missing, false, false);
+            window.populateShellMenu(installed, true, true);
             window.config_ = std::move(saved);
             if (!require(missing.items.size() == 4 && missing.items[0].command == 1 &&
                          missing.items[1].command == 2 && missing.defaultIndex == 1 &&
-                         missing.items[2].command == 3 && missing.items.back().command == AddGitBash &&
-                         installed.items.size() == 4 && installed.items[0].label == L"Git Bash" &&
-                         installed.items[0].command == 0 && installed.defaultIndex == 0,
-                         "The menu offers Git Bash only when detected and keeps profile commands stable")) return false;
+                         missing.items[2].command == 4 && missing.items.back().command == AddGitBash &&
+                         installed.items.size() == 5 && installed.items[0].label == L"Git Bash" &&
+                         installed.items[0].command == 0 && installed.items[3].label == L"PowerShell 7" &&
+                         installed.items[3].command == 3 && installed.items[4].command == 4 && installed.defaultIndex == 0,
+                         "The menu lists optional shells when detected and keeps profile commands stable")) return false;
         }
 
         const auto originalSession = window.terminal()->id();
@@ -478,7 +506,7 @@ int runWindowTests(bool simulateTimeout) {
                        EqualRect(&item.screen, &expectedButton);
             });
         ShowWindow(hwnd, SW_HIDE);
-        window.closeTab(window.active_);
+        window.closeTab(window.sessions_.active_);
         if (!require(recoveryEdges && accessibleEdges && window.terminal()->id() == originalSession,
                      "Recovery bounds match UIA, DPI scaling, padding and clipped hit edges")) return false;
 
@@ -514,9 +542,9 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(SetKeyboardState(keys), "Simulate right Alt")) return false;
         MSG keyMessage{hwnd, WM_SYSKEYDOWN, 'T', 1};
         const bool rightAltPasses = !window.pretranslate(keyMessage) &&
-                                    (window.textMods_ & GHOSTTY_MODS_ALT_SIDE);
+                                    (window.input_.textMods_ & GHOSTTY_MODS_ALT_SIDE);
         keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
-        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.textMods_ == 0;
+        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.input_.textMods_ == 0;
         keys[VK_CONTROL] = keys[VK_LCONTROL] = keys[VK_RMENU] = 0;
         keys[VK_LMENU] = 0x80;
         const bool leftAltSet = SetKeyboardState(keys) != FALSE;
@@ -525,9 +553,9 @@ int runWindowTests(bool simulateTimeout) {
         const auto original = window.terminal()->id();
         keyMessage.wParam = 'T';
         const bool leftAltHandled = leftAltSet && window.pretranslate(keyMessage);
-        const auto tabsAfterPress = window.tabs_.size();
+        const auto tabsAfterPress = window.sessions_.tabs_.size();
         keyMessage.lParam |= 1 << 30;
-        const bool repeatHandled = window.pretranslate(keyMessage) && window.tabs_.size() == tabsAfterPress;
+        const bool repeatHandled = window.pretranslate(keyMessage) && window.sessions_.tabs_.size() == tabsAfterPress;
         const bool restored = SetKeyboardState(originalKeys) != FALSE;
         keyMessage.message = WM_SYSKEYUP;
         const bool releaseHandled = window.pretranslate(keyMessage);
@@ -535,26 +563,26 @@ int runWindowTests(bool simulateTimeout) {
                      repeatHandled && restored && releaseHandled,
                      "Key routing preserves right Alt, AltGr, and Alt+Space, and runs one-shot shortcuts once")) return false;
         const auto second = window.terminal()->id();
-        if (!require(window.tabs_.size() == 2 && second != original, "New tab is active")) return false;
+        if (!require(window.sessions_.tabs_.size() == 2 && second != original, "New tab is active")) return false;
         constexpr LPARAM f24Press = (0x76 << 16) | 1;
         const MSG f24{hwnd, WM_KEYDOWN, VK_F24, f24Press};
         const auto f24Slot = keySlot(f24.wParam, f24.lParam);
-        if (!require(window.pretranslate(f24) && window.pressedKeys_[f24Slot].key == GHOSTTY_KEY_F24,
+        if (!require(window.pretranslate(f24) && window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_F24,
                      "The active pane owns an extended physical key")) return false;
         const MSG pending{hwnd, WM_KEYDOWN, 'A', (0x1e << 16) | 1};
-        if (!require(!window.pretranslate(pending) && window.pendingTextKey_.has_value(),
+        if (!require(!window.pretranslate(pending) && window.input_.pendingTextKey_.has_value(),
                      "A printable key is pending Windows translation")) return false;
         window.selectTab(0);
-        if (!require(!window.pendingTextKey_ && window.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(!window.input_.pendingTextKey_ && window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
                      "Switching panes releases physical keys and drops pending translated text")) return false;
         SendMessageW(hwnd, WM_CHAR, 'a', pending.lParam);
         SendMessageW(hwnd, WM_KEYUP, VK_F24, f24Press | (1ull << 31));
-        if (!require(window.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
                      "Late text and key-up do not become owned by the new pane")) return false;
         window.selectTab(1);
-        TerminalTestAccess::output(*window.tabs_[0].focus->terminal, "\a");
+        TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\a");
         SendMessageW(hwnd, SessionUpdate, original, 0);
-        if (!require(window.tabs_[0].attention && !window.tabs_[1].attention,
+        if (!require(window.sessions_.tabs_[0].attention && !window.sessions_.tabs_[1].attention,
                      "A background bell marks its own tab")) return false;
         AccessibilitySnapshot accessibility;
         window.readAccessibility(accessibility);
@@ -577,25 +605,25 @@ int runWindowTests(bool simulateTimeout) {
                      "Windows style restores legacy tab shortcuts")) return false;
         window.config_.shortcutStyle = ShortcutStyle::Mac;
 
-        mouse(WM_LBUTTONDOWN, window.tabs_[0].hit);
-        if (!require(window.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
+        mouse(WM_LBUTTONDOWN, window.sessions_.tabs_[0].hit);
+        if (!require(window.input_.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
         SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
-        mouse(WM_MOUSEMOVE, window.tabs_[1].hit);
-        if (!require(canceled() && window.tabs_[0].focus->terminal->id() == original,
+        mouse(WM_MOUSEMOVE, window.sessions_.tabs_[1].hit);
+        if (!require(canceled() && window.sessions_.tabs_[0].focus->terminal->id() == original,
                      "Capture loss canceled drag and prevented reorder")) return false;
 
-        mouse(WM_LBUTTONDOWN, window.tabs_[0].hit);
-        mouse(WM_MOUSEMOVE, window.tabs_[1].hit);
-        if (!require(window.active_ == 1 && window.terminal()->id() == original &&
-                     window.tabs_[0].focus->terminal->id() == second,
+        mouse(WM_LBUTTONDOWN, window.sessions_.tabs_[0].hit);
+        mouse(WM_MOUSEMOVE, window.sessions_.tabs_[1].hit);
+        if (!require(window.sessions_.active_ == 1 && window.terminal()->id() == original &&
+                     window.sessions_.tabs_[0].focus->terminal->id() == second,
                      "Dragging reorders tabs and keeps the dragged session active")) return false;
         window.shortcut('W', shortcut);
-        mouse(WM_MOUSEMOVE, window.tabs_[0].hit);
-        if (!require(canceled() && window.tabs_.size() == 1 && window.terminal()->id() == second && compactHeader(),
+        mouse(WM_MOUSEMOVE, window.sessions_.tabs_[0].hit);
+        if (!require(canceled() && window.sessions_.tabs_.size() == 1 && window.terminal()->id() == second && compactHeader(),
                      "Closing a dragged tab restores focus and cancels capture")) return false;
 
         window.shortcut('D', shortcut);
-        auto& root = *window.tabs_[0].root;
+        auto& root = *window.sessions_.tabs_[0].root;
         if (!require(root.second && !root.stacked && window.focus() == root.second.get(),
                      "Alt+D splits right and focuses the new pane")) return false;
         window.shortcut(VK_OEM_4, shortcut);
@@ -610,9 +638,9 @@ int runWindowTests(bool simulateTimeout) {
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002h\x1b[?1006h");
         window.click(right, GHOSTTY_MOUSE_BUTTON_LEFT, false);
         window.click(right, GHOSTTY_MOUSE_BUTTON_RIGHT, false);
-        const bool twoButtons = window.pointerButtons_.count() == 2;
+        const bool twoButtons = window.input_.pointerButtons_.count() == 2;
         window.release(right, GHOSTTY_MOUSE_BUTTON_LEFT);
-        const bool retained = window.pointerButtons_.count() == 1 && window.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
+        const bool retained = window.input_.pointerButtons_.count() == 1 && window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
         window.release(right, GHOSTTY_MOUSE_BUTTON_RIGHT);
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002l\x1b[?1006l");
         if (!require(twoButtons && retained && canceled(), "Mouse capture retains each pressed application button"))
@@ -621,18 +649,18 @@ int runWindowTests(bool simulateTimeout) {
         ClientToScreen(hwnd, &right);
         window.wheel(left, WHEEL_DELTA / 2);
         window.wheel(right, WHEEL_DELTA / 2);
-        if (!require(window.wheelTarget_ == root.second->terminal->id() && window.wheelDelta_ == WHEEL_DELTA / 2,
+        if (!require(window.input_.wheelTarget_ == root.second->terminal->id() && window.input_.wheelDelta_ == WHEEL_DELTA / 2,
                      "Precision wheel fractions cannot trigger a step in another pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
-        if (!require(window.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
+        if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
-        if (!require(canceled() && window.focus() == window.tabs_[0].root.get() &&
+        if (!require(canceled() && window.focus() == window.sessions_.tabs_[0].root.get() &&
                      window.terminal()->id() == second,
                      "Closing split cancels divider drag and restores focus to the surviving pane")) return false;
 
         window.shortcut('D', shifted);
-        if (!require(window.tabs_[0].root->second && window.tabs_[0].root->stacked,
+        if (!require(window.sessions_.tabs_[0].root->second && window.sessions_.tabs_[0].root->stacked,
                      "Alt+Shift+D splits down")) return false;
         window.shortcut('W', shortcut);
 

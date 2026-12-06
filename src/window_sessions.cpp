@@ -1,0 +1,204 @@
+#include "window.h"
+#include "diagnostics.h"
+
+#include <functional>
+#include <utility>
+
+namespace still {
+namespace { UINT_PTR nextSession = 0; }
+
+std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile) {
+    if (!profile && (shell == Shell::Bash || shell == Shell::PowerShell7) &&
+        !benchmarkEnabled() && shellPath(shell, config_).empty())
+        shell = Shell::PowerShell;
+    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile);
+}
+
+std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const LaunchProfile* profile) {
+    auto result = std::make_unique<Pane>();
+    result->terminal = newTerminal(std::move(directory), shell, profile);
+    return result;
+}
+
+void Window::beginSessionSwitch() {
+    cancelDrag();
+    resetSearch();
+    releaseKeys();
+    if (terminal()) terminal()->focus(false);
+}
+
+void Window::finishSessionSwitch() {
+    if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+    if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
+    blink_ = true;
+    if (searching()) search(false);
+    redraw();
+}
+
+void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile) {
+    if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
+    if (!shell && !profile && benchmarkEnabled()) shell = Shell::Bash;
+    if (!shell && !profile && !config_.defaultProfile.empty()) {
+        const auto found = std::find_if(config_.profiles.begin(), config_.profiles.end(), [&](const LaunchProfile& item) {
+            return _wcsicmp(item.name.c_str(), config_.defaultProfile.c_str()) == 0;
+        });
+        if (found != config_.profiles.end()) profile = &*found;
+    }
+    if (directory.empty() && profile) directory = profile->directory;
+    if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
+    auto root = pane(std::move(directory), shell.value_or(config_.shell), profile);
+    auto* leaf = root.get();
+    const auto id = leaf->terminal->id();
+    beginSessionSwitch();
+    sessions_.tabs_.push_back({std::move(root), leaf, {}, {}, id});
+    sessions_.active_ = sessions_.tabs_.size() - 1;
+    chrome_.offset = std::min(chrome_.offset, sessions_.active_);
+    layout();
+    leaf->terminal->start();
+    finishSessionSwitch();
+}
+
+void Window::selectTab(size_t index) {
+    if (index >= sessions_.tabs_.size() || index == sessions_.active_) return;
+    beginSessionSwitch();
+    sessions_.active_ = index;
+    layout();
+    finishSessionSwitch();
+}
+
+void Window::retire(std::unique_ptr<Pane> item) {
+    const bool wasEmpty = sessions_.retired_.empty();
+    visitLeaves(*item, [&](Pane& node) {
+        node.terminal->stop();
+        sessions_.retired_.push_back(std::move(node.terminal));
+    });
+    if (wasEmpty) {
+        sessions_.reapFallback_ = !SetTimer(window_, ReapTimer, 40, nullptr);
+        timerFallback |= sessions_.reapFallback_;
+    }
+}
+
+void Window::closeTab(size_t index) {
+    if (index >= sessions_.tabs_.size()) return;
+    if (sessions_.tabs_.size() == 1) {
+        SendMessageW(window_, WM_CLOSE, 0, 0);
+        return;
+    }
+    const bool closingActive = index == sessions_.active_;
+    if (closingActive) beginSessionSwitch();
+    else cancelDrag();
+    retire(std::move(sessions_.tabs_[index].root));
+    sessions_.tabs_.erase(sessions_.tabs_.begin() + index);
+    if (sessions_.active_ > index || sessions_.active_ == sessions_.tabs_.size()) --sessions_.active_;
+    layout();
+    if (closingActive) finishSessionSwitch();
+    else redraw();
+}
+
+void Window::split(bool stacked) {
+    if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
+    auto* leaf = focus();
+    if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
+        leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
+    auto& current = *leaf->terminal;
+    auto second = pane(current.profile() ? current.retryDirectory() : current.directory(),
+                       current.shell(), current.profile());
+    auto first = std::make_unique<Pane>();
+    beginSessionSwitch();
+    leaf->first = std::move(first);
+    leaf->first->terminal = std::move(leaf->terminal);
+    leaf->second = std::move(second);
+    leaf->stacked = stacked;
+    leaf->ratio = 0.5;
+    sessions_.tabs_[sessions_.active_].focus = leaf->second.get();
+    layout();
+    terminal()->start();
+    finishSessionSwitch();
+}
+
+void Window::closePane() {
+    auto* leaf = focus();
+    if (!leaf) return;
+    auto& tab = sessions_.tabs_[sessions_.active_];
+    if (tab.root.get() == leaf) { closeTab(sessions_.active_); return; }
+    beginSessionSwitch();
+    auto remove = [&](auto&& visit, std::unique_ptr<Pane>& node) -> bool {
+        if (node->terminal) return false;
+        if (node->first.get() == leaf || node->second.get() == leaf) {
+            auto branch = std::move(node);
+            bool left = branch->first.get() == leaf;
+            node = left ? std::move(branch->second) : std::move(branch->first);
+            retire(left ? std::move(branch->first) : std::move(branch->second));
+            auto* replacement = node.get();
+            while (!replacement->terminal) replacement = replacement->first.get();
+            tab.focus = replacement;
+            return true;
+        }
+        return visit(visit, node->first) || visit(visit, node->second);
+    };
+    remove(remove, tab.root);
+    layout();
+    finishSessionSwitch();
+}
+
+void Window::focusPane(Pane* pane) {
+    if (!pane || pane == focus()) return;
+    beginSessionSwitch();
+    sessions_.tabs_[sessions_.active_].focus = pane;
+    finishSessionSwitch();
+}
+
+void Window::cyclePane(int direction) {
+    if (sessions_.tabs_.empty()) return;
+    std::vector<Pane*> panes;
+    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) { panes.push_back(&pane); });
+    size_t index = std::find(panes.begin(), panes.end(), focus()) - panes.begin();
+    focusPane(panes[(index + panes.size() + (direction < 0 ? panes.size() - 1 : 1)) % panes.size()]);
+}
+
+void Window::retry(std::wstring directory) {
+    auto* selected = focus();
+    if (!selected || !selected->terminal->finished()) return;
+    if (directory.empty()) directory = selected->terminal->retryDirectory();
+    auto replacement = newTerminal(std::move(directory), selected->terminal->shell(), selected->terminal->profile());
+    beginSessionSwitch();
+    selected->terminal = std::move(replacement);
+    layout();
+    selected->terminal->start();
+    finishSessionSwitch();
+}
+
+void Window::closeWindowSessions() {
+    if (destroyed_) return;
+    destroyed_ = true;
+    ++closingWindows;
+    beginSessionSwitch();
+    ShowWindow(window_, SW_HIDE);
+    for (auto& tab : sessions_.tabs_) retire(std::move(tab.root));
+    sessions_.tabs_.clear();
+    if (sessions_.retired_.empty()) DestroyWindow(window_);
+}
+
+void Window::reapSessions() {
+    std::erase_if(sessions_.retired_, [](const auto& session) { return session->finished(); });
+    const bool delayed = std::any_of(sessions_.retired_.begin(), sessions_.retired_.end(),
+                                     [](const auto& session) { return session->shutdownOverdue(); });
+    const bool wasDelayed = std::exchange(sessions_.shutdownWarning_, delayed);
+    if (delayed && !wasDelayed) {
+        diagnose(DiagnosticOperation::WaitForChild, DiagnosticDomain::Win32, ERROR_TIMEOUT);
+        if (!destroyed_) {
+            MessageBeep(MB_ICONWARNING);
+        }
+    }
+    if (delayed != wasDelayed && !destroyed_) redraw();
+    if (delayed && destroyed_ && closingWindows == windows) {
+        TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+    }
+    if (sessions_.retired_.empty()) {
+        sessions_.reapFallback_ = sessions_.shutdownWarning_ = false;
+        KillTimer(window_, ReapTimer);
+        if (destroyed_) DestroyWindow(window_);
+    }
+}
+
+}
