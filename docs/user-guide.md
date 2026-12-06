@@ -53,7 +53,7 @@ Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. 
 
 | Setting in `[terminal]` | Default | Accepted values or purpose |
 | --- | --- | --- |
-| `shell` | `bash` | `bash`, `cmd`, or `powershell` (Windows PowerShell) |
+| `shell` | `powershell` | `bash`, `cmd`, or `powershell` (Windows PowerShell). A `bash` preference falls back to Windows PowerShell when Git Bash is unavailable. |
 | `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
 | `directory` | `%USERPROFILE%` | Fallback starting folder |
 | `font` | `Consolas` | Font family |
@@ -104,6 +104,6 @@ Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and O
 
 ## Troubleshooting
 
-- **Git Bash is missing.** Select **Locate Git Bash…** or fill in `bash` under `[terminal]`. Use the `bin\bash.exe` from Git for Windows.
+- **Git Bash is missing from the menu.** Select **Add Git Bash…** or fill in `bash` under `[terminal]`. Use the `bin\bash.exe` from Git for Windows.
 - **A dependency error appears at startup.** Extract or reinstall the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` beside `Still.exe` from the same release.
 - **A session starts in a different folder.** Check the profile’s `directory`, the shell’s startup scripts, and whether the previous session reported a local path via OSC 7.

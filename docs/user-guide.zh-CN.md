@@ -53,7 +53,7 @@ paste=none
 
 | `[terminal]` 配置项 | 默认值 | 取值或用途 |
 | --- | --- | --- |
-| `shell` | `bash` | `bash`、`cmd` 或 `powershell`（Windows PowerShell） |
+| `shell` | `powershell` | `bash`、`cmd` 或 `powershell`（Windows PowerShell）。设为 `bash` 时，如果 Git Bash 不可用，Still 会打开 Windows PowerShell。 |
 | `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
 | `directory` | `%USERPROFILE%` | 后备起始目录 |
 | `font` | `Consolas` | 字体族 |
@@ -104,6 +104,6 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 
 ## 常见问题
 
-- **找不到 Git Bash。** 点击 **Locate Git Bash…**，或填写 `[terminal]` 下的 `bash`。请选择 Git for Windows 的 `bin\bash.exe`。
+- **菜单里没有 Git Bash。** 点击 **Add Git Bash…**，或填写 `[terminal]` 下的 `bash`。请选择 Git for Windows 的 `bin\bash.exe`。
 - **启动时提示缺少或无法加载依赖。** 重新解压或安装完整软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。
 - **会话在其他文件夹启动。** 检查启动配置的 `directory`、Shell 的启动脚本，以及前一会话是否通过 OSC 7 报告了本地目录。
