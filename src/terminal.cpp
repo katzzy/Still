@@ -427,7 +427,7 @@ void Terminal::stop() {
 
 bool Terminal::shutdownOverdue() const {
     const auto since = stopTime_.load();
-    return since && !done_ && GetTickCount64() - since >= 5000;
+    return since && !done_ && GetTickCount64() - since >= SessionShutdownGraceMs;
 }
 
 void Terminal::notify() noexcept {
@@ -804,7 +804,7 @@ void Terminal::run() {
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
     job.reset();
 #ifdef STILL_WINDOW_TESTS
-    if (stallShutdown_) Sleep(15000);
+    if (const auto delay = shutdownDelay_.load()) Sleep(delay);
 #endif
     // Windows 10 can block here until the output pipe is drained by the reader.
     if (!reader.joinable() || ioFailed_) {

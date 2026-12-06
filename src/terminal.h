@@ -10,6 +10,7 @@
 #include <thread>
 
 inline constexpr UINT SessionUpdate = WM_APP + 1;
+inline constexpr DWORD SessionShutdownGraceMs = 5000;
 
 struct Cell {
     std::wstring text;
@@ -164,7 +165,7 @@ private:
     bool failNextHoldRelease_ = false;
 #endif
 #ifdef STILL_WINDOW_TESTS
-    std::atomic_bool stallShutdown_{false};
+    std::atomic<DWORD> shutdownDelay_{0};
 #endif
     std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
     bool readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
