@@ -4,6 +4,8 @@
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
+#include <chrono>
+#include <cstdio>
 
 struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view text) {
@@ -12,21 +14,42 @@ struct TerminalTestAccess {
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal) { terminal.failNextResize_ = true; }
     static void failRead(Terminal& terminal) { terminal.failNextRead_ = true; }
+    static void useRcFile(Terminal& terminal, const std::filesystem::path& path) {
+        terminal.smokeRcPath_ = path.generic_wstring();
+    }
+    static void holdOutputWriter(Terminal& terminal) { terminal.holdOutputWriter_ = true; }
     static const auto& input(Terminal& terminal) { return terminal.input_; }
 };
 
 namespace {
+class SmokeDeadline {
+    std::mutex mutex_;
+    std::condition_variable_any wake_;
+    std::jthread worker_{[this](std::stop_token stop) {
+        std::unique_lock lock(mutex_);
+        wake_.wait_for(lock, stop, std::chrono::seconds(38), [] { return false; });
+        if (stop.stop_requested()) return;
+        std::fputs("Git Bash smoke watchdog expired. See the last checkpoint above.\n", stderr);
+        std::fflush(stderr);
+        TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+    }};
+};
+
 void require(bool condition, const char* reason) {
-    if (!condition) throw std::runtime_error(reason);
+    if (!condition) {
+        std::cerr << "Failed: " << reason << std::endl;
+        throw std::runtime_error(reason);
+    }
 }
 
 template <typename Predicate> void waitUntil(Predicate condition, const char* reason) {
+    std::cerr << "Checking: " << reason << std::endl;
     const auto deadline = GetTickCount64() + 6000;
     do {
         if (condition()) return;
         Sleep(20);
     } while (GetTickCount64() < deadline);
-    throw std::runtime_error(reason);
+    require(false, reason);
 }
 
 std::wstring screen(Terminal& term) {
@@ -53,11 +76,21 @@ void command(Terminal& term, std::wstring_view text) {
 
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
     if (std::wstring_view(arguments) == L"--dependency-check") return checkVt() ? 0 : 1;
+    SmokeDeadline deadline;
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
     const auto invalidImage = scratch / L"invalid-bash.exe";
+    const auto shellRc = scratch / L"smoke.bashrc";
+    const auto gridReport = scratch / L"smoke-grid.txt";
     try {
         require(checkVt(), "Verified libghostty-vt features");
         std::filesystem::create_directory(scratch);
+        {
+            std::ofstream rc(shellRc, std::ios::binary);
+            rc << "export PATH=/usr/bin:/ucrt64/bin:/mingw64/bin:\"$PATH\"\n"
+                  "export LC_ALL=C.UTF-8\nset -o emacs\nPS1='STILL-SMOKE> '\n";
+            rc.close();
+            require(static_cast<bool>(rc), "Write controlled Git Bash startup file");
+        }
         constexpr wchar_t prefix[] = L"\"C:\\Program Files\\Still Terminal\\Still.exe\" --working-directory \"";
         const auto directory = launchDirectory((prefix + scratch.wstring() + L"\\.\"").c_str());
         require(directory && *directory == scratch.wstring(), "Quoted Explorer folder command");
@@ -146,8 +179,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
         }
         {
             Terminal brokenPipe(window, 6, config, config.directory);
+            TerminalTestAccess::useRcFile(brokenPipe, shellRc);
             brokenPipe.start();
-            waitUntil([&] { return brokenPipe.status().empty(); }, "Start session for output-fault injection");
+            waitUntil([&] { return screen(brokenPipe).find(L"STILL-SMOKE>") != std::wstring::npos; },
+                      "Git Bash prompt before output-fault injection");
             command(brokenPipe, L"sleep .3; printf 'output\\n'; sleep 30");
             TerminalTestAccess::failRead(brokenPipe);
             waitUntil([&] { return brokenPipe.finished(); }, "Output failure cancels and joins session workers");
@@ -157,10 +192,13 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             Config fallback = config;
             fallback.directory = scratch.root_path().wstring();
             Terminal term(window, 1, fallback, config.directory);
+            TerminalTestAccess::useRcFile(term, shellRc);
+            TerminalTestAccess::holdOutputWriter(term);
             require(term.valid(), "Terminal creation");
             require(term.retryDirectory() == scratch.wstring(), "Retry retains explicit directory before OSC 7");
             term.start();
-            waitUntil([&] { return term.status().empty(); }, "Git Bash process creation");
+            waitUntil([&] { return screen(term).find(L"STILL-SMOKE>") != std::wstring::npos; },
+                      "Git Bash prompt via ConPTY");
             command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
                           L"vim --version | head -1; less --version | head -1; printf '%s%s\\n' 'SMOKE_' 'READY'");
             waitUntil([&] { return screen(term).find(L"SMOKE_READY") != std::wstring::npos; },
@@ -206,9 +244,19 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             TerminalTestAccess::failResize(term);
             term.resize(95, 30, 10, 19);
             waitUntil([&] { return term.frame().rows.size() == 30; }, "Resize VT viewport");
-            command(term, L"printf 'GRID_%s\\n' \"$(stty size)\"");
-            waitUntil([&] { return screen(term).find(L"GRID_30 95") != std::wstring::npos; },
-                      "ConPTY and VT agree on the grid size");
+            std::string childGrid;
+            ULONGLONG nextSizeProbe = 0;
+            waitUntil([&] {
+                std::ifstream report(gridReport);
+                if (std::getline(report, childGrid) && !report.eof() && childGrid == "30 95") return true;
+                const auto now = GetTickCount64();
+                if (now >= nextSizeProbe) {
+                    nextSizeProbe = now + 500;
+                    key(term, GHOSTTY_KEY_U, GHOSTTY_MODS_CTRL);
+                    command(term, L"stty size > smoke-grid.txt");
+                }
+                return false;
+            }, "ConPTY and VT agree on the grid size");
 
             command(term, L"printf '\\033[?25l\\033[5m%s%s\\033[0m\\n' 'TEXT_' 'BLINK'; sleep 1; printf '\\033[?25h'");
             waitUntil([&] {
@@ -217,8 +265,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             }, "Blinking text remains tracked with hidden cursor");
             waitUntil([&] { return term.frame().cursor.visible; }, "Cursor restored after blinking output");
 
-            command(term, L"sleep 30");
-            Sleep(350);
+            command(term, L"printf '%s%s\\n' 'CTRL_' 'STARTED'; sleep 30");
+            waitUntil([&] { return screen(term).find(L"CTRL_STARTED") != std::wstring::npos; },
+                      "Foreground command started before Ctrl+C");
+            Sleep(100);
             key(term, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
             // A console control event can discard input while Bash regains the foreground.
             Sleep(500);
@@ -267,16 +317,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
             }, "Child process started before closing");
             const auto closing = GetTickCount64();
             term.stop();
-            waitUntil([&] { return term.finished(); }, "Close ConPTY with active child");
-            require(GetTickCount64() - closing < 5000, "Normal shutdown meets the five-second deadline");
+            waitUntil([&] { return term.finished(); }, "Close ConPTY with an active child and delayed output EOF");
+            require(GetTickCount64() - closing < 5000, "Shutdown with delayed output EOF meets the five-second deadline");
         }
         DestroyWindow(window);
+        std::filesystem::remove(gridReport);
+        std::filesystem::remove(shellRc);
         std::filesystem::remove(scratch);
         std::cout << "Passed Git Bash, Vim, less, true color, wide text, OSC 7, selection, search, resize and shutdown.\n";
         return 0;
     } catch (const std::exception& error) {
         std::error_code ignored;
         std::filesystem::remove(invalidImage, ignored);
+        std::filesystem::remove(gridReport, ignored);
+        std::filesystem::remove(shellRc, ignored);
         std::filesystem::remove(scratch, ignored);
         std::cerr << error.what() << '\n';
         return 1;

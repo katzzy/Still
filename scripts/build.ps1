@@ -103,7 +103,12 @@ if (!$SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Git for Windows is required by the integration tests.' }
     $CTest = Join-Path (Split-Path -Parent $CMake) 'ctest.exe'
     & $CTest --test-dir $Build --build-config Release --output-on-failure
-    if ($LASTEXITCODE -ne 0) { throw "Tests failed ($LASTEXITCODE)." }
+    $TestExit = $LASTEXITCODE
+    if ($TestExit -ne 0) {
+        $TestLog = Join-Path $Build 'Testing\Temporary\LastTest.log'
+        if (Test-Path -LiteralPath $TestLog -PathType Leaf) { Get-Content -LiteralPath $TestLog -Tail 180 }
+        throw "Tests failed ($TestExit)."
+    }
 }
 if (!$Package) { return }
 
