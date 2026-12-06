@@ -57,10 +57,12 @@ bool Graphics::setFont(float points, UINT dpi) {
     glyphIndex_.clear();
     glyphs_.clear();
     paneSurfaces_.clear();
+    textAtlas_.reset();
     return true;
 }
 
 void Graphics::resetDevice() {
+    textAtlas_.reset();
     paneSurfaces_.clear();
     target_.Reset();
     brush_.Reset();
@@ -255,6 +257,7 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
         context_->SetTarget(pane.bitmap.Get());
         context_->Clear(D2D1::ColorF(frame.background));
     }
+    paintRows_.clear();
     for (size_t row = 0; row < frame.rows.size(); ++row) {
         const auto& state = frame.rowStates[row];
         if (!full && !needsPaint(pane.revisions[row], state)) continue;
@@ -264,10 +267,14 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
         }
         const float top = static_cast<float>(padding) + row * cellHeight_;
         if (!full) fill(D2D1::RectF(0, top, static_cast<float>(size.width), top + cellHeight_), frame.background);
-        drawRow(frame.rows[row], static_cast<float>(padding), top, frame.background, textBlinkOn);
+        paintRows_.push_back({&frame.rows[row], top});
         pane.revisions[row] = state.revision;
     }
-    if (drawing) context_->SetTarget(target_.Get());
+    if (drawing) {
+        drawRows(D2D1::RectF(0, 0, static_cast<float>(size.width), static_cast<float>(size.height)),
+                 static_cast<float>(padding), frame.background, textBlinkOn);
+        context_->SetTarget(target_.Get());
+    }
     context_->DrawBitmap(pane.bitmap.Get(), bounds, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
     return true;
 }
@@ -279,40 +286,61 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
                                    static_cast<float>(area.right), static_cast<float>(area.bottom));
     const float left = bounds.left + padding, top = bounds.top + padding;
     if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
-        clip(bounds);
         fill(bounds, frame.background);
         float y = top;
+        paintRows_.clear();
         for (const auto& row : frame.rows) {
-            drawRow(row, left, y, frame.background, textBlinkOn);
+            paintRows_.push_back({&row, y});
             y += cellHeight_;
         }
-        unclip();
+        drawRows(bounds, left, frame.background, textBlinkOn);
     }
     clip(bounds);
     drawCursor(frame, left, top, active, cursorBlinkOn, textBlinkOn);
     unclip();
 }
 
-void Graphics::drawRow(const std::vector<Cell>& row, float left, float top, uint32_t background, bool textBlinkOn) {
+void Graphics::drawRows(D2D1_RECT_F bounds, float left, uint32_t background, bool textBlinkOn) {
+    if (paintRows_.empty()) return;
+    const bool batched =
+#ifdef STILL_WINDOW_TESTS
+        !forceDirectText_ &&
+#endif
+        textAtlas_.draw(context_.Get(), write_.Get(), mono_, paintRows_, bounds, left, cellWidth_, cellHeight_,
+                        background, textBlinkOn);
+    auto drawn = std::span<const uint8_t>(textAtlas_.drawn());
+    clip(bounds);
+    for (const auto& row : paintRows_) {
+        const size_t length = row.cells->size();
+        drawRow(row, left, background, textBlinkOn, batched ? drawn.first(length) : std::span<const uint8_t>{});
+        if (batched) drawn = drawn.subspan(length);
+    }
+    unclip();
+}
+
+void Graphics::drawRow(const TextRow& run, float left, uint32_t background, bool textBlinkOn,
+                       std::span<const uint8_t> atlasDrawn) {
 #ifdef STILL_WINDOW_TESTS
     ++paintedRows_;
 #endif
-    for (size_t first = 0; first < row.size();) {
-        size_t end = first + 1;
-        while (end < row.size() && row[end].background == row[first].background) ++end;
-        if (row[first].background != background)
-            fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
-                 row[first].background);
-        first = end;
-    }
-    float x = left;
-    for (const auto& cell : row) {
-        if ((cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
-            (!textBlinkOn && (cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
-            x += cellWidth_;
-            continue;
+    const auto& row = *run.cells;
+    const float top = run.top;
+    if (atlasDrawn.empty()) {
+        for (size_t first = 0; first < row.size();) {
+            size_t end = first + 1;
+            while (end < row.size() && row[end].background == row[first].background) ++end;
+            if (row[first].background != background)
+                fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
+                     row[first].background);
+            first = end;
         }
-        if (!cell.text.empty() && cell.text != L" ") {
+    }
+    for (size_t column = 0; column < row.size(); ++column) {
+        const auto& cell = row[column];
+        const float x = left + column * cellWidth_;
+        if ((cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
+            (!textBlinkOn && (cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) continue;
+        if ((atlasDrawn.empty() || !atlasDrawn[column]) && !cell.text.empty() && cell.text != L" ") {
             if (auto text = glyph(cell)) {
                 color(cell.foreground);
                 if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
@@ -348,7 +376,6 @@ void Graphics::drawRow(const std::vector<Cell>& row, float left, float top, uint
         }
         if (cell.width && (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH))
             line(x, top + cellHeight_ * 0.53f, end, top + cellHeight_ * 0.53f, cell.foreground);
-        x += cellWidth_;
     }
 }
 
