@@ -5,6 +5,16 @@
 #include <iostream>
 #include <stdexcept>
 
+struct TerminalTestAccess {
+    static void output(Terminal& terminal, std::string_view text) {
+        terminal.consumeOutput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
+    }
+    static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
+    static void failResize(Terminal& terminal) { terminal.failNextResize_ = true; }
+    static void failRead(Terminal& terminal) { terminal.failNextRead_ = true; }
+    static const auto& input(Terminal& terminal) { return terminal.input_; }
+};
+
 namespace {
 void require(bool condition, const char* reason) {
     if (!condition) throw std::runtime_error(reason);
@@ -41,7 +51,8 @@ void command(Terminal& term, std::wstring_view text) {
 }
 }
 
-int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
+int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
+    if (std::wstring_view(arguments) == L"--dependency-check") return checkVt() ? 0 : 1;
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
     const auto invalidImage = scratch / L"invalid-bash.exe";
     try {
@@ -58,9 +69,44 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 "Nonexistent startup directory");
         Config config;
         config.directory = *directory;
+        config.bash = environment(L"STILL_TEST_BASH");
         auto window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                       nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
+        {
+            Terminal rendering(window, 5, config, config.directory);
+            rendering.focus(true);
+            TerminalTestAccess::output(rendering, "\x1b[?1004h");
+            rendering.focus(true);
+            rendering.focus(false);
+            rendering.focus(false);
+            const auto& focusReports = TerminalTestAccess::input(rendering);
+            require(focusReports.size() == 2 && focusReports.front() == "\x1b[I" && focusReports.back() == "\x1b[O",
+                    "Focus reports follow logical transitions and initial mode negotiation");
+            TerminalTestAccess::output(rendering, "\x1b=");
+            require(rendering.applicationKeypad(), "VT application keypad mode is tracked");
+            rendering.key(GHOSTTY_KEY_NUMPAD_1, 0, GHOSTTY_KEY_ACTION_PRESS);
+            require(focusReports.back() == "\x1bOq", "Application keypad emits the physical-key escape sequence");
+            TerminalTestAccess::output(rendering, "\x1b[?1035h");
+            require(!rendering.applicationKeypad(), "Mode 1035 keeps the keypad numeric");
+            TerminalTestAccess::output(rendering, "\x1b[?1035l\x1b>");
+            require(!rendering.applicationKeypad(), "VT numeric keypad mode is restored");
+            rendering.key(GHOSTTY_KEY_NUMPAD_1, GHOSTTY_MODS_NUM_LOCK, GHOSTTY_KEY_ACTION_PRESS, "1");
+            require(focusReports.back() == "1", "Numeric keypad still produces translated text");
+            TerminalTestAccess::output(rendering, "\x1b[4:2;58;2;4;5;6m中\x1b[0m");
+            const auto& first = rendering.frame().rows.at(0).at(0);
+            require(first.text == L"中" && first.width == 2 &&
+                    first.underline == GHOSTTY_SGR_UNDERLINE_DOUBLE && first.underlineColor == 0x040506,
+                    "Double underline keeps its RGB color and two-cell width");
+            TerminalTestAccess::output(rendering, "\x1b[HNEW");
+            TerminalTestAccess::failFrame(rendering);
+            require(rendering.frame().rows.at(0).at(0).text == L"中", "Failed frame preserves the last complete snapshot");
+            waitUntil([&] { return screen(rendering).starts_with(L"NEW"); }, "A failed dirty row is retried");
+            TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HHOLD");
+            require(rendering.frameDelay() > 0 && screen(rendering).starts_with(L"NEW"),
+                    "Synchronized output retains the previous frame and schedules a deadline");
+            waitUntil([&] { return screen(rendering).starts_with(L"HOLD"); }, "An unmatched hold expires");
+        }
         {
             Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
             missingFolder.start();
@@ -88,6 +134,24 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             require(buffered.paste(L"12345", false) == PasteResult::QueueFull, "Reject paste that cannot fit");
             require(buffered.paste(L"1234", false) == PasteResult::Queued, "Rejected paste did not consume capacity");
             require(buffered.paste(L"x", false) == PasteResult::QueueFull, "Full queue reports rejection");
+            require(buffered.key(GHOSTTY_KEY_ENTER, 0, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued,
+                    "Interactive reserve remains available at the paste limit");
+            TerminalTestAccess::output(buffered, "\x1b[5n");
+            const auto& input = TerminalTestAccess::input(buffered);
+            require(input.size() == 4 && input[1] == "1234" && input[2] == "\r" && input[3] == "\x1b[0n",
+                    "Pastes, keyboard events and protocol replies share FIFO order");
+            require(buffered.key(GHOSTTY_KEY_UNIDENTIFIED, 0, GHOSTTY_KEY_ACTION_PRESS, std::string(65537, 'a'))
+                == PasteResult::QueueFull && buffered.warning() != nullptr,
+                "Full interactive queue explicitly rejects input and produces a visible warning");
+        }
+        {
+            Terminal brokenPipe(window, 6, config, config.directory);
+            brokenPipe.start();
+            waitUntil([&] { return brokenPipe.status().empty(); }, "Start session for output-fault injection");
+            command(brokenPipe, L"sleep .3; printf 'output\\n'; sleep 30");
+            TerminalTestAccess::failRead(brokenPipe);
+            waitUntil([&] { return brokenPipe.finished(); }, "Output failure cancels and joins session workers");
+            require(brokenPipe.status() == L"Session I/O failed.", "Output failure remains visible after teardown");
         }
         {
             Config fallback = config;
@@ -139,8 +203,12 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             require(term.copy() == L"FIND", "Pointer selection and copying");
             term.clearSearch();
             require(term.copy() == L"FIND", "Clearing search preserves pointer selection");
+            TerminalTestAccess::failResize(term);
             term.resize(95, 30, 10, 19);
-            require(term.frame().rows.size() == 30, "Resize VT viewport");
+            waitUntil([&] { return term.frame().rows.size() == 30; }, "Resize VT viewport");
+            command(term, L"printf 'GRID_%s\\n' \"$(stty size)\"");
+            waitUntil([&] { return screen(term).find(L"GRID_30 95") != std::wstring::npos; },
+                      "ConPTY and VT agree on the grid size");
 
             command(term, L"printf '\\033[?25l\\033[5m%s%s\\033[0m\\n' 'TEXT_' 'BLINK'; sleep 1; printf '\\033[?25h'");
             waitUntil([&] {
@@ -187,9 +255,20 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
             term.key(GHOSTTY_KEY_Z, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Z");
             term.key(GHOSTTY_KEY_Q, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Q");
             waitUntil([&] { return screen(term).find(L"VIM_EXITED") != std::wstring::npos; }, "Return from Vim");
-            command(term, L"sleep 30 & wait");
+            command(term, L"sleep 30 & printf 'CHILD_%s\\n' \"$!\"; wait");
+            waitUntil([&] {
+                const auto text = screen(term);
+                auto marker = text.find(L"CHILD_");
+                while (marker != text.npos) {
+                    if (marker + 6 < text.size() && iswdigit(text[marker + 6])) return true;
+                    marker = text.find(L"CHILD_", marker + 6);
+                }
+                return false;
+            }, "Child process started before closing");
+            const auto closing = GetTickCount64();
             term.stop();
             waitUntil([&] { return term.finished(); }, "Close ConPTY with active child");
+            require(GetTickCount64() - closing < 5000, "Normal shutdown meets the five-second deadline");
         }
         DestroyWindow(window);
         std::filesystem::remove(scratch);

@@ -1,13 +1,17 @@
 #include "terminal.h"
+#include <bcrypt.h>
+#include <delayimp.h>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
+#include <memory>
 #include <utility>
 
 namespace {
 constexpr size_t InputCapacity = 8 * 1024 * 1024;
+constexpr size_t InteractiveReserve = 64 * 1024;
 class Handle {
 public:
     HANDLE value = nullptr;
@@ -50,15 +54,29 @@ struct ConsoleHandles {
     static constexpr DWORD ids[]{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
     std::lock_guard<std::mutex> lock{spawnMutex};
     HANDLE existing[std::size(ids)]{};
+    bool changed[std::size(ids)]{};
+    bool ready = true;
     ConsoleHandles() {
         for (size_t index = 0; index < std::size(ids); ++index) {
             existing[index] = GetStdHandle(ids[index]);
-            SetStdHandle(ids[index], nullptr);
+            if (existing[index] == INVALID_HANDLE_VALUE) {
+                ready = false;
+                break;
+            }
+            if (!existing[index]) continue;
+            // A null value clears the standard handle for the legacy ConPTY spawn.
+            #pragma warning(suppress: 6387)
+            changed[index] = SetStdHandle(ids[index], nullptr) != FALSE;
+            if (!changed[index]) {
+                ready = false;
+                break;
+            }
         }
     }
     ~ConsoleHandles() {
         for (size_t index = 0; index < std::size(ids); ++index)
-            SetStdHandle(ids[index], existing[index]);
+            if (changed[index] && !SetStdHandle(ids[index], existing[index]))
+                OutputDebugStringW(L"Still Terminal: could not restore a standard handle.\n");
     }
 };
 
@@ -93,10 +111,75 @@ bool hasMode(GhosttyTerminal terminal, GhosttyMode mode) {
     return ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &config) == GHOSTTY_SUCCESS &&
            config.value;
 }
+
+HMODULE verifiedGhostty = nullptr;
+
+HMODULE loadGhostty() {
+    std::wstring path(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+    if (!length || length >= path.size()) return nullptr;
+    path.resize(length);
+    const auto directory = path.find_last_of(L"\\/");
+    if (directory == path.npos) return nullptr;
+    path.replace(directory + 1, path.npos, L"ghostty-vt.dll");
+    Handle file, mapping;
+    file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    FILE_ATTRIBUTE_TAG_INFO attributes{};
+    LARGE_INTEGER size{};
+    if (file.value == INVALID_HANDLE_VALUE ||
+        !GetFileInformationByHandleEx(file.value, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+        attributes.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY) ||
+        !GetFileSizeEx(file.value, &size) || size.QuadPart <= 0 || size.QuadPart > 64 * 1024 * 1024)
+        return nullptr;
+    mapping.value = CreateFileMappingW(file.value, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (!mapping.value) return nullptr;
+    auto* bytes = MapViewOfFile(mapping.value, FILE_MAP_READ, 0, 0, 0);
+    if (!bytes) return nullptr;
+    BCRYPT_ALG_HANDLE algorithm{};
+    std::array<uint8_t, 32> actual{};
+    bool valid = false;
+    if (BCryptOpenAlgorithmProvider(&algorithm, BCRYPT_SHA256_ALGORITHM, nullptr, 0) >= 0) {
+        valid = BCryptHash(algorithm, nullptr, 0, static_cast<PUCHAR>(bytes), static_cast<ULONG>(size.QuadPart),
+                           actual.data(), static_cast<ULONG>(actual.size())) >= 0;
+        BCryptCloseAlgorithmProvider(algorithm, 0);
+    }
+    UnmapViewOfFile(bytes);
+    if (!valid) return nullptr;
+    constexpr std::string_view expected = GHOSTTY_DLL_SHA256;
+    constexpr char hex[] = "0123456789abcdef";
+    for (size_t i = 0; i < actual.size(); ++i) {
+        if (expected[i * 2] != hex[actual[i] >> 4] || expected[i * 2 + 1] != hex[actual[i] & 15])
+            return nullptr;
+    }
+    return LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
+FARPROC WINAPI ghosttyDelayHook(unsigned notice, PDelayLoadInfo info) {
+    if (notice != dliNotePreLoadLibrary || std::strcmp(info->szDll, "ghostty-vt.dll")) return nullptr;
+    if (!verifiedGhostty)
+        RaiseException(VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND), EXCEPTION_NONCONTINUABLE, 0, nullptr);
+    return reinterpret_cast<FARPROC>(verifiedGhostty);
+}
+
+bool resolveGhosttyImports() {
+    __try {
+        return SUCCEEDED(__HrLoadAllImportsForDll("ghostty-vt.dll"));
+    } __except (GetExceptionCode() == VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND) ||
+                GetExceptionCode() == VcppException(ERROR_SEVERITY_ERROR, ERROR_PROC_NOT_FOUND)
+                ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+}
+
+extern "C" const PfnDliHook __pfnDliNotifyHook2 = ghosttyDelayHook;
+
 bool checkVt() {
-    if (std::string_view(ghostty_version()) != "1.0.2") return false;
+    if (!verifiedGhostty) verifiedGhostty = loadGhostty();
+    if (!verifiedGhostty || !resolveGhosttyImports()) return false;
+    const auto* version = ghostty_version();
+    if (!version || std::string_view(version) != "1.0.2") return false;
     for (auto feature : {GHOSTTY_BUILD_INFO_FEATURE_RENDER_STATE, GHOSTTY_BUILD_INFO_FEATURE_INPUT_ENCODE,
                          GHOSTTY_BUILD_INFO_FEATURE_SELECTION, GHOSTTY_BUILD_INFO_FEATURE_SEARCH,
                          GHOSTTY_BUILD_INFO_FEATURE_FORMATTER, GHOSTTY_BUILD_INFO_FEATURE_GRID_INTROSPECTION}) {
@@ -104,28 +187,6 @@ bool checkVt() {
         if (ghostty_build_info(feature, &enabled) != GHOSTTY_SUCCESS || !enabled) return false;
     }
     return true;
-}
-
-void benchmarkEvent(const wchar_t* name) {
-    static const std::wstring path = [] {
-        DWORD size = GetEnvironmentVariableW(L"STILL_BENCH_LOG", nullptr, 0);
-        if (!size) return std::wstring{};
-        std::wstring value(size, L'\0');
-        DWORD copied = GetEnvironmentVariableW(L"STILL_BENCH_LOG", value.data(), size);
-        if (!copied || copied >= size) return std::wstring{};
-        value.resize(copied);
-        return value;
-    }();
-    if (path.empty()) return;
-    LARGE_INTEGER timestamp{};
-    QueryPerformanceCounter(&timestamp);
-    Handle file;
-    file.value = CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                             OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file.value == INVALID_HANDLE_VALUE) return;
-    auto line = narrow(name) + " " + std::to_string(timestamp.QuadPart) + "\n";
-    DWORD written = 0;
-    WriteFile(file.value, line.data(), static_cast<DWORD>(line.size()), &written, nullptr);
 }
 
 Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory)
@@ -142,8 +203,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_mouse_encoder_new(nullptr, &mouseEncoder_) == GHOSTTY_SUCCESS &&
         ghostty_mouse_event_new(nullptr, &mouseEvent_) == GHOSTTY_SUCCESS;
     if (!ready_) {
-        status_ = L"Could not initialize the terminal.";
         done_ = true;
+        ++instances_;
         return;
     }
     auto foreground = rgb(config.foreground);
@@ -151,8 +212,12 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &config_.scrollback);
+    // Honor DECKPAM by default. Applications can still enable DEC mode 1035 to request numeric keys.
+    GhosttyTerminalModeConfig keypad{};
+    keypad.mode = GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK;
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &keypad);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
-    GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) {
+    GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (!self.pasteBuffer_) {
             self.send(view({bytes, size}));
@@ -167,15 +232,24 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
-    GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) {
+    GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        if (active && !self.renderHold_) {
+        if (active && !self.renderHold_) try {
             std::lock_guard lock(self.snapshotMutex_);
-            ghostty_render_state_update(self.snapshot_, term);
+            if (ghostty_render_state_update(self.snapshot_, term) != GHOSTTY_SUCCESS)
+                self.snapshotBlocked_ = true;
+        } catch (...) { self.snapshotBlocked_ = true; }
+        if (!active) {
+            self.renderHold_ = 0;
+            self.holdDeadline_ = 0;
+            self.snapshotBlocked_ = false;
+        } else if (!self.renderHold_) {
+            self.renderHold_ = GetTickCount64();
+            self.holdDeadline_ = self.renderHold_ + 1000;
         }
-        self.renderHold_ = active ? GetTickCount64() : 0;
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(hold));
+    ++instances_;
 }
 
 Terminal::~Terminal() {
@@ -192,20 +266,38 @@ Terminal::~Terminal() {
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
     if (terminal_) ghostty_terminal_free(terminal_);
+    --instances_;
 }
 
 void Terminal::start() {
     if (!ready_ || worker_.joinable()) return;
-    try { worker_ = std::thread(&Terminal::run, this); }
-    catch (...) { finish(L"Could not start the Git Bash worker."); }
+    try {
+        worker_ = std::thread([this] {
+            try { run(); }
+            catch (...) { ioFailed_ = true; }
+            // Run's local process, console and pipe owners are gone before the GUI may join.
+            done_ = true;
+            notify();
+        });
+    }
+    catch (...) {
+        ioFailed_ = true;
+        done_ = true;
+        notify();
+    }
 }
 
 void Terminal::stop() {
-    stopping_ = true;
+    if (!stopping_.exchange(true)) stopTime_ = GetTickCount64();
     if (control_) SetEvent(control_);
 }
 
-void Terminal::notify() {
+bool Terminal::shutdownOverdue() const {
+    const auto since = stopTime_.load();
+    return since && !done_ && GetTickCount64() - since >= 5000;
+}
+
+void Terminal::notify() noexcept {
     if (!notified_.exchange(true) && !PostMessageW(window_, SessionUpdate, id_, 0)) notified_ = false;
 }
 
@@ -216,20 +308,37 @@ void Terminal::finish(std::wstring status, RecoveryAction recovery) {
         recovery_ = recovery;
     }
     stopWriter();
-    done_ = true;
-    notify();
 }
 
-void Terminal::send(std::string_view bytes) {
-    if (!bytes.empty() && bytes.size() <= InputCapacity) queueInput(std::string(bytes));
+PasteResult Terminal::send(std::string_view bytes) noexcept {
+    auto result = PasteResult::QueueFull;
+    try {
+        if (bytes.size() <= InputCapacity) result = queueInput(std::string(bytes), InteractiveReserve);
+    } catch (...) {}
+    if (result == PasteResult::QueueFull) {
+        const auto now = GetTickCount64();
+        if (inputWarningUntil_ <= now) {
+            inputWarningUntil_ = now + 3000;
+            notify();
+        }
+    }
+    return result;
 }
 
-PasteResult Terminal::queueInput(std::string bytes) {
+const wchar_t* Terminal::warning() const {
+    if (ioFailed_) return L"Session I/O failed. Restart Git Bash.";
+    if (resizeFailed_) return L"Terminal resize failed.";
+    if (inputWarningUntil_ > GetTickCount64()) return L"Input queue full. Some input was rejected.";
+    return nullptr;
+}
+
+PasteResult Terminal::queueInput(std::string bytes, size_t reserve) {
     if (bytes.empty()) return PasteResult::Queued;
     {
         std::lock_guard lock(queueMutex_);
         if (writerStopped_ || stopping_) return PasteResult::Unavailable;
-        if (bytes.size() > InputCapacity - inputBytes_) return PasteResult::QueueFull;
+        if (input_.size() >= 8192 || inputBytes_ + bytes.size() > InputCapacity + reserve)
+            return PasteResult::QueueFull;
         const auto size = bytes.size();
         input_.emplace_back(std::move(bytes));
         inputBytes_ += size;
@@ -268,7 +377,16 @@ void Terminal::reportReady(std::string_view bytes) {
         benchmarkTail_.erase(0, benchmarkTail_.size() - start.size());
 }
 
+void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
+    std::lock_guard lock(terminalMutex_);
+    ghostty_terminal_vt_write(terminal_, bytes, size);
+    const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
+    if (reporting && !focusReporting_ && focused_) send("\x1b[I");
+    focusReporting_ = reporting;
+}
+
 void Terminal::run() {
+    if (stopping_) return;
     const auto comparisonFile = environment(L"STILL_BENCH_COMPARE_FILE");
     const bool comparison = !comparisonFile.empty();
     const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
@@ -285,12 +403,13 @@ void Terminal::run() {
         finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
         return;
     }
-    Handle inputRead, inputWrite, outputRead, outputWrite, job, process, mainThread;
+    Handle inputRead, inputWrite, outputWrite, job, process, mainThread;
     Pseudoconsole console;
+    Handle outputRead;
     COORD size{};
     {
         std::lock_guard lock(terminalMutex_);
-        size = {static_cast<SHORT>(columns_), static_cast<SHORT>(lines_)};
+        size = {static_cast<SHORT>(desiredSize_.columns), static_cast<SHORT>(desiredSize_.rows)};
     }
     if (!CreatePipe(&inputRead.value, &inputWrite.value, nullptr, 0) ||
         !CreatePipe(&outputRead.value, &outputWrite.value, nullptr, 0) ||
@@ -324,14 +443,15 @@ void Terminal::run() {
         command = L"\"" + bash + L"\" --noprofile --norc -i";
     if (comparison) command += L" \"" + script + L"\"";
     auto environment = bashEnvironment();
+    if (stopping_) return;
     BOOL created = FALSE;
     DWORD error = 0;
     {
         ConsoleHandles handles;
-        created = CreateProcessW(bash.c_str(), command.data(), nullptr, nullptr, FALSE,
+        if (handles.ready) created = CreateProcessW(bash.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                                 environment.data(), initialDirectory_.c_str(), &startup.StartupInfo, &child);
-        if (!created) error = GetLastError();
+        if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;
     }
     if (!created) {
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
@@ -358,19 +478,37 @@ void Terminal::run() {
     std::thread writer;
     bool started = false;
     try {
-        reader = std::thread([&] {
-            std::array<uint8_t, 32768> buffer{};
+        reader = std::thread([&] { try {
+            std::vector<uint8_t> buffer(32768);
             DWORD count = 0;
+            ULONGLONG nextBackgroundUpdate = 0;
             while (ReadFile(outputRead.value, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) && count) {
-                reportReady({reinterpret_cast<const char*>(buffer.data()), count});
-                {
-                    std::lock_guard lock(terminalMutex_);
-                    ghostty_terminal_vt_write(terminal_, buffer.data(), count);
+#ifdef STILL_SMOKE_TESTS
+                if (failNextRead_.exchange(false)) {
+                    ioFailed_ = true;
+                    SetEvent(control_);
+                    return;
                 }
-                notify();
+#endif
+                reportReady({reinterpret_cast<const char*>(buffer.data()), count});
+                for (DWORD offset = 0; offset < count; offset += 4096)
+                    consumeOutput(buffer.data() + offset, std::min<DWORD>(4096, count - offset));
+                const auto now = GetTickCount64();
+                if (visible_ || now >= nextBackgroundUpdate) {
+                    nextBackgroundUpdate = now + 250;
+                    notify();
+                }
             }
+            if (!stopping_ && WaitForSingleObject(process.value, 0) == WAIT_TIMEOUT) {
+                ioFailed_ = true;
+                SetEvent(control_);
+            }
+        } catch (...) {
+            ioFailed_ = true;
+            SetEvent(control_);
+        }
         });
-        writer = std::thread([&] {
+        writer = std::thread([&] { try {
             for (;;) {
                 std::string bytes;
                 {
@@ -380,11 +518,14 @@ void Terminal::run() {
                     bytes = std::move(input_.front());
                     input_.pop_front();
                 }
-                for (size_t sent = 0; sent < bytes.size();) {
+                for (size_t sent = 0; sent < bytes.size() && !stopping_;) {
                     DWORD count = 0;
                     if (!WriteFile(inputWrite.value, bytes.data() + sent,
                                    static_cast<DWORD>(bytes.size() - sent), &count, nullptr) || !count) {
-                        stopWriter();
+                        if (!stopping_ && WaitForSingleObject(process.value, 0) == WAIT_TIMEOUT) {
+                            ioFailed_ = true;
+                            SetEvent(control_);
+                        }
                         return;
                     }
                     sent += count;
@@ -392,12 +533,15 @@ void Terminal::run() {
                 std::lock_guard lock(queueMutex_);
                 inputBytes_ -= bytes.size();
             }
-        });
+        } catch (...) {
+            ioFailed_ = true;
+            SetEvent(control_);
+        } });
         started = !stopping_ && ResumeThread(mainThread.value) != DWORD(-1);
     } catch (...) {
         started = false;
     }
-    if (started) {
+    if (started) try {
         {
             std::lock_guard lock(terminalMutex_);
             status_.clear();
@@ -413,23 +557,30 @@ void Terminal::run() {
             }
         }
         HANDLE events[]{process.value, control_};
-        while (!stopping_ && WaitForMultipleObjects(2, events, FALSE, INFINITE) == WAIT_OBJECT_0 + 1) {
-            COORD next{};
-            {
-                std::lock_guard lock(terminalMutex_);
-                next = {static_cast<SHORT>(columns_), static_cast<SHORT>(lines_)};
-            }
-            if (size.X != next.X || size.Y != next.Y) {
-                if (SUCCEEDED(ResizePseudoConsole(console.value, next))) size = next;
-            }
+        while (!stopping_ && !ioFailed_) {
+            const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            if (result != WAIT_OBJECT_0 + 1 || stopping_ || ioFailed_) break;
+            updateSize(size, console.value);
         }
-    }
+    } catch (...) { ioFailed_ = true; }
+    stop();
     DWORD exitCode = 0;
     GetExitCodeProcess(process.value, &exitCode);
     job.reset();
     stopWriter();
+    if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
+#ifdef STILL_WINDOW_TESTS
+    if (stallShutdown_) Sleep(15000);
+#endif
     // Windows 10 can block here until the output pipe is drained by the reader.
-    if (!reader.joinable()) outputRead.reset();
+    if (!reader.joinable() || ioFailed_) {
+        if (reader.joinable()) {
+            while (WaitForSingleObject(reader.native_handle(), 20) == WAIT_TIMEOUT)
+                CancelSynchronousIo(reader.native_handle());
+            reader.join();
+        }
+        outputRead.reset();
+    }
     console.close();
     if (writer.joinable()) writer.join();
     if (reader.joinable()) reader.join();
@@ -440,77 +591,146 @@ void Terminal::run() {
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
-    if (columns == columns_ && rows == lines_ && width == cellWidth_ && height == cellHeight_) return;
-    if (ghostty_terminal_resize(terminal_, columns, rows, width, height) != GHOSTTY_SUCCESS) return;
-    columns_ = columns;
-    lines_ = rows;
-    cellWidth_ = width;
-    cellHeight_ = height;
+    const Size next{columns, rows, width, height};
+    if (desiredSize_ == next && !resizeFailed_) return;
+    desiredSize_ = next;
     SetEvent(control_);
+}
+
+void Terminal::updateSize(COORD& confirmed, HPCON console) {
+    for (int attempt = 0; attempt < 3 && !stopping_ && !ioFailed_; ++attempt) {
+        Size requested;
+        {
+            std::lock_guard lock(terminalMutex_);
+            requested = desiredSize_;
+        }
+        COORD next{static_cast<SHORT>(requested.columns), static_cast<SHORT>(requested.rows)};
+        bool confirmedRequest = confirmed.X == next.X && confirmed.Y == next.Y;
+        if (!confirmedRequest) {
+#ifdef STILL_SMOKE_TESTS
+            if (!failNextResize_.exchange(false))
+#endif
+                confirmedRequest = SUCCEEDED(ResizePseudoConsole(console, next));
+        }
+        if (confirmedRequest) {
+            confirmed = next;
+            std::lock_guard lock(terminalMutex_);
+            if (ghostty_terminal_resize(terminal_, requested.columns, requested.rows,
+                                        requested.width, requested.height) == GHOSTTY_SUCCESS) {
+                columns_ = requested.columns;
+                lines_ = requested.rows;
+                cellWidth_ = requested.width;
+                cellHeight_ = requested.height;
+                resizeFailed_ = false;
+                notify();
+                return;
+            }
+        }
+        if (attempt < 2) Sleep(50);
+    }
+    COORD applied{};
+    {
+        std::lock_guard lock(terminalMutex_);
+        applied = {static_cast<SHORT>(columns_), static_cast<SHORT>(lines_)};
+    }
+    if (!stopping_ && !ioFailed_ && (confirmed.X != applied.X || confirmed.Y != applied.Y) &&
+        SUCCEEDED(ResizePseudoConsole(console, applied))) confirmed = applied;
+    resizeFailed_ = true;
+    notify();
 }
 
 const Frame& Terminal::frame() {
     if (!ready_) return frame_;
-    std::unique_lock capture(terminalMutex_);
-    std::lock_guard snapshotLock(snapshotMutex_);
-    {
+    const auto now = GetTickCount64();
+    if (frameRetry_ > now) return frame_;
+    frameRetry_ = 0;
+    auto retry = [&]() -> const Frame& {
+        frameRetry_ = now + 100;
+        return frame_;
+    };
+    try {
+        std::unique_lock capture(terminalMutex_);
+        std::lock_guard snapshotLock(snapshotMutex_);
         if (renderHold_ && GetTickCount64() - renderHold_ >= 1000) {
             GhosttyTerminalModeConfig mode{};
             mode.mode = GHOSTTY_MODE_SYNCHRONIZED_OUTPUT;
-            ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE, &mode);
+            if (ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE, &mode) != GHOSTTY_SUCCESS)
+                return retry();
             renderHold_ = 0;
+            holdDeadline_ = 0;
+            snapshotBlocked_ = false;
         }
-        if (!renderHold_) ghostty_render_state_begin_update(snapshot_, terminal_);
+        if (snapshotBlocked_) return frame_;
+        const bool update = !renderHold_;
+        const auto begin = update ? ghostty_render_state_begin_update(snapshot_, terminal_) : GHOSTTY_SUCCESS;
         const auto columns = columns_;
         capture.unlock();
-        ghostty_render_state_end_update(snapshot_);
+        const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
+        if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry();
         GhosttyRenderStateColors colors{};
         colors.size = sizeof(colors);
-        ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors);
-        frame_.background = rgb(colors.background);
-        frame_.foreground = rgb(colors.foreground);
-        frame_.cursorColor = colors.cursor_has_value ? rgb(colors.cursor) : frame_.foreground;
-        frame_.cursor.size = sizeof(frame_.cursor);
-        ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_CURSOR, &frame_.cursor);
+        GhosttyRenderStateCursor cursor{};
+        cursor.size = sizeof(cursor);
         uint16_t lines = 0;
-        ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_ROWS, &lines);
-        frame_.rows.resize(lines);
-        blinkingRows_.resize(lines);
-        ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows_);
-        uint16_t y = 0;
-        while (ghostty_render_state_row_iterator_next_dirty(rows_, &y) && y < lines) {
-            auto& row = frame_.rows[y];
+        if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_COLORS, &colors) != GHOSTTY_SUCCESS ||
+            ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_CURSOR, &cursor) != GHOSTTY_SUCCESS ||
+            ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_ROWS, &lines) != GHOSTTY_SUCCESS ||
+            ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_ROW_ITERATOR, &rows_) != GHOSTTY_SUCCESS)
+            return retry();
+        struct RowUpdate {
+            uint16_t index;
             bool blinking = false;
-            blinkingRows_[y] = false;
-            row.clear();
+            std::vector<Cell> cells;
+        };
+        std::vector<RowUpdate> updates;
+        uint16_t y = 0;
+        while (ghostty_render_state_row_iterator_next_dirty(rows_, &y)) {
+#ifdef STILL_SMOKE_TESTS
+            if (std::exchange(failNextFrame_, false)) return retry();
+#endif
+            if (y >= lines) return retry();
+            auto& change = updates.emplace_back(RowUpdate{y});
+            auto& row = change.cells;
             row.reserve(columns);
             GhosttyRenderStateRowSelection selected{};
             selected.size = sizeof(selected);
-            bool hasSelection = ghostty_render_state_row_get(rows_, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION,
-                                                              &selected) == GHOSTTY_SUCCESS;
-            if (ghostty_render_state_row_get(rows_, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells_) != GHOSTTY_SUCCESS) continue;
+            const auto selection = ghostty_render_state_row_get(rows_, GHOSTTY_RENDER_STATE_ROW_DATA_SELECTION, &selected);
+            if (selection != GHOSTTY_SUCCESS && selection != GHOSTTY_NO_VALUE) return retry();
+            if (ghostty_render_state_row_get(rows_, GHOSTTY_RENDER_STATE_ROW_DATA_CELLS, &cells_) != GHOSTTY_SUCCESS)
+                return retry();
             while (ghostty_render_state_row_cells_next(cells_)) {
                 auto& cell = row.emplace_back();
-                cell.foreground = frame_.foreground;
-                cell.background = frame_.background;
+                cell.foreground = rgb(colors.foreground);
+                cell.background = rgb(colors.background);
                 GhosttyColorRgb color{};
-                if (ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR,
-                                                       &color) == GHOSTTY_SUCCESS) cell.foreground = rgb(color);
-                if (ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR,
-                                                       &color) == GHOSTTY_SUCCESS) cell.background = rgb(color);
+                const auto foreground = ghostty_render_state_row_cells_get(
+                    cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_FG_COLOR, &color);
+                if (foreground == GHOSTTY_SUCCESS) cell.foreground = rgb(color);
+                else if (foreground != GHOSTTY_NO_VALUE) return retry();
+                const auto background = ghostty_render_state_row_cells_get(
+                    cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_BG_COLOR, &color);
+                if (background == GHOSTTY_SUCCESS) cell.background = rgb(color);
+                else if (background != GHOSTTY_NO_VALUE) return retry();
                 GhosttyStyle style{};
-                ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style);
+                if (ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_STYLE, &style)
+                    != GHOSTTY_SUCCESS) return retry();
                 cell.flags = style.flags;
-                cell.underline = GHOSTTY_STYLE_UNDERLINE(style) != 0;
+                cell.underline = static_cast<GhosttySgrUnderline>(GHOSTTY_STYLE_UNDERLINE(style));
                 if (cell.flags & GHOSTTY_STYLE_FLAG_INVERSE) std::swap(cell.foreground, cell.background);
-                if (hasSelection && row.size() - 1 >= selected.start_x && row.size() - 1 <= selected.end_x) {
+                if (selection == GHOSTTY_SUCCESS && row.size() - 1 >= selected.start_x && row.size() - 1 <= selected.end_x) {
                     cell.foreground = 0xffffff;
                     cell.background = 0x405774;
                 }
+                cell.underlineColor = cell.foreground;
+                if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB)
+                    cell.underlineColor = rgb(style.underline_color.value.rgb);
+                if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_PALETTE)
+                    cell.underlineColor = rgb(colors.palette[style.underline_color.value.palette]);
                 GhosttyCell raw{};
                 GhosttyCellWide wide = GHOSTTY_CELL_WIDE_NARROW;
-                ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw);
-                ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide);
+                if (ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw)
+                        != GHOSTTY_SUCCESS ||
+                    ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide) != GHOSTTY_SUCCESS) return retry();
                 cell.width = wide == GHOSTTY_CELL_WIDE_NARROW ? 1 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 0;
                 if (!cell.width || (cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) continue;
                 std::array<uint8_t, 32> shortText{};
@@ -524,15 +744,39 @@ const Frame& Terminal::frame() {
                 } else if (result == GHOSTTY_SUCCESS) {
                     cell.text = widen(view({text.ptr, text.len}));
                 }
-                blinking |= (cell.flags & GHOSTTY_STYLE_FLAG_BLINK) &&
+                if (result != GHOSTTY_SUCCESS) return retry();
+                change.blinking |= (cell.flags & GHOSTTY_STYLE_FLAG_BLINK) &&
                             (!cell.text.empty() || cell.underline || (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH));
             }
-            blinkingRows_[y] = blinking;
         }
+        frame_.rows.reserve(lines);
+        blinkingRows_.reserve(lines);
+        frame_.rows.resize(lines);
+        blinkingRows_.resize(lines);
+        for (auto& change : updates) {
+            frame_.rows[change.index] = std::move(change.cells);
+            blinkingRows_[change.index] = change.blinking;
+        }
+        frame_.background = rgb(colors.background);
+        frame_.foreground = rgb(colors.foreground);
+        frame_.cursorColor = colors.cursor_has_value ? rgb(colors.cursor) : frame_.foreground;
+        frame_.cursor = cursor;
         frame_.hasBlinkingText = std::any_of(blinkingRows_.begin(), blinkingRows_.end(), [](bool value) { return value; });
         ghostty_render_state_clean(snapshot_);
+        return frame_;
+    } catch (...) { return retry(); }
+}
+
+UINT Terminal::frameDelay() const {
+    const auto now = GetTickCount64();
+    UINT delay = 0;
+    const auto warning = inputWarningUntil_.load();
+    for (auto deadline : {holdDeadline_.load(), frameRetry_.load(), warning > now ? warning : 0}) {
+        if (!deadline) continue;
+        const auto wait = static_cast<UINT>(deadline > now ? deadline - now : 1);
+        delay = delay ? std::min(delay, wait) : wait;
     }
-    return frame_;
+    return delay;
 }
 
 std::wstring Terminal::title() {
@@ -571,11 +815,13 @@ std::wstring Terminal::retryDirectory() {
 
 std::wstring Terminal::status() {
     std::lock_guard lock(terminalMutex_);
+    if (!ready_) return L"Could not initialize the terminal.";
+    if (ioFailed_ && done_) return L"Session I/O failed.";
     return status_;
 }
 
-void Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text) {
-    if (!ready_ || done_) return;
+PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text) {
+    if (!ready_ || done_) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
     ghostty_key_encoder_set_from_terminal(keyEncoder_, terminal_);
     ghostty_key_event_set_key(keyEvent_, key);
@@ -595,13 +841,15 @@ void Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, st
         result = ghostty_key_encoder_encode(keyEncoder_, keyEvent_, extra.data(), extra.size(), &written);
         bytes = extra.data();
     }
-    if (result != GHOSTTY_SUCCESS || !written) return;
-    if (action != GHOSTTY_KEY_ACTION_RELEASE) {
+    if (result != GHOSTTY_SUCCESS) return PasteResult::Unavailable;
+    if (!written) return PasteResult::Queued;
+    const auto queued = send(view({bytes, written}));
+    if (queued == PasteResult::Queued && action != GHOSTTY_KEY_ACTION_RELEASE) {
         GhosttyTerminalScrollViewport bottom{};
         bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         ghostty_terminal_scroll_viewport(terminal_, bottom);
     }
-    send(view({bytes, written}));
+    return queued;
 }
 
 bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
@@ -634,9 +882,17 @@ bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, Ghost
 }
 
 void Terminal::focus(bool focused) {
-    if (!ready_) return;
+    if (!ready_ || done_) return;
     std::lock_guard lock(terminalMutex_);
-    if (hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT)) send(focused ? "\x1b[I" : "\x1b[O");
+    if (std::exchange(focused_, focused) != focused && focusReporting_)
+        send(focused ? "\x1b[I" : "\x1b[O");
+}
+
+bool Terminal::applicationKeypad() {
+    if (!ready_ || done_) return false;
+    std::lock_guard lock(terminalMutex_);
+    return hasMode(terminal_, GHOSTTY_MODE_KEYPAD_KEYS) &&
+           !hasMode(terminal_, GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK);
 }
 
 void Terminal::scroll(int lines) {
@@ -694,12 +950,11 @@ std::wstring Terminal::copy() {
     ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
     uint8_t* output = nullptr;
     size_t size = 0;
-    std::wstring result;
-    if (ghostty_formatter_format_alloc(formatter, nullptr, &output, &size) == GHOSTTY_SUCCESS)
-        result = widen(view({output, size}));
-    ghostty_free(nullptr, output, size);
+    const auto result = ghostty_formatter_format_alloc(formatter, nullptr, &output, &size);
     ghostty_formatter_free(formatter);
-    return result;
+    const auto freeOutput = [size](uint8_t* bytes) { ghostty_free(nullptr, bytes, size); };
+    std::unique_ptr<uint8_t, decltype(freeOutput)> owned(output, freeOutput);
+    return result == GHOSTTY_SUCCESS ? widen(view({output, size})) : std::wstring{};
 }
 
 PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {

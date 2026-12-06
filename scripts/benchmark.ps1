@@ -60,6 +60,9 @@ for ($Index = 1; $Index -le $Count; $Index++) {
         if (!$Frame -or !$Ready -or ($Stress -and !$StressEnd)) {
             throw "Launch $Index did not reach its expected milestones. Log: $Log"
         }
+        if ($Events | Where-Object Name -eq 'dropped') {
+            throw "Launch $Index overflowed the benchmark event buffer. Log: $Log"
+        }
         $Process.Refresh()
         $CpuStart = $Process.TotalProcessorTime.TotalMilliseconds
         Start-Sleep -Milliseconds 750

@@ -15,6 +15,7 @@ public:
     bool setFont(float points, UINT dpi);
     bool begin(UINT width, UINT height, uint32_t background);
     bool end();
+    void resetDevice();
     bool software() const { return software_; }
     int cellWidth() const { return cellWidth_; }
     int cellHeight() const { return cellHeight_; }
@@ -31,7 +32,6 @@ public:
 
 private:
     bool createDevice();
-    void resetDevice();
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
 
