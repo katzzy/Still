@@ -2,6 +2,7 @@
 #include "diagnostics.h"
 
 #include <imm.h>
+#include <shellapi.h>
 #include <windowsx.h>
 #include <cmath>
 #include <cwctype>
@@ -33,6 +34,13 @@ static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::Co
 
 constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
     GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
+
+bool linkModifiers(ShortcutStyle style, GhosttyMods mods) {
+    if (mods & GHOSTTY_MODS_ALT_SIDE) return false;
+    constexpr auto alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
+    const auto required = style == ShortcutStyle::Mac ? alt : style == ShortcutStyle::Tui ? ctrl | shift : ctrl;
+    return (mods & ShortcutModifiers) == required;
+}
 
 std::vector<ShortcutBinding> readBindings(const Settings& settings) {
     const std::pair<const wchar_t*, WPARAM> namedKeys[] = {
@@ -231,6 +239,18 @@ POINT Window::contentPoint(const Pane& pane, POINT point) const {
     return {point.x - pane.area.left - padding(), point.y - pane.area.top - padding()};
 }
 
+std::wstring Window::webLinkAt(Pane& pane, POINT point) const {
+    if (!PtInRect(&pane.area, point)) return {};
+    const auto [x, y] = contentPoint(pane, point);
+    if (x < 0 || y < 0) return {};
+    return pane.terminal->webLinkAt(x / graphics_.cellWidth(), y / graphics_.cellHeight());
+}
+
+bool Window::pastDragThreshold(POINT point) const {
+    return std::abs(point.x - input_.dragStart_.x) >= std::max(2, GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) ||
+           std::abs(point.y - input_.dragStart_.y) >= std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_));
+}
+
 void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     if (input_.pointerButtons_.any()) {
         const auto [x, y] = contentPoint(*input_.pointerPane_, point);
@@ -286,9 +306,22 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
         recover();
         return;
     }
+    const auto mods = modifiers();
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && linkModifiers(config_.shortcutStyle, mods)) {
+        auto link = webLinkAt(*selected, point);
+        if (!link.empty()) {
+            if (!doubleClick) {
+                input_.pressedLink_ = std::move(link);
+                input_.pointerPane_ = selected;
+                input_.dragStart_ = point;
+                SetCapture(window_);
+            }
+            return;
+        }
+    }
     input_.pointerPane_ = selected;
     input_.pointerButton_ = button;
-    const bool appMouse = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, modifiers(),
+    const bool appMouse = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mods,
                                             static_cast<float>(x), static_cast<float>(y), true);
     if (appMouse) input_.pointerButtons_.set(button);
     input_.selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse && !doubleClick;
@@ -306,6 +339,10 @@ void Window::move(POINT point) {
     TrackMouseEvent(&tracking);
     bool headerChanged = point.y < header() || (input_.hover_.y >= 0 && input_.hover_.y < header());
     input_.hover_ = point;
+    if (!input_.pressedLink_.empty()) {
+        if (pastDragThreshold(point)) cancelDrag();
+        return;
+    }
     if (input_.tabDrag_ != SIZE_MAX) {
         if (std::abs(point.x - input_.dragStart_.x) > GetSystemMetrics(SM_CXDRAG)) input_.draggingTab_ = true;
         for (size_t i = 0; input_.draggingTab_ && i < sessions_.tabs_.size(); ++i) {
@@ -331,9 +368,7 @@ void Window::move(POINT point) {
     if (selected && (input_.selectionDrag_ || appMouse || PtInRect(&selected->area, point))) {
         const auto [x, y] = contentPoint(*selected, point);
         if (input_.selectionDrag_) {
-            if (!input_.selectionStarted_ &&
-                std::abs(point.x - input_.dragStart_.x) < std::max(2, GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) &&
-                std::abs(point.y - input_.dragStart_.y) < std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_))) return;
+            if (!input_.selectionStarted_ && !pastDragThreshold(point)) return;
             input_.selectionStarted_ = true;
             if (point.y < selected->area.top) selected->terminal->scroll(-1);
             if (point.y >= selected->area.bottom) selected->terminal->scroll(1);
@@ -350,6 +385,14 @@ void Window::move(POINT point) {
 
 void Window::release(POINT point, GhosttyMouseButton button) {
     input_.hover_ = point;
+    if (!input_.pressedLink_.empty()) {
+        if (button != GHOSTTY_MOUSE_BUTTON_LEFT) return;
+        const bool open = !pastDragThreshold(point) && webLinkAt(*input_.pointerPane_, point) == input_.pressedLink_;
+        auto link = std::exchange(input_.pressedLink_, {});
+        cancelDrag();
+        if (open) ShellExecuteW(window_, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
     if (input_.pointerButtons_.any()) {
         if (!input_.pointerButtons_.test(button)) return;
         releaseAppButton(point, button);
@@ -373,6 +416,7 @@ void Window::cancelDrag() {
     for (auto button : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
         if (input_.pointerButtons_.test(button)) releaseAppButton(input_.hover_, button);
     input_.dividerDrag_ = input_.pointerPane_ = nullptr;
+    input_.pressedLink_.clear();
     input_.pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     input_.selectionDrag_ = input_.selectionStarted_ = input_.draggingTab_ = false;
     input_.tabDrag_ = SIZE_MAX;
@@ -382,6 +426,7 @@ void Window::cancelDrag() {
 
 void Window::wheel(POINT point, int delta, bool horizontal) {
     if (sessions_.tabs_.empty()) return;
+    if (!input_.pressedLink_.empty()) cancelDrag();
     ScreenToClient(window_, &point);
     auto mod = modifiers();
     auto* selected = input_.pointerButtons_.any() ? input_.pointerPane_ : paneAt(*sessions_.tabs_[sessions_.active_].root, point);

@@ -757,6 +757,32 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(canceled() && window.terminal()->frame().rows.at(4).at(4).background != background,
                      "Dragging across cells still highlights the selection")) return false;
 
+        TerminalTestAccess::output(*window.terminal(), "\x1b[5;5Hhttps://example.test\x1b[?1000h");
+        const auto startsLink = [&](ShortcutStyle style, int control = 0, int shift = 0, int alt = 0) {
+            BYTE mouseKeys[256]{};
+            if (control) mouseKeys[VK_CONTROL] = mouseKeys[control] = 0x80;
+            if (shift) mouseKeys[VK_SHIFT] = mouseKeys[shift] = 0x80;
+            if (alt) mouseKeys[VK_MENU] = mouseKeys[alt] = 0x80;
+            window.config_.shortcutStyle = style;
+            SetKeyboardState(mouseKeys);
+            mouse(WM_LBUTTONDOWN, cell);
+            const bool pressed = window.input_.pressedLink_ == L"https://example.test" &&
+                                 window.input_.pointerButtons_.none();
+            mouse(WM_MOUSEMOVE, end);
+            mouse(WM_LBUTTONUP, end);
+            SetKeyboardState(originalKeys);
+            return pressed;
+        };
+        const bool linkPresets = startsLink(ShortcutStyle::Mac, 0, 0, VK_LMENU) &&
+                                 !startsLink(ShortcutStyle::Mac, 0, 0, VK_RMENU) &&
+                                 startsLink(ShortcutStyle::Windows, VK_LCONTROL) &&
+                                 !startsLink(ShortcutStyle::Tui, VK_LCONTROL) &&
+                                 startsLink(ShortcutStyle::Tui, VK_LCONTROL, VK_LSHIFT);
+        TerminalTestAccess::output(*window.terminal(), "\x1b[?1000l");
+        window.config_.shortcutStyle = ShortcutStyle::Mac;
+        if (!require(linkPresets && window.input_.pressedLink_.empty() && canceled(),
+                     "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
+
         ShowWindow(hwnd, SW_SHOWNORMAL);
         auto* session = window.terminal();
         const auto originalSize = TerminalTestAccess::requestedSize(*session);
