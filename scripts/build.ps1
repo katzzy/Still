@@ -12,11 +12,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $Project = Split-Path -Parent $PSScriptRoot
-$GhosttyVersion = '1.0.2'
+$Ghostty = Get-Content -LiteralPath (Join-Path $Project 'ghostty-dependency.json') -Raw | ConvertFrom-Json
+$GhosttyVersion = $Ghostty.version
 $Asset = "ghostty-vt-$GhosttyVersion-x86_64-windows-gnu"
-$AssetHash = 'F16EC4C167631E7FEB24B9793D1F4B8E9B922E959C900DEE984B111BB94A8FA8'
+$AssetHash = $Ghostty.archiveSha256
 $Deps = Join-Path $Project '.builddeps'
-$Archive = Join-Path $Deps 'ghostty.zip'
+$Archive = Join-Path $Deps "$Asset.zip"
 $Library = Join-Path $Deps $Asset
 $Build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Project 'build' }
 

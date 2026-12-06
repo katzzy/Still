@@ -187,7 +187,7 @@ bool checkVt() {
     if (!verifiedGhostty) verifiedGhostty = loadGhostty();
     if (!verifiedGhostty || !resolveGhosttyImports()) return false;
     const auto* version = ghostty_version();
-    if (!version || std::string_view(version) != "1.0.2") return false;
+    if (!version || std::string_view(version) != GHOSTTY_EXPECTED_VERSION) return false;
     for (auto feature : {GHOSTTY_BUILD_INFO_FEATURE_RENDER_STATE, GHOSTTY_BUILD_INFO_FEATURE_INPUT_ENCODE,
                          GHOSTTY_BUILD_INFO_FEATURE_SELECTION, GHOSTTY_BUILD_INFO_FEATURE_SEARCH,
                          GHOSTTY_BUILD_INFO_FEATURE_FORMATTER, GHOSTTY_BUILD_INFO_FEATURE_GRID_INTROSPECTION}) {
@@ -199,7 +199,6 @@ bool checkVt() {
 
 Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory)
     : window_(window), id_(id), config_(config), initialDirectory_(std::move(directory)) {
-    benchmark_ = GetEnvironmentVariableW(L"STILL_BENCH_LOG", nullptr, 0) != 0;
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ready_ = control_ &&
         ghostty_terminal_new(nullptr, &terminal_, columns_, lines_) == GHOSTTY_SUCCESS &&
@@ -242,18 +241,16 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        if (active && !self.renderHold_) try {
+        if (active && !self.holdDeadline_) try {
             std::lock_guard lock(self.snapshotMutex_);
             if (ghostty_render_state_update(self.snapshot_, term) != GHOSTTY_SUCCESS)
                 self.snapshotBlocked_ = true;
         } catch (...) { self.snapshotBlocked_ = true; }
         if (!active) {
-            self.renderHold_ = 0;
             self.holdDeadline_ = 0;
             self.snapshotBlocked_ = false;
-        } else if (!self.renderHold_) {
-            self.renderHold_ = GetTickCount64();
-            self.holdDeadline_ = self.renderHold_ + 1000;
+        } else if (!self.holdDeadline_) {
+            self.holdDeadline_ = GetTickCount64() + 1000;
         }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(hold));
@@ -364,7 +361,7 @@ void Terminal::stopWriter() {
 }
 
 void Terminal::reportReady(std::string_view bytes) {
-    if (!benchmark_ || stressFinished_) return;
+    if (!benchmarkEnabled() || stressFinished_) return;
     constexpr std::string_view ready = "STILL:[READY]";
     constexpr std::string_view start = "STILL:[STRESS-BEGIN]";
     constexpr std::string_view end = "STILL:[STRESS-END]";
@@ -485,7 +482,7 @@ void Terminal::run() {
     if (!smokeRcPath_.empty()) command = L"\"" + bash + L"\" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
 #endif
     wchar_t controlled[2]{};
-    if (benchmark_ && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
+    if (benchmarkEnabled() && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
         command = L"\"" + bash + L"\" --noprofile --norc -i";
     if (comparison) command += L" \"" + script + L"\"";
     auto environment = bashEnvironment();
@@ -515,6 +512,14 @@ void Terminal::run() {
     std::thread writer;
     std::atomic_bool abortRead{false};
     bool started = false;
+    const auto signalIoFailure = [&] {
+        ioFailed_ = true;
+        SetEvent(control_);
+    };
+    const auto reportPipeFailureIfRunning = [&] {
+        if (!stopping_ && WaitForSingleObject(process.value, 0) == WAIT_TIMEOUT)
+            signalIoFailure();
+    };
     try {
         reader = std::thread([&] { try {
             std::vector<uint8_t> buffer(32768);
@@ -523,8 +528,7 @@ void Terminal::run() {
             while (!abortRead && ReadFile(outputRead.value, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) && count) {
 #ifdef STILL_SMOKE_TESTS
                 if (failNextRead_.exchange(false)) {
-                    ioFailed_ = true;
-                    SetEvent(control_);
+                    signalIoFailure();
                     return;
                 }
 #endif
@@ -537,13 +541,9 @@ void Terminal::run() {
                     notify();
                 }
             }
-            if (!stopping_ && WaitForSingleObject(process.value, 0) == WAIT_TIMEOUT) {
-                ioFailed_ = true;
-                SetEvent(control_);
-            }
+            reportPipeFailureIfRunning();
         } catch (...) {
-            ioFailed_ = true;
-            SetEvent(control_);
+            signalIoFailure();
         }
         });
         writer = std::thread([&] { try {
@@ -560,10 +560,7 @@ void Terminal::run() {
                     DWORD count = 0;
                     if (!WriteFile(inputWrite.value, bytes.data() + sent,
                                    static_cast<DWORD>(bytes.size() - sent), &count, nullptr) || !count) {
-                        if (!stopping_ && WaitForSingleObject(process.value, 0) == WAIT_TIMEOUT) {
-                            ioFailed_ = true;
-                            SetEvent(control_);
-                        }
+                        reportPipeFailureIfRunning();
                         return;
                     }
                     sent += count;
@@ -572,8 +569,7 @@ void Terminal::run() {
                 inputBytes_ -= bytes.size();
             }
         } catch (...) {
-            ioFailed_ = true;
-            SetEvent(control_);
+            signalIoFailure();
         } });
         started = !stopping_ && ResumeThread(mainThread.value) != DWORD(-1);
     } catch (...) {
@@ -585,7 +581,7 @@ void Terminal::run() {
             status_.clear();
         }
         notify();
-        if (benchmark_ && !comparison) {
+        if (benchmarkEnabled() && !comparison) {
             send("printf 'STILL:%s\\n' '[READY]'\r");
             if (GetEnvironmentVariableW(L"STILL_BENCH_STRESS", nullptr, 0)) {
                 send("printf 'STILL:%s\\n' '[STRESS-BEGIN]'; "
@@ -696,17 +692,20 @@ const Frame& Terminal::frame() {
     try {
         std::unique_lock capture(terminalMutex_);
         std::lock_guard snapshotLock(snapshotMutex_);
-        if (renderHold_ && GetTickCount64() - renderHold_ >= 1000) {
+        const auto hold = holdDeadline_.load();
+        if (hold && now >= hold) {
+#ifdef STILL_SMOKE_TESTS
+            if (std::exchange(failNextHoldRelease_, false)) return retry();
+#endif
             GhosttyTerminalModeConfig mode{};
             mode.mode = GHOSTTY_MODE_SYNCHRONIZED_OUTPUT;
             if (ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE, &mode) != GHOSTTY_SUCCESS)
                 return retry();
-            renderHold_ = 0;
             holdDeadline_ = 0;
             snapshotBlocked_ = false;
         }
         if (snapshotBlocked_) return frame_;
-        const bool update = !renderHold_;
+        const bool update = !holdDeadline_;
         const auto begin = update ? ghostty_render_state_begin_update(snapshot_, terminal_) : GHOSTTY_SUCCESS;
         const auto columns = columns_;
         capture.unlock();
@@ -816,7 +815,10 @@ UINT Terminal::frameDelay() const {
     const auto now = GetTickCount64();
     UINT delay = 0;
     const auto warning = inputWarningUntil_.load();
-    for (auto deadline : {holdDeadline_.load(), frameRetry_.load(), warning > now ? warning : 0}) {
+    const auto retry = frameRetry_.load();
+    auto hold = holdDeadline_.load();
+    if (hold && hold <= now && retry > now) hold = retry;
+    for (auto deadline : {hold, retry, warning > now ? warning : 0}) {
         if (!deadline) continue;
         const auto wait = static_cast<UINT>(deadline > now ? deadline - now : 1);
         delay = delay ? std::min(delay, wait) : wait;
@@ -976,11 +978,15 @@ void Terminal::select(int column, int row, bool begin, bool word) {
 void Terminal::clearSearch() {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
-    if (std::exchange(searchSelection_, false))
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    clearSearchSelectionLocked();
     if (search_) ghostty_search_free(std::exchange(search_, nullptr));
     needle_.clear();
     searchNeedsFeed_ = false;
+}
+
+void Terminal::clearSearchSelectionLocked() {
+    if (std::exchange(searchSelection_, false))
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
 }
 
 std::wstring Terminal::copy() {
@@ -1005,12 +1011,18 @@ std::wstring Terminal::copy() {
 PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
     if (!ready_ || done_) return PasteResult::Unavailable;
     if (text.size() > InputCapacity) return PasteResult::QueueFull;
+    if (!allowUnsafe && text.find_first_of(L"\r\n") != text.npos) {
+        const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                             nullptr, 0, nullptr, nullptr);
+        if (!size) return PasteResult::Unavailable;
+        // Keep the capacity check ahead of confirmation without materializing UTF-8.
+        return static_cast<size_t>(size) > InputCapacity ? PasteResult::QueueFull : PasteResult::NeedsConfirmation;
+    }
     auto bytes = narrow(text);
     if (bytes.size() > InputCapacity) return PasteResult::QueueFull;
     auto lineBreak = bytes.find_first_of("\r\n");
     if (lineBreak != std::string::npos) {
         // ConPTY can drop the paste markers even when the terminal reports bracketed paste mode.
-        if (!allowUnsafe) return PasteResult::NeedsConfirmation;
         // Leave only one break per Windows clipboard newline before libghostty encodes it.
         auto output = bytes.begin() + lineBreak;
         for (auto input = output; input != bytes.end(); ++input) {
@@ -1055,8 +1067,7 @@ std::optional<std::wstring> Terminal::find(std::wstring_view text, bool backward
         if (!search_ && ghostty_search_new(nullptr, &search_, terminal_) != GHOSTTY_SUCCESS)
             return L"Search unavailable";
         if (query != needle_) {
-            if (std::exchange(searchSelection_, false))
-                ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+            clearSearchSelectionLocked();
             auto value = vtString(query);
             if (ghostty_search_set(search_, GHOSTTY_SEARCH_OPT_NEEDLE, &value) != GHOSTTY_SUCCESS)
                 return L"Search unavailable";
@@ -1084,8 +1095,7 @@ std::optional<std::wstring> Terminal::advanceSearch() {
             std::lock_guard lock(terminalMutex_);
             const auto result = searchBackward_ ? ghostty_search_select_prev(search_) : ghostty_search_select_next(search_);
             if (result != GHOSTTY_SUCCESS) {
-                if (std::exchange(searchSelection_, false))
-                    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+                clearSearchSelectionLocked();
                 return result == GHOSTTY_NO_VALUE ? L"No matches" : L"Search unavailable";
             }
             GhosttySelection match{};

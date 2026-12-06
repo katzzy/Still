@@ -1,24 +1,46 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.1.0 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.1.1 LANGUAGES CXX RC)
 
 if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
   message(FATAL_ERROR "Still Terminal targets Windows x64 with MSVC.")
 endif()
 
-set(GHOSTTY_ROOT "" CACHE PATH "Verified libghostty-vt 1.0.2 Windows release directory")
-find_path(GHOSTTY_INCLUDE ghostty/vt.h PATHS "${GHOSTTY_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
-find_file(GHOSTTY_IMPORT ghostty-vt.lib PATHS "${GHOSTTY_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
-find_file(GHOSTTY_DLL ghostty-vt.dll PATHS "${GHOSTTY_ROOT}/bin" NO_DEFAULT_PATH REQUIRED)
+set(GHOSTTY_METADATA "${CMAKE_CURRENT_SOURCE_DIR}/ghostty-dependency.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${GHOSTTY_METADATA}")
+file(READ "${GHOSTTY_METADATA}" GHOSTTY_PIN)
+string(JSON GHOSTTY_VERSION GET "${GHOSTTY_PIN}" version)
+string(JSON GHOSTTY_DLL_EXPECTED_HASH GET "${GHOSTTY_PIN}" dllSha256)
+set(GHOSTTY_ROOT "" CACHE PATH "Verified libghostty-vt Windows release directory")
+if(NOT GHOSTTY_ROOT)
+  message(FATAL_ERROR "Set GHOSTTY_ROOT to the verified libghostty-vt Windows release directory.")
+endif()
+cmake_path(ABSOLUTE_PATH GHOSTTY_ROOT BASE_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" OUTPUT_VARIABLE GHOSTTY_RELEASE)
+set(GHOSTTY_INCLUDE "${GHOSTTY_RELEASE}/include")
+set(GHOSTTY_IMPORT "${GHOSTTY_RELEASE}/lib/ghostty-vt.lib")
+set(GHOSTTY_DLL "${GHOSTTY_RELEASE}/bin/ghostty-vt.dll")
+foreach(asset "${GHOSTTY_INCLUDE}/ghostty/vt.h" "${GHOSTTY_IMPORT}" "${GHOSTTY_DLL}")
+  if(NOT EXISTS "${asset}" OR IS_DIRECTORY "${asset}")
+    message(FATAL_ERROR "Missing libghostty-vt release file: ${asset}")
+  endif()
+endforeach()
 file(SHA256 "${GHOSTTY_DLL}" GHOSTTY_DLL_HASH)
-if(NOT GHOSTTY_DLL_HASH STREQUAL "45e329af07f076808694cb82aea44495a7bf72cba94d7217b288a2b7dedf29f3")
+if(NOT GHOSTTY_DLL_HASH STREQUAL GHOSTTY_DLL_EXPECTED_HASH)
   message(FATAL_ERROR "Unexpected libghostty-vt DLL SHA-256.")
 endif()
 
-function(link_ghostty target)
-  target_compile_definitions(${target} PRIVATE GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_HASH}")
+function(configure_still_target target)
+  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00 GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
+    GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}")
+  target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
+  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
+  set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
+  add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+    "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:${target}>")
 endfunction()
 
 configure_file(src/still.manifest.in still.manifest @ONLY)
@@ -30,20 +52,10 @@ function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp src/benchmark.cpp
     src/accessibility.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
-  target_compile_features(${target} PRIVATE cxx_std_20)
-  target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-  target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
-  link_ghostty(${target})
+  configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi
     imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore)
-  if(MSVC)
-    target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
-    set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-    target_link_options(${target} PRIVATE /MANIFEST:NO)
-  endif()
-  add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:${target}>")
+  target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
 
 add_still_window(Still)
@@ -54,21 +66,13 @@ install(FILES "${GHOSTTY_DLL}" config.ini.example README.md README.zh-CN.md TERM
 include(CTest)
 if(BUILD_TESTING)
   add_executable(still-smoke WIN32 tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp)
-  target_compile_features(still-smoke PRIVATE cxx_std_20)
-  target_compile_definitions(still-smoke PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_SMOKE_TESTS)
-  target_include_directories(still-smoke PRIVATE src "${GHOSTTY_INCLUDE}")
-  link_ghostty(still-smoke)
+  configure_still_target(still-smoke)
+  target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS)
+  target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32)
-  if(MSVC)
-    target_compile_options(still-smoke PRIVATE /W4 /utf-8)
-    set_property(TARGET still-smoke PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  endif()
-  add_custom_command(TARGET still-smoke POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    "${GHOSTTY_DLL}" "$<TARGET_FILE_DIR:still-smoke>")
   add_test(NAME git-bash-integration COMMAND still-smoke)
   add_test(NAME ghostty-loading COMMAND "${CMAKE_COMMAND}"
-    "-DSMOKE=$<TARGET_FILE:still-smoke>" "-DDLL=${GHOSTTY_DLL}"
+    "-DAPP=$<TARGET_FILE:Still>" "-DDLL=${GHOSTTY_DLL}"
     "-DSCRATCH=${CMAKE_CURRENT_BINARY_DIR}/加载验证" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ghostty-loading.cmake")
 
   add_still_window(still-window-tests)

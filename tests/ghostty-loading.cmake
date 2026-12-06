@@ -1,8 +1,9 @@
 file(MAKE_DIRECTORY "${SCRATCH}/complete" "${SCRATCH}/missing" "${SCRATCH}/invalid")
 foreach(case complete missing invalid)
-  file(COPY_FILE "${SMOKE}" "${SCRATCH}/${case}/probe.exe")
+  file(COPY_FILE "${APP}" "${SCRATCH}/${case}/probe.exe")
 endforeach()
 file(COPY_FILE "${DLL}" "${SCRATCH}/complete/ghostty-vt.dll")
+file(REMOVE "${SCRATCH}/missing/ghostty-vt.dll")
 file(WRITE "${SCRATCH}/invalid/ghostty-vt.dll" "invalid library")
 
 foreach(case complete missing invalid)
@@ -10,7 +11,7 @@ foreach(case complete missing invalid)
   if(case STREQUAL "complete")
     set(expected 0)
   endif()
-  execute_process(COMMAND "${SCRATCH}/${case}/probe.exe" --dependency-check
+  execute_process(COMMAND "${SCRATCH}/${case}/probe.exe" --check-dependencies
     WORKING_DIRECTORY "${SCRATCH}/complete" TIMEOUT 8 RESULT_VARIABLE actual)
   if(NOT actual STREQUAL "${expected}")
     message(FATAL_ERROR "Ghostty load check (${case}): expected ${expected}, got ${actual}")

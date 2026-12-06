@@ -87,7 +87,7 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto canceled = [&] {
         return window.tabDrag_ == SIZE_MAX && !window.draggingTab_ && !window.dividerDrag_ &&
-               !window.pointerPane_ && !window.selectionDrag_ && !window.selectionStarted_ && !window.appMouseDrag_ &&
+               !window.pointerPane_ && !window.selectionDrag_ && !window.selectionStarted_ && window.pointerButtons_.none() &&
                GetCapture() != hwnd;
     };
     const auto mouse = [&](UINT message, RECT area) {
@@ -123,7 +123,11 @@ int runWindowTests(bool simulateTimeout) {
             GetPrivateProfileStringW(L"terminal", key, L"", value, 64, settings.c_str());
             return std::wstring(value);
         };
-        const bool seeded = ensureConfigFile(settings) && configValue(L"font") == L"Consolas" &&
+        const Config defaultConfig;
+        const bool seeded = ensureConfigFile(settings) && configValue(L"font") == defaultConfig.font &&
+                            configValue(L"font-size") == std::to_wstring(static_cast<int>(defaultConfig.points)) &&
+                            configValue(L"padding") == std::to_wstring(defaultConfig.padding) &&
+                            configValue(L"scrollback-mib") == std::to_wstring(defaultConfig.scrollback / (1024 * 1024)) &&
                             configValue(L"shortcut-style") == L"mac";
         const bool preserved = seeded &&
             WritePrivateProfileStringW(L"terminal", L"font", L"测试字体", settings.c_str()) &&
@@ -155,6 +159,50 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(validWritten && defaults.points == Config{}.points && defaults.padding == Config{}.padding &&
                      defaults.scrollback == Config{}.scrollback && configured.points == 19.f,
                      "Long config paths preserve valid values and reject malformed numbers")) return false;
+
+        const auto originalSession = window.terminal()->id();
+        window.newTab((configFolder / L"missing").wstring());
+        const auto finishBy = GetTickCount64() + 2000;
+        while (!window.terminal()->finished() && GetTickCount64() < finishBy) Sleep(10);
+        if (!require(window.terminal()->finished(), "Missing startup directory provides a recovery action")) return false;
+        auto* recoveryPane = window.focus();
+        const auto originalArea = recoveryPane->area;
+        const auto savedDpi = window.dpi_;
+        const auto savedPadding = window.config_.padding;
+        bool recoveryEdges = true;
+        for (UINT testDpi : {96u, 144u}) {
+            window.dpi_ = testDpi;
+            recoveryPane->area = {4, 30, 134, 130};
+            window.config_.padding = 0;
+            const auto button = window.recoveryButtonRect(*recoveryPane);
+            window.config_.padding = 40;
+            const auto padded = window.recoveryButtonRect(*recoveryPane);
+            recoveryEdges &= !IsRectEmpty(&button) && EqualRect(&button, &padded) &&
+                button.right <= recoveryPane->area.right && button.bottom <= recoveryPane->area.bottom &&
+                PtInRect(&button, {button.left, button.top}) && !PtInRect(&button, {button.right, button.top});
+            recoveryPane->area.right = recoveryPane->area.left + 1;
+            const auto clipped = window.recoveryButtonRect(*recoveryPane);
+            recoveryEdges &= IsRectEmpty(&clipped) != FALSE;
+        }
+        window.dpi_ = savedDpi;
+        window.config_.padding = savedPadding;
+        recoveryPane->area = originalArea;
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        AccessibilitySnapshot recoverySnapshot;
+        window.readAccessibility(recoverySnapshot);
+        auto expectedButton = window.recoveryButtonRect(*recoveryPane);
+        POINT origin{};
+        ClientToScreen(hwnd, &origin);
+        OffsetRect(&expectedButton, origin.x, origin.y);
+        const bool accessibleEdges = std::any_of(recoverySnapshot.items.begin(), recoverySnapshot.items.end(),
+            [&](const auto& item) {
+                return item.kind == AccessibleItem::Recovery && item.id == recoveryPane->terminal->id() &&
+                       EqualRect(&item.screen, &expectedButton);
+            });
+        ShowWindow(hwnd, SW_HIDE);
+        window.closeTab(window.active_);
+        if (!require(recoveryEdges && accessibleEdges && window.terminal()->id() == originalSession,
+                     "Recovery bounds match UIA, DPI scaling, padding and clipped hit edges")) return false;
 
         constexpr LPARAM keypadUp = 0x48LL << 16;
         constexpr LPARAM extended = 1LL << 24;
@@ -250,9 +298,9 @@ int runWindowTests(bool simulateTimeout) {
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002h\x1b[?1006h");
         window.click(right, GHOSTTY_MOUSE_BUTTON_LEFT, false);
         window.click(right, GHOSTTY_MOUSE_BUTTON_RIGHT, false);
-        const bool twoButtons = window.appMouseDrag_ && window.pointerButtons_.count() == 2;
+        const bool twoButtons = window.pointerButtons_.count() == 2;
         window.release(right, GHOSTTY_MOUSE_BUTTON_LEFT);
-        const bool retained = window.appMouseDrag_ && window.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
+        const bool retained = window.pointerButtons_.count() == 1 && window.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
         window.release(right, GHOSTTY_MOUSE_BUTTON_RIGHT);
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002l\x1b[?1006l");
         if (!require(twoButtons && retained && canceled(), "Mouse capture retains each pressed application button"))

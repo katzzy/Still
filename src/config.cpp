@@ -34,17 +34,7 @@ std::wstring configFilePath(const std::wstring& path) {
     return normalized;
 }
 
-std::wstring setting(const wchar_t* key, const wchar_t* fallback = L"") {
-    std::wstring buffer(32768, L'\0');
-    const auto size = GetPrivateProfileStringW(L"terminal", key, fallback, buffer.data(),
-                                               static_cast<DWORD>(buffer.size()), configFilePath(configPath()).c_str());
-    if (size == buffer.size() - 1) return fallback;
-    buffer.resize(size);
-    return buffer;
-}
-
-long number(const wchar_t* key, long fallback, long minimum, long maximum) {
-    const auto value = setting(key);
+long number(const std::wstring& value, long fallback, long minimum, long maximum) {
     wchar_t* end = nullptr;
     errno = 0;
     const auto parsed = std::wcstol(value.c_str(), &end, 10);
@@ -66,8 +56,7 @@ bool fileExists(const std::wstring& path) {
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-uint32_t color(const wchar_t* key, uint32_t fallback) {
-    auto value = setting(key);
+uint32_t color(std::wstring value, uint32_t fallback) {
     if (value.size() == 7 && value.front() == L'#') value.erase(0, 1);
     if (value.size() != 6 || value.find_first_not_of(L"0123456789abcdefABCDEF") != value.npos)
         return fallback;
@@ -101,16 +90,25 @@ std::wstring configPath() {
 
 Config readConfig() {
     Config config;
+    const auto path = configFilePath(configPath());
+    std::wstring buffer(32768, L'\0');
+    const auto setting = [&](const wchar_t* key, const wchar_t* fallback = L"") {
+        const auto size = GetPrivateProfileStringW(L"terminal", key, fallback, buffer.data(),
+                                                   static_cast<DWORD>(buffer.size()), path.c_str());
+        return size == buffer.size() - 1 ? std::wstring(fallback) : std::wstring(buffer.data(), size);
+    };
+    constexpr size_t MiB = 1024 * 1024;
     config.bash = expand(setting(L"bash"));
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
     if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
-    config.font = setting(L"font", L"Consolas");
-    config.points = static_cast<float>(number(L"font-size", 12, 8, 36));
-    config.padding = static_cast<int>(number(L"padding", 12, 0, 40));
-    config.scrollback = static_cast<size_t>(number(L"scrollback-mib", 16, 1, 128)) * 1024 * 1024;
-    config.background = color(L"background", config.background);
-    config.foreground = color(L"foreground", config.foreground);
+    config.font = setting(L"font", config.font.c_str());
+    config.points = static_cast<float>(number(setting(L"font-size"), static_cast<long>(config.points), 8, 36));
+    config.padding = static_cast<int>(number(setting(L"padding"), config.padding, 0, 40));
+    config.scrollback = static_cast<size_t>(number(setting(L"scrollback-mib"),
+                                                   static_cast<long>(config.scrollback / MiB), 1, 128)) * MiB;
+    config.background = color(setting(L"background"), config.background);
+    config.foreground = color(setting(L"foreground"), config.foreground);
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
         config.shortcutStyle = ShortcutStyle::Windows;
     return config;
