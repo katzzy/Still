@@ -30,6 +30,14 @@ struct Pseudoconsole {
     }
 };
 
+void cancelIoAndJoin(std::thread& thread) {
+    while (WaitForSingleObject(thread.native_handle(), 0) == WAIT_TIMEOUT) {
+        CancelSynchronousIo(thread.native_handle());
+        if (WaitForSingleObject(thread.native_handle(), 20) != WAIT_TIMEOUT) break;
+    }
+    thread.join();
+}
+
 struct Attributes {
     std::vector<std::byte> memory;
     LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
@@ -418,6 +426,9 @@ void Terminal::run() {
         return;
     }
     inputRead.reset();
+#ifdef STILL_SMOKE_TESTS
+    if (!holdOutputWriter_)
+#endif
     outputWrite.reset();
     Attributes attributes;
     if (!attributes.init(console.value)) {
@@ -438,6 +449,9 @@ void Terminal::run() {
     startup.lpAttributeList = attributes.list;
     PROCESS_INFORMATION child{};
     auto command = L"\"" + bash + L"\" --login -i";
+#ifdef STILL_SMOKE_TESTS
+    if (!smokeRcPath_.empty()) command = L"\"" + bash + L"\" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
+#endif
     wchar_t controlled[2]{};
     if (benchmark_ && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
         command = L"\"" + bash + L"\" --noprofile --norc -i";
@@ -476,13 +490,14 @@ void Terminal::run() {
 
     std::thread reader;
     std::thread writer;
+    std::atomic_bool abortRead{false};
     bool started = false;
     try {
         reader = std::thread([&] { try {
             std::vector<uint8_t> buffer(32768);
             DWORD count = 0;
             ULONGLONG nextBackgroundUpdate = 0;
-            while (ReadFile(outputRead.value, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) && count) {
+            while (!abortRead && ReadFile(outputRead.value, buffer.data(), static_cast<DWORD>(buffer.size()), &count, nullptr) && count) {
 #ifdef STILL_SMOKE_TESTS
                 if (failNextRead_.exchange(false)) {
                     ioFailed_ = true;
@@ -566,24 +581,31 @@ void Terminal::run() {
     stop();
     DWORD exitCode = 0;
     GetExitCodeProcess(process.value, &exitCode);
-    job.reset();
     stopWriter();
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
+    job.reset();
 #ifdef STILL_WINDOW_TESTS
     if (stallShutdown_) Sleep(15000);
 #endif
     // Windows 10 can block here until the output pipe is drained by the reader.
     if (!reader.joinable() || ioFailed_) {
         if (reader.joinable()) {
-            while (WaitForSingleObject(reader.native_handle(), 20) == WAIT_TIMEOUT)
-                CancelSynchronousIo(reader.native_handle());
-            reader.join();
+            abortRead = true;
+            cancelIoAndJoin(reader);
         }
         outputRead.reset();
     }
     console.close();
-    if (writer.joinable()) writer.join();
-    if (reader.joinable()) reader.join();
+    if (writer.joinable()) cancelIoAndJoin(writer);
+    if (reader.joinable()) {
+        // The console close can return before the output writer reaches EOF.
+        if (WaitForSingleObject(reader.native_handle(), 1000) == WAIT_TIMEOUT) {
+            abortRead = true;
+            cancelIoAndJoin(reader);
+        } else {
+            reader.join();
+        }
+    }
     finish(started ? L"Git Bash exited (" + std::to_wstring(exitCode) + L")."
                    : L"Could not start the Git Bash session.");
 }

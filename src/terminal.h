@@ -135,6 +135,8 @@ private:
 #ifdef STILL_SMOKE_TESTS
     std::atomic_bool failNextResize_{false};
     std::atomic_bool failNextRead_{false};
+    std::wstring smokeRcPath_;
+    bool holdOutputWriter_ = false;
     bool failNextFrame_ = false;
 #endif
 #ifdef STILL_WINDOW_TESTS
