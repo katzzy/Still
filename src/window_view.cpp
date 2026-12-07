@@ -45,10 +45,50 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
     }
 }
 
+void Window::scheduleFrameDeadline(UINT delay) {
+    KillTimer(window_, FrameDeadlineTimer);
+    frameFallbackAt_ = 0;
+    if (delay && !SetTimer(window_, FrameDeadlineTimer, delay, nullptr)) {
+        frameFallbackAt_ = GetTickCount64() + delay;
+        timerFallback = true;
+    }
+}
+
+void Window::graphicsFailure() {
+    graphics_.resetDevice();
+    graphicsFailures_ = std::min(graphicsFailures_ + 1, 6);
+    if (graphicsFailures_ >= 3) graphics_.preferSoftware();
+    const UINT delay = 50u << graphicsFailures_;
+    graphicsRetryAt_ = GetTickCount64() + delay;
+    scheduleFrameDeadline(delay);
+}
+
 void Window::paint(HDC dc) {
     frameDelay_ = 0;
     RECT client{};
     GetClientRect(window_, &client);
+    if (IsRectEmpty(&client)) return;
+    const auto paintFallback = [&] {
+        HBRUSH brush = CreateSolidBrush(winColor(config_.background));
+        if (brush) {
+            FillRect(dc, &client, brush);
+            DeleteObject(brush);
+        }
+        if (graphicsFailures_ >= 3) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, RGB(232, 234, 239));
+            constexpr wchar_t error[] = L"Graphics unavailable. Still Terminal is retrying.";
+            TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
+        }
+    };
+    if (GetTickCount64() < graphicsRetryAt_) {
+        paintFallback();
+        return;
+    }
+    if (!graphicsReady_) {
+        graphicsReady_ = graphics_.initialize(window_, config_) && graphics_.setFont(points_, dpi_);
+        if (graphicsReady_) layout();
+    }
     Pane* backgroundPane = sessions_.tabs_.empty() ? nullptr : sessions_.tabs_[sessions_.active_].root.get();
     while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
     const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
@@ -57,19 +97,10 @@ void Window::paint(HDC dc) {
     const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
     const auto muted = blend(background, foreground, 68);
     if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
-        HBRUSH brush = CreateSolidBrush(winColor(config_.background));
-        FillRect(dc, &client, brush);
-        DeleteObject(brush);
-        if (++graphicsFailures_ < 3) SetTimer(window_, FrameTimer, 100, nullptr);
-        else {
-            SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(232, 234, 239));
-            constexpr wchar_t error[] = L"Direct2D graphics could not start.";
-            TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
-        }
+        graphicsFailure();
+        paintFallback();
         return;
     }
-    graphicsFailures_ = 0;
     const auto chromeEdge = blend(background, foreground, 14);
     const float corner = static_cast<float>(scale(6));
     for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
@@ -190,18 +221,37 @@ void Window::paint(HDC dc) {
     const bool presented = graphics_.end();
     if (!presented) {
         if (benchmarkEnabled()) benchmarkEvent(L"present-failed");
-        SetTimer(window_, FrameTimer, 100, nullptr);
+        graphicsFailure();
+        paintFallback();
+        return;
     }
-    KillTimer(window_, FrameDeadlineTimer);
-    frameFallbackAt_ = 0;
-    if (frameDelay_ && !SetTimer(window_, FrameDeadlineTimer, frameDelay_, nullptr)) {
-        frameFallbackAt_ = GetTickCount64() + frameDelay_;
-        timerFallback = true;
-    }
-    if (presented && benchmarkEnabled()) recordBenchmarkFrame(backgroundPane, backgroundFrame);
+    graphicsFailures_ = 0;
+    graphicsRetryAt_ = 0;
+    scheduleFrameDeadline(frameDelay_);
+    if (benchmarkEnabled()) recordBenchmarkFrame(backgroundPane, backgroundFrame);
+    queueAccessibility();
 }
 
-void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
+void Window::redraw() {
+    InvalidateRect(window_, nullptr, FALSE);
+    queueAccessibility();
+}
+
+void Window::queueAccessibility() {
+    if (accessibilityObserved_ && !accessibilityPending_ && !destroyed_)
+        accessibilityPending_ = SetTimer(window_, AccessibilityTimer, 100, nullptr) != 0;
+}
+
+void Window::updateAccessibility() {
+    KillTimer(window_, AccessibilityTimer);
+    accessibilityPending_ = false;
+    if (destroyed_) return;
+    auto snapshot = std::make_shared<AccessibilitySnapshot>();
+    readAccessibility(*snapshot, true);
+    publishAccessibility(accessibility_, std::move(snapshot));
+}
+
+void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText) {
     POINT origin{};
     ClientToScreen(window_, &origin);
     const bool visible = IsWindowVisible(window_) && !IsIconic(window_);
@@ -232,6 +282,45 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         item.name = L"Terminal pane " + std::to_wstring(++number);
         item.screen = screenRect(pane.area);
         item.focused = &pane == focus() && activated_ && GetFocus() == window_;
+        if (includeText && !IsRectEmpty(&item.screen)) {
+            const auto& frame = pane.terminal->publishedFrame();
+            auto text = std::make_shared<AccessibleText>();
+            text->viewport = item.screen;
+            text->origin = {item.screen.left + padding(), item.screen.top + padding()};
+            text->cellWidth = graphics_.cellWidth();
+            text->cellHeight = graphics_.cellHeight();
+            constexpr size_t TextLimit = 256 * 1024;
+            for (size_t y = 0; y < frame.rows.size() && text->value.size() + 2 < TextLimit; ++y) {
+                if (text->origin.y + static_cast<LONG>(y) * text->cellHeight >= item.screen.bottom) break;
+                if (y) text->value += L"\r\n";
+                auto& output = text->rows.emplace_back();
+                output.start = text->value.size();
+                const auto& row = frame.rows[y];
+                for (size_t x = 0; x < row.size() && text->value.size() < TextLimit; ++x) {
+                    if (text->origin.x + static_cast<LONG>(x) * text->cellWidth >= item.screen.right) break;
+                    const auto& cell = row[x];
+                    const auto start = text->value.size();
+                    output.columns.push_back(start);
+                    if (cell.width) {
+                        if (cell.text.empty() || cell.text.size() > TextLimit - start) text->value += L' ';
+                        else text->value += cell.text;
+                    } else if (output.columns.size() > 1 && row[x - 1].width == 2) {
+                        output.columns.back() = output.columns[output.columns.size() - 2];
+                    }
+                    if (cell.selected) {
+                        if (!text->selection) text->selection = {output.columns.back(), text->value.size()};
+                        else text->selection->second = text->value.size();
+                    }
+                }
+                output.columns.push_back(text->value.size());
+                if (!text->selection && item.focused && frame.cursor.viewport_has_value &&
+                    frame.cursor.viewport_y == y) {
+                    const auto caret = output.columns[std::min<size_t>(frame.cursor.viewport_x, output.columns.size() - 1)];
+                    text->caret = caret;
+                }
+            }
+            item.text = std::move(text);
+        }
         const auto recovery = screenRect(recoveryButtonRect(pane));
         if (!IsRectEmpty(&recovery)) {
             auto& button = snapshot.items.emplace_back();

@@ -129,14 +129,17 @@ void Terminal::notify() noexcept {
 }
 
 void Terminal::run() {
-    if (stopping_) return;
+    if (stopping_) {
+        finish(L"Session stopped before launch.");
+        return;
+    }
     // Startup errors belong in the session status, including on unattended desktops.
     SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, nullptr);
     const bool bash = !profile_ && shell_ == Shell::Bash;
     const bool comparison = bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty();
     const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
     const auto executable = profile_ ? profileExecutable(*profile_) :
-        comparison ? environment(L"STILL_BENCH_COMPARE_BASH") : shellPath(shell_, config_);
+        comparison ? environment(L"STILL_BENCH_COMPARE_BASH") : executable_ ? *executable_ : shellPath(shell_, config_);
     const std::wstring name = profile_ ? profile_->name : shellName(shell_);
     const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
     if (comparison && (executable.empty() || script.empty())) {
@@ -362,7 +365,8 @@ void Terminal::run() {
                 for (size_t sent = 0; sent < bytes.size() && !stopping_;) {
                     DWORD count = 0;
                     const bool written = WriteFile(inputWrite.value, bytes.data() + sent,
-                                                   static_cast<DWORD>(bytes.size() - sent), &count, nullptr);
+                                                   static_cast<DWORD>(std::min<size_t>(4096, bytes.size() - sent)),
+                                                   &count, nullptr);
                     if (!written || !count) {
                         reportPipeFailureIfRunning(DiagnosticOperation::WriteInput, writeError_,
                                                    written ? ERROR_BROKEN_PIPE : GetLastError());
@@ -410,11 +414,14 @@ void Terminal::run() {
             }
             if (result != WAIT_OBJECT_0 + 1 || stopping_ || ioFailed_) break;
             updateSize(size, console.value);
+            if (resizeMismatch_) break;
         }
     } catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
-    stop();
+    const bool cancelled = stopping_;
     DWORD exitCode = 0;
-    GetExitCodeProcess(process.value, &exitCode);
+    const bool exited = WaitForSingleObject(process.value, 0) == WAIT_OBJECT_0 &&
+                        GetExitCodeProcess(process.value, &exitCode);
+    stop();
     stopWriter();
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
     job.reset();
@@ -440,8 +447,11 @@ void Terminal::run() {
             reader.join();
         }
     }
-    finish(started ? name + L" exited (" + std::to_wstring(exitCode) + L")."
-                   : L"Could not start the " + name + L" session.");
+    if (resizeMismatch_) finish(L"Terminal and console sizes diverged. Restart the shell.");
+    else if (cancelled) finish(name + L" session stopped.");
+    else if (!started) finish(L"Could not start the " + name + L" session.");
+    else if (exited) finish(name + L" exited (" + std::to_wstring(exitCode) + L").");
+    else finish(name + L" ended. Its exit code is unavailable.");
 }
 
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
@@ -450,6 +460,7 @@ void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t 
     const Size next{columns, rows, width, height};
     if (desiredSize_ == next && !resizeFailed_) return;
     desiredSize_ = next;
+    ++resizeGeneration_;
     SetEvent(control_);
 }
 
@@ -462,43 +473,48 @@ bool Terminal::resizeGrid(Size size) {
     return true;
 }
 
-void Terminal::updateSize(COORD& confirmed, HPCON console) {
-    Size previous;
-    {
-        std::lock_guard lock(terminalMutex_);
-        previous = appliedSize_;
-    }
+void Terminal::updateSize(COORD& signalled, HPCON console) {
     for (int attempt = 0; attempt < 3 && !stopping_ && !ioFailed_; ++attempt) {
         Size requested;
+        uint64_t generation;
         {
             std::lock_guard lock(terminalMutex_);
             requested = desiredSize_;
+            generation = resizeGeneration_;
         }
-        COORD next{static_cast<SHORT>(requested.columns), static_cast<SHORT>(requested.rows)};
-        // The child can repaint as soon as ConPTY acts on the request.
-        // Install the new grid first and keep the reader free to drain the pipe.
-        if (resizeGrid(requested)) {
-            bool confirmedRequest = confirmed.X == next.X && confirmed.Y == next.Y;
-            if (!confirmedRequest) {
+        const COORD next{static_cast<SHORT>(requested.columns), static_cast<SHORT>(requested.rows)};
+        bool sent = signalled.X == next.X && signalled.Y == next.Y;
+        if (!sent) {
 #ifdef STILL_SMOKE_TESTS
-                if (!failNextResize_.exchange(false))
+            if (failResizeAttempts_) --failResizeAttempts_;
+            else
 #endif
-                {
-                    const auto result = conptyApi().resize(console, next);
-                    confirmedRequest = SUCCEEDED(result);
-                    if (!confirmedRequest) diagnose(DiagnosticOperation::ResizeConsole, DiagnosticDomain::HResult, result, id_);
-                }
+            {
+                // ConPTY may need the reader to drain output while sending the resize signal.
+                const auto result = conptyApi().resize(console, next);
+                sent = SUCCEEDED(result);
+                if (!sent) diagnose(DiagnosticOperation::ResizeConsole, DiagnosticDomain::HResult, result, id_);
             }
-            if (confirmedRequest) {
-                confirmed = next;
-                resizeFailed_ = false;
-                notify();
+        }
+        if (sent) {
+            signalled = next;
+            if (!resizeGrid(requested)) {
+                diagnose(DiagnosticOperation::ResizeConsole, DiagnosticDomain::Ghostty,
+                         static_cast<uint32_t>(GHOSTTY_INVALID_VALUE), id_);
+                resizeMismatch_ = true;
                 return;
             }
+            resizeFailed_ = false;
+            notify();
+            return;
+        }
+        {
+            std::lock_guard lock(terminalMutex_);
+            if (generation != resizeGeneration_) return; // The newer request already woke the worker.
         }
         if (attempt < 2) Sleep(50);
     }
-    resizeGrid(previous);
+    if (stopping_ || ioFailed_) return;
     resizeFailed_ = true;
     notify();
 }

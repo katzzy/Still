@@ -65,7 +65,7 @@ Still can display inline static image previews when the app sends them through t
 
 ### Share clipboard text with a profile
 
-For a trusted launch profile, use `clipboard-write=on` to let the focused pane write text via OSC 52, or `clipboard-read=on` to let it read text. Both settings default to off. Read access also applies to remote programs reached through the profile.
+For a trusted launch profile, use `clipboard-write=on` to let the focused pane request a text write via OSC 52. This permission defaults to off. Clipboard reads requested through terminal escape sequences such as OSC 52 are temporarily disabled, including for existing profiles with `clipboard-read=on`. Still's Paste shortcut continues to read text and offer multiline confirmation. Native Windows apps such as Codex CLI can still use the Windows clipboard directly for image attachments.
 
 ## Configuration file
 
@@ -155,8 +155,11 @@ Still uses Ghostty VT for emulation, bundled Microsoft ConPTY and OpenConsole fo
 | Text and color | 256 colors, RGB, reverse video, blinking text, and independently colored underline styles. Grapheme clustering is enabled by default and DirectWrite uses system font fallback. |
 | Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
-| Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 reads and writes Unicode text from the focused pane when enabled in its profile. |
+| Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
+| Accessibility | UI Automation exposes the rendered text, caret and selection of visible panes. The text interface is read-only. Scroll to bring retained history into view. Hidden cells and inactive tabs are excluded. |
+| Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 writes Unicode text from the focused pane when enabled in its profile. Kitty clipboard acknowledgements and paste events are unavailable. |
 | Kitty graphics | Static images over direct PNG, RGB, and RGBA transfers, with chunking, placement, layering, and deletion. |
+| Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
 | Accessibility | Windows UI Automation exposes tab navigation, the pane structure, and session recovery actions. Search and paste review use native Windows controls. |
 
 ## Troubleshooting

@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <stdexcept>
 #include <chrono>
@@ -14,7 +15,10 @@ struct TerminalTestAccess {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
     }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
-    static void failResize(Terminal& terminal) { terminal.failNextResize_ = true; }
+    static void failResize(Terminal& terminal, unsigned attempts = 1) {
+        terminal.failResizeAttempts_ = attempts;
+    }
+    static bool resizeFailed(Terminal& terminal) { return terminal.resizeFailed_; }
     static void failRead(Terminal& terminal) { terminal.failNextRead_ = true; }
     static void useRcFile(Terminal& terminal, const std::filesystem::path& path) {
         terminal.smokeRcPath_ = path.generic_wstring();
@@ -25,6 +29,9 @@ struct TerminalTestAccess {
         terminal.failNextHoldRelease_ = true;
     }
     static const auto& input(Terminal& terminal) { return terminal.input_; }
+    static PasteResult bulkInput(Terminal& terminal, std::string text) {
+        return terminal.queueInput(std::move(text), Terminal::InputPriority::Bulk);
+    }
     static void setClipboardReadFixture(Terminal& terminal, std::wstring text) {
         terminal.clipboardReadFixture_ = std::move(text);
     }
@@ -319,18 +326,49 @@ void checkInstalledCodex(HWND window, const Config& config, const std::filesyste
     }
 }
 
+constexpr wchar_t DelayedClipboardText[] = L"延迟渲染";
+
+LRESULT CALLBACK clipboardProbeWindow(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message != WM_RENDERFORMAT || wparam != CF_UNICODETEXT)
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    Sleep(150);
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, sizeof(DelayedClipboardText));
+    if (!memory) return 0;
+    if (auto* text = static_cast<wchar_t*>(GlobalLock(memory))) {
+        std::copy(std::begin(DelayedClipboardText), std::end(DelayedClipboardText), text);
+        GlobalUnlock(memory);
+        if (SetClipboardData(CF_UNICODETEXT, memory)) return 0;
+    }
+    GlobalFree(memory);
+    return 0;
+}
+
 void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_view mode) {
     const auto originalStation = GetProcessWindowStation();
     const auto originalDesktop = GetThreadDesktop(GetCurrentThreadId());
-    const auto station = CreateWindowStationW(nullptr, 0, GENERIC_READ | WINSTA_CREATEDESKTOP |
-                                             WINSTA_ACCESSCLIPBOARD, nullptr);
+    std::array<wchar_t, 256> originalName{};
+    require(GetUserObjectInformationW(originalStation, UOI_NAME, originalName.data(),
+                                      sizeof(originalName), nullptr), "Identify the original window station");
+    constexpr ACCESS_MASK access = GENERIC_READ | WINSTA_CREATEDESKTOP |
+                                   WINSTA_ACCESSCLIPBOARD | WINSTA_ACCESSGLOBALATOMS;
+    const auto stationName = L"StillClipboard-" + std::to_wstring(GetCurrentProcessId()) +
+                             L"-" + std::to_wstring(GetTickCount64());
+    auto station = CreateWindowStationW(stationName.c_str(), CWF_CREATE_ONLY, access, nullptr);
+    if (!station && GetLastError() == ERROR_ACCESS_DENIED)
+        station = CreateWindowStationW(nullptr, 0, access, nullptr);
+    if (!station) std::cerr << "Creating isolated window station returned Windows error " << GetLastError() << '\n';
     require(station && station != originalStation && SetProcessWindowStation(station),
             "Create an isolated station for clipboard fixtures");
     struct RestoreStation {
         HWINSTA station, original;
         HDESK desktop = nullptr, originalDesktop;
         HWND window = nullptr;
+        bool ownsClipboard = false;
         ~RestoreStation() {
+            if (ownsClipboard && OpenClipboard(window)) {
+                if (GetClipboardOwner() == window) EmptyClipboard();
+                CloseClipboard();
+            }
             if (window) DestroyWindow(window);
             SetProcessWindowStation(original);
             if (desktop) SetThreadDesktop(originalDesktop);
@@ -344,17 +382,33 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     USEROBJECTFLAGS flags{};
     std::array<wchar_t, 256> name{};
     require(GetUserObjectInformationW(station, UOI_FLAGS, &flags, sizeof(flags), nullptr) &&
-            !(flags.dwFlags & WSF_VISIBLE) && CountClipboardFormats() == 0 &&
-            GetUserObjectInformationW(station, UOI_NAME, name.data(), sizeof(name), nullptr),
-            "Verify the test clipboard is empty and private");
-    restore.window = CreateWindowExW(0, L"STATIC", L"Still clipboard probe", WS_POPUP,
-                                     0, 0, 100, 100, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+            !(flags.dwFlags & WSF_VISIBLE) &&
+            GetUserObjectInformationW(station, UOI_NAME, name.data(), sizeof(name), nullptr) &&
+            _wcsicmp(name.data(), originalName.data()) != 0,
+            "Verify the test window station is private");
+    constexpr wchar_t windowClass[] = L"StillClipboardProbe";
+    const auto instance = GetModuleHandleW(nullptr);
+    WNDCLASSW description{};
+    description.hInstance = instance;
+    description.lpfnWndProc = clipboardProbeWindow;
+    description.lpszClassName = windowClass;
+    require(RegisterClassW(&description) != 0, "Register the clipboard fixture window class");
+    restore.window = CreateWindowExW(0, windowClass, L"Still clipboard probe", WS_POPUP,
+                                     0, 0, 100, 100, nullptr, nullptr, instance, nullptr);
     require(restore.window != nullptr, "Create the clipboard fixture window");
     const auto window = restore.window;
 
     const Config pasteConfig;
     Terminal pasteTarget(window, 1, pasteConfig, L"", Shell::Cmd);
     std::wstring text;
+    const bool opened = OpenClipboard(window);
+    const DWORD clipboardError = opened ? ERROR_SUCCESS : GetLastError();
+    const bool empty = opened && CountClipboardFormats() == 0;
+    if (opened) CloseClipboard();
+    if (!opened) std::cerr << "Opening isolated clipboard returned Windows error " << clipboardError << '\n';
+    require(opened, "Open the isolated clipboard");
+    require(empty, "The private clipboard starts empty");
+    restore.ownsClipboard = true;
     require(pasteTarget.pasteFromClipboard(text, 32) == PasteResult::ClipboardUnavailable,
             "An empty clipboard reports that paste data is unavailable");
     require(still::writeClipboard(window, L"中文", "<b>&#20013;&#25991;</b>"), "Write plain text and CF_HTML together");
@@ -384,7 +438,34 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     require(fragment != payload.npos && fragmentEnd != payload.npos &&
             payload.find(offsets) != payload.npos, "CF_HTML offsets designate the formatted fragment");
 
-    if (mode == L"--clipboard-paste") return;
+    if (mode == L"--clipboard-paste") {
+        auto request = still::readClipboardAsync(32);
+        require(request != nullptr, "Start the private clipboard read on a worker");
+        waitUntil([&] { return request->completedAt.load() != 0; }, "Complete the asynchronous clipboard read");
+        require(request->result == still::ClipboardRead::Success && request->text == L"中文",
+                "The clipboard worker preserves Unicode text");
+        require(OpenClipboard(window), "Open the private clipboard for delayed rendering");
+        const bool cleared = EmptyClipboard() != FALSE;
+        if (cleared) SetClipboardData(CF_UNICODETEXT, nullptr);
+        const bool available = cleared && IsClipboardFormatAvailable(CF_UNICODETEXT);
+        CloseClipboard();
+        require(available, "Register text for delayed rendering");
+        waitUntil([&] {
+            request = still::readClipboardAsync(32);
+            return request != nullptr;
+        }, "Start a delayed clipboard read");
+        require(!request->completedAt && !still::readClipboardAsync(32),
+                "A delayed owner leaves the caller free and a second clipboard read is bounded");
+        waitUntil([&] {
+            MSG message{};
+            PeekMessageW(&message, nullptr, 0, 0, PM_NOREMOVE);
+            return request->completedAt.load() != 0;
+        }, "Render delayed text and finish reading on the worker");
+        require(request->result == still::ClipboardRead::Success && request->text == DelayedClipboardText &&
+                request->sequence == GetClipboardSequenceNumber(),
+                "Delayed rendering returns the text and its current clipboard sequence");
+        return;
+    }
     const auto executable = environment(L"STILL_TEST_CODEX");
     require(!executable.empty(), "Set STILL_TEST_CODEX to run the Codex image paste probe");
     const bool expectPreview = mode == L"--private-clipboard-preview";
@@ -411,19 +492,31 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
 
     const auto home = scratch / L"codex-image-home";
     const auto temp = scratch / L"codex-image-temp";
+    const auto work = scratch / L"codex-image-workspace";
     std::filesystem::create_directory(home);
     std::filesystem::create_directory(temp);
+    std::filesystem::create_directory(work);
+    std::ofstream(work / L".still-test-root").close();
     std::ofstream(home / L"config.toml") <<
         "check_for_update_on_startup = false\nmodel_provider = 'fixture'\nmodel = 'gpt-5.4'\n"
+        "project_root_markers = ['.still-test-root']\n"
+        "[projects." << std::quoted(narrow(work.wstring())) << "]\ntrust_level = 'trusted'\n"
         "[model_providers.fixture]\nname = 'Clipboard fixture'\nbase_url = 'http://127.0.0.1:9/v1'\n"
         "wire_api = 'responses'\nenv_key = 'STILL_CODEX_FIXTURE_KEY'\n";
     const LaunchProfile profile{L"Codex image probe", executable, L"--no-daemon -s read-only -a never",
-                                scratch.wstring(), {{L"CODEX_HOME", home.wstring()}, {L"TMP", temp.wstring()},
+                                work.wstring(), {{L"CODEX_HOME", home.wstring()}, {L"TMP", temp.wstring()},
                                 {L"TEMP", temp.wstring()}, {L"OPENAI_API_KEY", L""},
                                 {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"}}};
     Config config;
     config.shortcutStyle = ShortcutStyle::Tui;
-    Terminal codex(window, 19, config, scratch.wstring(), std::nullopt, &profile);
+    Terminal codex(window, 19, config, work.wstring(), std::nullopt, &profile);
+    const auto readPaste = [&](size_t limit) {
+        auto request = still::readClipboardAsync(limit);
+        require(request != nullptr, "Start the clipboard read for the Codex Paste action");
+        waitUntil([&] { return request->completedAt.load() != 0; }, "Complete the clipboard read for Codex");
+        text = std::move(request->text);
+        return codex.pasteClipboard(request->result, text);
+    };
     TerminalTestAccess::useDesktop(codex, std::wstring(name.data()) + L"\\Default");
     codex.resize(110, 28, 8, 16);
     codex.start();
@@ -446,7 +539,7 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
             }, "Codex sends a thumbnail under the default Still configuration");
         }
         text.clear();
-        require(codex.pasteFromClipboard(text, 32) == PasteResult::Queued && text.empty(),
+        require(readPaste(32) == PasteResult::Queued && text.empty(),
                 "The normal Paste action delegates an image-only clipboard to the application");
         waitUntil([&] { return screen(codex).find(L"[Image #2]") != std::wstring::npos; },
                   "The image-only Paste action attaches a second image in Codex");
@@ -461,7 +554,7 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
         require(png, "Codex stages the clipboard attachment in a temporary PNG");
         constexpr std::wstring_view draft = L"first clipboard line\r\nsecond clipboard line\r\n";
         require(still::writeClipboard(window, draft) &&
-                codex.pasteFromClipboard(text, 128) == PasteResult::NeedsConfirmation && text == draft &&
+                readPaste(128) == PasteResult::NeedsConfirmation && text == draft &&
                 codex.paste(text, true) == PasteResult::Queued,
                 "A multiline paste is reviewed before reaching the Codex composer");
         waitUntil([&] {
@@ -621,14 +714,38 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
             shell == Shell::PowerShell7 ? L"STILL_PWSH_7 0" : L"STILL_POWERSHELL_OK 0";
         waitUntil([&] { return screen(native).find(marker) != std::wstring::npos; },
                   "Native shell receives the preview setting through ConPTY");
-        command(native, L"exit 7");
+        const unsigned exitCode = shell == Shell::Cmd ? 259u : 7u;
+        command(native, L"exit " + std::to_wstring(exitCode));
         waitUntil([&] { return native.finished(); }, "Native shell exits cleanly");
-        require(native.status() == std::wstring(shellName(shell)) + L" exited (7).",
+        require(native.status() == std::wstring(shellName(shell)) + L" exited (" + std::to_wstring(exitCode) + L").",
                 "The native session reports the shell name and exit code");
     }
+    Terminal stopped(window, 93, config, config.directory, Shell::Cmd);
+    stopped.start();
+    waitUntil([&] { return stopped.status().empty(); }, "The session starts before cancellation");
+    stopped.stop();
+    waitUntil([&] { return stopped.finished(); }, "The cancelled shell finishes");
+    require(stopped.status().ends_with(L" session stopped."), "Cancellation has an explicit status");
 }
 
 void testTerminalState(HWND window, const Config& config) {
+    {
+        Terminal input(window, 94, config, config.directory, Shell::Cmd);
+        require(input.key(GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, {}, 0, 3) ==
+                    PasteResult::Queued && TerminalTestAccess::input(input).back().ends_with(";3_"),
+                "Native input preserves one record with its original repeat count");
+        require(input.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a", 0, 3) == PasteResult::Queued &&
+                    TerminalTestAccess::input(input).back() == "aaa", "VT key repeats arrive as consecutive text");
+        for (unsigned index = 2; index < 8192; ++index)
+            require(TerminalTestAccess::bulkInput(input, "x") == PasteResult::Queued, "Fill the bulk item allowance");
+        require(TerminalTestAccess::bulkInput(input, "y") == PasteResult::QueueFull, "Bulk input is item-bounded");
+        require(input.key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued,
+                "Ctrl+C can enter a queue whose bulk item allowance is full");
+        const auto beforeReply = TerminalTestAccess::input(input).size();
+        TerminalTestAccess::output(input, "\x1b[6n");
+        require(TerminalTestAccess::input(input).size() == beforeReply + 1,
+                "A terminal reply can enter a queue whose bulk item allowance is full");
+    }
     {
         Terminal reflow(window, 7, config, config.directory);
         require(TerminalTestAccess::resizeGrid(reflow, 40, 3), "Create a small ConPTY-style renderer grid");
@@ -698,13 +815,18 @@ void testTerminalState(HWND window, const Config& config) {
         denied.focus(true);
         TerminalTestAccess::output(denied, copyRequest);
         TerminalTestAccess::output(permitted, copyRequest);
-        require(denied.takeClipboardWrite().empty() && permitted.takeClipboardWrite().empty(),
+        require(!denied.takeClipboardWrite() && !permitted.takeClipboardWrite(),
                 "Clipboard writes require both opt-in and pane focus");
         permitted.focus(true);
         TerminalTestAccess::output(permitted, copyRequest);
-        require(permitted.takeClipboardWrite() == L"中文", "OSC 52 decodes Unicode clipboard text");
+        TerminalTestAccess::output(permitted, "\x1b]52;c;dHdv\x07");
+        require(permitted.takeClipboardWrite() == L"中文", "A pending clipboard write retains its Unicode text");
+        TerminalTestAccess::output(permitted, copyRequest);
+        permitted.focus(false);
+        permitted.focus(true);
+        require(!permitted.takeClipboardWrite(), "Losing focus cancels a pending clipboard write");
         TerminalTestAccess::output(permitted, "\x1b]52;c;?\x07");
-        require(permitted.takeClipboardWrite().empty(), "OSC 52 clipboard reads do not write to the clipboard");
+        require(!permitted.takeClipboardWrite(), "OSC 52 clipboard reads do not write to the clipboard");
         profile.clipboardRead = true;
         Terminal reader(window, 18, config, config.directory, std::nullopt, &profile);
         TerminalTestAccess::setClipboardReadFixture(reader, L"中文");
@@ -716,6 +838,9 @@ void testTerminalState(HWND window, const Config& config) {
         TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
         require(!replies.empty() && replies.back() == "\x1b]52;c;5Lit5paH\x07",
                 "OSC 52 replies with base64 Unicode text only for the focused opted-in pane");
+        TerminalTestAccess::output(reader, "\x1b[?5522h");
+        require(reader.paste(L"unicode 中文", false) == PasteResult::Queued && replies.back() == "unicode 中文",
+                "Kitty paste-event mode still sends text without an asynchronous clipboard read");
     }
     {
         Terminal input(window, 13, config, config.directory);
@@ -1022,6 +1147,11 @@ int wmain(int argc, wchar_t** argv) {
             require(term.copy() == L"FIND", "Pointer selection and copying");
             term.clearSearch();
             require(term.copy() == L"FIND", "Clearing search preserves pointer selection");
+            TerminalTestAccess::failResize(term, 3);
+            term.resize(95, 30, 10, 19);
+            waitUntil([&] { return TerminalTestAccess::resizeFailed(term); }, "Report persistent ConPTY resize failure");
+            require(term.frame().rows.size() != 30 && term.copy() == L"FIND",
+                    "A failed resize preserves the grid and selection");
             TerminalTestAccess::failResize(term);
             term.resize(95, 30, 10, 19);
             waitUntil([&] { return term.frame().rows.size() == 30; }, "Resize VT viewport");

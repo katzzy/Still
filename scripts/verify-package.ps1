@@ -10,18 +10,44 @@ $ErrorActionPreference = 'Stop'
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
 $manifest = @(Get-ChildItem -LiteralPath $Directory -Filter 'SHA256SUMS-*.txt' -File)
 if ($manifest.Count -ne 1) { throw 'Expected one package checksum manifest.' }
+if ($manifest[0].Name -cnotmatch '^SHA256SUMS-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\.txt$') {
+    throw 'Invalid checksum manifest version.'
+}
+$version = $Matches[1]
+$baseName = "Still-Terminal-$version-win-x64"
+$expectedNames = @("$baseName.zip", "$baseName-setup.exe")
 $packages = @{}
+$portableHash = $null
 foreach ($line in Get-Content -LiteralPath $manifest[0].FullName) {
     if ($line -notmatch '^([a-fA-F0-9]{64})  (Still-Terminal-[0-9.]+-win-x64(?:\.zip|-setup\.exe))$') {
         throw "Invalid checksum entry: $line"
     }
-    $file = Join-Path $Directory $Matches[2]
-    if ((Get-FileHash -LiteralPath $file).Hash -ne $Matches[1]) { throw "Checksum mismatch: $file" }
+    $hash = $Matches[1]
+    $name = $Matches[2]
+    if ($name -cnotin $expectedNames) { throw "Package version mismatch: $name" }
+    $file = Join-Path $Directory $name
+    if ((Get-FileHash -LiteralPath $file).Hash -ne $hash) { throw "Checksum mismatch: $file" }
+    if ($name -ceq "$baseName.zip") { $portableHash = $hash }
     $extension = [IO.Path]::GetExtension($file)
     if ($packages.ContainsKey($extension)) { throw "Duplicate package type: $extension" }
     $packages[$extension] = $file
 }
 if ($packages.Count -ne 2) { throw 'Both the ZIP and the installer are required.' }
+
+function Assert-ProductVersion([string]$File) {
+    $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
+    $actual = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart).$($info.ProductPrivatePart)"
+    if ($actual -cne "$version.0") { throw "PE version mismatch ($actual): $File" }
+}
+
+Assert-ProductVersion $packages['.exe']
+$installerInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($packages['.exe'])
+$portableDigest = [Convert]::ToBase64String([byte[]](
+    [regex]::Matches($portableHash, '..') | ForEach-Object { [Convert]::ToByte($_.Value, 16) }
+))
+if ($installerInfo.ProductVersion.TrimEnd() -cne $portableDigest) {
+    throw 'The installer was built for a different portable package.'
+}
 
 function Invoke-Checked([string]$File, [string[]]$Arguments, [string]$WorkingDirectory = $Directory) {
     $process = Start-Process -FilePath $File -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru
@@ -75,6 +101,7 @@ try {
     }
     $unexpected = Compare-Object -ReferenceObject $payload -DifferenceObject @($files) -CaseSensitive
     if ($unexpected) { throw "Unexpected package contents: $($unexpected | Out-String)" }
+    Assert-ProductVersion $app
     Invoke-Checked $app @('--check-dependencies')
     foreach ($file in @($app, $packages['.exe'])) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file
@@ -112,7 +139,11 @@ try {
         $installedApp = Join-Path $install 'Still.exe'
         Invoke-Checked $installedApp @('--check-dependencies') $install
         foreach ($file in $payload) {
-            if (!(Test-Path -LiteralPath (Join-Path $install $file) -PathType Leaf)) { throw "Missing installed payload: $file" }
+            $installedFile = Join-Path $install $file
+            if (!(Test-Path -LiteralPath $installedFile -PathType Leaf)) { throw "Missing installed payload: $file" }
+            if ((Get-FileHash -LiteralPath $installedFile).Hash -ne (Get-FileHash -LiteralPath (Join-Path $portable $file)).Hash) {
+                throw "Installed payload differs from the portable package: $file"
+            }
         }
         if (Test-Path -LiteralPath (Join-Path $install 'show-image.ps1')) {
             throw 'The installer left the retired image display script in place.'

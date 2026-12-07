@@ -45,7 +45,6 @@ $Asset = "ghostty-vt-$GhosttyVersion-x86_64-windows-gnu"
 $AssetHash = $Ghostty.archiveSha256
 $Deps = if ($DependencyDirectory) { [IO.Path]::GetFullPath($DependencyDirectory) } else { Join-Path $Project '.builddeps' }
 $Archive = Join-Path $Deps "$Asset.zip"
-$Library = Join-Path $Deps $Asset
 $Build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Project 'build' }
 
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -109,7 +108,6 @@ if (!(Test-Path -LiteralPath $Archive)) {
 if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $AssetHash) {
     throw 'Cached Ghostty release SHA-256 mismatch.'
 }
-Expand-Archive -LiteralPath $Archive -DestinationPath $Deps -Force
 
 $ConptyVersion = $Conpty.version
 $ConptyName = 'microsoft.windows.console.conpty'
@@ -143,7 +141,7 @@ $FuzzAsanMode = if ($FuzzAddressSanitizer) { 'ON' } else { 'OFF' }
 Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
     "-DGHOSTTY_METADATA=$GhosttyManifest", "-DCONPTY_METADATA=$ConptyManifest",
-    "-DGHOSTTY_ROOT=$Library", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
+    "-DGHOSTTY_ARCHIVE=$Archive", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
     "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode",
     "-DSTILL_ENABLE_ANALYSIS=$AnalysisMode", "-DSTILL_FUZZ_ASAN=$FuzzAsanMode")
 Invoke-CMake @('--build', $Build, '--config', 'Release')
@@ -204,11 +202,51 @@ New-Item -ItemType Directory -Path $Staging | Out-Null
 try {
     Invoke-CMake @('--install', $Build, '--config', 'Release', '--prefix', $Staging)
     Sign-Binary (Join-Path $Staging 'Still.exe')
+    Compress-Archive -Path (Join-Path $Staging '*') -DestinationPath $Bundle -Force
+    $PortableHash = (Get-FileHash -LiteralPath $Bundle).Hash
+    $PortableDigest = [Convert]::ToBase64String([byte[]](
+        [regex]::Matches($PortableHash, '..') | ForEach-Object { [Convert]::ToByte($_.Value, 16) }
+    ))
     $InstallerScript = Join-Path $Project 'installer\still.iss'
-    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/O$Dist" "/F$BaseName-setup" $InstallerScript
+    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/DPortableSha256=$PortableDigest" "/O$Dist" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
     Sign-Binary $Installer
-    Compress-Archive -Path (Join-Path $Staging '*') -DestinationPath $Bundle -Force
+    $sourceCommit = $null
+    $sourceDirty = $null
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $sourceCommit = git -C $Project rev-parse HEAD 2>$null
+        if ($LASTEXITCODE -eq 0) {
+            $sourceDirty = [bool](git -C $Project status --porcelain --untracked-files=normal)
+        }
+    }
+    $provenance = [ordered]@{
+        version = $AppVersion
+        sourceCommit = $sourceCommit
+        sourceDirty = $sourceDirty
+        compiler = (Get-Content -LiteralPath (Join-Path $Build 'still-compiler.txt') -Raw).Trim()
+        inno = [ordered]@{
+            banner = (& $InnoCompiler '/?' 2>&1 | Select-Object -First 1).ToString()
+            fileVersion = (Get-Item -LiteralPath $InnoCompiler).VersionInfo.FileVersion
+            sha256 = (Get-FileHash -LiteralPath $InnoCompiler).Hash.ToLowerInvariant()
+        }
+        ghostty = $Ghostty
+        conpty = $Conpty
+        payloadSha256 = [ordered]@{}
+        signatures = [ordered]@{}
+    }
+    foreach ($file in (Get-ChildItem -LiteralPath $Staging -Recurse -File | Sort-Object FullName)) {
+        $relative = $file.FullName.Substring($Staging.Length + 1).Replace('\', '/')
+        $provenance.payloadSha256[$relative] = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
+    }
+    foreach ($file in @((Join-Path $Staging 'Still.exe'), $Installer)) {
+        $signature = Get-AuthenticodeSignature -LiteralPath $file
+        $provenance.signatures[(Split-Path -Leaf $file)] = @{
+            status = [string]$signature.Status
+            thumbprint = $signature.SignerCertificate.Thumbprint
+        }
+    }
+    $provenance | ConvertTo-Json -Depth 5 |
+        Set-Content -LiteralPath (Join-Path $Dist "PROVENANCE-$AppVersion.json") -Encoding utf8
     @($Bundle, $Installer) | ForEach-Object {
         $Hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
         "$Hash  $(Split-Path -Leaf $_)"

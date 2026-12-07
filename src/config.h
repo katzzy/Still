@@ -29,26 +29,29 @@ struct LaunchProfile {
     bool clipboardRead = false;
 };
 
-struct Config {
-    Shell shell = Shell::PowerShell;
+struct SessionConfig {
     std::wstring bash;
     std::wstring directory;
-    std::wstring font = DefaultTerminalFont;
-    float points = 12;
-    int padding = 12;
     size_t scrollback = 16 * 1024 * 1024;
-    uint32_t background = 0x15171b;
-    uint32_t foreground = 0xe2e4e9;
-    ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
     KeyboardMode keyboardMode = KeyboardMode::Native;
-    Settings shortcuts;
-    std::vector<LaunchProfile> profiles;
-    std::wstring defaultProfile;
-    bool bell = true;
     bool scrollOnInput = true;
     bool kittyImagePreviews = true;
     bool shellIntegration = true;
     bool shellIntegrationCursor = true;
+};
+
+struct Config : SessionConfig {
+    Shell shell = Shell::PowerShell;
+    std::wstring font = DefaultTerminalFont;
+    float points = 12;
+    int padding = 12;
+    uint32_t background = 0x15171b;
+    uint32_t foreground = 0xe2e4e9;
+    ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
+    Settings shortcuts;
+    std::vector<LaunchProfile> profiles;
+    std::wstring defaultProfile;
+    bool bell = true;
 };
 
 struct LaunchOptions {
@@ -73,10 +76,10 @@ bool isAppExecutionAlias(const std::wstring& path);
 std::optional<Shell> parseShell(std::wstring_view value);
 const wchar_t* shellName(Shell shell);
 const wchar_t* shellExecutableName(Shell shell);
-std::wstring shellPath(Shell shell, const Config& config);
+std::wstring shellPath(Shell shell, const SessionConfig& config);
 std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
-std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile = nullptr,
+std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, const LaunchProfile* profile = nullptr,
                                       std::wstring_view integrationScript = {});
