@@ -64,6 +64,14 @@ if(NOT CONPTY_DLL_HASH STREQUAL CONPTY_DLL_EXPECTED_HASH OR NOT CONPTY_HOST_HASH
   message(FATAL_ERROR "Unexpected Microsoft ConPTY runtime SHA-256.")
 endif()
 
+configure_file(scripts/still-integration.bash still-integration.bash @ONLY NEWLINE_STYLE UNIX)
+set(SHELL_INTEGRATION_SCRIPTS
+  "${CMAKE_CURRENT_BINARY_DIR}/still-integration.bash"
+  "${CMAKE_CURRENT_SOURCE_DIR}/scripts/still-integration.ps1")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/still-integration.ps1)
+file(READ scripts/still-integration.ps1 POWERSHELL_INTEGRATION)
+configure_file(src/shell_integration.h.in shell_integration.h @ONLY)
+
 function(configure_still_target target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
@@ -71,15 +79,19 @@ function(configure_still_target target)
     GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}" STILL_VERSION=L"${PROJECT_VERSION}"
     CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}"
     CONPTY_EXPECTED_VERSION="${CONPTY_VERSION}")
-  target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}")
+  target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}" "${CMAKE_CURRENT_BINARY_DIR}")
   target_sources(${target} PRIVATE src/clipboard.cpp src/png.cpp)
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
   set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt version windowscodecs ole32)
+  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs ole32)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
   add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>")
+    "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>" VERBATIM)
 endfunction()
+
+add_custom_target(still-shell-integration COMMAND "${CMAKE_COMMAND}" -E make_directory
+  "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>" COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+  ${SHELL_INTEGRATION_SCRIPTS} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>" VERBATIM)
 
 configure_file(src/still.manifest.in still.manifest @ONLY)
 configure_file(config.ini.example still-default.ini @ONLY NEWLINE_STYLE CRLF)
@@ -99,9 +111,10 @@ function(add_still_window target)
 endfunction()
 
 add_still_window(Still)
+add_dependencies(Still still-shell-integration)
 install(TARGETS Still RUNTIME DESTINATION .)
 install(FILES "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" config.ini.example README.md README.zh-CN.md
-  LICENSE THIRD-PARTY-LICENSES.txt DESTINATION .)
+  LICENSE THIRD-PARTY-LICENSES.txt ${SHELL_INTEGRATION_SCRIPTS} DESTINATION .)
 install(FILES docs/user-guide.md docs/user-guide.zh-CN.md docs/still-terminal.jpg
   docs/pane-search.jpg docs/paste-review.jpg docs/installer-preferences.jpg DESTINATION docs)
 
@@ -109,12 +122,14 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(still-smoke tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
   configure_still_target(still-smoke)
+  add_dependencies(still-smoke still-shell-integration)
   target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS)
   target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32)
   add_test(NAME git-bash-integration COMMAND still-smoke)
+  add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
   # Let Windows PowerShell find its own modules when CTest was launched from PowerShell 7.
-  set_tests_properties(git-bash-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
+  set_tests_properties(git-bash-integration shell-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
   add_test(NAME ghostty-loading COMMAND "${CMAKE_COMMAND}"
     "-DAPP=$<TARGET_FILE:Still>" "-DDLL=${GHOSTTY_DLL}"
     "-DCONPTY_DLL=${CONPTY_DLL}" "-DCONPTY_HOST=${CONPTY_HOST}"
@@ -128,5 +143,5 @@ if(BUILD_TESTING)
   add_test(NAME window-regressions COMMAND still-window-tests)
   add_test(NAME shutdown-deadline COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:still-window-tests>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shutdown-deadline.cmake")
-  set_tests_properties(git-bash-integration window-regressions ghostty-loading shutdown-deadline PROPERTIES TIMEOUT 45)
+  set_tests_properties(git-bash-integration shell-integration window-regressions ghostty-loading shutdown-deadline PROPERTIES TIMEOUT 45)
 endif()

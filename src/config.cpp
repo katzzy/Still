@@ -146,6 +146,8 @@ Config readConfig() {
     config.bell = setting(L"bell") != L"off";
     config.scrollOnInput = setting(L"scroll-on-input") != L"off";
     config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
+    config.shellIntegration = _wcsicmp(setting(L"shell-integration").c_str(), L"off") != 0;
+    config.shellIntegrationCursor = _wcsicmp(setting(L"shell-integration-cursor").c_str(), L"off") != 0;
 
     const auto size = GetPrivateProfileSectionNamesW(buffer.data(), static_cast<DWORD>(buffer.size()), path.c_str());
     if (size == buffer.size() - 2) return config;
@@ -487,7 +489,8 @@ std::wstring profileExecutable(const LaunchProfile& profile) {
     return resolved;
 }
 
-std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile) {
+std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile,
+                                      std::wstring_view integrationScript) {
     struct Less {
         bool operator()(const std::wstring& left, const std::wstring& right) const {
             return _wcsicmp(left.c_str(), right.c_str()) < 0;
@@ -515,6 +518,15 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const L
     if (!profile && shell == Shell::Bash) {
         entries[L"CHERE_INVOKING"] = L"1";
         entries.erase(L"MSYSTEM");
+    }
+    if (!profile && config.shellIntegration && !config.shellIntegrationCursor)
+        entries[L"STILL_SHELL_INTEGRATION_CURSOR"] = L"off";
+    if (!integrationScript.empty() && shell == Shell::Bash) {
+        entries[L"STILL_SHELL_INTEGRATION"] = integrationScript;
+        if (const auto previous = entries.find(L"ENV"); previous != entries.end())
+            entries[L"STILL_BASH_PREVIOUS_ENV"] = previous->second;
+        else entries.erase(L"STILL_BASH_PREVIOUS_ENV");
+        entries[L"ENV"] = L"${STILL_SHELL_INTEGRATION}";
     }
     if (profile) {
         for (const auto& [key, value] : profile->environment) entries[key] = expand(value);

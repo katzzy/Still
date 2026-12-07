@@ -29,8 +29,9 @@ constexpr const wchar_t* shortcutNames[] = {
     L"next-tab", L"previous-tab", L"next-pane", L"previous-pane", L"new-tab", L"new-window", L"close",
     L"split-right", L"split-down", L"search", L"copy", L"paste", L"open-config", L"shell-menu",
     L"zoom-in", L"zoom-out", L"reset-zoom", L"scroll-up", L"scroll-down", L"copy-diagnostics",
+    L"previous-prompt", L"next-prompt",
 };
-static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::CopyDiagnostics) + 1);
+static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::NextPrompt) + 1);
 
 constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
     GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
@@ -91,6 +92,10 @@ std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, Ghost
     constexpr GhosttyMods alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
     if (style == ShortcutStyle::Mac && (mods & GHOSTTY_MODS_ALT_SIDE)) return std::nullopt;
     mods &= ShortcutModifiers;
+    if (mods == (ctrl | alt)) {
+        if (key == VK_PRIOR) return ShortcutAction::PreviousPrompt;
+        if (key == VK_NEXT) return ShortcutAction::NextPrompt;
+    }
     if (style != ShortcutStyle::Tui && mods == shift) {
         if (key == VK_PRIOR) return ShortcutAction::ScrollUp;
         if (key == VK_NEXT) return ShortcutAction::ScrollDown;
@@ -492,10 +497,17 @@ void Window::updateIme() {
     ImmReleaseContext(window_, context);
 }
 
+void Window::resetCursorBlink() {
+    blink_ = true;
+    const auto interval = GetCaretBlinkTime();
+    if (interval && interval != INFINITE) SetTimer(window_, BlinkTimer, interval, nullptr);
+    else KillTimer(window_, BlinkTimer);
+}
+
 void Window::insertText(std::wstring_view text) {
     if (!terminal() || text.empty()) return;
     terminal()->commitText(narrow(text));
-    blink_ = true;
+    resetCursorBlink();
     redraw();
 }
 
@@ -506,7 +518,7 @@ void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAc
     if (action == GHOSTTY_KEY_ACTION_REPEAT && input_.pressedKeys_[slot].key == GHOSTTY_KEY_UNIDENTIFIED) return;
     if (current->key(key, mods, action, text, codepoint) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS)
         input_.pressedKeys_[slot] = {key, mods, codepoint};
-    blink_ = true;
+    if (action != GHOSTTY_KEY_ACTION_RELEASE) resetCursorBlink();
     redraw();
 }
 
@@ -571,6 +583,11 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     case ShortcutAction::ScrollUp:
     case ShortcutAction::ScrollDown:
         if (auto* current = terminal()) current->scroll(*action == ShortcutAction::ScrollUp ? -12 : 12);
+        redraw();
+        break;
+    case ShortcutAction::PreviousPrompt:
+    case ShortcutAction::NextPrompt:
+        if (auto* current = terminal()) current->scroll(*action == ShortcutAction::PreviousPrompt ? -1 : 1, true);
         redraw();
         break;
     }

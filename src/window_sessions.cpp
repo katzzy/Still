@@ -30,7 +30,7 @@ void Window::beginSessionSwitch() {
 void Window::finishSessionSwitch() {
     if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
     if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
-    blink_ = true;
+    resetCursorBlink();
     if (searching()) search(false);
     redraw();
 }

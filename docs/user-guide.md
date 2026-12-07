@@ -27,6 +27,12 @@ Use either `--shell` or `--profile` to choose what opens in the first tab. Built
 
 The first session uses the folder passed on the command line, then the launch profile's `directory`, then the fallback `directory` under `[terminal]`. When a running shell reports its current local folder through OSC 7, ordinary new tabs, panes, and windows can start there. A profile chosen for a new tab uses its configured directory when present. Splitting a profile session can also reuse its original starting folder.
 
+### Shell integration
+
+Still enables shell integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. These shells report their local folder and mark prompts in scrollback. Use **Ctrl+Alt+PageUp** and **Ctrl+Alt+PageDown** to jump between prompts. The prompt uses a blinking bar. While a command runs, terminal apps can set their own cursor style.
+
+Set `shell-integration=off` under `[terminal]` to disable automatic startup, or `shell-integration-cursor=off` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
+
 ## Search, copy, and paste
 
 - **Find earlier output.** Open search in the active pane. Press **Enter** for the next match, **Shift+Enter** for the previous one, and **Esc** to close search.
@@ -128,6 +134,7 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 | `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
 | `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
 | `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Mouse wheel |
+| `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
 | `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
