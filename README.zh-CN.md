@@ -6,7 +6,7 @@
 
 在同一个窗口里并排运行 PowerShell、命令提示符和 Git Bash。一边让构建继续跑，一边使用 Codex CLI 或 Claude Code。要找刚才的报错，可以直接搜索当前分屏。粘贴多行命令时，可以先检查和编辑，再发给 Shell。
 
-![Still Terminal 中显示的项目目录树](docs/still-terminal.jpg)
+![Still Terminal 中的 PowerShell 和命令提示符标签页，左右分屏分别显示 Git 状态与 CTest 结果](docs/still-terminal.jpg)
 
 ## 为什么用 Still？
 

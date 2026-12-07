@@ -6,7 +6,7 @@
 
 Run PowerShell, Command Prompt, and Git Bash side by side. Keep a build running while you work in Codex CLI or Claude Code, search the output in one pane, and review multiline commands before sending them to the shell.
 
-![Still Terminal displaying a project directory tree](docs/still-terminal.jpg)
+![Still Terminal with PowerShell and Command Prompt tabs, and side-by-side panes showing Git status and CTest results](docs/still-terminal.jpg)
 
 ## Why Still?
 
