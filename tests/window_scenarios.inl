@@ -854,9 +854,16 @@ int runWindowTests(bool simulateTimeout) {
         window.release(right, GHOSTTY_MOUSE_BUTTON_LEFT);
         const bool retained = window.input_.pointerButtons_.count() == 1 && window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
         window.release(right, GHOSTTY_MOUSE_BUTTON_RIGHT);
+        LPARAM rightClick = MAKELPARAM(right.x, right.y);
+        window.inputMessage(WM_RBUTTONDOWN, MK_RBUTTON, rightClick);
+        const bool applicationRelease = window.inputMessage(WM_RBUTTONUP, 0, rightClick).has_value();
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002l\x1b[?1006l");
         if (!require(twoButtons && retained && canceled(), "Mouse capture retains each pressed application button"))
             return false;
+        window.inputMessage(WM_RBUTTONDOWN, MK_RBUTTON, rightClick);
+        const bool opensContextMenu = !window.inputMessage(WM_RBUTTONUP, 0, rightClick).has_value();
+        if (!require(applicationRelease && opensContextMenu && canceled(),
+                     "Right-click requests a context menu when the terminal handles the mouse")) return false;
         ClientToScreen(hwnd, &left);
         ClientToScreen(hwnd, &right);
         window.wheel(left, WHEEL_DELTA / 2);
@@ -982,6 +989,14 @@ int runWindowTests(bool simulateTimeout) {
         for (int round = 0; round < 3; ++round) {
             ShowWindow(hwnd, SW_MAXIMIZE);
             if (!require(IsZoomed(hwnd), "Maximize the real window")) return false;
+            MONITORINFO monitor{};
+            monitor.cbSize = sizeof(monitor);
+            WINDOWINFO bounds{};
+            bounds.cbSize = sizeof(bounds);
+            if (!require(GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &monitor) &&
+                         GetWindowInfo(hwnd, &bounds) && EqualRect(&bounds.rcWindow, &monitor.rcWork) &&
+                         EqualRect(&bounds.rcClient, &monitor.rcWork),
+                         "The maximized window fills the monitor work area and leaves the taskbar visible")) return false;
             const auto maximized = TerminalTestAccess::requestedSize(*session);
             ShowWindow(hwnd, SW_MINIMIZE);
             SendMessageW(hwnd, WM_TIMER, StartupTimer, 0);

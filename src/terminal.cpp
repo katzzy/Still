@@ -749,6 +749,26 @@ void Terminal::clearSearchSelectionLocked() {
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
 }
 
+void Terminal::clearScreen() {
+    if (!ready_) return;
+    std::lock_guard lock(terminalMutex_);
+    if (anchor_) ghostty_tracked_grid_ref_free(std::exchange(anchor_, nullptr));
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+    searchSelection_ = false;
+    constexpr std::string_view erase = "\x1b[H\x1b[2J";
+    ghostty_terminal_vt_write(terminal_, reinterpret_cast<const uint8_t*>(erase.data()), erase.size());
+    GhosttyTerminalScrollViewport bottom{};
+    bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
+    ghostty_terminal_scroll_viewport(terminal_, bottom);
+}
+
+bool Terminal::hasSelection() {
+    if (!ready_) return false;
+    std::lock_guard lock(terminalMutex_);
+    GhosttySelection selection{};
+    return ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
+}
+
 std::wstring Terminal::copy(std::string* html) {
     if (html) html->clear();
     if (!ready_) return {};

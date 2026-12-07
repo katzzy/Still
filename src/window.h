@@ -189,6 +189,7 @@ private:
     void releaseKeys();
     void copy();
     void paste();
+    void openTerminalMenu(POINT screenPoint);
     void completePaste();
     void cancelPaste();
     void showPasteResult(PasteResult result);
