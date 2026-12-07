@@ -89,29 +89,69 @@ LRESULT CALLBACK pasteReviewEdit(HWND edit, UINT message, WPARAM wparam, LPARAM 
     return 0;
 }
 
-void drawPasteButton(const PasteReview& review, const DRAWITEMSTRUCT& button) {
-    const bool primary = button.CtlID == IDC_PASTE_SEND;
-    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
-    const bool focused = (button.itemState & ODS_FOCUS) != 0;
+namespace {
+LRESULT CALLBACK chromeButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
+                                      UINT_PTR id, DWORD_PTR hovered) {
+    if (message == WM_MOUSEMOVE && !hovered) {
+        TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, button, 0};
+        if (TrackMouseEvent(&tracking)) {
+            SetWindowSubclass(button, chromeButtonProcedure, id, TRUE);
+            InvalidateRect(button, nullptr, FALSE);
+        }
+    } else if (message == WM_MOUSELEAVE) {
+        SetWindowSubclass(button, chromeButtonProcedure, id, FALSE);
+        InvalidateRect(button, nullptr, FALSE);
+    } else if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(button, chromeButtonProcedure, id);
+    }
+    return DefSubclassProc(button, message, wparam, lparam);
+}
+}
+
+void styleChromeButton(HWND button) {
+    SetWindowSubclass(button, chromeButtonProcedure, 1, FALSE);
+}
+
+bool chromeButtonHovered(HWND button) {
+    DWORD_PTR hovered = FALSE;
+    GetWindowSubclass(button, chromeButtonProcedure, 1, &hovered);
+    return hovered != FALSE;
+}
+
+void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink) {
     const auto dc = button.hDC;
     const auto saved = SaveDC(dc);
+    if (!saved) return;
     auto rect = button.rcItem;
-    FillRect(dc, &rect, review.surface);
-    SelectObject(dc, GetStockObject(DC_BRUSH));
+    const auto brush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, surface);
+    FillRect(dc, &rect, brush);
+    SelectObject(dc, brush);
     SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCBrushColor(dc, review.color((primary ? 22 : 10) + (pressed ? 8 : 0), pressed ? COLOR_HIGHLIGHT : COLOR_BTNFACE));
-    SetDCPenColor(dc, review.color(focused ? 78 : 27, COLOR_BTNTEXT));
-    const int radius = MulDiv(8, GetDpiForWindow(button.hwndItem), 96);
-    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
+    SetDCBrushColor(dc, fill);
+    SetDCPenColor(dc, edge);
+    const int diameter = MulDiv(12, GetDpiForWindow(button.hwndItem), 96);
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
     auto font = SendMessageW(button.hwndItem, WM_GETFONT, 0, 0);
     if (font) SelectObject(dc, reinterpret_cast<HFONT>(font));
     wchar_t label[64]{};
     GetWindowTextW(button.hwndItem, label, 64);
     SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, review.color(100, pressed ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
+    SetTextColor(dc, ink);
     DrawTextW(dc, label, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER |
               ((button.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0));
     RestoreDC(dc, saved);
+}
+
+void drawPasteButton(const PasteReview& review, const DRAWITEMSTRUCT& button) {
+    const bool primary = button.CtlID == IDC_PASTE_SEND;
+    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
+    const bool hot = pressed || chromeButtonHovered(button.hwndItem);
+    const bool focused = (button.itemState & ODS_FOCUS) != 0;
+    drawChromeButton(button, review.color(4, COLOR_WINDOW),
+        review.color((primary ? 22 : 10) + (pressed ? 14 : hot ? 7 : 0), hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE),
+        review.color(focused ? 78 : 27, focused ? COLOR_HIGHLIGHT : COLOR_BTNTEXT),
+        review.color(100, hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
 }
 
 INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) try {
@@ -122,6 +162,8 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
         GetDlgItemTextW(dialog, IDC_PASTE_HEADING, title, 64);
         SetWindowTextW(dialog, title);
         review.setFonts(dialog, GetDpiForWindow(dialog));
+        styleChromeButton(GetDlgItem(dialog, IDCANCEL));
+        styleChromeButton(GetDlgItem(dialog, IDC_PASTE_SEND));
         const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
         if (review.highContrast || !SetWindowSubclass(edit, pasteReviewEdit, 1, reinterpret_cast<DWORD_PTR>(&review)))
             ShowScrollBar(edit, SB_VERT, TRUE);
