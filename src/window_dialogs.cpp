@@ -19,6 +19,50 @@ void Window::copy() {
     }
 }
 
+void Window::openTerminalMenu(POINT screenPoint) {
+    if (sessions_.tabs_.empty()) return;
+    auto* pane = focus();
+    if (screenPoint.x == -1 && screenPoint.y == -1) {
+        if (!pane || IsRectEmpty(&pane->area)) return;
+        screenPoint = {pane->area.left + padding(), pane->area.top + padding()};
+        if (!ClientToScreen(window_, &screenPoint)) return;
+    } else {
+        auto point = screenPoint;
+        if (!ScreenToClient(window_, &point)) return;
+        pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+    }
+    if (!pane || !pane->terminal) return;
+    focusPane(pane);
+    SetFocus(window_);
+
+    const auto window = window_;
+    const auto session = pane->terminal->id();
+    enum : UINT { Paste = 1, Copy, ClearScreen };
+    const auto menu = CreatePopupMenu();
+    if (!menu) return;
+    const UINT copyFlags = pane->terminal->hasSelection() ? MF_ENABLED : MF_GRAYED;
+    UINT command = 0;
+    if (AppendMenuW(menu, MF_STRING, Paste, L"&Paste") &&
+        AppendMenuW(menu, MF_STRING | copyFlags, Copy, L"&Copy") &&
+        AppendMenuW(menu, MF_STRING, ClearScreen, L"C&lear Screen")) {
+        command = TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                                   screenPoint.x, screenPoint.y, window, nullptr);
+    }
+    DestroyMenu(menu);
+    if (!command || reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA)) != this ||
+        !terminal() || terminal()->id() != session) return;
+
+    switch (command) {
+    case Paste: paste(); break;
+    case Copy: copy(); break;
+    case ClearScreen:
+        resetSearch();
+        terminal()->clearScreen();
+        redraw();
+        break;
+    }
+}
+
 struct PasteReview {
     PasteReview(const Config& config, float fontPoints)
         : font(config.font), points(fontPoints), background(config.background), foreground(config.foreground) {

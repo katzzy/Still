@@ -692,7 +692,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
               message == WM_MBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT,
               message == WM_LBUTTONDBLCLK);
         return 0;
-    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
+    case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: {
         if (message == WM_LBUTTONUP && input_.captionPressed_ >= 0) {
             int button = input_.captionPressed_;
             bool commit = chrome_.captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}) == button;
@@ -703,8 +703,18 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
             }
             return 0;
         }
-        release({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, message == WM_RBUTTONUP ? GHOSTTY_MOUSE_BUTTON_RIGHT :
+        const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        const bool contextMenu = message == WM_RBUTTONUP && input_.pointerButtons_.none() &&
+            input_.pointerButton_ == GHOSTTY_MOUSE_BUTTON_RIGHT && input_.pointerPane_ &&
+            PtInRect(&input_.pointerPane_->area, point);
+        release(point, message == WM_RBUTTONUP ? GHOSTTY_MOUSE_BUTTON_RIGHT :
                 message == WM_MBUTTONUP ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT);
+        if (contextMenu) break; // DefWindowProc sends WM_CONTEXTMENU for this release.
+        return 0;
+    }
+    case WM_CONTEXTMENU:
+        if (reinterpret_cast<HWND>(wparam) == window_)
+            openTerminalMenu({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
         return 0;
     case WM_CAPTURECHANGED:
         cancelDrag();
