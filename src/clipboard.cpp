@@ -50,20 +50,18 @@ std::string clipboardHtml(std::string_view html) {
     result.append(prefix).append(html).append(suffix);
     return result;
 }
-}
 
-static ClipboardRead readText(HWND window, size_t limit, std::wstring& text, bool allowImage,
-                              DWORD* sequence = nullptr) {
-    if (!OpenClipboard(window)) return ClipboardRead::Busy;
+ClipboardRead readText(size_t limit, std::wstring& text, DWORD& sequence) {
+    if (!OpenClipboard(nullptr)) return ClipboardRead::Busy;
     ClipboardScope clipboard;
-    if (sequence && *sequence != GetClipboardSequenceNumber()) return ClipboardRead::Unavailable;
+    if (sequence != GetClipboardSequenceNumber()) return ClipboardRead::Unavailable;
     struct SaveSequence {
-        DWORD* value;
-        ~SaveSequence() { if (value) *value = GetClipboardSequenceNumber(); }
+        DWORD& value;
+        ~SaveSequence() { value = GetClipboardSequenceNumber(); }
     } saveSequence{sequence};
-    const auto noText = [allowImage] {
-        if (allowImage && (IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB) ||
-                           IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG"))))
+    const auto noText = [] {
+        if (IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB) ||
+            IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG")))
             return ClipboardRead::Image;
         return ClipboardRead::Unavailable;
     };
@@ -75,13 +73,10 @@ static ClipboardRead readText(HWND window, size_t limit, std::wstring& text, boo
     const auto size = std::min(GlobalSize(memory) / sizeof(wchar_t), limit + 1);
     const auto* end = std::find(buffer, buffer + size, L'\0');
     if (end == buffer + size) return ClipboardRead::TooLarge;
-    if (end == buffer && allowImage) return noText();
+    if (end == buffer) return noText();
     text.assign(buffer, end);
     return ClipboardRead::Success;
 }
-
-ClipboardRead readClipboardText(HWND window, size_t limit, std::wstring& text, bool allowImage) {
-    return readText(window, limit, text, allowImage);
 }
 
 std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit) {
@@ -93,7 +88,7 @@ std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit) {
         request->sequence = GetClipboardSequenceNumber();
         std::thread([request, limit] {
             try {
-                request->result = readText(nullptr, limit, request->text, true, &request->sequence);
+                request->result = readText(limit, request->text, request->sequence);
             } catch (...) {
                 request->result = ClipboardRead::Unavailable;
             }

@@ -33,7 +33,9 @@ bool testKittyCompositing(Graphics& graphics) {
     auto pixels = std::make_shared<Frame::Image::Pixels>();
     pixels->width = pixels->height = 1;
     pixels->bgra = {0, 0, 255, 255};
-    auto& image = frame.images.emplace_back();
+    auto batch = std::make_shared<Frame::ImageBatch>();
+    auto& image = batch->placements.emplace_back();
+    frame.imageBatch = batch;
     image.generation = 1;
     image.pixels = pixels;
     image.width = cellWidth * 3;
@@ -506,13 +508,13 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
         const auto compactHeader = [&] {
-            const auto& tab = window.sessions_.tabs_[0];
+            const auto& tab = window.chrome_.tabs[0];
             const auto clientHit = [&](RECT area) {
                 POINT center{(area.left + area.right) / 2, (area.top + area.bottom) / 2};
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
-            const auto shellLabel = shellName(tab.focus->terminal->shell());
+            const auto shellLabel = shellName(window.sessions_.tabs_[0].focus->terminal->shell());
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
                    tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
                    window.chrome_.plus.right == window.chrome_.shellMenu.left && window.chrome_.shellMenu.right < window.chrome_.caption[0].left &&
@@ -804,22 +806,33 @@ int runWindowTests(bool simulateTimeout) {
                      "Windows style restores legacy tab shortcuts")) return false;
         window.config_.shortcutStyle = ShortcutStyle::Mac;
 
-        mouse(WM_LBUTTONDOWN, window.sessions_.tabs_[0].hit);
+        mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
         if (!require(window.input_.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
         SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
-        mouse(WM_MOUSEMOVE, window.sessions_.tabs_[1].hit);
+        mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
         if (!require(canceled() && window.sessions_.tabs_[0].focus->terminal->id() == original,
                      "Capture loss canceled drag and prevented reorder")) return false;
 
-        mouse(WM_LBUTTONDOWN, window.sessions_.tabs_[0].hit);
-        mouse(WM_MOUSEMOVE, window.sessions_.tabs_[1].hit);
+        mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
+        mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
         if (!require(window.sessions_.active_ == 1 && window.terminal()->id() == original &&
                      window.sessions_.tabs_[0].focus->terminal->id() == second,
                      "Dragging reorders tabs and keeps the dragged session active")) return false;
         window.shortcut('W', shortcut);
-        mouse(WM_MOUSEMOVE, window.sessions_.tabs_[0].hit);
+        mouse(WM_MOUSEMOVE, window.chrome_.tabs[0].hit);
         if (!require(canceled() && window.sessions_.tabs_.size() == 1 && window.terminal()->id() == second && compactHeader(),
                      "Closing a dragged tab restores focus and cancels capture")) return false;
+
+        ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
+        if (!require(IsIconic(hwnd) && window.chrome_.tabs.empty(), "Minimizing invalidates header geometry"))
+            return false;
+        window.newTab({}, Shell::Cmd);
+        if (!require(window.chrome_.tabs.empty(), "Adding a minimized tab does not reuse old geometry")) return false;
+        window.closeTab(window.sessions_.active_);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        if (!require(!IsIconic(hwnd) && window.chrome_.tabs.size() == 1 && compactHeader(),
+                     "Restoring rebuilds the header for the remaining tab")) return false;
+        ShowWindow(hwnd, SW_HIDE);
 
         window.shortcut('D', shortcut);
         auto& root = *window.sessions_.tabs_[0].root;
@@ -852,6 +865,12 @@ int runWindowTests(bool simulateTimeout) {
                      "Precision wheel fractions cannot trigger a step in another pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
         if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
+        const auto oldDivider = root.divider.left;
+        auto movedDivider = root.divider;
+        OffsetRect(&movedDivider, window.scale(40), 0);
+        mouse(WM_MOUSEMOVE, movedDivider);
+        if (!require(root.divider.left > oldDivider && root.first->area.right == root.divider.left,
+                     "Dragging a split updates the divider and pane bounds together")) return false;
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
         if (!require(canceled() && window.focus() == window.sessions_.tabs_[0].root.get() &&

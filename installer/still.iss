@@ -26,23 +26,7 @@ VersionInfoProductVersion={#StillVersion}.0
 VersionInfoProductTextVersion={#PortableSha256}
 
 [Files]
-Source: "{#PayloadDir}\Still.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\ghostty-vt.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\conpty.dll"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\OpenConsole.exe"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\config.ini.example"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\still-integration.bash"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\still-integration.ps1"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\THIRD-PARTY-LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\README.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\README.zh-CN.md"; DestDir: "{app}"; Flags: ignoreversion
-Source: "{#PayloadDir}\docs\user-guide.md"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "{#PayloadDir}\docs\user-guide.zh-CN.md"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "{#PayloadDir}\docs\still-terminal.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "{#PayloadDir}\docs\pane-search.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "{#PayloadDir}\docs\paste-review.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
-Source: "{#PayloadDir}\docs\installer-preferences.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
+#include PayloadFiles
 
 [InstallDelete]
 Type: files; Name: "{app}\show-image.ps1"

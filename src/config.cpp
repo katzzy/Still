@@ -387,18 +387,27 @@ std::wstring shellPath(Shell shell, const SessionConfig& config) {
 
 std::wstring localDirectory(std::string_view reported) {
     if (reported.find('\0') != reported.npos) return {};
-    std::wstring path = widen(reported);
-    if (path.starts_with(L"file://")) {
-        auto hostEnd = path.find(L'/', 7);
-        if (hostEnd == path.npos) return {};
-        auto host = path.substr(7, hostEnd - 7);
-        wchar_t machine[MAX_COMPUTERNAME_LENGTH + 1]{};
-        DWORD length = MAX_COMPUTERNAME_LENGTH + 1;
-        GetComputerNameW(machine, &length);
-        if (!host.empty() && _wcsicmp(host.c_str(), L"localhost") && _wcsicmp(host.c_str(), machine))
-            return {};
-        std::string encoded = narrow(std::wstring_view(path).substr(hostEnd));
+    std::wstring path;
+    if (reported.starts_with("file://")) {
+        const auto hostEnd = reported.find('/', 7);
+        if (hostEnd == reported.npos) return {};
+        const auto host = widen(reported.substr(7, hostEnd - 7));
+        if (!host.empty() && _wcsicmp(host.c_str(), L"localhost")) {
+            wchar_t machine[MAX_COMPUTERNAME_LENGTH + 1]{};
+            DWORD length = std::size(machine);
+            if (!GetComputerNameW(machine, &length) || _wcsicmp(host.c_str(), machine)) return {};
+        }
+        auto encoded = reported.substr(hostEnd);
+        std::string repaired;
+        // Replace malformed raw UTF-8 before escaped bytes can join it into a valid sequence.
+        if (encoded.find('%') != encoded.npos &&
+            !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, encoded.data(),
+                                 static_cast<int>(encoded.size()), nullptr, 0)) {
+            repaired = narrow(widen(encoded));
+            encoded = repaired;
+        }
         std::string decoded;
+        decoded.reserve(encoded.size());
         auto hex = [](char c) {
             if (c >= '0' && c <= '9') return c - '0';
             if (c >= 'a' && c <= 'f') return c - 'a' + 10;
@@ -414,6 +423,8 @@ std::wstring localDirectory(std::string_view reported) {
             i += 2;
         }
         path = widen(decoded);
+    } else {
+        path = widen(reported);
     }
     if (path.size() >= 3 && path[0] == L'/' && path[2] == L':') path.erase(0, 1);
     if (path.size() >= 3 && path[0] == L'/' && path[2] == L'/')

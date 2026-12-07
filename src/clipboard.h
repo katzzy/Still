@@ -8,7 +8,6 @@
 
 namespace still {
 enum class ClipboardRead { Success, Image, Denied, Unavailable, Busy, TooLarge };
-ClipboardRead readClipboardText(HWND window, size_t limit, std::wstring& text, bool allowImage = false);
 struct ClipboardReadRequest {
     std::wstring text;
     ClipboardRead result = ClipboardRead::Unavailable;

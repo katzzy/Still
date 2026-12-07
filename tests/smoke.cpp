@@ -174,40 +174,45 @@ void testKittyGraphics(HWND window, const Config& config) {
     write("\x1b_Gi=1,a=T,t=d,f=32,s=1,v=1,c=2,r=2,C=1,q=2,m=1;ECAw");
     write("\x1b\\");
     write("\x1b_Gm=0;gA==\x1b\\");
-    const auto& main = term.frame().images;
-    require(main.size() == 1, "Kitty joins chunks and publishes the completed placement");
+    const auto published = term.frame().imageBatch;
+    require(published && published->placements.size() == 1, "Kitty joins chunks and publishes the completed placement");
+    const auto& main = published->placements;
     require(main[0].width == 16 && main[0].height == 32, "Kitty sizes the image to the requested cells");
     require(main[0].pixels->bgra == std::vector<uint8_t>{24, 16, 8, 128},
             "Kitty premultiplies RGBA for the renderer");
     const auto first = main[0].generation;
     write("\x1b_Gi=1,a=T,t=d,f=24,s=1,v=1,c=2,r=2,C=1,q=2;AP8A\x1b\\");
-    require(term.frame().images.size() == 1 && term.frame().images[0].generation != first &&
-            term.frame().images[0].pixels->bgra == std::vector<uint8_t>{0, 255, 0, 255},
+    write("\x1b[HREPLACED");
+    TerminalTestAccess::failFrame(term);
+    require(term.frame().imageBatch == published, "A failed frame keeps the published Kitty placement batch");
+    waitUntil([&] { return term.frame().imageBatch != published; }, "Retry publishes the replacement Kitty batch");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].generation != first &&
+            term.frame().images()[0].pixels->bgra == std::vector<uint8_t>{0, 255, 0, 255},
             "Replacing pixels under the same Kitty image ID invalidates the bitmap cache");
     write("\x1b[?1049h\x1b[H");
-    require(term.frame().images.empty(), "Entering the alternate screen hides primary screen placements");
+    require(term.frame().images().empty(), "Entering the alternate screen hides primary screen placements");
     write("\x1b_Gi=1,a=T,t=d,f=100,C=1,q=2,z=3;"
           "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/AAD/AIADggGAMsNPhgAAAABJRU5ErkJggg=="
           "\x1b\\");
-    require(term.frame().images.size() == 1 && term.frame().images[0].layer == GHOSTTY_IMAGE_LAYER_ABOVE_TEXT &&
-            term.frame().images[0].pixels->bgra == std::vector<uint8_t>{0, 128, 0, 128},
+    require(term.frame().images().size() == 1 && term.frame().images()[0].layer == GHOSTTY_IMAGE_LAYER_ABOVE_TEXT &&
+            term.frame().images()[0].pixels->bgra == std::vector<uint8_t>{0, 128, 0, 128},
             "Kitty decodes PNG and preserves the placement's layer");
     write("\x1b_Ga=d,d=I,i=1,q=2;\x1b\\");
-    require(term.frame().images.empty(), "Kitty deletes an image and its placements");
+    require(term.frame().images().empty(), "Kitty deletes an image and its placements");
     write("\x1b[?1049l");
-    require(term.frame().images.size() == 1, "Exiting the alternate screen restores the primary image");
+    require(term.frame().images().size() == 1, "Exiting the alternate screen restores the primary image");
     write("\x1b[?2026h\x1b_Ga=d,d=I,i=1,q=2;\x1b\\");
-    require(term.frame().images.size() == 1, "Synchronized output holds the previous image snapshot");
+    require(term.frame().images().size() == 1, "Synchronized output holds the previous image snapshot");
     write("\x1b[?2026l");
-    require(term.frame().images.empty(), "Ending synchronized output publishes the updated image snapshot");
+    require(term.frame().images().empty(), "Ending synchronized output publishes the updated image snapshot");
     write("\x1b[H\x1b_Gi=2,a=T,t=d,f=24,s=1,v=1,c=2,r=2,C=1,q=2;/wAA\x1b\\");
-    require(TerminalTestAccess::resizeGrid(term, 24, 7, 9, 18) && term.frame().images.size() == 1 &&
-            term.frame().images[0].width == 18 && term.frame().images[0].height == 36,
+    require(TerminalTestAccess::resizeGrid(term, 24, 7, 9, 18) && term.frame().images().size() == 1 &&
+            term.frame().images()[0].width == 18 && term.frame().images()[0].height == 36,
             "Kitty cell placement follows the resized pane's pixel geometry");
     write("\x1b[7;1H\r\n\r\n\r\n");
-    require(term.frame().images.empty(), "Kitty omits placements outside the active viewport");
+    require(term.frame().images().empty(), "Kitty omits placements outside the active viewport");
     term.scroll(-20);
-    require(term.frame().images.size() == 1, "Kitty images reappear when scrolling back to their rows");
+    require(term.frame().images().size() == 1, "Kitty images reappear when scrolling back to their rows");
 }
 
 void testUnicodeSelection(HWND window, const Config& config) {
@@ -401,6 +406,17 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     const Config pasteConfig;
     Terminal pasteTarget(window, 1, pasteConfig, L"", Shell::Cmd);
     std::wstring text;
+    const auto readClipboard = [](size_t limit) {
+        std::shared_ptr<still::ClipboardReadRequest> request;
+        waitUntil([&] { return (request = still::readClipboardAsync(limit)) != nullptr; },
+                  "Start the private clipboard read on a worker");
+        waitUntil([&] { return request->completedAt.load() != 0; }, "Complete the asynchronous clipboard read");
+        return request;
+    };
+    const auto paste = [&](size_t limit) {
+        const auto request = readClipboard(limit);
+        return pasteTarget.pasteClipboard(request->result, request->text);
+    };
     const bool opened = OpenClipboard(window);
     const DWORD clipboardError = opened ? ERROR_SUCCESS : GetLastError();
     const bool empty = opened && CountClipboardFormats() == 0;
@@ -409,25 +425,20 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     require(opened, "Open the isolated clipboard");
     require(empty, "The private clipboard starts empty");
     restore.ownsClipboard = true;
-    require(pasteTarget.pasteFromClipboard(text, 32) == PasteResult::ClipboardUnavailable,
+    require(paste(32) == PasteResult::ClipboardUnavailable,
             "An empty clipboard reports that paste data is unavailable");
     require(still::writeClipboard(window, L"中文", "<b>&#20013;&#25991;</b>"), "Write plain text and CF_HTML together");
-    require(pasteTarget.pasteFromClipboard(text, 1) == PasteResult::ClipboardTooLarge,
+    require(paste(1) == PasteResult::ClipboardTooLarge,
             "Clipboard text that exceeds its size limit is reported separately from a full terminal queue");
-    require(still::readClipboardText(window, 32, text) == still::ClipboardRead::Success && text == L"中文",
+    const auto unicode = readClipboard(32);
+    require(unicode->result == still::ClipboardRead::Success && unicode->text == L"中文",
             "Read back Unicode text from the Win32 clipboard");
-    require(OpenClipboard(nullptr), "Open the private clipboard to inspect the HTML data");
+    require(OpenClipboard(window), "Open the private clipboard to inspect and hold the HTML data");
     const auto html = GetClipboardData(RegisterClipboardFormatW(L"HTML Format"));
     const auto* bytes = html ? static_cast<const char*>(GlobalLock(html)) : nullptr;
     std::string payload = bytes ? bytes : "";
     if (bytes) GlobalUnlock(html);
-    PasteResult busyResult{};
-    {
-        std::jthread contender([&] {
-            std::wstring read;
-            busyResult = pasteTarget.pasteFromClipboard(read, 32);
-        });
-    }
+    const auto busyResult = paste(32);
     CloseClipboard();
     require(busyResult == PasteResult::ClipboardBusy, "A clipboard held open by another thread reports that it is busy");
     const auto fragment = payload.find("<b>");
@@ -439,11 +450,7 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
             payload.find(offsets) != payload.npos, "CF_HTML offsets designate the formatted fragment");
 
     if (mode == L"--clipboard-paste") {
-        auto request = still::readClipboardAsync(32);
-        require(request != nullptr, "Start the private clipboard read on a worker");
-        waitUntil([&] { return request->completedAt.load() != 0; }, "Complete the asynchronous clipboard read");
-        require(request->result == still::ClipboardRead::Success && request->text == L"中文",
-                "The clipboard worker preserves Unicode text");
+        std::shared_ptr<still::ClipboardReadRequest> request;
         require(OpenClipboard(window), "Open the private clipboard for delayed rendering");
         const bool cleared = EmptyClipboard() != FALSE;
         if (cleared) SetClipboardData(CF_UNICODETEXT, nullptr);
@@ -532,7 +539,7 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
                   "Codex attaches the Win32 clipboard image through the TUI shortcut");
         if (expectPreview) {
             waitUntil([&] {
-                const auto& images = codex.frame().images;
+                const auto& images = codex.frame().images();
                 return std::any_of(images.begin(), images.end(), [](const Frame::Image& image) {
                     return image.pixels && !image.pixels->bgra.empty();
                 });
@@ -594,8 +601,8 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         if (probe.finished()) std::cerr << narrow(probe.status()) << '\n';
         require(!probe.finished(), "Native raw-input probe remains ready to receive keys");
         require(probe.takeClipboardWrite() == L"中文", "ConPTY forwards OSC 52 writes");
-        require(probe.frame().images.size() == 1 &&
-                probe.frame().images.front().pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255},
+        require(probe.frame().images().size() == 1 &&
+                probe.frame().images().front().pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255},
                 "ConPTY forwards Kitty graphics with decoded RGB pixels");
         waitUntil([&] { return screen(probe).find(L"中e\u0301👩\u200d💻!") != std::wstring::npos; },
                   "ConPTY preserves native Unicode output and adjacent grapheme boundaries");
@@ -736,7 +743,9 @@ void testTerminalState(HWND window, const Config& config) {
                 "Native input preserves one record with its original repeat count");
         require(input.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a", 0, 3) == PasteResult::Queued &&
                     TerminalTestAccess::input(input).back() == "aaa", "VT key repeats arrive as consecutive text");
-        for (unsigned index = 2; index < 8192; ++index)
+        require(input.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_REPEAT, "a", 0, 3) == PasteResult::Queued &&
+                    TerminalTestAccess::input(input).back() == "aaa", "A coalesced VT repeat reuses the encoded key");
+        for (unsigned index = 3; index < 8192; ++index)
             require(TerminalTestAccess::bulkInput(input, "x") == PasteResult::Queued, "Fill the bulk item allowance");
         require(TerminalTestAccess::bulkInput(input, "y") == PasteResult::QueueFull, "Bulk input is item-bounded");
         require(input.key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued,
@@ -1029,6 +1038,12 @@ int wmain(int argc, wchar_t** argv) {
             DestroyWindow(window);
             return 0;
         }
+        auto uriPath = narrow(scratch.wstring());
+        std::replace(uriPath.begin(), uriPath.end(), '\\', '/');
+        uriPath.replace(uriPath.find('%'), 1, "%25");
+        uriPath.replace(uriPath.find("\xE7\xA9\xBA"), 3, "%E7%A9%BA");
+        require(localDirectory("file://localhost/" + uriPath) == scratch.wstring(),
+                "OSC 7 combines raw and escaped UTF-8 in an existing directory");
         checkInstalledCodex(window, config, scratch / L"codex-home");
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);

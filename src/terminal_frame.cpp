@@ -13,18 +13,21 @@
 using still::rgb;
 using still::view;
 
-void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
-                             std::vector<ImageDecode>& decodes) {
-    if (!images_) return;
+std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGraphics graphics,
+    uint64_t storageGeneration, std::vector<ImageDecode>& decodes) {
+    if (!images_) return {};
     uint64_t generation = 0;
     if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION, &generation)
         != GHOSTTY_SUCCESS ||
-        (generation == imagePlacementsGeneration_ && storageGeneration == imageStorageGeneration_)) return;
+        (generation == (snapshotImages_ ? snapshotImages_->placementsGeneration : 0) &&
+         storageGeneration == (snapshotImages_ ? snapshotImages_->storageGeneration : 0))) return {};
     if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &images_)
-        != GHOSTTY_SUCCESS) return;
+        != GHOSTTY_SUCCESS) return {};
 
     std::unordered_map<uint64_t, std::shared_ptr<const Frame::Image::Pixels>> pixels;
-    for (const auto& image : snapshotImages_) pixels.try_emplace(image.generation, image.pixels);
+    if (snapshotImages_) {
+        for (const auto& image : snapshotImages_->placements) pixels.try_emplace(image.generation, image.pixels);
+    }
     std::vector<Frame::Image> placements;
     std::unordered_set<uint64_t> counted;
     size_t remaining = still::ImageBytesPerSession;
@@ -85,9 +88,7 @@ void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGene
         }
         placements.push_back(std::move(image));
     }
-    snapshotImages_ = std::move(placements);
-    imagePlacementsGeneration_ = generation;
-    imageStorageGeneration_ = storageGeneration;
+    return std::make_shared<Frame::ImageBatch>(generation, storageGeneration, std::move(placements));
 }
 
 void Terminal::convertImages(const std::vector<ImageDecode>& decodes) {
@@ -147,9 +148,11 @@ const Frame& Terminal::frame() {
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
         std::vector<ImageDecode> decodes;
-        if (update) captureImages(capture.owns_lock() ? graphics : nullptr, storageGeneration, decodes);
+        std::shared_ptr<const Frame::ImageBatch> images;
+        if (update) images = captureImages(capture.owns_lock() ? graphics : nullptr, storageGeneration, decodes);
         if (capture.owns_lock()) capture.unlock();
         convertImages(decodes);
+        if (images) snapshotImages_ = std::move(images);
         GhosttyRenderStateColors colors{};
         colors.size = sizeof(colors);
         GhosttyRenderStateCursor cursor{};
@@ -236,12 +239,6 @@ const Frame& Terminal::frame() {
         }
         frame_.rows.reserve(lines);
         frame_.rowStates.reserve(lines);
-        if (frameImagePlacementsGeneration_ != imagePlacementsGeneration_ ||
-            frameImageStorageGeneration_ != imageStorageGeneration_) {
-            frame_.images = snapshotImages_;
-            frameImagePlacementsGeneration_ = imagePlacementsGeneration_;
-            frameImageStorageGeneration_ = imageStorageGeneration_;
-        }
         frame_.rows.resize(lines);
         frame_.rowStates.resize(lines);
         if (!updates.empty()) ++rowRevision_;
@@ -257,6 +254,7 @@ const Frame& Terminal::frame() {
         frame_.cursor = cursor;
         frame_.hasBlinkingText = std::any_of(frame_.rowStates.begin(), frame_.rowStates.end(),
                                              [](const Frame::RowState& row) { return row.blinking; });
+        if (frame_.imageBatch != snapshotImages_) frame_.imageBatch = snapshotImages_;
         ghostty_render_state_clean(snapshot_);
         return frame_;
     } catch (...) {

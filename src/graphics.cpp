@@ -285,8 +285,7 @@ void Graphics::unclip() { context_->PopAxisAlignedClip(); }
 ComPtr<IDWriteTextLayout> Graphics::glyph(const Cell& cell) {
     constexpr size_t MaxCachedGlyphs = 4096;
     constexpr size_t MaxCachedTextLength = 128;
-    unsigned format = ((cell.flags & GHOSTTY_STYLE_FLAG_BOLD) ? 1u : 0u) |
-                      ((cell.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? 2u : 0u);
+    const auto format = fontFormat(cell);
     std::wstring key;
     const bool cacheable = cell.text.size() <= MaxCachedTextLength;
     if (cacheable) {
@@ -385,7 +384,7 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
                                    static_cast<float>(area.right), static_cast<float>(area.bottom));
     const float left = bounds.left + padding, top = bounds.top + padding;
     auto grid = bounds;
-    if (!frame.images.empty()) {
+    if (!frame.images().empty()) {
         const auto columns = frame.rows.empty() ? 0 : frame.rows.front().size();
         const auto right = std::min(bounds.right, left + columns * cellWidth_);
         const auto bottom = std::min(bounds.bottom, top + frame.rows.size() * cellHeight_);
@@ -395,7 +394,7 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
         }
         grid = D2D1::RectF(left, top, right, bottom);
     }
-    const bool imagesUnderText = std::any_of(frame.images.begin(), frame.images.end(), [](const Frame::Image& image) {
+    const bool imagesUnderText = std::any_of(frame.images().begin(), frame.images().end(), [](const Frame::Image& image) {
         return image.layer != GHOSTTY_IMAGE_LAYER_ABOVE_TEXT;
     });
     if (imagesUnderText) {
@@ -431,7 +430,7 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
 }
 
 void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float left, float top) {
-    for (const auto& image : frame.images) {
+    for (const auto& image : frame.images()) {
         if (image.layer != layer || !image.pixels || !image.width || !image.height ||
             !image.sourceWidth || !image.sourceHeight) continue;
         auto& entry = imageBitmaps_[image.generation];
@@ -472,16 +471,8 @@ void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> 
 }
 
 void Graphics::drawRowBackground(const TextRow& run, float left, uint32_t background) {
-    const auto& row = *run.cells;
-    const float top = run.top;
-    for (size_t first = 0; first < row.size();) {
-        size_t end = first + 1;
-        while (end < row.size() && row[end].background == row[first].background) ++end;
-        if (row[first].background != background)
-            fill(D2D1::RectF(left + first * cellWidth_, top, left + end * cellWidth_, top + cellHeight_),
-                 row[first].background);
-        first = end;
-    }
+    forEachRowBackground(run, left, cellWidth_, cellHeight_, background,
+                         [this](D2D1_RECT_F rect, uint32_t color) { fill(rect, color); });
 }
 
 void Graphics::drawRow(const TextRow& run, float left, bool textBlinkOn,

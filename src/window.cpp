@@ -631,7 +631,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         ++windows;
         counted_ = true;
         auto launch = std::move(sessions_.initialLaunch_);
-        newTab(std::move(launch.directory), launch.shell, findLaunchProfile(config_, launch.profile));
+        newTab(std::move(launch.directory), launch.shell, findLaunchProfile(config_, launch.profile),
+               std::move(launch.executable));
         SetTimer(window_, StartupTimer, 32, nullptr);
         return 0;
     }
@@ -654,7 +655,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
         if (!IsZoomed(window_) && point.y < scale(4)) return HTTOP;
-        if (int caption = captionAt(point); caption >= 0) return CaptionHit[caption];
+        if (int caption = chrome_.captionAt(point); caption >= 0) return CaptionHit[caption];
         if (point.y >= header()) return HTCLIENT;
         if (chrome_.containsTabControl(point)) return HTCLIENT;
         return HTCAPTION;
@@ -662,7 +663,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_NCMOUSEMOVE: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
-        int caption = captionAt(point);
+        int caption = chrome_.captionAt(point);
         if (caption != input_.captionHot_) { input_.captionHot_ = caption; redraw(); }
         if (caption >= 0) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window_, 0};
@@ -712,6 +713,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) {
+            layout();
+            queueAccessibility();
             KillTimer(window_, FrameTimer);
             framePending_ = false;
             for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });

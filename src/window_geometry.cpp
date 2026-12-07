@@ -27,7 +27,12 @@ void Window::layoutPane(Pane& pane, RECT area) {
 
 void Window::layout() {
     RECT client{};
-    if (IsIconic(window_) || !GetClientRect(window_, &client) || IsRectEmpty(&client)) return;
+    if (IsIconic(window_) || !GetClientRect(window_, &client) || IsRectEmpty(&client)) {
+        const auto offset = chrome_.offset;
+        chrome_ = {};
+        chrome_.offset = offset;
+        return;
+    }
     int labelWidth = 0;
     if (sessions_.tabs_.size() == 1) {
         const auto title = terminal()->title();
@@ -35,10 +40,7 @@ void Window::layout() {
     }
     chrome_ = layoutHeader(client.right, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);
     for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-        auto& tab = sessions_.tabs_[i];
-        visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setVisible(i == sessions_.active_); });
-        tab.hit = chrome_.tabs[i].hit;
-        tab.close = chrome_.tabs[i].close;
+        visitLeaves(*sessions_.tabs_[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == sessions_.active_); });
     }
     int top = header();
     if (searching()) {
@@ -56,10 +58,6 @@ void Window::layout() {
         top += height + 2 * gap;
     }
     if (!sessions_.tabs_.empty()) layoutPane(*sessions_.tabs_[sessions_.active_].root, sizeRect(0, top, client.right, client.bottom - top));
-}
-
-int Window::captionAt(POINT point) const {
-    return chrome_.captionAt(point);
 }
 
 RECT Window::recoveryButtonRect(const Pane& pane) const {

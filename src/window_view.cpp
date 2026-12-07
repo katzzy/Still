@@ -103,20 +103,21 @@ void Window::paint(HDC dc) {
     }
     const auto chromeEdge = blend(background, foreground, 14);
     const float corner = static_cast<float>(scale(6));
-    for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-        auto& tab = sessions_.tabs_[i];
-        if (IsRectEmpty(&tab.hit)) continue;
-        const bool hovered = PtInRect(&tab.hit, input_.hover_) != FALSE;
+    for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
+        const auto& tab = sessions_.tabs_[i];
+        const auto& geometry = chrome_.tabs[i];
+        if (IsRectEmpty(&geometry.hit)) continue;
+        const bool hovered = PtInRect(&geometry.hit, input_.hover_) != FALSE;
         const bool selected = i == sessions_.active_;
         if (selected) {
-            graphics_.round(bounds(tab.hit), corner, blend(background, foreground, 7));
-            graphics_.roundOutline(bounds(tab.hit), corner, chromeEdge);
+            graphics_.round(bounds(geometry.hit), corner, blend(background, foreground, 7));
+            graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
         } else if (hovered) {
-            graphics_.round(bounds(tab.hit), corner, blend(background, foreground, 4));
+            graphics_.round(bounds(geometry.hit), corner, blend(background, foreground, 4));
         }
-        auto rect = bounds(tab.hit);
+        auto rect = bounds(geometry.hit);
         rect.left += scale(9);
-        rect.right = IsRectEmpty(&tab.close) ? rect.right - scale(9) : static_cast<float>(tab.close.left);
+        rect.right = IsRectEmpty(&geometry.close) ? rect.right - scale(9) : static_cast<float>(geometry.close.left);
         if (rect.right - rect.left >= scale(50)) {
             const float x = std::floor(rect.left + 0.5f) + 0.5f;
             const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
@@ -135,12 +136,12 @@ void Window::paint(HDC dc) {
             rect.left += scale(10);
         }
         graphics_.label(tab.focus->terminal->title(), rect, selected ? foreground : muted);
-        if (!IsRectEmpty(&tab.close) && (hovered || selected)) {
-            if (PtInRect(&tab.close, input_.hover_))
-                graphics_.round(bounds(tab.close), static_cast<float>(scale(4)),
+        if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
+            if (PtInRect(&geometry.close, input_.hover_))
+                graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
                                 blend(background, foreground, 22));
-            float x = (tab.close.left + tab.close.right) / 2.f;
-            float y = (tab.close.top + tab.close.bottom) / 2.f;
+            float x = (geometry.close.left + geometry.close.right) / 2.f;
+            float y = (geometry.close.top + geometry.close.bottom) / 2.f;
             float radius = static_cast<float>(scale(3));
             graphics_.line(x - radius, y - radius, x + radius, y + radius, muted);
             graphics_.line(x - radius, y + radius, x + radius, y - radius, muted);
@@ -271,7 +272,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText
         item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.focus->terminal->title();
         if (tab.attention) item.name += L", attention requested";
         item.selected = index == sessions_.active_;
-        item.screen = screenRect(tab.hit);
+        if (index < chrome_.tabs.size()) item.screen = screenRect(chrome_.tabs[index].hit);
     }
     if (sessions_.tabs_.empty()) return;
     size_t number = 0;
