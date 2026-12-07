@@ -34,6 +34,12 @@ The first session uses the folder passed on the command line, then the launch pr
 - **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
 - **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
 
+![Pane search showing match 1 of 2 for window-regressions and highlighting it in the right pane](pane-search.jpg)
+
+The match counter belongs to the active pane. In this example, Still finds two matches in the CTest output on the right.
+
+![Review paste dialog with two editable PowerShell commands and the Cancel and Paste into terminal buttons](paste-review.jpg)
+
 ## Terminal apps
 
 ### Use the app's keyboard shortcuts
@@ -68,6 +74,8 @@ The installer and portable ZIP share this file for the current Windows account. 
 The installer lists detected shells on **Default shell**. A fresh installation preselects Windows PowerShell. An upgrade preselects **Keep my current default**. Selecting a shell makes it the default in place of a custom default profile.
 
 Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first** preset. Use **Personalize Still Terminal** to preview three font sizes or browse for a starting folder. With no existing configuration, Setup preselects Still shortcuts, 12 pt, and your home folder. If a configuration already exists, Setup defaults to keeping it, including settings created by the portable build. Custom shortcut bindings retain priority over the preset. A folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation leaves the configuration as it is.
+
+![Installer personalization page showing a 12 pt terminal preview and controls for choosing a default starting folder](installer-preferences.jpg)
 
 ### Terminal settings
 

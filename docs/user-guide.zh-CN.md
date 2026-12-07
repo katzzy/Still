@@ -34,6 +34,12 @@
 - **检查多行粘贴。** 粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
 - **打开网页链接。** 使用 `mac` 预设时按住 **左 Alt**，`windows` 按住 **Ctrl**，`tui` 按住 **Ctrl+Shift**，再点击链接。终端里的 HTTP、HTTPS 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
 
+![分屏搜索框显示 window-regressions 的第 1 个匹配项，共 2 个，并在右侧分屏中高亮结果](pane-search.jpg)
+
+搜索框旁的计数只统计当前分屏。图中的两个匹配项都来自右侧的 CTest 输出。
+
+![多行粘贴审阅对话框显示两行可编辑的 PowerShell 命令，以及取消和粘贴到终端按钮](paste-review.jpg)
+
 ## 终端应用
 
 ### 使用应用自己的快捷键
@@ -68,6 +74,8 @@
 安装器的 **Default shell** 页面会列出检测到的 Shell。全新安装预选 Windows PowerShell，升级时预选 **Keep my current default**。如果在这一步选定了 Shell，它会取代原先的默认启动配置。
 
 在 **Keyboard shortcuts** 页面可选 Still、Windows 或 **Terminal apps first** 预设。在 **Personalize Still Terminal** 页面可以预览三种字号并选择启动目录。没有配置文件时，安装器预选 Still 快捷键、12 pt 和用户主目录。已有配置时，安装器默认保留设置，包括便携版创建的设置。自定义快捷键优先于预设。命令行或资源管理器指定的文件夹优先于配置中的启动目录。静默安装保留现有配置。
+
+![安装器的个性化设置页显示 12 pt 字号预览和默认启动目录选择控件](installer-preferences.jpg)
 
 ### 终端设置
 
