@@ -68,6 +68,18 @@ Filename: "{app}\Still.exe"; Description: "{cm:LaunchProgram,Still Terminal}"; F
 var
   ShellPage: TInputOptionWizardPage;
   ShellKeys: array of String;
+  ShortcutPage: TInputOptionWizardPage;
+  PersonalizationPage: TWizardPage;
+  FontSize: TNewComboBox;
+  FontPreview: TNewStaticText;
+  FolderDisplay: TNewEdit;
+  ClearFolder: TNewButton;
+  FirstFontIndex: Integer;
+  StartingFolder, DefaultFolderText: String;
+
+const
+  FirstFontSize = 12;
+  FontSizeStep = 2;
 
 procedure AddShellChoice(const LabelText, Key: String);
 var
@@ -79,14 +91,11 @@ begin
   ShellPage.Add(LabelText);
 end;
 
-procedure InitializeWizard;
+function CreateShellPage(HasConfig: Boolean): Integer;
 var
   Detected, DefaultIndex: Integer;
-  HasConfig: Boolean;
 begin
-  if WizardSilent then
-    Exit;
-
+  Result := wpSelectTasks;
   ExtractTemporaryFile('Still.exe');
   if not Exec(ExpandConstant('{tmp}\Still.exe'), '--installer-detect-shells', '',
               SW_HIDE, ewWaitUntilTerminated, Detected) or
@@ -99,7 +108,6 @@ begin
   ShellPage := CreateInputOptionPage(wpSelectTasks, 'Default shell',
     'Choose the shell Still Terminal opens by default.',
     'Shells detected on this computer:', True, False);
-  HasConfig := FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini'));
   if HasConfig then
     AddShellChoice('Keep my current default', '');
 
@@ -119,23 +127,187 @@ begin
   if HasConfig then
     DefaultIndex := 0;
   ShellPage.SelectedValueIndex := DefaultIndex;
+  Result := ShellPage.ID;
+end;
+
+function SelectedFontPoints: Integer;
+begin
+  Result := 0;
+  if FontSize.ItemIndex >= FirstFontIndex then
+    Result := FirstFontSize + (FontSize.ItemIndex - FirstFontIndex) * FontSizeStep;
+end;
+
+procedure UpdateFontPreview(Sender: TObject);
+var
+  Points: Integer;
+begin
+  Points := SelectedFontPoints;
+  FontPreview.Visible := Points > 0;
+  if FontPreview.Visible then
+    FontPreview.Font.Size := Points;
+end;
+
+procedure UpdateFolderDisplay;
+begin
+  ClearFolder.Enabled := StartingFolder <> '';
+  if ClearFolder.Enabled then
+    FolderDisplay.Text := StartingFolder
+  else
+    FolderDisplay.Text := DefaultFolderText;
+end;
+
+procedure BrowseStartingFolder(Sender: TObject);
+var
+  Folder: String;
+begin
+  Folder := StartingFolder;
+  if Folder = '' then
+    Folder := GetEnv('USERPROFILE');
+  if BrowseForFolder('Choose the folder Still opens by default.', Folder, False) then
+  begin
+    StartingFolder := Folder;
+    UpdateFolderDisplay;
+  end;
+end;
+
+procedure ClearStartingFolder(Sender: TObject);
+begin
+  StartingFolder := '';
+  UpdateFolderDisplay;
+end;
+
+procedure CreatePersonalizationPage(HasConfig: Boolean);
+var
+  FontLabel, FolderLabel: TNewStaticText;
+  BrowseFolder: TNewButton;
+begin
+  PersonalizationPage := CreateCustomPage(ShortcutPage.ID, 'Personalize Still Terminal',
+    'Optional settings for the terminal font size and starting folder.');
+
+  FontPreview := TNewStaticText.Create(PersonalizationPage);
+  FontPreview.Parent := PersonalizationPage.Surface;
+  FontPreview.Top := ScaleY(56);
+  FontPreview.Font.Name := 'Consolas';
+  FontPreview.Caption := 'PS C:\Projects> git status';
+
+  FontSize := TNewComboBox.Create(PersonalizationPage);
+  FontSize.Parent := PersonalizationPage.Surface;
+  FontSize.Top := ScaleY(22);
+  FontSize.Width := ScaleX(180);
+  FontSize.Style := csDropDownList;
+  if HasConfig then
+  begin
+    FontSize.Items.Add('Keep my current font size');
+    FirstFontIndex := 1;
+    FontSize.Items.Add('12 pt');
+  end
+  else
+    FontSize.Items.Add('12 pt (default)');
+  FontSize.Items.Add('14 pt');
+  FontSize.Items.Add('16 pt');
+  FontSize.ItemIndex := 0;
+
+  FontLabel := TNewStaticText.Create(PersonalizationPage);
+  FontLabel.Parent := PersonalizationPage.Surface;
+  FontLabel.Caption := 'Terminal font size';
+  FontSize.OnChange := @UpdateFontPreview;
+  UpdateFontPreview(nil);
+
+  FolderDisplay := TNewEdit.Create(PersonalizationPage);
+  FolderDisplay.Parent := PersonalizationPage.Surface;
+  FolderDisplay.Top := ScaleY(127);
+  FolderDisplay.Width := PersonalizationPage.SurfaceWidth - ScaleX(158);
+  FolderDisplay.ReadOnly := True;
+  FolderLabel := TNewStaticText.Create(PersonalizationPage);
+  FolderLabel.Parent := PersonalizationPage.Surface;
+  FolderLabel.Top := ScaleY(105);
+  FolderLabel.Caption := 'Default starting folder';
+
+  BrowseFolder := TNewButton.Create(PersonalizationPage);
+  BrowseFolder.Parent := PersonalizationPage.Surface;
+  BrowseFolder.SetBounds(PersonalizationPage.SurfaceWidth - ScaleX(150), ScaleY(126), ScaleX(76), ScaleY(24));
+  BrowseFolder.Caption := '&Browse...';
+  BrowseFolder.OnClick := @BrowseStartingFolder;
+  ClearFolder := TNewButton.Create(PersonalizationPage);
+  ClearFolder.Parent := PersonalizationPage.Surface;
+  ClearFolder.SetBounds(PersonalizationPage.SurfaceWidth - ScaleX(68), ScaleY(126), ScaleX(68), ScaleY(24));
+  ClearFolder.Caption := '&Clear';
+  ClearFolder.OnClick := @ClearStartingFolder;
+  if HasConfig then
+    DefaultFolderText := 'Keep my current folder'
+  else
+    DefaultFolderText := 'Use my home folder';
+  UpdateFolderDisplay;
+end;
+
+procedure InitializeWizard;
+var
+  PreviousPage: Integer;
+  HasConfig: Boolean;
+  ShortcutDescription: String;
+begin
+  if WizardSilent then
+    Exit;
+  HasConfig := FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini'));
+  PreviousPage := CreateShellPage(HasConfig);
+  ShortcutDescription := 'You can change this later in config.ini.';
+  if HasConfig then
+    ShortcutDescription := ShortcutDescription + ' Custom bindings still take priority.';
+  ShortcutPage := CreateInputOptionPage(PreviousPage, 'Keyboard shortcuts',
+    'Choose a shortcut preset for Still Terminal.', ShortcutDescription, True, False);
+  ShortcutPage.Add('Still default (Left Alt+T for a new tab, Left Alt+V to paste)');
+  ShortcutPage.Add('Windows style (Ctrl+Tab to switch tabs, Ctrl+Shift+V to paste)');
+  ShortcutPage.Add('Terminal apps first (leaves Ctrl+Tab and Alt+letters to apps)');
+  if HasConfig then
+    ShortcutPage.SelectedValueIndex := ShortcutPage.Add('Keep my current shortcuts')
+  else
+    ShortcutPage.SelectedValueIndex := 0;
+  CreatePersonalizationPage(HasConfig);
+end;
+
+function ApplyPreference(const Arguments, Description: String): Boolean;
+var
+  ResultCode: Integer;
+begin
+  Result := Exec(ExpandConstant('{app}\Still.exe'), Arguments, '',
+    SW_HIDE, ewWaitUntilTerminated, ResultCode) and (ResultCode = 0);
+  if not Result then
+    Log('Could not save ' + Description + '.');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
 var
-  Key: String;
-  ResultCode: Integer;
+  Key, Failed: String;
+  Points: Integer;
 begin
-  if (CurStep <> ssPostInstall) or (ShellPage = nil) then
+  if (CurStep <> ssPostInstall) or WizardSilent then
     Exit;
-  Key := ShellKeys[ShellPage.SelectedValueIndex];
-  if Key = '' then
-    Exit;
-  if not Exec(ExpandConstant('{app}\Still.exe'), '--installer-default-shell ' + Key, '',
-              SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+  if ShellPage <> nil then
   begin
-    Log('Could not save the default shell: ' + Key);
-    SuppressibleMsgBox('Still Terminal was installed, but Setup could not save the selected default shell.',
-      mbError, MB_OK, IDOK);
+    Key := ShellKeys[ShellPage.SelectedValueIndex];
+    if Key <> '' then
+      if not ApplyPreference('--installer-default-shell ' + Key, 'the default shell') then
+        Failed := Failed + #13#10 + 'Default shell';
   end;
+
+  Key := '';
+  case ShortcutPage.SelectedValueIndex of
+    0: Key := 'mac';
+    1: Key := 'windows';
+    2: Key := 'tui';
+  end;
+  if Key <> '' then
+    if not ApplyPreference('--installer-preference shortcut-style ' + Key, 'the shortcut preset') then
+      Failed := Failed + #13#10 + 'Shortcut preset';
+  Points := SelectedFontPoints;
+  if Points > 0 then
+    if not ApplyPreference('--installer-preference font-size ' + IntToStr(Points), 'the font size') then
+      Failed := Failed + #13#10 + 'Font size';
+  if StartingFolder <> '' then
+    if not ApplyPreference('--installer-preference directory ' + StartingFolder, 'the starting folder') then
+      Failed := Failed + #13#10 + 'Starting folder';
+
+  if Failed <> '' then
+    SuppressibleMsgBox('Still Terminal was installed, but Setup could not save these settings:' + Failed,
+      mbError, MB_OK, IDOK);
 end;

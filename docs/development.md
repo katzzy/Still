@@ -31,8 +31,6 @@ With `STILL_TEST_CODEX` set, run `.\build\Release\still-smoke.exe --private-clip
 
 Use `--private-clipboard-preview` with a Codex release that supports Kitty previews to verify it sends thumbnail pixels with Still's default configuration.
 
-Use `still-smoke.exe --image-command <Still.exe> <large.png>` to check that a large PNG remains visible after two consecutive native previews in the same PowerShell 7 pane. The source-only PowerShell protocol fixture can be tested with `--image-script <show-image.ps1> <large.png>`.
-
 ```powershell
 ctest --test-dir build -C Release --output-on-failure
 ```

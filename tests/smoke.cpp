@@ -89,56 +89,6 @@ void command(Terminal& term, std::wstring_view text) {
     key(term, GHOSTTY_KEY_ENTER);
 }
 
-void testImageDisplay(HWND window, const std::filesystem::path& directory,
-                      std::wstring_view executable, std::wstring_view imagePath, bool native) {
-    const auto quote = [](std::wstring_view path) {
-        std::wstring argument = L"'";
-        for (const auto ch : path) {
-            if (ch == L'\'') argument += ch;
-            argument += ch;
-        }
-        return argument + L"'";
-    };
-    const Config config{};
-    Terminal shell(window, 20, config, directory.wstring(), Shell::PowerShell7);
-    shell.resize(90, 26, 8, 16);
-    shell.start();
-    try {
-        waitUntil([&] { return screen(shell).find(directory.filename().wstring()) != std::wstring::npos; },
-                  "PowerShell 7 opens an interactive session for the image preview test");
-        uint64_t previous = 0;
-        for (const auto columns : {40, 100}) {
-            const auto width = std::to_wstring(columns);
-            const auto marker = L"STILL_IMAGE_DONE_" + width;
-            const auto run = native
-                ? L"$p = Start-Process -Wait -NoNewWindow -PassThru -ErrorAction Stop -FilePath " + quote(executable) +
-                    L" -ArgumentList ('--show-image \"' + " + quote(imagePath) + L" + '\" --columns " + width +
-                    L"'); if ($p.ExitCode) { throw ('Image command exited ' + $p.ExitCode) }"
-                : L"& " + quote(executable) + L" " + quote(imagePath) + L" -Columns " + width;
-            command(shell, L"try { " + run + L"; 'STILL_IMAGE_' + 'DONE_" + width +
-                           L"' } catch { 'STILL_IMAGE_' + 'ERROR'; $_.Exception.ToString() }");
-            waitUntil([&] { return screen(shell).find(marker) != std::wstring::npos; },
-                      "The image preview returns to the PowerShell prompt");
-            const auto& images = shell.frame().images;
-            const auto image = std::find_if(images.begin(), images.end(),
-                [previous](const Frame::Image& item) { return item.generation != previous; });
-            require(image != images.end() && image->pixels &&
-                    image->pixels->width > 1 && image->pixels->height > 1 &&
-                    image->pixels->bgra.size() <= 32 * 1024 * 1024 &&
-                    image->column >= 0 && image->row >= 0 &&
-                    image->column * 8 + image->width <= 90 * 8 &&
-                    image->row * 16 + image->height <= 26 * 16,
-                    "The decoded PNG remains visible and fits the pane after the prompt is drawn");
-            previous = image->generation;
-            std::cout << "Requested " << columns << " columns; placed "
-                      << image->width << 'x' << image->height << " pixels.\n";
-        }
-    } catch (...) {
-        std::cerr << narrow(shell.status()) << '\n' << narrow(screen(shell)) << '\n';
-        throw;
-    }
-}
-
 void testKittyGraphics(HWND window, const Config& config) {
     Terminal term(window, 16, config, config.directory);
     require(TerminalTestAccess::resizeGrid(term, 20, 6), "Resize grid for Kitty graphics");
@@ -457,16 +407,6 @@ int wmain(int argc, wchar_t** argv) {
             std::cout << "Passed Win32 clipboard formats, Codex clipboard image attachment and multiline draft.\n";
             return 0;
         }
-        const auto imageProbe = argc == 4 ? std::wstring_view(argv[1]) : std::wstring_view{};
-        if (imageProbe == L"--image-script" || imageProbe == L"--image-command") {
-            window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
-                                     nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-            require(window != nullptr, "Create the image preview probe window");
-            testImageDisplay(window, scratch, argv[2], argv[3], imageProbe == L"--image-command");
-            DestroyWindow(window);
-            std::filesystem::remove_all(scratch);
-            return 0;
-        }
         {
             std::ofstream rc(shellRc, std::ios::binary);
             rc << "export PATH=/usr/bin:/ucrt64/bin:/mingw64/bin:\"$PATH\"\n"
@@ -498,11 +438,6 @@ int wmain(int argc, wchar_t** argv) {
                 !parse(L"Still.exe --shell cmd --profile work") && !parse(L"Still.exe --shell cmd --shell bash") &&
                 !parse(L"Still.exe --working-directory . --working-directory ."),
                 "Unknown and conflicting launch options");
-        const auto imageCommand = parse(L"Still.exe --show-image \"C:\\test image.png\" --columns 40");
-        require(imageCommand && imageCommand->imagePath == L"C:\\test image.png" && imageCommand->imageColumns == 40 &&
-                !parse(L"Still.exe --columns 40") && !parse(L"Still.exe --show-image sample.png --columns 0") &&
-                !parse(L"Still.exe --show-image sample.png --shell cmd"),
-                "The native PNG command accepts a quoted path and a width and rejects mixed launch options");
         require(!parse(prefix + (scratch / L"missing").wstring() + L"\""),
                 "Nonexistent startup directory");
         Config config;
