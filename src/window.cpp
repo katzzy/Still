@@ -88,6 +88,8 @@ struct TerminalTestAccess {
 namespace still {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT ShellChosen = WM_APP + 10;
+constexpr UINT TerminalMenuChosen = WM_APP + 11;
+enum class TerminalMenuAction : WPARAM { Paste, Copy, ClearScreen };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 HINSTANCE instance;
 int windows = 0;
@@ -155,22 +157,25 @@ bool highContrastEnabled() {
            (contrast.dwFlags & HCF_HIGHCONTRASTON);
 }
 
-struct ShellPopup {
+struct PopupMenu {
     struct Item {
         std::wstring label;
         WPARAM command;
+        bool enabled = true;
     };
 
-    ShellPopup(UINT dpi, const Config& config) : dpi(dpi),
+    PopupMenu(UINT dpi, const Config& config, UINT commandMessage, LPARAM commandContext = 0) : dpi(dpi),
+        commandMessage(commandMessage), commandContext(commandContext),
         surface(winColor(blend(config.background, config.foreground, 5))),
         highlight(winColor(blend(config.background, config.foreground, 14))),
         text(winColor(config.foreground)), edge(winColor(blend(config.background, config.foreground, 20))),
-        highlightedText(text) {
+        highlightedText(text), disabledText(winColor(blend(config.background, config.foreground, 50))) {
         if (highContrastEnabled()) {
             surface = GetSysColor(COLOR_MENU);
             highlight = GetSysColor(COLOR_HIGHLIGHT);
             text = edge = GetSysColor(COLOR_MENUTEXT);
             highlightedText = GetSysColor(COLOR_HIGHLIGHTTEXT);
+            disabledText = GetSysColor(COLOR_GRAYTEXT);
         }
         LOGFONTW font{};
         font.lfHeight = -scale(13);
@@ -180,15 +185,15 @@ struct ShellPopup {
         brush = CreateSolidBrush(surface);
     }
 
-    ~ShellPopup() {
+    ~PopupMenu() {
         if (window) DestroyWindow(window);
         if (brush) DeleteObject(brush);
         if (regular) DeleteObject(regular);
     }
 
-    void append(std::wstring label, WPARAM command, bool isDefault = false) {
+    void append(std::wstring label, WPARAM command, bool isDefault = false, bool enabled = true) {
         if (isDefault) defaultIndex = static_cast<int>(items.size());
-        items.push_back({std::move(label), command});
+        items.push_back({std::move(label), command, enabled});
     }
 
     int scale(int dip) const { return MulDiv(dip, dpi, 96); }
@@ -218,7 +223,7 @@ struct ShellPopup {
 
     void draw(const DRAWITEMSTRUCT& draw) const {
         if (draw.itemID >= items.size()) return;
-        const auto& label = items[draw.itemID].label;
+        const auto& item = items[draw.itemID];
         const bool selected = (draw.itemState & ODS_SELECTED) != 0;
         const auto dc = draw.hDC;
         RECT row = draw.rcItem;
@@ -242,14 +247,14 @@ struct ShellPopup {
         row.left += scale(14);
         row.right -= scale(10);
         SelectObject(dc, regular);
-        SetTextColor(dc, selected ? highlightedText : text);
+        SetTextColor(dc, item.enabled ? (selected ? highlightedText : text) : disabledText);
         SetBkMode(dc, TRANSPARENT);
-        DrawTextW(dc, label.c_str(), static_cast<int>(label.size()), &row,
+        DrawTextW(dc, item.label.c_str(), static_cast<int>(item.label.size()), &row,
                   DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
         RestoreDC(dc, saved);
     }
 
-    bool show(HWND parent, POINT anchor);
+    bool show(HWND parent, POINT anchor, const wchar_t* title, int aboveGap = 0);
     void close(bool restoreFocus);
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
@@ -257,7 +262,9 @@ struct ShellPopup {
 
     HWND owner{}, window{}, list{};
     UINT dpi;
-    COLORREF surface, highlight, text, edge, highlightedText;
+    UINT commandMessage;
+    LPARAM commandContext;
+    COLORREF surface, highlight, text, edge, highlightedText, disabledText;
     HBRUSH brush{};
     HFONT regular{};
     int defaultIndex = -1;
@@ -265,9 +272,9 @@ struct ShellPopup {
     std::vector<Item> items;
 };
 
-bool ShellPopup::show(HWND parent, POINT anchor) {
+bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveGap) {
     if (!brush || !regular || items.empty()) return false;
-    constexpr wchar_t name[] = L"StillTerminal.ShellPicker";
+    constexpr wchar_t name[] = L"StillTerminal.PopupMenu";
     WNDCLASSEXW type{sizeof(type)};
     type.lpfnWndProc = procedure;
     type.cbWndExtra = sizeof(LONG_PTR);
@@ -287,15 +294,15 @@ bool ShellPopup::show(HWND parent, POINT anchor) {
     const int widthPx = std::min<int>(width(parent) + (scroll ? GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) : 0),
                                       work.right - work.left);
     anchor.x = std::clamp<LONG>(anchor.x, work.left, work.right - widthPx);
-    if (anchor.y + height > work.bottom) anchor.y -= height + scale(32);
+    if (anchor.y + height > work.bottom) anchor.y -= height + aboveGap;
     anchor.y = std::clamp<LONG>(anchor.y, work.top, std::max(work.top, work.bottom - height));
     owner = parent;
-    window = CreateWindowExW(WS_EX_TOOLWINDOW, name, L"Choose Shell", WS_POPUP | WS_CLIPCHILDREN,
+    window = CreateWindowExW(WS_EX_TOOLWINDOW, name, title, WS_POPUP | WS_CLIPCHILDREN,
                              anchor.x, anchor.y, widthPx, height, parent, nullptr, instance, this);
     if (!window) return false;
     const DWORD style = WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
                         (scroll ? WS_VSCROLL : 0);
-    list = CreateWindowExW(0, L"LISTBOX", L"Shell", style, inset, inset, widthPx - 2 * inset,
+    list = CreateWindowExW(0, L"LISTBOX", title, style, inset, inset, widthPx - 2 * inset,
                            height - 2 * inset, window, nullptr, instance, nullptr);
     if (!list || !SetWindowSubclass(list, listProcedure, 1, reinterpret_cast<DWORD_PTR>(this))) {
         DestroyWindow(window);
@@ -314,17 +321,17 @@ bool ShellPopup::show(HWND parent, POINT anchor) {
     return true;
 }
 
-void ShellPopup::close(bool restoreFocus) {
+void PopupMenu::close(bool restoreFocus) {
     if (window) DestroyWindow(window);
     if (restoreFocus && IsWindowVisible(owner)) SetFocus(owner);
 }
 
-LRESULT CALLBACK ShellPopup::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
+LRESULT CALLBACK PopupMenu::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     if (message == WM_NCCREATE) {
         const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
         SetWindowLongPtrW(window, 0, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
     }
-    auto* popup = reinterpret_cast<ShellPopup*>(GetWindowLongPtrW(window, 0));
+    auto* popup = reinterpret_cast<PopupMenu*>(GetWindowLongPtrW(window, 0));
     if (!popup) return DefWindowProcW(window, message, wparam, lparam);
     switch (message) {
     case WM_ACTIVATE:
@@ -351,31 +358,35 @@ LRESULT CALLBACK ShellPopup::procedure(HWND window, UINT message, WPARAM wparam,
     return DefWindowProcW(window, message, wparam, lparam);
 }
 
-LRESULT CALLBACK ShellPopup::listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
+LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
                                            UINT_PTR id, DWORD_PTR data) {
-    auto& popup = *reinterpret_cast<ShellPopup*>(data);
+    auto& popup = *reinterpret_cast<PopupMenu*>(data);
     if (message == WM_NCDESTROY) RemoveWindowSubclass(list, listProcedure, id);
     if (message == WM_KEYDOWN && wparam == VK_ESCAPE) {
         popup.close(true);
         return 0;
     }
-    if (message == WM_MOUSEMOVE || message == WM_LBUTTONUP) {
+    const bool clicked = message == WM_LBUTTONUP || message == WM_RBUTTONUP;
+    if (message == WM_MOUSEMOVE || clicked) {
         const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
         if (!HIWORD(hit)) {
             const auto index = LOWORD(hit);
             if (index != SendMessageW(list, LB_GETCURSEL, 0, 0)) SendMessageW(list, LB_SETCURSEL, index, 0);
         }
-        if (message == WM_LBUTTONUP && HIWORD(hit)) return DefSubclassProc(list, message, wparam, lparam);
+        if (clicked && HIWORD(hit)) return DefSubclassProc(list, message, wparam, lparam);
     } else if (message != WM_KEYDOWN || wparam != VK_RETURN) {
         return DefSubclassProc(list, message, wparam, lparam);
     }
     if (message == WM_MOUSEMOVE) return DefSubclassProc(list, message, wparam, lparam);
     auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
     if (selected == LB_ERR) selected = std::max(0, popup.defaultIndex);
+    if (static_cast<size_t>(selected) >= popup.items.size() || !popup.items[selected].enabled) return 0;
     const auto owner = popup.owner;
+    const auto commandMessage = popup.commandMessage;
+    const auto commandContext = popup.commandContext;
     const auto command = popup.items[selected].command;
     popup.close(true);
-    PostMessageW(owner, ShellChosen, command, 0);
+    PostMessageW(owner, commandMessage, command, commandContext);
     return 0;
 }
 
@@ -418,18 +429,19 @@ std::wstring chooseFolder(HWND owner) {
 }
 
 void Window::openShellMenu() {
-    if (shellPopup_ && shellPopup_->window) {
-        shellPopup_->close(true);
-        return;
+    if (popup_ && popup_->window) {
+        const bool shellMenu = popup_->commandMessage == ShellChosen;
+        popup_->close(true);
+        if (shellMenu) return;
     }
-    auto popup = std::make_unique<ShellPopup>(dpi_, config_);
+    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen);
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), !shellPath(Shell::PowerShell7, config_).empty());
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
-    if (popup->show(window_, anchor)) shellPopup_ = std::move(popup);
+    if (popup->show(window_, anchor, L"Choose Shell", scale(32))) popup_ = std::move(popup);
 }
 
-void Window::populateShellMenu(ShellPopup& popup, bool hasBash, bool hasPowerShell7) const {
+void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7) const {
     auto defaultShell = config_.shell;
     if ((defaultShell == Shell::Bash && !hasBash) || (defaultShell == Shell::PowerShell7 && !hasPowerShell7))
         defaultShell = Shell::PowerShell;
@@ -445,6 +457,30 @@ void Window::populateShellMenu(ShellPopup& popup, bool hasBash, bool hasPowerShe
                      _wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0);
     }
     if (!hasBash) popup.append(L"Add Git Bash…", AddGitBash);
+}
+
+void Window::openTerminalMenu(POINT screenPoint) {
+    if (destroyed_ || sessions_.tabs_.empty()) return;
+    auto* pane = focus();
+    if (screenPoint.x == -1 && screenPoint.y == -1) {
+        if (!pane || IsRectEmpty(&pane->area)) return;
+        screenPoint = {pane->area.left + padding(), pane->area.top + padding()};
+        if (!ClientToScreen(window_, &screenPoint)) return;
+    } else {
+        auto point = screenPoint;
+        if (!ScreenToClient(window_, &point)) return;
+        pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+    }
+    if (!pane || !pane->terminal) return;
+    if (popup_ && popup_->window) popup_->close(false);
+    focusPane(pane);
+    SetFocus(window_);
+
+    auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(pane->terminal->id()));
+    popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste));
+    popup->append(L"Copy", static_cast<WPARAM>(TerminalMenuAction::Copy), false, pane->terminal->hasSelection());
+    popup->append(L"Clear Screen", static_cast<WPARAM>(TerminalMenuAction::ClearScreen));
+    if (popup->show(window_, screenPoint, L"Terminal Context Menu")) popup_ = std::move(popup);
 }
 
 void Window::recover() {
@@ -591,6 +627,18 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             newTab({}, std::nullopt, &config_.profiles[index]);
         return 0;
     }
+    case TerminalMenuChosen:
+        if (destroyed_ || !terminal() || terminal()->id() != static_cast<UINT_PTR>(lparam)) return 0;
+        switch (static_cast<TerminalMenuAction>(wparam)) {
+        case TerminalMenuAction::Paste: paste(); break;
+        case TerminalMenuAction::Copy: copy(); break;
+        case TerminalMenuAction::ClearScreen:
+            resetSearch();
+            terminal()->clearScreen();
+            redraw();
+            break;
+        }
+        return 0;
     case WM_GETOBJECT:
         if (static_cast<LONG>(lparam) == UiaRootObjectId && !destroyed_) {
             if (!accessibilityObserved_) {
@@ -875,7 +923,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (LOWORD(wparam) == SearchClose) toggleSearch(false);
         return 0;
     case WM_CLOSE:
-        if (!destroyed_ && shellPopup_) shellPopup_->close(false);
+        if (!destroyed_ && popup_) popup_->close(false);
         closeWindowSessions();
         return 0;
     case WM_DESTROY:
