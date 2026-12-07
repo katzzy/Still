@@ -1,5 +1,6 @@
 #include "window.h"
 #include "diagnostics.h"
+#include "terminal_runtime.h"
 
 #include <shellapi.h>
 

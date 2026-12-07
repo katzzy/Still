@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "terminal_runtime.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -394,9 +395,12 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     } image{{sizeof(BITMAPINFOHEADER), 16, 16, 1, 32, BI_RGB, 16 * 16 * sizeof(uint32_t)}, {}};
     image.pixels.fill(0x00ff6633);
     const auto bitmap = GlobalAlloc(GMEM_MOVEABLE, sizeof(image));
-    require(bitmap != nullptr, "Allocate the private screenshot fixture");
+    if (!bitmap) throw std::runtime_error("Could not allocate the private screenshot fixture.");
     auto* buffer = static_cast<Bitmap*>(GlobalLock(bitmap));
-    require(buffer != nullptr, "Lock the screenshot fixture");
+    if (!buffer) {
+        GlobalFree(bitmap);
+        throw std::runtime_error("Could not lock the private screenshot fixture.");
+    }
     *buffer = image;
     GlobalUnlock(bitmap);
     require(OpenClipboard(window), "Open the private clipboard for the image fixture");
@@ -471,6 +475,318 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
         throw;
     }
 }
+
+void testInputProbes(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    for (const auto* mode : {L"on", L"off", L"kitty", L"vt-fallback"}) {
+        std::wstring module(32768, L'\0');
+        const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+        require(size && size < module.size(), "Resolve input probe executable");
+        module.resize(size);
+        LaunchProfile profile{L"Input probe", module, L"--input-probe", scratch.wstring(),
+                              {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", mode}}};
+        const bool nativeProbe = std::wstring_view(mode) == L"off";
+        profile.shiftEnterAsCtrlJ = !nativeProbe;
+        profile.clipboardWrite = true;
+        profile.clipboardRead = !nativeProbe;
+        if (std::wstring_view(mode) == L"vt-fallback") profile.keyboardMode = KeyboardMode::Vt;
+        auto tui = config;
+        tui.shortcutStyle = ShortcutStyle::Tui;
+        Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
+        TerminalTestAccess::setClipboardReadFixture(probe, L"中文");
+        probe.focus(true);
+        require(probe.title() == profile.name, "Custom session displays its profile name");
+        probe.start();
+        waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_INPUT_READY") != std::wstring::npos; },
+                  "Native raw-input probe starts with the profile arguments, directory and environment");
+        if (probe.finished()) std::cerr << narrow(probe.status()) << '\n';
+        require(!probe.finished(), "Native raw-input probe remains ready to receive keys");
+        require(probe.takeClipboardWrite() == L"中文", "ConPTY forwards OSC 52 writes");
+        require(probe.frame().images.size() == 1 &&
+                probe.frame().images.front().pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255},
+                "ConPTY forwards Kitty graphics with decoded RGB pixels");
+        waitUntil([&] { return screen(probe).find(L"中e\u0301👩\u200d💻!") != std::wstring::npos; },
+                  "ConPTY preserves native Unicode output and adjacent grapheme boundaries");
+        const auto& readyCell = probe.frame().rows.at(0).at(0);
+        require(readyCell.foreground == 0x0c2238 && readyCell.background == 0x4e5a0c,
+                "ConPTY preserves 24-bit TUI foreground and background");
+        probe.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a");
+        key(probe, GHOSTTY_KEY_ENTER);
+        const auto probeKey = [&](GhosttyKey physical, GhosttyMods mods) {
+            key(probe, physical, mods);
+            if (nativeProbe) {
+                probe.key(physical, mods, GHOSTTY_KEY_ACTION_REPEAT);
+                probe.key(physical, mods, GHOSTTY_KEY_ACTION_RELEASE);
+            }
+        };
+        probeKey(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_SHIFT);
+        probeKey(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
+        probeKey(GHOSTTY_KEY_NUMPAD_ENTER, GHOSTTY_MODS_SHIFT);
+        probeKey(GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT);
+        probeKey(GHOSTTY_KEY_ESCAPE, 0);
+        require(probe.commitText(narrow(L"中文")) == PasteResult::Queued, "Queue committed text");
+        constexpr std::wstring_view pasted = L"p\r\n\r\nq\r\n";
+        require(probe.paste(pasted, false) == PasteResult::NeedsConfirmation, "Multiline paste is reviewed");
+        require(probe.paste(pasted, true) == PasteResult::Queued, "Queue confirmed multiline input");
+        probeKey(GHOSTTY_KEY_V, GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
+        if (std::wstring_view(mode) == L"on") {
+            require(probe.mouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 4, 4, true) &&
+                    probe.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 12, 4, true) &&
+                    probe.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 20, 4, false),
+                    "ConPTY probe enables application mouse reporting");
+        }
+        require(probe.paste(ProbeEnd, false) == PasteResult::Queued, "Queue the probe completion marker");
+        waitUntil([&] { return probe.finished(); }, "Native input probe receives its final key");
+        require(probe.status() == L"Input probe exited (0).", "Input probe wrote its console events");
+        std::ifstream events(scratch / L"input-events.txt");
+        std::wstring received;
+        std::string record;
+        struct KeyCounts {
+            unsigned presses = 0, releases = 0;
+            void record(unsigned down, unsigned repeat) { (down ? presses : releases) += repeat; }
+            bool complete() const { return presses >= 2 && releases >= 1; }
+        } ctrlEnter, shiftEnter, keypadEnter, shiftTab, escape, imagePaste;
+        for (unsigned vk, mods, character, down, repeat; events >> vk >> mods >> character >> down >> repeat;) {
+            record += std::to_string(vk) + "/" + std::to_string(mods) + "/" + std::to_string(character) +
+                      (down ? "↓ " : "↑ ");
+            if (vk == VK_RETURN && character == L'\r' && (mods & LEFT_CTRL_PRESSED)) ctrlEnter.record(down, repeat);
+            if (vk == VK_RETURN && character == L'\r' && (mods & SHIFT_PRESSED))
+                (mods & ENHANCED_KEY ? keypadEnter : shiftEnter).record(down, repeat);
+            if (vk == VK_TAB && (mods & SHIFT_PRESSED)) shiftTab.record(down, repeat);
+            if (vk == VK_ESCAPE && character == 27) escape.record(down, repeat);
+            if (vk == 'V' && (mods & LEFT_CTRL_PRESSED) && (mods & LEFT_ALT_PRESSED))
+                imagePaste.record(down, repeat);
+            if (!down) continue;
+            if (character) received.push_back(static_cast<wchar_t>(character));
+        }
+        constexpr std::wstring_view graphicsReply = L"\x1b_Gi=125;OK\x1b\\";
+        constexpr std::wstring_view clipboardReply = L"\x1b]52;c;5Lit5paH\x07";
+        if (const auto reply = received.find(clipboardReply); reply != received.npos)
+            received.erase(reply, clipboardReply.size());
+        else if (std::wstring_view(mode) == L"on")
+            require(false, "ConPTY forwards the OSC 52 read response to the requesting child");
+        if (const auto reply = received.find(graphicsReply); reply != received.npos)
+            received.erase(reply, graphicsReply.size());
+        else if (std::wstring_view(mode) == L"on")
+            require(false, "ConPTY forwards the Kitty graphics query response in VT input mode");
+        std::cerr << "ConPTY input events (VK/modifiers/UTF-16): " << record << '\n';
+        if (nativeProbe)
+            require(received.starts_with(L"a\r\r") && ctrlEnter.complete() && shiftEnter.complete() &&
+                    keypadEnter.complete() && shiftTab.complete() && escape.complete() && imagePaste.complete(),
+                    "ReadConsoleInput preserves modifiers, keypad identity, Escape and the image paste chord");
+        else require(received.starts_with(L"a\r\n"), "The configured Shift+Enter mapping sends LF after normal Enter");
+        if (std::wstring_view(mode) == L"on")
+            require(received.find(L"\x1b[Z") != received.npos &&
+                    received.find(L"\x1b[<0;1;1M\x1b[<32;2;1M\x1b[<0;3;1m") != received.npos,
+                    "VT input receives standard back-tab and the full SGR drag sequence");
+        if (std::wstring_view(mode) == L"kitty")
+            require(received.find(L"\x1b[13;5u") != received.npos &&
+                    received.find(L"\x1b[9;2u") != received.npos &&
+                    received.find(L"\x1b[27u") != received.npos,
+                    "Kitty negotiation preserves modified Enter, Shift+Tab and Escape in the child stream");
+        if (std::wstring_view(mode) == L"vt-fallback")
+            require(received.starts_with(L"a\r\n\x1b[Z\x1b") && !ctrlEnter.presses && !shiftEnter.presses,
+                    "VT fallback preserves configured LF, back-tab and Escape without submitting modified Enter");
+        if (std::wstring_view(mode) != L"off")
+            require(received.find(L"\x1b[200~p\n\nq\n\x1b[201~") != received.npos,
+                    "VT paste retains its boundaries, blank line and final newline");
+        require(received.find(L"中文") != received.npos, "Native input receives committed Chinese text");
+        const auto first = received.find(L'p');
+        const auto last = received.find(L'q', first);
+        require(first != received.npos && last != received.npos && last - first == 3 &&
+                (received[first + 1] == L'\r' || received[first + 1] == L'\n') &&
+                received[first + 2] == received[first + 1] && last + 1 < received.size() &&
+                received[last + 1] == received[first + 1], "Native paste preserves blank and final lines");
+    }
+    for (const auto shell : {Shell::Cmd, Shell::PowerShell, Shell::PowerShell7}) {
+        if (shell == Shell::PowerShell7 && shellPath(shell, config).empty()) continue;
+        Config nativeConfig = config;
+        nativeConfig.shell = shell;
+        Terminal native(window, 9, nativeConfig, config.directory);
+        require(native.title() == shellName(shell), "The new session displays its shell name");
+        native.resize(132, 24, 8, 16);
+        native.start();
+        const auto directoryTail = L"100% " + std::to_wstring(GetCurrentProcessId());
+        try {
+            waitUntil([&] { return screen(native).find(directoryTail) != std::wstring::npos; },
+                      "Native shell prompt appears in the starting directory");
+        } catch (...) {
+            std::cerr << narrow(native.status()) << '\n' << narrow(screen(native)) << std::endl;
+            throw;
+        }
+        if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK %KITTY_WINDOW_ID%");
+        else if (shell == Shell::PowerShell7)
+            command(native, L"'STILL_PWSH_' + $PSVersionTable.PSVersion.Major + ' ' + $env:KITTY_WINDOW_ID");
+        else command(native, L"'STILL_' + 'POWERSHELL_OK ' + $env:KITTY_WINDOW_ID");
+        const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK 0" :
+            shell == Shell::PowerShell7 ? L"STILL_PWSH_7 0" : L"STILL_POWERSHELL_OK 0";
+        waitUntil([&] { return screen(native).find(marker) != std::wstring::npos; },
+                  "Native shell receives the preview setting through ConPTY");
+        command(native, L"exit 7");
+        waitUntil([&] { return native.finished(); }, "Native shell exits cleanly");
+        require(native.status() == std::wstring(shellName(shell)) + L" exited (7).",
+                "The native session reports the shell name and exit code");
+    }
+}
+
+void testTerminalState(HWND window, const Config& config) {
+    {
+        Terminal reflow(window, 7, config, config.directory);
+        require(TerminalTestAccess::resizeGrid(reflow, 40, 3), "Create a small ConPTY-style renderer grid");
+        TerminalTestAccess::output(reflow, "History A\r\nHistory B\r\nHEAD\r\nCENTER\r\nFOOT");
+        require(screen(reflow).starts_with(L"HEAD"), "Initial viewport begins below its history");
+        require(TerminalTestAccess::resizeGrid(reflow, 40, 6), "Grow the renderer grid");
+        const auto previousRows = reflow.frame().rowStates;
+        TerminalTestAccess::output(reflow, "\x1b[2;1H\x1b[2KUPDATE");
+        const auto& updated = reflow.frame();
+        const auto& rows = updated.rows;
+        require(rows[0][0].text == L"H" && rows[1][0].text == L"U" && rows[2][0].text == L"F" &&
+                screen(reflow).find(L"History") == std::wstring::npos,
+                "A partial ConPTY repaint after growing keeps its rows aligned");
+        require(previousRows.size() == 6 && updated.rowStates.size() == 6 &&
+                previousRows[0].revision == updated.rowStates[0].revision &&
+                previousRows[1].revision != updated.rowStates[1].revision &&
+                previousRows[2].revision == updated.rowStates[2].revision,
+                "Only the changed row advances its render revision");
+        reflow.scroll(-6);
+        require(screen(reflow).find(L"History A") != std::wstring::npos, "Growing the grid preserves scrollback");
+    }
+    {
+        auto scrollConfig = config;
+        scrollConfig.scrollOnInput = false;
+        Terminal scroll(window, 7, scrollConfig, config.directory);
+        std::string lines;
+        for (int line = 0; line < 100; ++line) lines += "line " + std::to_string(line) + "\r\n";
+        TerminalTestAccess::output(scroll, lines);
+        scroll.scroll(-30);
+        const auto reading = screen(scroll);
+        require(reading.find(L"line 99") == reading.npos, "Scrolled viewport is in history");
+        TerminalTestAccess::output(scroll, "more output\r\n");
+        key(scroll, GHOSTTY_KEY_ENTER);
+        require(screen(scroll) == reading, "Streaming output and input preserve the reading position");
+        TerminalTestAccess::output(scroll, "\x1b[?1049h\x1b[HALTERNATE");
+        require(screen(scroll).starts_with(L"ALTERNATE"), "Fullscreen TUI can draw in an alternate screen");
+        TerminalTestAccess::output(scroll, "\x1b[?1049l");
+        require(screen(scroll).find(L"ALTERNATE") == std::wstring::npos, "Exiting fullscreen restores the main grid");
+    }
+    {
+        Terminal links(window, 7, config, config.directory);
+        require(TerminalTestAccess::resizeGrid(links, 24, 4), "Create a grid for link hit testing");
+        TerminalTestAccess::output(links, "(https://example.test/path).\r\n"
+            "https://\r\nexample.test");
+        require(links.webLinkAt(1, 0) == L"https://example.test/path" &&
+                links.webLinkAt(0, 1) == L"https://example.test/path" &&
+                links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
+                links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
+                "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
+        TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
+            "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
+        require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
+                links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
+                "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
+        require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
+        require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
+        links.scroll(-20);
+        require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
+    }
+    {
+        LaunchProfile profile;
+        profile.name = L"Clipboard probe";
+        Terminal denied(window, 11, config, config.directory, std::nullopt, &profile);
+        profile.clipboardWrite = true;
+        Terminal permitted(window, 12, config, config.directory, std::nullopt, &profile);
+        constexpr std::string_view copyRequest = "\x1b]52;c;5Lit5paH\x07";
+        denied.focus(true);
+        TerminalTestAccess::output(denied, copyRequest);
+        TerminalTestAccess::output(permitted, copyRequest);
+        require(denied.takeClipboardWrite().empty() && permitted.takeClipboardWrite().empty(),
+                "Clipboard writes require both opt-in and pane focus");
+        permitted.focus(true);
+        TerminalTestAccess::output(permitted, copyRequest);
+        require(permitted.takeClipboardWrite() == L"中文", "OSC 52 decodes Unicode clipboard text");
+        TerminalTestAccess::output(permitted, "\x1b]52;c;?\x07");
+        require(permitted.takeClipboardWrite().empty(), "OSC 52 clipboard reads do not write to the clipboard");
+        profile.clipboardRead = true;
+        Terminal reader(window, 18, config, config.directory, std::nullopt, &profile);
+        TerminalTestAccess::setClipboardReadFixture(reader, L"中文");
+        TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
+        const auto& replies = TerminalTestAccess::input(reader);
+        require(replies.empty() || replies.back() == "\x1b]52;c;\x07",
+                "OSC 52 omits clipboard contents when the profile's pane is unfocused");
+        reader.focus(true);
+        TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
+        require(!replies.empty() && replies.back() == "\x1b]52;c;5Lit5paH\x07",
+                "OSC 52 replies with base64 Unicode text only for the focused opted-in pane");
+    }
+    {
+        Terminal input(window, 13, config, config.directory);
+        TerminalTestAccess::output(input, "\x1b[?1049h\x1b[?1007h\x1b[?1h");
+        input.wheel(true, GHOSTTY_MODS_SHIFT, 4, 4, false);
+        require(TerminalTestAccess::input(input).empty(), "Shift keeps the wheel in terminal scrollback");
+        input.wheel(true, 0, 4, 4, false);
+        require(TerminalTestAccess::input(input).back() == "\x1bOA",
+                "Alternate scroll sends the application's selected arrow encoding");
+        TerminalTestAccess::output(input, "\x1b[?1049l\x1b[?1003h\x1b[?1006h");
+        input.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, 0, 4, 4, false);
+        input.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, 0, 12, 4, false);
+        const auto& queued = TerminalTestAccess::input(input);
+        require(queued.size() == 2 && queued.back() == "\x1b[<35;2;1M",
+                "Only the latest adjacent mouse motion stays queued");
+        input.mouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 12, 4, true);
+        input.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 28, 4, true);
+        input.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 3000, 4, false);
+        require(queued.size() == 5 && queued.back() == "\x1b[<0;80;1m",
+                "A button release outside its pane reaches the edge of the captured grid");
+        input.wheel(true, 0, 12, 4, false, true);
+        require(queued.back() == "\x1b[<67;2;1M", "Horizontal wheel is reported in the enabled mouse protocol");
+        TerminalTestAccess::output(input, "\x1b[>1u");
+        key(input, GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
+        require(queued.back() == "\x1b[13;5u", "Kitty negotiation takes priority over native key records");
+        require(input.commitText(narrow(L"中文🔒")) == PasteResult::Queued && queued.back() == narrow(L"中文🔒"),
+                "Committed IME text bypasses physical key encoding even in extended keyboard mode");
+    }
+    {
+        Terminal rendering(window, 5, config, config.directory);
+        rendering.focus(true);
+        TerminalTestAccess::output(rendering, "\x1b[?1004h");
+        rendering.focus(true);
+        rendering.focus(false);
+        rendering.focus(false);
+        const auto& focusReports = TerminalTestAccess::input(rendering);
+        require(focusReports.size() == 2 && focusReports.front() == "\x1b[I" && focusReports.back() == "\x1b[O",
+                "Focus reports follow logical transitions and initial mode negotiation");
+        TerminalTestAccess::output(rendering, "\x1b=");
+        require(rendering.applicationKeypad(), "VT application keypad mode is tracked");
+        rendering.key(GHOSTTY_KEY_NUMPAD_1, 0, GHOSTTY_KEY_ACTION_PRESS);
+        require(focusReports.back() == "\x1bOq", "Application keypad emits the physical-key escape sequence");
+        TerminalTestAccess::output(rendering, "\x1b[?1035h");
+        require(!rendering.applicationKeypad(), "Mode 1035 keeps the keypad numeric");
+        TerminalTestAccess::output(rendering, "\x1b[?1035l\x1b>");
+        require(!rendering.applicationKeypad(), "VT numeric keypad mode is restored");
+        rendering.key(GHOSTTY_KEY_NUMPAD_1, GHOSTTY_MODS_NUM_LOCK, GHOSTTY_KEY_ACTION_PRESS, "1");
+        require(focusReports.back() == "1", "Numeric keypad still produces translated text");
+        TerminalTestAccess::output(rendering, "\x1b[4:2;58;2;4;5;6m中\x1b[0m");
+        const auto& first = rendering.frame().rows.at(0).at(0);
+        require(first.text == L"中" && first.width == 2 &&
+                first.underline == GHOSTTY_SGR_UNDERLINE_DOUBLE && first.underlineColor == 0x040506,
+                "Double underline keeps its RGB color and two-cell width");
+        TerminalTestAccess::output(rendering, "\x1b[HNEW");
+        TerminalTestAccess::failFrame(rendering);
+        require(rendering.frame().rows.at(0).at(0).text == L"中", "Failed frame preserves the last complete snapshot");
+        waitUntil([&] { return screen(rendering).starts_with(L"NEW"); }, "A failed dirty row is retried");
+        TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HHOLD");
+        require(rendering.frameDelay() > 0 && screen(rendering).starts_with(L"NEW"),
+                "Synchronized output retains the previous frame and schedules a deadline");
+        waitUntil([&] { return screen(rendering).starts_with(L"HOLD"); }, "An unmatched hold expires");
+        TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HEARLY\x1b[?2026l");
+        require(rendering.frameDelay() == 0 && screen(rendering).starts_with(L"EARLY"),
+                "Explicit release cancels the hold deadline and commits the frame");
+        TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HRETRY");
+        TerminalTestAccess::expireHoldWithFailure(rendering);
+        require(screen(rendering).starts_with(L"EARLY") && rendering.frameDelay() > 0,
+                "Failed hold expiry preserves the previous frame and a retry");
+        waitUntil([&] { return screen(rendering).starts_with(L"RETRY"); }, "An expired hold retries after release failure");
+    }
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -485,7 +801,7 @@ int wmain(int argc, wchar_t** argv) {
     HWND window = nullptr;
     int result = 0;
     try {
-        require(checkVt(), "Verified libghostty-vt features");
+        require(still::checkVt(), "Verified libghostty-vt features");
         ownsScratch = std::filesystem::create_directory(scratch);
         require(ownsScratch, "Create the smoke fixture directory");
         const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
@@ -591,312 +907,8 @@ int wmain(int argc, wchar_t** argv) {
         checkInstalledCodex(window, config, scratch / L"codex-home");
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
-        for (const auto* mode : {L"on", L"off", L"kitty", L"vt-fallback"}) {
-            std::wstring module(32768, L'\0');
-            const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
-            require(size && size < module.size(), "Resolve input probe executable");
-            module.resize(size);
-            LaunchProfile profile{L"Input probe", module, L"--input-probe", scratch.wstring(),
-                                  {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", mode}}};
-            const bool nativeProbe = std::wstring_view(mode) == L"off";
-            profile.shiftEnterAsCtrlJ = !nativeProbe;
-            profile.clipboardWrite = true;
-            profile.clipboardRead = !nativeProbe;
-            if (std::wstring_view(mode) == L"vt-fallback") profile.keyboardMode = KeyboardMode::Vt;
-            auto tui = config;
-            tui.shortcutStyle = ShortcutStyle::Tui;
-            Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
-            TerminalTestAccess::setClipboardReadFixture(probe, L"中文");
-            probe.focus(true);
-            require(probe.title() == profile.name, "Custom session displays its profile name");
-            probe.start();
-            waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_INPUT_READY") != std::wstring::npos; },
-                      "Native raw-input probe starts with the profile arguments, directory and environment");
-            if (probe.finished()) std::cerr << narrow(probe.status()) << '\n';
-            require(!probe.finished(), "Native raw-input probe remains ready to receive keys");
-            require(probe.takeClipboardWrite() == L"中文", "ConPTY forwards OSC 52 writes");
-            require(probe.frame().images.size() == 1 &&
-                    probe.frame().images.front().pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255},
-                    "ConPTY forwards Kitty graphics with decoded RGB pixels");
-            waitUntil([&] { return screen(probe).find(L"中e\u0301👩\u200d💻!") != std::wstring::npos; },
-                      "ConPTY preserves native Unicode output and adjacent grapheme boundaries");
-            const auto& readyCell = probe.frame().rows.at(0).at(0);
-            require(readyCell.foreground == 0x0c2238 && readyCell.background == 0x4e5a0c,
-                    "ConPTY preserves 24-bit TUI foreground and background");
-            probe.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a");
-            key(probe, GHOSTTY_KEY_ENTER);
-            const auto probeKey = [&](GhosttyKey physical, GhosttyMods mods) {
-                key(probe, physical, mods);
-                if (nativeProbe) {
-                    probe.key(physical, mods, GHOSTTY_KEY_ACTION_REPEAT);
-                    probe.key(physical, mods, GHOSTTY_KEY_ACTION_RELEASE);
-                }
-            };
-            probeKey(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_SHIFT);
-            probeKey(GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
-            probeKey(GHOSTTY_KEY_NUMPAD_ENTER, GHOSTTY_MODS_SHIFT);
-            probeKey(GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT);
-            probeKey(GHOSTTY_KEY_ESCAPE, 0);
-            require(probe.commitText(narrow(L"中文")) == PasteResult::Queued, "Queue committed text");
-            constexpr std::wstring_view pasted = L"p\r\n\r\nq\r\n";
-            require(probe.paste(pasted, false) == PasteResult::NeedsConfirmation, "Multiline paste is reviewed");
-            require(probe.paste(pasted, true) == PasteResult::Queued, "Queue confirmed multiline input");
-            probeKey(GHOSTTY_KEY_V, GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT);
-            if (std::wstring_view(mode) == L"on") {
-                require(probe.mouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 4, 4, true) &&
-                        probe.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 12, 4, true) &&
-                        probe.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 20, 4, false),
-                        "ConPTY probe enables application mouse reporting");
-            }
-            require(probe.paste(ProbeEnd, false) == PasteResult::Queued, "Queue the probe completion marker");
-            waitUntil([&] { return probe.finished(); }, "Native input probe receives its final key");
-            require(probe.status() == L"Input probe exited (0).", "Input probe wrote its console events");
-            std::ifstream events(scratch / L"input-events.txt");
-            std::wstring received;
-            std::string record;
-            struct KeyCounts {
-                unsigned presses = 0, releases = 0;
-                void record(unsigned down, unsigned repeat) { (down ? presses : releases) += repeat; }
-                bool complete() const { return presses >= 2 && releases >= 1; }
-            } ctrlEnter, shiftEnter, keypadEnter, shiftTab, escape, imagePaste;
-            for (unsigned vk, mods, character, down, repeat; events >> vk >> mods >> character >> down >> repeat;) {
-                record += std::to_string(vk) + "/" + std::to_string(mods) + "/" + std::to_string(character) +
-                          (down ? "↓ " : "↑ ");
-                if (vk == VK_RETURN && character == L'\r' && (mods & LEFT_CTRL_PRESSED)) ctrlEnter.record(down, repeat);
-                if (vk == VK_RETURN && character == L'\r' && (mods & SHIFT_PRESSED))
-                    (mods & ENHANCED_KEY ? keypadEnter : shiftEnter).record(down, repeat);
-                if (vk == VK_TAB && (mods & SHIFT_PRESSED)) shiftTab.record(down, repeat);
-                if (vk == VK_ESCAPE && character == 27) escape.record(down, repeat);
-                if (vk == 'V' && (mods & LEFT_CTRL_PRESSED) && (mods & LEFT_ALT_PRESSED))
-                    imagePaste.record(down, repeat);
-                if (!down) continue;
-                if (character) received.push_back(static_cast<wchar_t>(character));
-            }
-            constexpr std::wstring_view graphicsReply = L"\x1b_Gi=125;OK\x1b\\";
-            constexpr std::wstring_view clipboardReply = L"\x1b]52;c;5Lit5paH\x07";
-            if (const auto reply = received.find(clipboardReply); reply != received.npos)
-                received.erase(reply, clipboardReply.size());
-            else if (std::wstring_view(mode) == L"on")
-                require(false, "ConPTY forwards the OSC 52 read response to the requesting child");
-            if (const auto reply = received.find(graphicsReply); reply != received.npos)
-                received.erase(reply, graphicsReply.size());
-            else if (std::wstring_view(mode) == L"on")
-                require(false, "ConPTY forwards the Kitty graphics query response in VT input mode");
-            std::cerr << "ConPTY input events (VK/modifiers/UTF-16): " << record << '\n';
-            if (nativeProbe)
-                require(received.starts_with(L"a\r\r") && ctrlEnter.complete() && shiftEnter.complete() &&
-                        keypadEnter.complete() && shiftTab.complete() && escape.complete() && imagePaste.complete(),
-                        "ReadConsoleInput preserves modifiers, keypad identity, Escape and the image paste chord");
-            else require(received.starts_with(L"a\r\n"), "The configured Shift+Enter mapping sends LF after normal Enter");
-            if (std::wstring_view(mode) == L"on")
-                require(received.find(L"\x1b[Z") != received.npos &&
-                        received.find(L"\x1b[<0;1;1M\x1b[<32;2;1M\x1b[<0;3;1m") != received.npos,
-                        "VT input receives standard back-tab and the full SGR drag sequence");
-            if (std::wstring_view(mode) == L"kitty")
-                require(received.find(L"\x1b[13;5u") != received.npos &&
-                        received.find(L"\x1b[9;2u") != received.npos &&
-                        received.find(L"\x1b[27u") != received.npos,
-                        "Kitty negotiation preserves modified Enter, Shift+Tab and Escape in the child stream");
-            if (std::wstring_view(mode) == L"vt-fallback")
-                require(received.starts_with(L"a\r\n\x1b[Z\x1b") && !ctrlEnter.presses && !shiftEnter.presses,
-                        "VT fallback preserves configured LF, back-tab and Escape without submitting modified Enter");
-            if (std::wstring_view(mode) != L"off")
-                require(received.find(L"\x1b[200~p\n\nq\n\x1b[201~") != received.npos,
-                        "VT paste retains its boundaries, blank line and final newline");
-            require(received.find(L"中文") != received.npos, "Native input receives committed Chinese text");
-            const auto first = received.find(L'p');
-            const auto last = received.find(L'q', first);
-            require(first != received.npos && last != received.npos && last - first == 3 &&
-                    (received[first + 1] == L'\r' || received[first + 1] == L'\n') &&
-                    received[first + 2] == received[first + 1] && last + 1 < received.size() &&
-                    received[last + 1] == received[first + 1], "Native paste preserves blank and final lines");
-        }
-        for (const auto shell : {Shell::Cmd, Shell::PowerShell, Shell::PowerShell7}) {
-            if (shell == Shell::PowerShell7 && shellPath(shell, config).empty()) continue;
-            Config nativeConfig = config;
-            nativeConfig.shell = shell;
-            Terminal native(window, 9, nativeConfig, config.directory);
-            require(native.title() == shellName(shell), "The new session displays its shell name");
-            native.resize(132, 24, 8, 16);
-            native.start();
-            const auto directoryTail = L"100% " + std::to_wstring(GetCurrentProcessId());
-            try {
-                waitUntil([&] { return screen(native).find(directoryTail) != std::wstring::npos; },
-                          "Native shell prompt appears in the starting directory");
-            } catch (...) {
-                std::cerr << narrow(native.status()) << '\n' << narrow(screen(native)) << std::endl;
-                throw;
-            }
-            if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK %KITTY_WINDOW_ID%");
-            else if (shell == Shell::PowerShell7)
-                command(native, L"'STILL_PWSH_' + $PSVersionTable.PSVersion.Major + ' ' + $env:KITTY_WINDOW_ID");
-            else command(native, L"'STILL_' + 'POWERSHELL_OK ' + $env:KITTY_WINDOW_ID");
-            const std::wstring_view marker = shell == Shell::Cmd ? L"STILL_CMD_OK 0" :
-                shell == Shell::PowerShell7 ? L"STILL_PWSH_7 0" : L"STILL_POWERSHELL_OK 0";
-            waitUntil([&] { return screen(native).find(marker) != std::wstring::npos; },
-                      "Native shell receives the preview setting through ConPTY");
-            command(native, L"exit 7");
-            waitUntil([&] { return native.finished(); }, "Native shell exits cleanly");
-            require(native.status() == std::wstring(shellName(shell)) + L" exited (7).",
-                    "The native session reports the shell name and exit code");
-        }
-        {
-            Terminal reflow(window, 7, config, config.directory);
-            require(TerminalTestAccess::resizeGrid(reflow, 40, 3), "Create a small ConPTY-style renderer grid");
-            TerminalTestAccess::output(reflow, "History A\r\nHistory B\r\nHEAD\r\nCENTER\r\nFOOT");
-            require(screen(reflow).starts_with(L"HEAD"), "Initial viewport begins below its history");
-            require(TerminalTestAccess::resizeGrid(reflow, 40, 6), "Grow the renderer grid");
-            const auto previousRows = reflow.frame().rowStates;
-            TerminalTestAccess::output(reflow, "\x1b[2;1H\x1b[2KUPDATE");
-            const auto& updated = reflow.frame();
-            const auto& rows = updated.rows;
-            require(rows[0][0].text == L"H" && rows[1][0].text == L"U" && rows[2][0].text == L"F" &&
-                    screen(reflow).find(L"History") == std::wstring::npos,
-                    "A partial ConPTY repaint after growing keeps its rows aligned");
-            require(previousRows.size() == 6 && updated.rowStates.size() == 6 &&
-                    previousRows[0].revision == updated.rowStates[0].revision &&
-                    previousRows[1].revision != updated.rowStates[1].revision &&
-                    previousRows[2].revision == updated.rowStates[2].revision,
-                    "Only the changed row advances its render revision");
-            reflow.scroll(-6);
-            require(screen(reflow).find(L"History A") != std::wstring::npos, "Growing the grid preserves scrollback");
-        }
-        {
-            auto scrollConfig = config;
-            scrollConfig.scrollOnInput = false;
-            Terminal scroll(window, 7, scrollConfig, config.directory);
-            std::string lines;
-            for (int line = 0; line < 100; ++line) lines += "line " + std::to_string(line) + "\r\n";
-            TerminalTestAccess::output(scroll, lines);
-            scroll.scroll(-30);
-            const auto reading = screen(scroll);
-            require(reading.find(L"line 99") == reading.npos, "Scrolled viewport is in history");
-            TerminalTestAccess::output(scroll, "more output\r\n");
-            key(scroll, GHOSTTY_KEY_ENTER);
-            require(screen(scroll) == reading, "Streaming output and input preserve the reading position");
-            TerminalTestAccess::output(scroll, "\x1b[?1049h\x1b[HALTERNATE");
-            require(screen(scroll).starts_with(L"ALTERNATE"), "Fullscreen TUI can draw in an alternate screen");
-            TerminalTestAccess::output(scroll, "\x1b[?1049l");
-            require(screen(scroll).find(L"ALTERNATE") == std::wstring::npos, "Exiting fullscreen restores the main grid");
-        }
-        {
-            Terminal links(window, 7, config, config.directory);
-            require(TerminalTestAccess::resizeGrid(links, 24, 4), "Create a grid for link hit testing");
-            TerminalTestAccess::output(links, "(https://example.test/path).\r\n"
-                "https://\r\nexample.test");
-            require(links.webLinkAt(1, 0) == L"https://example.test/path" &&
-                    links.webLinkAt(0, 1) == L"https://example.test/path" &&
-                    links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
-                    links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
-                    "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
-            TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
-                "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
-            require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
-                    links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
-                    "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
-            require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
-            require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
-            links.scroll(-20);
-            require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
-        }
-        {
-            LaunchProfile profile;
-            profile.name = L"Clipboard probe";
-            Terminal denied(window, 11, config, config.directory, std::nullopt, &profile);
-            profile.clipboardWrite = true;
-            Terminal permitted(window, 12, config, config.directory, std::nullopt, &profile);
-            constexpr std::string_view copyRequest = "\x1b]52;c;5Lit5paH\x07";
-            denied.focus(true);
-            TerminalTestAccess::output(denied, copyRequest);
-            TerminalTestAccess::output(permitted, copyRequest);
-            require(denied.takeClipboardWrite().empty() && permitted.takeClipboardWrite().empty(),
-                    "Clipboard writes require both opt-in and pane focus");
-            permitted.focus(true);
-            TerminalTestAccess::output(permitted, copyRequest);
-            require(permitted.takeClipboardWrite() == L"中文", "OSC 52 decodes Unicode clipboard text");
-            TerminalTestAccess::output(permitted, "\x1b]52;c;?\x07");
-            require(permitted.takeClipboardWrite().empty(), "OSC 52 clipboard reads do not write to the clipboard");
-            profile.clipboardRead = true;
-            Terminal reader(window, 18, config, config.directory, std::nullopt, &profile);
-            TerminalTestAccess::setClipboardReadFixture(reader, L"中文");
-            TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
-            const auto& replies = TerminalTestAccess::input(reader);
-            require(replies.empty() || replies.back() == "\x1b]52;c;\x07",
-                    "OSC 52 omits clipboard contents when the profile's pane is unfocused");
-            reader.focus(true);
-            TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
-            require(!replies.empty() && replies.back() == "\x1b]52;c;5Lit5paH\x07",
-                    "OSC 52 replies with base64 Unicode text only for the focused opted-in pane");
-        }
-        {
-            Terminal input(window, 13, config, config.directory);
-            TerminalTestAccess::output(input, "\x1b[?1049h\x1b[?1007h\x1b[?1h");
-            input.wheel(true, GHOSTTY_MODS_SHIFT, 4, 4, false);
-            require(TerminalTestAccess::input(input).empty(), "Shift keeps the wheel in terminal scrollback");
-            input.wheel(true, 0, 4, 4, false);
-            require(TerminalTestAccess::input(input).back() == "\x1bOA",
-                    "Alternate scroll sends the application's selected arrow encoding");
-            TerminalTestAccess::output(input, "\x1b[?1049l\x1b[?1003h\x1b[?1006h");
-            input.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, 0, 4, 4, false);
-            input.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_UNKNOWN, 0, 12, 4, false);
-            const auto& queued = TerminalTestAccess::input(input);
-            require(queued.size() == 2 && queued.back() == "\x1b[<35;2;1M",
-                    "Only the latest adjacent mouse motion stays queued");
-            input.mouse(GHOSTTY_MOUSE_ACTION_PRESS, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 12, 4, true);
-            input.mouse(GHOSTTY_MOUSE_ACTION_MOTION, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 28, 4, true);
-            input.mouse(GHOSTTY_MOUSE_ACTION_RELEASE, GHOSTTY_MOUSE_BUTTON_LEFT, 0, 3000, 4, false);
-            require(queued.size() == 5 && queued.back() == "\x1b[<0;80;1m",
-                    "A button release outside its pane reaches the edge of the captured grid");
-            input.wheel(true, 0, 12, 4, false, true);
-            require(queued.back() == "\x1b[<67;2;1M", "Horizontal wheel is reported in the enabled mouse protocol");
-            TerminalTestAccess::output(input, "\x1b[>1u");
-            key(input, GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
-            require(queued.back() == "\x1b[13;5u", "Kitty negotiation takes priority over native key records");
-            require(input.commitText(narrow(L"中文🔒")) == PasteResult::Queued && queued.back() == narrow(L"中文🔒"),
-                    "Committed IME text bypasses physical key encoding even in extended keyboard mode");
-        }
-        {
-            Terminal rendering(window, 5, config, config.directory);
-            rendering.focus(true);
-            TerminalTestAccess::output(rendering, "\x1b[?1004h");
-            rendering.focus(true);
-            rendering.focus(false);
-            rendering.focus(false);
-            const auto& focusReports = TerminalTestAccess::input(rendering);
-            require(focusReports.size() == 2 && focusReports.front() == "\x1b[I" && focusReports.back() == "\x1b[O",
-                    "Focus reports follow logical transitions and initial mode negotiation");
-            TerminalTestAccess::output(rendering, "\x1b=");
-            require(rendering.applicationKeypad(), "VT application keypad mode is tracked");
-            rendering.key(GHOSTTY_KEY_NUMPAD_1, 0, GHOSTTY_KEY_ACTION_PRESS);
-            require(focusReports.back() == "\x1bOq", "Application keypad emits the physical-key escape sequence");
-            TerminalTestAccess::output(rendering, "\x1b[?1035h");
-            require(!rendering.applicationKeypad(), "Mode 1035 keeps the keypad numeric");
-            TerminalTestAccess::output(rendering, "\x1b[?1035l\x1b>");
-            require(!rendering.applicationKeypad(), "VT numeric keypad mode is restored");
-            rendering.key(GHOSTTY_KEY_NUMPAD_1, GHOSTTY_MODS_NUM_LOCK, GHOSTTY_KEY_ACTION_PRESS, "1");
-            require(focusReports.back() == "1", "Numeric keypad still produces translated text");
-            TerminalTestAccess::output(rendering, "\x1b[4:2;58;2;4;5;6m中\x1b[0m");
-            const auto& first = rendering.frame().rows.at(0).at(0);
-            require(first.text == L"中" && first.width == 2 &&
-                    first.underline == GHOSTTY_SGR_UNDERLINE_DOUBLE && first.underlineColor == 0x040506,
-                    "Double underline keeps its RGB color and two-cell width");
-            TerminalTestAccess::output(rendering, "\x1b[HNEW");
-            TerminalTestAccess::failFrame(rendering);
-            require(rendering.frame().rows.at(0).at(0).text == L"中", "Failed frame preserves the last complete snapshot");
-            waitUntil([&] { return screen(rendering).starts_with(L"NEW"); }, "A failed dirty row is retried");
-            TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HHOLD");
-            require(rendering.frameDelay() > 0 && screen(rendering).starts_with(L"NEW"),
-                    "Synchronized output retains the previous frame and schedules a deadline");
-            waitUntil([&] { return screen(rendering).starts_with(L"HOLD"); }, "An unmatched hold expires");
-            TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HEARLY\x1b[?2026l");
-            require(rendering.frameDelay() == 0 && screen(rendering).starts_with(L"EARLY"),
-                    "Explicit release cancels the hold deadline and commits the frame");
-            TerminalTestAccess::output(rendering, "\x1b[?2026h\x1b[HRETRY");
-            TerminalTestAccess::expireHoldWithFailure(rendering);
-            require(screen(rendering).starts_with(L"EARLY") && rendering.frameDelay() > 0,
-                    "Failed hold expiry preserves the previous frame and a retry");
-            waitUntil([&] { return screen(rendering).starts_with(L"RETRY"); }, "An expired hold retries after release failure");
-        }
+        testInputProbes(window, config, scratch);
+        testTerminalState(window, config);
         {
             Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
             missingFolder.start();
