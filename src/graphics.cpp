@@ -32,7 +32,8 @@ public:
 
         ComPtr<IDWriteFontSetBuilder1> builder;
         if (FAILED(factory_->CreateFontSetBuilder(&builder))) return;
-        for (const auto id : {IDR_MAPLE_REGULAR, IDR_MAPLE_BOLD, IDR_MAPLE_ITALIC, IDR_MAPLE_BOLD_ITALIC}) {
+        for (const auto id : {IDR_TERMINAL_FONT_REGULAR, IDR_TERMINAL_FONT_BOLD,
+                              IDR_TERMINAL_FONT_ITALIC, IDR_TERMINAL_FONT_BOLD_ITALIC}) {
             const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
             if (!resource) return;
             const auto bytes = LoadResource(nullptr, resource);

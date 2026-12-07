@@ -3,7 +3,7 @@
 shell=powershell
 bash=
 directory=%USERPROFILE%
-font=Maple Mono
+font=JetBrains Mono
 font-ligatures=on
 font-size=12
 padding=12

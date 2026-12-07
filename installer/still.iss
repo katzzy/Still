@@ -26,11 +26,13 @@ VersionInfoProductVersion={#StillVersion}.0
 VersionInfoProductTextVersion={#PortableSha256}
 
 [Files]
-Source: "..\src\fonts\MapleMono-Regular.ttf"; Flags: dontcopy
+Source: "..\src\fonts\JetBrainsMono-Regular.ttf"; Flags: dontcopy
 #include PayloadFiles
 
 [InstallDelete]
 Type: files; Name: "{app}\show-image.ps1"
+Type: files; Name: "{app}\licenses\maple-mono\OFL.txt"
+Type: dirifempty; Name: "{app}\licenses\maple-mono"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -192,10 +194,10 @@ begin
   FontPreview.Parent := PersonalizationPage.Surface;
   FontPreview.Top := ScaleY(56);
   FontPreview.Font.Name := 'Consolas';
-  ExtractTemporaryFile('MapleMono-Regular.ttf');
-  PreviewFontFile := ExpandConstant('{tmp}\MapleMono-Regular.ttf');
+  ExtractTemporaryFile('JetBrainsMono-Regular.ttf');
+  PreviewFontFile := ExpandConstant('{tmp}\JetBrainsMono-Regular.ttf');
   if AddFontResourceEx(PreviewFontFile, FR_PRIVATE, 0) > 0 then
-    FontPreview.Font.Name := 'Maple Mono'
+    FontPreview.Font.Name := 'JetBrains Mono'
   else
     PreviewFontFile := '';
   FontPreview.Caption := 'PS C:\Projects> git status';
