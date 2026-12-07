@@ -132,6 +132,7 @@ Config readConfig() {
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
     if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
     config.font = setting(L"font", config.font.c_str());
+    config.fontLigatures = _wcsicmp(setting(L"font-ligatures").c_str(), L"off") != 0;
     config.points = static_cast<float>(number(setting(L"font-size"), static_cast<long>(config.points),
                                               MinFontPoints, MaxFontPoints));
     config.padding = static_cast<int>(number(setting(L"padding"), config.padding, 0, 40));

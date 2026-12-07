@@ -46,6 +46,7 @@ private:
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
         D2D1_SIZE_U size{};
         std::vector<uint64_t> revisions;
+        std::optional<std::pair<size_t, size_t>> shapingCursor;
         uint32_t background = 0;
         int padding = 0;
         bool seen = false;
@@ -55,6 +56,23 @@ private:
         std::wstring key;
         Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
     };
+    struct ShapedCluster {
+        size_t column;
+        size_t columns;
+        Microsoft::WRL::ComPtr<IDWriteFontFace> face;
+        float emSize;
+        float baseline;
+        std::vector<UINT16> indices;
+        std::vector<float> advances;
+        std::vector<DWRITE_GLYPH_OFFSET> offsets;
+    };
+    using ShapedRun = std::vector<ShapedCluster>;
+    struct ShapedSpan {
+        size_t row;
+        size_t column;
+        std::shared_ptr<const ShapedRun> run;
+    };
+    class ShapingRenderer;
     struct ImageBitmap {
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
         bool seen = false;
@@ -62,6 +80,10 @@ private:
     bool createDevice();
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
+    std::optional<std::pair<size_t, size_t>> shapingCursor(const Frame& frame) const;
+    std::shared_ptr<const ShapedRun> shape(const std::wstring& key);
+    void shapeRows(bool textBlinkOn);
+    void drawShapedSpan(const TextRow& row, const ShapedSpan& span, float left);
     bool drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn);
     void drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn);
     void drawRowBackground(const TextRow& row, float left, uint32_t background);
@@ -77,7 +99,9 @@ private:
     bool software_ = false;
     bool forceSoftware_ = false;
     Microsoft::WRL::ComPtr<IDWriteFactory> write_;
+    Microsoft::WRL::ComPtr<IDWriteFontCollection> terminalFonts_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> ui_;
+    Microsoft::WRL::ComPtr<IDWriteTypography> ligatureTypography_;
     std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4> mono_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
     Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
@@ -92,6 +116,9 @@ private:
     std::unordered_map<uint64_t, ImageBitmap> imageBitmaps_;
     TextAtlas textAtlas_;
     std::vector<TextRow> paintRows_;
+    std::unordered_map<std::wstring, std::shared_ptr<const ShapedRun>> shapingCache_;
+    std::vector<uint8_t> shapedCells_;
+    std::vector<ShapedSpan> shapedSpans_;
     size_t paintedRows_ = 0;
 #ifdef STILL_WINDOW_TESTS
     bool forceDirectText_ = false;

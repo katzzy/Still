@@ -1,12 +1,13 @@
 #include "graphics.h"
 #include "diagnostics.h"
+#include "resource.h"
 
 #include <algorithm>
 #include <utility>
 #include <cmath>
-#include <dwrite_2.h>
+#include <dwrite_3.h>
 #include <limits>
-#include <utility>
+#include <wrl/implements.h>
 
 using Microsoft::WRL::ComPtr;
 
@@ -19,7 +20,55 @@ DWRITE_FONT_STYLE terminalStyle(unsigned style) {
     return (style & 2) ? DWRITE_FONT_STYLE_ITALIC : DWRITE_FONT_STYLE_NORMAL;
 }
 
+class BundledTerminalFonts {
+public:
+    explicit BundledTerminalFonts(IDWriteFactory* factory) {
+        if (FAILED(factory->QueryInterface(IID_PPV_ARGS(&factory_))) ||
+            FAILED(factory_->CreateInMemoryFontFileLoader(&loader_))) return;
+        if (FAILED(factory_->RegisterFontFileLoader(loader_.Get()))) {
+            loader_.Reset();
+            return;
+        }
+
+        ComPtr<IDWriteFontSetBuilder1> builder;
+        if (FAILED(factory_->CreateFontSetBuilder(&builder))) return;
+        for (const auto id : {IDR_MAPLE_REGULAR, IDR_MAPLE_BOLD, IDR_MAPLE_ITALIC, IDR_MAPLE_BOLD_ITALIC}) {
+            const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
+            if (!resource) return;
+            const auto bytes = LoadResource(nullptr, resource);
+            if (!bytes) return;
+            const auto data = LockResource(bytes);
+            const auto size = SizeofResource(nullptr, resource);
+            ComPtr<IDWriteFontFile> file;
+            if (!data || !size || FAILED(loader_->CreateInMemoryFontFileReference(factory_.Get(), data, size, nullptr,
+                                                                                  &file)) ||
+                FAILED(builder->AddFontFile(file.Get()))) return;
+        }
+        ComPtr<IDWriteFontSet> set;
+        if (SUCCEEDED(builder->CreateFontSet(&set))) factory_->CreateFontCollectionFromFontSet(set.Get(), &fonts_);
+    }
+
+    ~BundledTerminalFonts() {
+        fonts_.Reset();
+        if (loader_) factory_->UnregisterFontFileLoader(loader_.Get());
+    }
+
+    IDWriteFontCollection* get() const { return fonts_.Get(); }
+
+private:
+    ComPtr<IDWriteFactory5> factory_;
+    ComPtr<IDWriteInMemoryFontFileLoader> loader_;
+    ComPtr<IDWriteFontCollection1> fonts_;
+};
+
+IDWriteFontCollection* bundledTerminalFonts(IDWriteFactory* factory) {
+    // All windows use the shared DirectWrite factory. Keep the loader registered for the life of its font files.
+    static const BundledTerminalFonts bundled(factory);
+    return bundled.get();
+}
+
 HRESULT terminalFontAdvance(IDWriteFontCollection* fonts, const wchar_t* name, double& advance) {
+    if (!fonts) return DWRITE_E_NOFONT;
     UINT32 index{};
     BOOL exists{};
     auto hr = fonts->FindFamilyName(name, &index, &exists);
@@ -66,32 +115,115 @@ HRESULT terminalFontAdvance(IDWriteFontCollection* fonts, const wchar_t* name, d
 }
 }
 
+class Graphics::ShapingRenderer final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>,
+    Microsoft::WRL::ChainInterfaces<IDWriteTextRenderer, IDWritePixelSnapping>> {
+public:
+    explicit ShapingRenderer(std::span<const UINT32> text) : text_(text) {}
+
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void*, BOOL* disabled) override {
+        *disabled = FALSE;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void*, FLOAT* scale) override {
+        *scale = 1;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void*, DWRITE_MATRIX* transform) override {
+        *transform = {1, 0, 0, 1, 0, 0};
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawGlyphRun(void*, FLOAT, FLOAT baseline, DWRITE_MEASURING_MODE,
+                                           const DWRITE_GLYPH_RUN* run, const DWRITE_GLYPH_RUN_DESCRIPTION* source,
+                                           IUnknown*) override {
+        if (!source || !source->clusterMap || !source->stringLength || run->bidiLevel || run->isSideways ||
+            !run->glyphAdvances || !run->glyphOffsets || source->textPosition > text_.size() ||
+            source->stringLength > text_.size() - source->textPosition || source->clusterMap[0] != 0) return S_OK;
+        ComPtr<IDWriteFontFace2> colorFace;
+        if (SUCCEEDED(run->fontFace->QueryInterface(IID_PPV_ARGS(&colorFace))) && colorFace->IsColorFont()) return S_OK;
+
+        nominal_.resize(source->stringLength);
+        if (FAILED(run->fontFace->GetGlyphIndices(text_.data() + source->textPosition, source->stringLength,
+                                                 nominal_.data()))) return S_OK;
+        for (UINT32 first = 0; first < source->stringLength;) {
+            const UINT32 firstGlyph = source->clusterMap[first];
+            UINT32 end = first + 1;
+            while (end < source->stringLength && source->clusterMap[end] == firstGlyph) ++end;
+            const UINT32 endGlyph = end < source->stringLength ? source->clusterMap[end] : run->glyphCount;
+            if (endGlyph <= firstGlyph || endGlyph > run->glyphCount) return E_FAIL;
+
+            // Compare with the face's unshaped glyphs as calt can keep the glyph count unchanged.
+            if (end - first != 1 || endGlyph - firstGlyph != 1 || nominal_[first] != run->glyphIndices[firstGlyph]) {
+                clusters.push_back({source->textPosition + first, end - first, run->fontFace, run->fontEmSize,
+                    baseline, {run->glyphIndices + firstGlyph, run->glyphIndices + endGlyph},
+                    {run->glyphAdvances + firstGlyph, run->glyphAdvances + endGlyph},
+                    {run->glyphOffsets + firstGlyph, run->glyphOffsets + endGlyph}});
+            }
+            first = end;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void*, FLOAT, FLOAT, const DWRITE_UNDERLINE*, IUnknown*) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void*, FLOAT, FLOAT, const DWRITE_STRIKETHROUGH*, IUnknown*) override {
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL,
+                                               IUnknown*) override { return S_OK; }
+
+    ShapedRun clusters;
+
+private:
+    std::span<const UINT32> text_;
+    std::vector<UINT16> nominal_;
+};
+
 bool Graphics::initialize(HWND window, const Config& config) {
 #ifdef STILL_WINDOW_TESTS
     if (std::exchange(failInitialize_, false)) return false;
 #endif
     window_ = window;
-    font_ = config.font;
     forceSoftware_ |= GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                     reinterpret_cast<IUnknown**>(write_.ReleaseAndGetAddressOf()))) ||
         FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf())))
         return false;
-    ComPtr<IDWriteFontCollection> fonts;
-    if (FAILED(write_->GetSystemFontCollection(&fonts))) return false;
-    const auto hr = terminalFontAdvance(fonts.Get(), font_.c_str(), fontAdvance_);
-    if (FAILED(hr)) {
-        const auto requested = font_;
-        font_ = DefaultTerminalFont;
-        if (FAILED(terminalFontAdvance(fonts.Get(), font_.c_str(), fontAdvance_))) {
-            font_ = L"Courier New";
-            if (FAILED(terminalFontAdvance(fonts.Get(), font_.c_str(), fontAdvance_))) return false;
+    ligatureTypography_.Reset();
+    if (config.fontLigatures) {
+        if (FAILED(write_->CreateTypography(&ligatureTypography_))) return false;
+        for (const DWRITE_FONT_FEATURE feature : {
+                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 1},
+                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 1},
+                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 1},
+                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_KERNING, 0},
+                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES, 0}}) {
+            if (FAILED(ligatureTypography_->AddFontFeature(feature))) return false;
         }
-        const auto reason = hr == DWRITE_E_NOFONT ? L" is not installed" :
+    }
+    ComPtr<IDWriteFontCollection> systemFonts;
+    if (FAILED(write_->GetSystemFontCollection(&systemFonts))) return false;
+    const auto selectFont = [&](const wchar_t* name) {
+        auto* fonts = _wcsicmp(name, DefaultTerminalFont) == 0 ? bundledTerminalFonts(write_.Get()) : systemFonts.Get();
+        const auto result = terminalFontAdvance(fonts, name, fontAdvance_);
+        if (SUCCEEDED(result)) {
+            font_ = name;
+            terminalFonts_ = fonts;
+        }
+        return result;
+    };
+    const auto hr = selectFont(config.font.c_str());
+    if (FAILED(hr)) {
+        const std::array<const wchar_t*, 3> fallbacks{DefaultTerminalFont, L"Consolas", L"Courier New"};
+        if (std::ranges::none_of(fallbacks, [&](const auto* name) {
+                return _wcsicmp(config.font.c_str(), name) != 0 && SUCCEEDED(selectFont(name));
+            })) return false;
+        const auto reason = hr == DWRITE_E_NOFONT && _wcsicmp(config.font.c_str(), DefaultTerminalFont) != 0 ?
+                                L" is not installed" :
                             hr == HRESULT_FROM_WIN32(ERROR_NOT_SUPPORTED) ? L" has incompatible glyph advances" :
                             L" could not be loaded";
         diagnose(DiagnosticOperation::TerminalFont, DiagnosticDomain::HResult, static_cast<uint32_t>(hr), 0,
-                 L"\"" + requested.substr(0, 72) + L"\"" + reason + L". Using " + font_ + L".");
+                 L"\"" + config.font.substr(0, 72) + L"\"" + reason + L". Using " + font_ + L".");
     }
     return setFont(config.points, GetDpiForWindow(window));
 }
@@ -102,7 +234,7 @@ bool Graphics::setFont(float points, UINT dpi) {
     decltype(mono_) mono;
     ComPtr<IDWriteTextFormat> ui;
     for (unsigned i = 0; i != mono.size(); ++i) {
-        if (FAILED(write_->CreateTextFormat(font_.c_str(), nullptr,
+        if (FAILED(write_->CreateTextFormat(font_.c_str(), terminalFonts_.Get(),
                    terminalWeight(i), terminalStyle(i),
                    DWRITE_FONT_STRETCH_NORMAL, size, L"", &mono[i])) ||
             FAILED(mono[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return false;
@@ -132,6 +264,7 @@ bool Graphics::setFont(float points, UINT dpi) {
     cellHeight_ = std::max(1, static_cast<int>(height));
     glyphIndex_.clear();
     glyphs_.clear();
+    shapingCache_.clear();
     paneSurfaces_.clear();
     textAtlas_.reset();
     return true;
@@ -314,6 +447,115 @@ ComPtr<IDWriteTextLayout> Graphics::glyph(const Cell& cell) {
     return layout;
 }
 
+std::optional<std::pair<size_t, size_t>> Graphics::shapingCursor(const Frame& frame) const {
+    const auto& cursor = frame.cursor;
+    if (!ligatureTypography_ || !cursor.visible || !cursor.viewport_has_value) return std::nullopt;
+    const auto column = cursor.viewport_x - (cursor.wide_tail && cursor.viewport_x > 0 ? 1u : 0u);
+    return std::pair<size_t, size_t>{cursor.viewport_y, column};
+}
+
+std::shared_ptr<const Graphics::ShapedRun> Graphics::shape(const std::wstring& key) {
+    constexpr size_t MaxCachedRuns = 512;
+    constexpr size_t MaxCachedColumns = 512;
+    const std::wstring_view text(key.data() + 1, key.size() - 1);
+    const bool cacheable = text.size() <= MaxCachedColumns;
+    if (cacheable) {
+        if (const auto found = shapingCache_.find(key); found != shapingCache_.end()) return found->second;
+    }
+
+    ComPtr<IDWriteTextLayout> layout;
+    const auto length = static_cast<UINT32>(text.size());
+    if (FAILED(write_->CreateTextLayout(text.data(), length, mono_[key.front()].Get(),
+                                       static_cast<float>(cellWidth_) * length, static_cast<float>(cellHeight_),
+                                       &layout)) || FAILED(layout->SetTypography(ligatureTypography_.Get(), {0, length})))
+        return {};
+    const std::vector<UINT32> codepoints(text.begin(), text.end());
+    const auto renderer = Microsoft::WRL::Make<ShapingRenderer>(std::span<const UINT32>(codepoints));
+    if (!renderer || FAILED(layout->Draw(nullptr, renderer.Get(), 0, 0))) return {};
+    std::shared_ptr<const ShapedRun> shaped;
+    if (!renderer->clusters.empty()) shaped = std::make_shared<ShapedRun>(std::move(renderer->clusters));
+    if (cacheable) {
+        if (shapingCache_.size() == MaxCachedRuns) shapingCache_.clear();
+        shapingCache_.emplace(key, shaped);
+    }
+    return shaped;
+}
+
+void Graphics::shapeRows(bool textBlinkOn) {
+    shapedSpans_.clear();
+    if (!ligatureTypography_) return;
+    size_t columns = 0;
+    for (const auto& row : paintRows_) columns += row.cells->size();
+    shapedCells_.assign(columns, 0);
+    auto masks = std::span(shapedCells_);
+    std::wstring key;
+    for (size_t i = 0; i < paintRows_.size(); ++i) {
+        auto& row = paintRows_[i];
+        const auto& cells = *row.cells;
+        auto mask = masks.first(cells.size());
+        row.shaped = mask;
+        masks = masks.subspan(cells.size());
+        const auto eligible = [&](size_t column) {
+            const auto& cell = cells[column];
+            return column != row.cursorColumn && cell.width == 1 && cell.text.size() == 1 &&
+                   cell.text.front() >= L' ' && cell.text.front() <= L'~' &&
+                   !(cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) &&
+                   (textBlinkOn || !(cell.flags & GHOSTTY_STYLE_FLAG_BLINK));
+        };
+        for (size_t column = 0; column < cells.size();) {
+            const size_t first = column++;
+            if (!eligible(first)) continue;
+            const auto& cell = cells[first];
+            key.assign(1, static_cast<wchar_t>(fontFormat(cell)));
+            key.push_back(cell.text.front());
+            while (column < cells.size() && eligible(column)) {
+                const auto& next = cells[column];
+                if (next.flags != cell.flags || next.foreground != cell.foreground || next.selected != cell.selected ||
+                    next.underline != cell.underline || next.underlineColor != cell.underlineColor) break;
+                const auto previous = key.back(), current = next.text.front();
+                // As in Ghostty, leave common prose ligatures visible as individual characters.
+                if ((previous == L'f' && (current == L'i' || current == L'l')) ||
+                    (previous == L's' && current == L't')) break;
+                key.push_back(current);
+                ++column;
+            }
+            if (column - first < 2) continue;
+            if (auto run = shape(key)) {
+                for (const auto& cluster : *run)
+                    std::ranges::fill(mask.subspan(first + cluster.column, cluster.columns), uint8_t{1});
+                shapedSpans_.push_back({i, first, std::move(run)});
+            }
+        }
+    }
+}
+
+void Graphics::drawShapedSpan(const TextRow& row, const ShapedSpan& span, float left) {
+    const auto& cell = (*row.cells)[span.column];
+    const float x = left + span.column * cellWidth_;
+    color(cell.foreground);
+    if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
+    const auto& clusters = *span.run;
+    for (size_t first = 0; first < clusters.size();) {
+        size_t end = first + 1;
+        while (end < clusters.size() && clusters[end - 1].column + clusters[end - 1].columns == clusters[end].column)
+            ++end;
+        // Contextual substitutions can draw a single symbol across several adjacent clusters.
+        const auto& last = clusters[end - 1];
+        clip(D2D1::RectF(x + clusters[first].column * cellWidth_, row.top,
+                        x + (last.column + last.columns) * cellWidth_, row.top + cellHeight_));
+        for (size_t i = first; i < end; ++i) {
+            const auto& cluster = clusters[i];
+            const DWRITE_GLYPH_RUN run{cluster.face.Get(), cluster.emSize, static_cast<UINT32>(cluster.indices.size()),
+                                       cluster.indices.data(), cluster.advances.data(), cluster.offsets.data(), FALSE, 0};
+            context_->DrawGlyphRun(D2D1::Point2F(x + cluster.column * cellWidth_, row.top + cluster.baseline),
+                                   &run, brush_.Get(), DWRITE_MEASURING_MODE_NATURAL);
+        }
+        unclip();
+        first = end;
+    }
+    brush_->SetOpacity(1);
+}
+
 bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn) {
     if (frame.rowStates.size() != frame.rows.size()) return false;
     const auto size = D2D1::SizeU(static_cast<UINT>(bounds.right - bounds.left),
@@ -323,14 +565,19 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
     const bool full = !pane.bitmap || sizeChanged || pane.background != frame.background || pane.padding != padding ||
                       pane.revisions.size() != frame.rows.size();
     const bool blinkChanged = pane.textBlinkOn != textBlinkOn;
+    const auto cursor = shapingCursor(frame);
+    const auto previousCursor = std::exchange(pane.shapingCursor, cursor);
     pane.size = size;
     pane.background = frame.background;
     pane.padding = padding;
     pane.textBlinkOn = textBlinkOn;
     pane.seen = true;
 
-    const auto needsPaint = [blinkChanged](uint64_t revision, const Frame::RowState& row) {
-        return revision != row.revision || (blinkChanged && row.blinking);
+    const auto needsPaint = [&](uint64_t revision, const Frame::RowState& state) {
+        const size_t row = &state - frame.rowStates.data();
+        return revision != state.revision || (blinkChanged && state.blinking) ||
+               (cursor != previousCursor && ((cursor && cursor->first == row) ||
+                                             (previousCursor && previousCursor->first == row)));
     };
     // A fully changed grid gains no reuse from an intermediate bitmap. Keep its row revisions so a later
     // sparse update can rebuild the surface and resume incremental painting.
@@ -363,7 +610,8 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
         }
         const float top = static_cast<float>(padding) + row * cellHeight_;
         if (!full) fill(D2D1::RectF(0, top, static_cast<float>(size.width), top + cellHeight_), frame.background);
-        paintRows_.push_back({&frame.rows[row], top});
+        paintRows_.push_back({&frame.rows[row], top, cursor && cursor->first == row ?
+                                                   std::optional{cursor->second} : std::nullopt});
         pane.revisions[row] = state.revision;
     }
     if (drawing) {
@@ -381,6 +629,14 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
     const auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
                                    static_cast<float>(area.right), static_cast<float>(area.bottom));
     const float left = bounds.left + padding, top = bounds.top + padding;
+    const auto cursor = shapingCursor(frame);
+    const auto gatherRows = [&] {
+        paintRows_.clear();
+        for (size_t row = 0; row < frame.rows.size(); ++row) {
+            paintRows_.push_back({&frame.rows[row], top + row * cellHeight_, cursor && cursor->first == row ?
+                                                                           std::optional{cursor->second} : std::nullopt});
+        }
+    };
     auto grid = bounds;
     if (!frame.images().empty()) {
         const auto columns = frame.rows.empty() ? 0 : frame.rows.front().size();
@@ -399,26 +655,15 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
         fill(bounds, frame.background);
         clip(grid);
         drawImages(frame, GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, left, top);
-        float y = top;
-        paintRows_.clear();
-        for (const auto& row : frame.rows) {
-            const TextRow run{&row, y};
-            drawRowBackground(run, left, frame.background);
-            paintRows_.push_back(run);
-            y += cellHeight_;
-        }
+        gatherRows();
+        for (const auto& row : paintRows_) drawRowBackground(row, left, frame.background);
         drawImages(frame, GHOSTTY_IMAGE_LAYER_BELOW_TEXT, left, top);
         // Release the clip before the atlas switches render targets to rasterize new glyphs.
         unclip();
         drawRows(grid, left, std::nullopt, textBlinkOn);
     } else if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
         fill(bounds, frame.background);
-        float y = top;
-        paintRows_.clear();
-        for (const auto& row : frame.rows) {
-            paintRows_.push_back({&row, y});
-            y += cellHeight_;
-        }
+        gatherRows();
         drawRows(bounds, left, frame.background, textBlinkOn);
     }
     clip(grid);
@@ -452,6 +697,7 @@ void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float lef
 void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn) {
     if (paintRows_.empty()) return;
     paintedRows_ += paintRows_.size();
+    shapeRows(textBlinkOn);
     const bool batched =
 #ifdef STILL_WINDOW_TESTS
         !forceDirectText_ &&
@@ -459,10 +705,13 @@ void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> 
         textAtlas_.draw(context_.Get(), write_.Get(), mono_, paintRows_, bounds, left, cellWidth_, cellHeight_,
                         background, textBlinkOn);
     auto drawn = std::span<const uint8_t>(textAtlas_.drawn());
+    auto shaped = shapedSpans_.begin();
     clip(bounds);
-    for (const auto& row : paintRows_) {
+    for (size_t i = 0; i < paintRows_.size(); ++i) {
+        const auto& row = paintRows_[i];
         const size_t length = row.cells->size();
         if (!batched && background) drawRowBackground(row, left, *background);
+        while (shaped != shapedSpans_.end() && shaped->row == i) drawShapedSpan(row, *shaped++, left);
         drawRow(row, left, textBlinkOn, batched ? drawn.first(length) : std::span<const uint8_t>{});
         if (batched) drawn = drawn.subspan(length);
     }
@@ -483,7 +732,8 @@ void Graphics::drawRow(const TextRow& run, float left, bool textBlinkOn,
         const float x = left + column * cellWidth_;
         if ((cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
             (!textBlinkOn && (cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) continue;
-        if ((atlasDrawn.empty() || !atlasDrawn[column]) && !cell.text.empty() && cell.text != L" ") {
+        if ((run.shaped.empty() || !run.shaped[column]) && (atlasDrawn.empty() || !atlasDrawn[column]) &&
+            !cell.text.empty() && cell.text != L" ") {
             if (auto text = glyph(cell)) {
                 color(cell.foreground);
                 if (cell.flags & GHOSTTY_STYLE_FLAG_FAINT) brush_->SetOpacity(0.58f);
