@@ -87,6 +87,7 @@ struct WindowInputState {
 enum class ShortcutAction {
     NextTab, PreviousTab, NextPane, PreviousPane, NewTab, NewWindow, Close, SplitRight, SplitDown,
     Search, Copy, Paste, OpenConfig, ShellMenu, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown, CopyDiagnostics,
+    PreviousPrompt, NextPrompt,
 };
 
 struct ShortcutBinding {
@@ -157,6 +158,7 @@ private:
     void layout();
     void layoutPane(Pane& pane, RECT area);
     void redraw() { InvalidateRect(window_, nullptr, FALSE); }
+    void resetCursorBlink();
     void paint(HDC dc);
     void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame);
     void reapSessions();

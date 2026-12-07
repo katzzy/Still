@@ -14,6 +14,8 @@ input-mode=native
 bell=on
 scroll-on-input=on
 kitty-image-previews=on
+shell-integration=on
+shell-integration-cursor=on
 default-profile=
 
 ; Use shortcut-style=tui to leave Alt letter keys and Shift+PageUp/PageDown to apps.
@@ -22,6 +24,8 @@ default-profile=
 ; search=Ctrl+Shift+F
 ; split-right=Ctrl+Shift+D
 ; paste=Ctrl+Shift+V
+; previous-prompt=Ctrl+Alt+PageUp
+; next-prompt=Ctrl+Alt+PageDown
 
 ; Uncomment a profile to add it to the + menu.
 ; [profile:PowerShell 7 (custom)]

@@ -596,8 +596,6 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         ++windows;
         shutdownDeadline = 0;
         counted_ = true;
-        auto blinkTime = GetCaretBlinkTime();
-        if (blinkTime && blinkTime != INFINITE) SetTimer(window_, BlinkTimer, blinkTime, nullptr);
         SetTimer(window_, StartupTimer, 32, nullptr);
         return 0;
     }
@@ -741,7 +739,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == BlinkTimer) {
             if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {
                 auto& cursor = terminal()->frame().cursor;
-                if (!cursor.visible || !cursor.blinking) break;
+                if (!cursor.visible || !cursor.viewport_has_value || !cursor.blinking) break;
                 blink_ = !blink_;
                 redraw();
             }
@@ -767,15 +765,18 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
         if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+        resetCursorBlink();
         redraw();
         break;
     case WM_SETFOCUS: case WM_KILLFOCUS:
         if (message == WM_KILLFOCUS) releaseKeys();
         if (terminal()) terminal()->focus(activated_ && message == WM_SETFOCUS);
-        blink_ = true;
+        resetCursorBlink();
         redraw();
         break;
     case WM_SETTINGCHANGE:
+        resetCursorBlink();
+        [[fallthrough]];
     case WM_SYSCOLORCHANGE:
         if (searchInput_) {
             searchHighContrast_ = highContrastEnabled();

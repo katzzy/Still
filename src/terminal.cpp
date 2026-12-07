@@ -1,8 +1,10 @@
 #include "terminal.h"
 #include "diagnostics.h"
 #include "png.h"
+#include "shell_integration.h"
 #include <bcrypt.h>
 #include <delayimp.h>
+#include <wincrypt.h>
 
 #include <algorithm>
 #include <array>
@@ -206,6 +208,19 @@ std::wstring dependencyPath(const wchar_t* name) {
     return path;
 }
 
+std::wstring powerShellIntegrationArguments() {
+    // PowerShell accepts a UTF-16LE command as Base64, including quotes and newlines.
+    const auto* bytes = reinterpret_cast<const BYTE*>(PowerShellIntegration);
+    constexpr DWORD length = sizeof(PowerShellIntegration) - sizeof(wchar_t);
+    constexpr DWORD format = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    DWORD size = 0;
+    if (!CryptBinaryToStringW(bytes, length, format, nullptr, &size)) return {};
+    std::wstring encoded(size, L'\0');
+    if (!CryptBinaryToStringW(bytes, length, format, encoded.data(), &size)) return {};
+    encoded.resize(size);
+    return L" -NoExit -OutputFormat Text -EncodedCommand " + encoded;
+}
+
 bool verifyDependency(const std::wstring& path, std::string_view expected, Handle& file, DiagnosticOperation operation) {
     const auto fail = [operation](DiagnosticDomain domain, uint32_t code) {
         diagnose(operation, domain, code);
@@ -365,6 +380,10 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &config_.scrollback);
+    const bool defaultCursorBlink = true;
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &defaultCursorBlink);
+    const GhosttyTerminalModeConfig initialCursorBlink{GHOSTTY_MODE_CURSOR_BLINKING, true};
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &initialCursorBlink);
     // ConPTY can't repaint rows visible only in our scrollback.
     const bool pullScrollbackOnResize = false;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pullScrollbackOnResize);
@@ -776,18 +795,35 @@ void Terminal::run() {
     PROCESS_INFORMATION child{};
     auto command = L"\"" + executable + L"\"";
     if (profile_ && !profile_->arguments.empty()) command += L" " + profile_->arguments;
+    std::wstring integrationScript;
+    const bool integrate = config_.shellIntegration && !profile_ && !comparison && !benchmarkEnabled();
+    if (integrate && bash) {
+        integrationScript = dependencyPath(L"still-integration.bash");
+        const auto scriptAttributes = GetFileAttributesW(integrationScript.c_str());
+        if (scriptAttributes == INVALID_FILE_ATTRIBUTES || (scriptAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            integrationScript.clear();
+    }
     if (bash) {
         std::wstring arguments = L" --login -i";
 #ifdef STILL_SMOKE_TESTS
-        if (!smokeRcPath_.empty()) arguments = L" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
+        if (!smokeRcPath_.empty()) {
+            arguments = L" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
+            integrationScript.clear();
+        }
 #endif
+        if (!integrationScript.empty()) {
+            std::replace(integrationScript.begin(), integrationScript.end(), L'\\', L'/');
+            arguments = L" --noprofile --login --posix -i";
+        }
         wchar_t controlled[2]{};
         if (benchmarkEnabled() && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
             arguments = L" --noprofile --norc -i";
         command += arguments;
         if (comparison) command += L" \"" + script + L"\"";
+    } else if (integrate && shell_ != Shell::Cmd) {
+        command += powerShellIntegrationArguments();
     }
-    auto environment = shellEnvironment(shell_, config_, profile());
+    auto environment = shellEnvironment(shell_, config_, profile(), integrationScript);
     if (stopping_) return;
     BOOL created = FALSE;
     DWORD error = 0;
@@ -1411,12 +1447,17 @@ bool Terminal::applicationKeypad() {
            !hasMode(terminal_, GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK);
 }
 
-void Terminal::scroll(int lines) {
+void Terminal::scroll(int direction, bool byPrompt) {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
     GhosttyTerminalScrollViewport scroll{};
-    scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
-    scroll.value.delta = lines;
+    if (byPrompt) {
+        scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT;
+        scroll.value.delta_prompt = direction;
+    } else {
+        scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+        scroll.value.delta = direction;
+    }
     ghostty_terminal_scroll_viewport(terminal_, scroll);
 }
 

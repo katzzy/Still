@@ -47,6 +47,8 @@ struct Config {
     bool bell = true;
     bool scrollOnInput = true;
     bool kittyImagePreviews = true;
+    bool shellIntegration = true;
+    bool shellIntegrationCursor = true;
 };
 
 struct LaunchOptions {
@@ -76,4 +78,5 @@ std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
-std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile = nullptr);
+std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile = nullptr,
+                                      std::wstring_view integrationScript = {});

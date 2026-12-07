@@ -33,6 +33,12 @@ struct TerminalTestAccess {
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width = 8, uint32_t height = 16) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
+    static bool atPrompt(Terminal& terminal) {
+        std::lock_guard lock(terminal.terminalMutex_);
+        bool atPrompt = false;
+        return ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) ==
+            GHOSTTY_SUCCESS && atPrompt;
+    }
 };
 
 namespace {
@@ -87,6 +93,70 @@ void key(Terminal& term, GhosttyKey key, GhosttyMods mods = 0) {
 void command(Terminal& term, std::wstring_view text) {
     require(term.paste(text, false) == PasteResult::Queued, "Safe command paste");
     key(term, GHOSTTY_KEY_ENTER);
+}
+
+void testShellIntegration(HWND window, Config config, Shell shell, const std::filesystem::path& dir, bool promptCursor) {
+    std::cerr << "Shell: " << narrow(shellName(shell)) << (promptCursor ? "\n" : " (prompt cursor off)\n");
+    config.shellIntegrationCursor = promptCursor;
+    Terminal term(window, 27, config, dir.parent_path().wstring(), shell);
+    term.resize(132, 18, 8, 16);
+    term.start();
+    const auto style = promptCursor ? GHOSTTY_CURSOR_STYLE_BAR : GHOSTTY_CURSOR_STYLE_BLOCK;
+    const auto atPrompt = [&] {
+        return TerminalTestAccess::atPrompt(term) && term.frame().cursor.visual_style == style;
+    };
+    waitUntil(atPrompt, "The interactive shell publishes a semantic prompt and respects the prompt cursor setting");
+    command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
+            L"Set-Location -LiteralPath '" + dir.wstring() + L"'");
+    waitUntil([&] { return atPrompt() && _wcsicmp(term.directory().c_str(), dir.c_str()) == 0; },
+              "The shell reports a working directory containing spaces, Unicode, percent, and hash characters");
+    command(term, shell == Shell::Bash ? L"echo running; sleep 1; seq 1 28; false" :
+            L"[Console]::WriteLine('running'); Start-Sleep -Seconds 1; 1..28; Write-Error 'probe' -ErrorAction Ignore");
+    try {
+        waitUntil([&] {
+            return !TerminalTestAccess::atPrompt(term) && term.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK;
+        }, "The shell marks command execution and restores the default block cursor");
+    } catch (...) {
+        term.scroll(-18);
+        std::cerr << narrow(screen(term)) << '\n';
+        throw;
+    }
+    waitUntil([&] { return atPrompt() && screen(term).find(L"28") != std::wstring::npos; },
+              "A failed command returns to the prompt and restores the prompt cursor");
+    if (shell == Shell::Bash)
+        require(screen(term).find(L"STILL-BASH (1)>") != std::wstring::npos,
+                "The Bash login profile and its prompt hooks still receive the failed command status");
+    term.scroll(-1, true);
+    const auto previous = screen(term);
+    if (term.frame().cursor.viewport_has_value || previous.find(L"running") == std::wstring::npos)
+        std::cerr << "Previous viewport:\n" << narrow(previous);
+    require(!term.frame().cursor.viewport_has_value && previous.find(L"running") != std::wstring::npos,
+            "Previous prompt jumps across command output");
+    term.scroll(1, true);
+    require(term.frame().cursor.viewport_has_value, "Next prompt returns to the active prompt");
+    if (promptCursor) {
+        command(term, shell == Shell::Bash ? L"sleep 1" : L"Start-Sleep -Seconds 1");
+        waitUntil([&] { return term.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK; },
+                  "A command that produces no output restores the default cursor while it runs");
+        waitUntil(atPrompt, "A silent command also restores the next prompt cursor");
+        command(term, shell == Shell::Bash ? L"printf '\\033[4 q'; echo foreground; sleep 1" :
+                L"[Console]::WriteLine(\"$([char]27)[4 qforeground\"); Start-Sleep -Seconds 1");
+        waitUntil([&] {
+            const auto& cursor = term.frame().cursor;
+            return cursor.visual_style == GHOSTTY_CURSOR_STYLE_UNDERLINE && !cursor.blinking;
+        }, "A foreground application can request a steady underline cursor");
+        waitUntil(atPrompt, "The next prompt restores the blinking bar after a foreground application");
+    }
+    key(term, GHOSTTY_KEY_ENTER);
+    require(term.paste(L"STILL_DRAFT", false) == PasteResult::Queued, "Queue an unsubmitted draft");
+    waitUntil([&] { return screen(term).find(L"STILL_DRAFT") != std::wstring::npos; },
+              "The integrated shell accepts input after empty Enter");
+    const auto draftedColumn = term.frame().cursor.viewport_x;
+    key(term, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
+    waitUntil([&] { return atPrompt() && term.frame().cursor.viewport_x < draftedColumn; },
+              "Ctrl+C clears the draft and returns to the prompt");
+    command(term, L"exit");
+    waitUntil([&] { return term.finished(); }, "The integrated shell accepts input after Ctrl+C");
 }
 
 void testKittyGraphics(HWND window, const Config& config) {
@@ -393,6 +463,7 @@ int wmain(int argc, wchar_t** argv) {
     const auto invalidImage = scratch / L"invalid-bash.exe";
     const auto shellRc = scratch / L"smoke.bashrc";
     const auto gridReport = scratch / L"smoke-grid.txt";
+    const auto integrationDir = scratch / L"change 中文 % #";
     bool ownsScratch = false;
     HWND window = nullptr;
     int result = 0;
@@ -470,6 +541,35 @@ int wmain(int argc, wchar_t** argv) {
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
+        if (testMode == L"--shell-integration") {
+            require(std::filesystem::create_directory(integrationDir), "Create the integration directory fixture");
+            require(SetEnvironmentVariableW(L"APPDATA", scratch.c_str()) && SetEnvironmentVariableW(L"HOME", scratch.c_str()),
+                    "Keep interactive shell history within the integration test directory");
+            {
+                std::ofstream profile(scratch / L".bash_profile", std::ios::binary);
+                profile << "PROMPT_COMMAND=('fixture_status=$?' 'PS1=\"STILL-BASH ($fixture_status)> \"')\n";
+                profile.close();
+                require(static_cast<bool>(profile), "Create a Bash login profile with an existing prompt hook");
+            }
+            for (const auto shell : {Shell::PowerShell, Shell::PowerShell7, Shell::Bash}) {
+                if (!shellPath(shell, config).empty()) testShellIntegration(window, config, shell, integrationDir, true);
+            }
+            testShellIntegration(window, config, Shell::PowerShell, integrationDir, false);
+            {
+                config.shellIntegration = false;
+                Terminal plain(window, 28, config, integrationDir.wstring(), Shell::PowerShell);
+                plain.start();
+                waitUntil([&] { return screen(plain).find(L"PS ") != std::wstring::npos; },
+                          "PowerShell prompts normally with automatic integration disabled");
+                require(!TerminalTestAccess::atPrompt(plain) && plain.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK,
+                        "Disabling shell integration leaves the default block cursor and omits semantic markers");
+                command(plain, L"exit");
+                waitUntil([&] { return plain.finished(); }, "PowerShell exits with integration disabled");
+            }
+            std::filesystem::remove_all(scratch);
+            DestroyWindow(window);
+            return 0;
+        }
         checkInstalledCodex(window, config, scratch / L"codex-home");
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
@@ -997,6 +1097,12 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (window) DestroyWindow(window);
     if (ownsScratch) {
+        if (argc == 2 && std::wstring_view(argv[1]) == L"--shell-integration") {
+            std::error_code error;
+            std::filesystem::remove_all(scratch, error);
+            if (error) std::cerr << "Integration fixture cleanup failed: " << error.message() << '\n';
+            return result;
+        }
         if (!environment(L"STILL_TEST_CODEX").empty()) {
             std::error_code error;
             std::filesystem::remove_all(scratch / L"codex-home", error);
@@ -1005,7 +1111,7 @@ int wmain(int argc, wchar_t** argv) {
                 result = 1;
             }
         }
-        for (const auto& path : {invalidImage, gridReport, shellRc, scratch / L"input-events.txt", scratch}) {
+        for (const auto& path : {invalidImage, gridReport, shellRc, scratch / L"input-events.txt", integrationDir, scratch}) {
             std::error_code error;
             std::filesystem::remove(path, error);
             if (error) {
