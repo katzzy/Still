@@ -33,8 +33,10 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         const auto button = recoveryButtonRect(pane);
         if (!IsRectEmpty(&button)) {
             auto label = bounds(button);
-            graphics_.round(label,
-                            static_cast<float>(scale(5)), blend(config_.background, config_.foreground, 13));
+            const auto corner = static_cast<float>(scale(6));
+            const bool hovered = PtInRect(&button, input_.hover_) != FALSE;
+            graphics_.round(label, corner, blend(config_.background, config_.foreground, hovered ? 21 : 14));
+            graphics_.roundOutline(label, corner, blend(config_.background, config_.foreground, 24));
             label.left += scale(9);
             label.right -= scale(2);
             if (label.left < label.right)
@@ -161,14 +163,15 @@ void Window::paint(HDC dc) {
             graphics_.line(x - d, y + d, x + d, y - d, ink);
         }
     }
-    if (searchInput_ && IsWindowVisible(searchInput_)) {
-        RECT end{};
-        GetWindowRect(searchClose_, &end);
-        POINT right{end.right, end.top};
-        ScreenToClient(window_, &right);
-        graphics_.label(searchStatus_, {static_cast<float>(right.x + scale(10)), static_cast<float>(header()),
-                                        static_cast<float>(client.right), static_cast<float>(header() + scale(36))},
-                        foreground);
+    if (searching()) {
+        const auto bottom = searchField_.bottom + scale(6);
+        graphics_.fill(bounds({0, header(), client.right, bottom}), searchColor(4, COLOR_WINDOW));
+        const auto field = bounds(searchField_);
+        graphics_.round(field, corner, searchColor(0, COLOR_WINDOW));
+        const bool focused = activated_ && GetFocus() == searchInput_;
+        graphics_.roundOutline(field, corner, searchColor(focused ? 66 : 24,
+                                                          focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT));
+        graphics_.label(searchStatus_, bounds(searchResult_), searchColor(78, COLOR_WINDOWTEXT));
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
     if (!sessions_.tabs_.empty()) paintPane(*sessions_.tabs_[sessions_.active_].root, backgroundPane, backgroundFrame);
