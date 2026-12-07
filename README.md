@@ -1,39 +1,50 @@
 # Still Terminal
 
-[简体中文](README.zh-CN.md)
+[简体中文](README.zh-CN.md) · [Download](https://github.com/katzzy/Still/releases) · [User guide](docs/user-guide.md)
 
-Still Terminal is a native Windows terminal for Git Bash, Command Prompt, and Windows PowerShell. Keep several sessions in tabs or split panes, search the active pane’s output, and review multiline clipboard text before sending it to the shell.
+**A native Windows terminal for everyday shells and interactive command-line tools.**
 
-![Still Terminal running Command Prompt and displaying a sample project tree](docs/still-terminal.jpg)
+Run PowerShell, Command Prompt, and Git Bash side by side. Keep a build running while you work in Codex CLI or Claude Code, search the output in one pane, and review multiline commands before sending them to the shell.
+
+![Still Terminal displaying a project directory tree](docs/still-terminal.jpg)
+
+## Why Still?
+
+- **Native rendering on Windows.** Still uses Ghostty VT for terminal emulation, Microsoft ConPTY for shell sessions, and DirectWrite for text. It caches glyphs and redraws only changed terminal rows during incremental updates, reducing rendering work as output arrives.
+- **Room for terminal apps to use their own shortcuts.** The `tui` preset passes keys such as Alt+letter to the running app. Still also supports the Kitty keyboard protocol and inline previews for static Kitty images. The sample configuration includes launch profiles for Codex CLI and Claude Code. [Example configuration](config.ini.example)
+- **Keep several tasks in view.** Drag tabs to reorder them and split a tab right or down into independent sessions. Search the active pane’s scrollback, edit multiline clipboard text before sending it, and save reusable launch profiles with their own arguments, working directory, and environment variables. [User guide](docs/user-guide.md)
 
 ## Install
 
-Still Terminal requires **Windows 10 22H2 or Windows 11 (x64)**. Install Git for Windows if you want to use Git Bash.
+Still supports **Windows 10 22H2 and Windows 11 (x64)**. Choose a package from [GitHub Releases](https://github.com/katzzy/Still/releases).
 
-Get a package from [GitHub Releases](https://github.com/katzzy/Still/releases).
-
-| Package | How to launch |
+| Package | How to start |
 | --- | --- |
-| `Still-Terminal-<version>-win-x64-setup.exe` | Run the installer for your Windows account, then open **Still Terminal** from Start. |
-| `Still-Terminal-<version>-win-x64.zip` | Extract the whole archive, then open `Still.exe` in the extracted folder. |
+| Installer (`*-setup.exe`) | Run setup, then open **Still Terminal** from Start. Setup can add **Open Still here** to File Explorer’s context menu. |
+| Portable ZIP (`*-win-x64.zip`) | Extract the full archive and run `Still.exe` from the extracted folder. |
 
-Windows PowerShell is the default shell on a fresh install. The arrow beside **+** also opens Command Prompt and shows Git Bash when Still detects it. For a Git for Windows installation that Still cannot find, select **Add Git Bash…** and choose its `bin\bash.exe`.
+Windows PowerShell is the built-in default. Use the arrow next to **+** to choose a different shell or launch profile. To use Git Bash, install Git for Windows. If Git Bash is missing from the menu, choose **Add Git Bash…** and select its `bin\bash.exe`.
 
-## Get started
+## Quick start
 
-| To | Do this with the default shortcuts |
+| Action | Default shortcut |
 | --- | --- |
-| Open another tab | Click **+** or press `Left Alt+T`. Use the arrow to pick a shell. |
-| Split the active pane | Press `Left Alt+D` for a pane on the right or `Left Alt+Shift+D` for a pane below. |
-| Find text in the active pane | Press `Left Alt+F`, then use `Enter` and `Shift+Enter` to move through matches. |
-| Change the default shell, font, or shortcuts | Press `Left Alt+,` to edit `config.ini`, then restart Still. |
+| Open a tab | `Left Alt+T` |
+| Split right or down | `Left Alt+D` / `Left Alt+Shift+D` |
+| Search the active pane | `Left Alt+F` |
+| Open `config.ini` | `Left Alt+,` |
 
-Enable **Add Open Still here to File Explorer** during setup to open a folder from its context menu. On Windows 11, look under **Show more options**.
+Use `config.ini` to set your default shell, font, colors, and launch profiles. Choose a Windows-style or TUI-friendly shortcut preset, or override individual bindings. Save and restart Still to apply changes. [Configuration guide](docs/user-guide.md#configuration-file)
 
-## Documentation
+## Build and contribute
 
-- [User guide](docs/user-guide.md) covers shortcuts, working directories, launch profiles, and terminal compatibility.
-- [Example configuration](config.ini.example) includes profiles for PowerShell 7, Codex CLI, and Claude Code.
-- [Build, test, and package](https://github.com/katzzy/Still/blob/HEAD/docs/development.md) covers the MSVC toolchain, CTest, package verification, and benchmarks.
+Build on Windows x64 with Visual Studio’s **Desktop development with C++** workload and CMake. From the repository root, run the following in PowerShell. The build script verifies the pinned runtime dependencies, builds `Still.exe`, and runs CTest.
 
-Still Terminal is distributed under the [MIT License](LICENSE). See the [third-party notices](THIRD-PARTY-LICENSES.txt) for bundled dependencies.
+```powershell
+.\scripts\build.ps1
+.\build\Release\Still.exe
+```
+
+When reporting a terminal issue, include your Windows version, the shell or application involved, and steps to reproduce it. The development guide covers build requirements, regression tests, packaging, and how to measure startup and rendering. [Development guide](https://github.com/katzzy/Still/blob/HEAD/docs/development.md)
+
+Still Terminal is open source under the MIT License. [License](LICENSE) · [Third-party notices](THIRD-PARTY-LICENSES.txt)
