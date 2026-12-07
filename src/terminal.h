@@ -93,7 +93,7 @@ public:
     void wheel(bool positive, GhosttyMods mods, float x, float y, bool held, bool horizontal = false);
     bool mouseReporting();
     void focus(bool focused);
-    void scroll(int lines);
+    void scroll(int direction, bool byPrompt = false);
     std::wstring webLinkAt(int column, int row);
     void select(int column, int row, bool begin, bool word = false);
     void clearSearch();

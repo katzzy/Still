@@ -155,6 +155,48 @@ bool testAtlasEviction(Graphics& graphics, float points) {
                       [](uint32_t a, uint32_t b) { return (a & 0xffffff) == (b & 0xffffff); });
 }
 
+bool testWideCursor(Graphics& graphics, float points) {
+    constexpr int width = 240, height = 100, padding = 4;
+    constexpr uint32_t background = 0x111923, ink = 0xddeeff;
+    const auto originalDpi = graphics.fontDpi();
+    Frame frame;
+    frame.background = background;
+    frame.cursorColor = ink;
+    frame.rows = {{Cell{.text = L"中", .foreground = ink, .background = background, .width = 2},
+                   Cell{.background = background, .width = 0}, Cell{.background = background}}};
+    frame.cursor.visible = frame.cursor.viewport_has_value = frame.cursor.blinking = true;
+    const auto verify = [&](UINT dpi) {
+        if (!graphics.setFont(points, dpi)) return false;
+        const auto render = [&](bool active, bool blinkOn) {
+            if (!graphics.begin(width, height, background)) return std::vector<uint32_t>{};
+            graphics.terminal(0, frame, {0, 0, width, height}, padding, active, blinkOn, true);
+            auto pixels = GraphicsTestAccess::readFrame(graphics);
+            for (auto& pixel : pixels) pixel &= 0xffffff;
+            return pixels;
+        };
+        const int right = padding + 2 * graphics.cellWidth();
+        for (const auto style : {GHOSTTY_CURSOR_STYLE_BLOCK, GHOSTTY_CURSOR_STYLE_BAR,
+                                 GHOSTTY_CURSOR_STYLE_UNDERLINE, GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW}) {
+            frame.cursor.visual_style = style;
+            frame.cursor.viewport_x = 0;
+            frame.cursor.wide_tail = false;
+            const auto head = render(true, true);
+            frame.cursor.viewport_x = 1;
+            frame.cursor.wide_tail = true;
+            if (head.empty() || head != render(true, true)) return false;
+        }
+        const auto hollow = render(false, false);
+        const auto hidden = render(true, false);
+        frame.cursor.viewport_has_value = false;
+        const auto offscreen = render(false, true);
+        frame.cursor.viewport_has_value = true;
+        return !hollow.empty() && hollow != hidden && hidden == offscreen &&
+               hollow[padding * width + right - 1] == ink && hollow[padding * width + right] == background;
+    };
+    const bool passed = verify(96) && verify(120) && verify(144);
+    return graphics.setFont(points, originalDpi) && passed;
+}
+
 bool testRetainedRendering(Graphics& graphics) {
     Frame frame;
     frame.background = 0x111923;
@@ -441,6 +483,9 @@ int runWindowTests(bool simulateTimeout) {
             return false;
         if (!require(testAtlasEviction(window.graphics_, window.points_), "Recycled atlas tiles match fresh rasterization"))
             return false;
+        if (!require(testWideCursor(window.graphics_, window.points_),
+                     "Wide cursor shapes align on both cells and respect focus and visibility at 96, 120 and 144 DPI"))
+            return false;
         if (!require(testRetainedRendering(window.graphics_), "Retained rows match direct rendering after edits and invalidation"))
             return false;
         if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))
@@ -646,6 +691,14 @@ int runWindowTests(bool simulateTimeout) {
                      !shortcutFor(ShortcutStyle::Tui, VK_TAB, GHOSTTY_MODS_SHIFT) &&
                      !shortcutFor(ShortcutStyle::Tui, VK_PRIOR, GHOSTTY_MODS_SHIFT),
                      "Overrides replace preset chords and the TUI preset preserves app navigation")) return false;
+        constexpr auto promptShortcut = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT;
+        const auto promptBindings = readBindings({{L"previous-prompt", L"none"}, {L"next-prompt", L"Ctrl+Shift+P"}});
+        if (!require(shortcutFor(ShortcutStyle::Mac, VK_PRIOR, promptShortcut) == ShortcutAction::PreviousPrompt &&
+                     shortcutFor(ShortcutStyle::Windows, VK_NEXT, promptShortcut) == ShortcutAction::NextPrompt &&
+                     shortcutFor(ShortcutStyle::Windows, VK_DOWN, windowsShortcut) == ShortcutAction::ShellMenu &&
+                     !shortcutFor(ShortcutStyle::Tui, promptBindings, VK_PRIOR, promptShortcut) &&
+                     shortcutFor(ShortcutStyle::Tui, promptBindings, 'P', windowsShortcut) == ShortcutAction::NextPrompt,
+                     "Prompt shortcuts can be overridden without shadowing the shell menu")) return false;
 
         BYTE originalKeys[256]{};
         if (!require(GetKeyboardState(originalKeys), "Read the keyboard state")) return false;

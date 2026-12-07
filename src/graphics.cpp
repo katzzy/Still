@@ -518,27 +518,37 @@ void Graphics::drawRow(const TextRow& run, float left, bool textBlinkOn,
 
 void Graphics::drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn) {
     const auto& cursor = frame.cursor;
-    if (cursor.visible && cursor.viewport_has_value && (!active || !cursor.blinking || cursorBlinkOn)) {
-        float x = left + cursor.viewport_x * cellWidth_;
-        float y = top + cursor.viewport_y * cellHeight_;
-        auto box = D2D1::RectF(x + 0.5f, y + 0.5f, x + cellWidth_ - 0.5f, y + cellHeight_ - 0.5f);
-        if (!active || cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW) outline(box, frame.cursorColor);
-        else if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_BAR)
-            fill(D2D1::RectF(x, y, x + std::max(1.f, dpi_ / 96.f), y + cellHeight_), frame.cursorColor);
-        else if (cursor.visual_style == GHOSTTY_CURSOR_STYLE_UNDERLINE)
-            fill(D2D1::RectF(x, y + cellHeight_ - 2, x + cellWidth_, y + cellHeight_), frame.cursorColor);
-        else {
-            fill(box, frame.cursorColor);
-            if (cursor.viewport_y < frame.rows.size() && cursor.viewport_x < frame.rows[cursor.viewport_y].size()) {
-                const auto& cell = frame.rows[cursor.viewport_y][cursor.viewport_x];
-                if (!cell.text.empty() && (textBlinkOn || !(cell.flags & GHOSTTY_STYLE_FLAG_BLINK))) {
-                    if (auto text = glyph(cell)) {
-                        color(frame.background);
-                        context_->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush_.Get(),
-                                                 D2D1_DRAW_TEXT_OPTIONS_CLIP);
-                    }
-                }
-            }
-        }
+    if (!cursor.visible || !cursor.viewport_has_value || (active && cursor.blinking && !cursorBlinkOn)) return;
+    const auto column = cursor.viewport_x - (cursor.wide_tail && cursor.viewport_x > 0 ? 1u : 0u);
+    const auto row = cursor.viewport_y;
+    const Cell* cell = row < frame.rows.size() && column < frame.rows[row].size() ? &frame.rows[row][column] : nullptr;
+    const float x = left + column * cellWidth_;
+    const float y = top + row * cellHeight_;
+    const float right = x + (cell && cell->width == 2 ? 2 : 1) * cellWidth_;
+    const float bottom = y + cellHeight_;
+    const float stroke = std::max(1.f, std::round(dpi_ / 96.f));
+    const auto style = active ? cursor.visual_style : GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW;
+    switch (style) {
+    case GHOSTTY_CURSOR_STYLE_BLOCK_HOLLOW:
+        fill(D2D1::RectF(x, y, right, y + stroke), frame.cursorColor);
+        fill(D2D1::RectF(x, bottom - stroke, right, bottom), frame.cursorColor);
+        fill(D2D1::RectF(x, y + stroke, x + stroke, bottom - stroke), frame.cursorColor);
+        fill(D2D1::RectF(right - stroke, y + stroke, right, bottom - stroke), frame.cursorColor);
+        return;
+    case GHOSTTY_CURSOR_STYLE_BAR:
+        fill(D2D1::RectF(x, y, x + stroke, bottom), frame.cursorColor);
+        return;
+    case GHOSTTY_CURSOR_STYLE_UNDERLINE:
+        fill(D2D1::RectF(x, bottom - stroke, right, bottom), frame.cursorColor);
+        return;
+    default:
+        fill(D2D1::RectF(x, y, right, bottom), frame.cursorColor);
+    }
+    if (!cell || cell->text.empty() || (cell->flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
+        (!textBlinkOn && (cell->flags & GHOSTTY_STYLE_FLAG_BLINK))) return;
+    if (auto text = glyph(*cell)) {
+        color(frame.background);
+        context_->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush_.Get(),
+                                 D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }
 }

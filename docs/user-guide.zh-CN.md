@@ -27,6 +27,12 @@
 
 首个会话优先使用命令行指定的目录，其次是启动配置的 `directory`，最后是 `[terminal]` 中的后备目录。Shell 通过 OSC 7 报告当前本地目录后，普通新标签页、分屏和窗口可以沿用该目录。通过启动配置新建标签页时，如果配置指定了目录，则使用该目录。拆分使用启动配置的会话时，还可沿用会话原来的起始目录。
 
+### Shell 集成
+
+Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启用 Shell 集成。这些 Shell 会报告当前本地目录，并在历史记录中标记提示符。按 **Ctrl+Alt+PageUp** 或 **Ctrl+Alt+PageDown** 可以跳到上一处或下一处提示符。提示符使用闪烁竖线，命令运行时，终端应用可以设置自己的光标样式。
+
+在 `[terminal]` 中设置 `shell-integration=off` 可以关闭自动加载。设置 `shell-integration-cursor=off` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
+
 ## 搜索、复制和粘贴
 
 - **找回之前的输出。** 在当前分屏打开搜索。按 **Enter** 跳到下一个结果，按 **Shift+Enter** 跳到上一个，按 **Esc** 关闭搜索。
@@ -128,6 +134,7 @@ EDITOR=notepad.exe
 | 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
 | 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
 | 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
+| 上一处或下一处提示符 `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
 | 打开配置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
