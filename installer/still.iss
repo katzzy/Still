@@ -37,6 +37,9 @@ Source: "{#PayloadDir}\README.zh-CN.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#PayloadDir}\docs\user-guide.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#PayloadDir}\docs\user-guide.zh-CN.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#PayloadDir}\docs\still-terminal.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\pane-search.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\paste-review.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#PayloadDir}\docs\installer-preferences.jpg"; DestDir: "{app}\docs"; Flags: ignoreversion
 
 [InstallDelete]
 Type: files; Name: "{app}\show-image.ps1"
