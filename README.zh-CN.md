@@ -10,7 +10,7 @@
 
 ## 为什么用 Still？
 
-- **原生 Windows 渲染。** Still 使用 Ghostty VT 进行终端仿真，通过 Microsoft ConPTY 运行 Shell 会话，由 DirectWrite 绘制文本。它会缓存字形，在增量更新时只重绘发生变化的终端行，减少持续输出时的绘制工作。
+- **Windows 原生 GPU 加速渲染。** Still 使用 Direct3D 11 和 Direct2D 渲染界面，由 DirectWrite 绘制文本。硬件初始化失败时会自动切换到 WARP 软件渲染。Still 会缓存字形，在增量更新时只重绘变化的终端行，减少持续输出时的绘制工作。Ghostty VT 负责终端仿真，Microsoft ConPTY 负责连接 Shell 会话。
 - **把快捷键留给终端应用。** `tui` 预设会把 Alt 加字母等组合键交给应用处理。Still 也支持 Kitty 键盘协议，可在终端内显示 Kitty 静态图像预览。配置示例提供了 Codex CLI 和 Claude Code 的启动配置。 [配置示例](config.ini.example)
 - **在一个窗口里处理多个任务。** 标签页可以拖动排序，也可以向右或向下拆成独立会话。搜索只作用于当前分屏，避免其他会话的输出混进结果。常用命令可以保存为启动配置，分别指定参数、工作目录和环境变量。 [使用手册](docs/user-guide.zh-CN.md)
 

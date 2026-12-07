@@ -10,7 +10,7 @@ Run PowerShell, Command Prompt, and Git Bash side by side. Keep a build running 
 
 ## Why Still?
 
-- **Native rendering on Windows.** Still uses Ghostty VT for terminal emulation, Microsoft ConPTY for shell sessions, and DirectWrite for text. It caches glyphs and redraws only changed terminal rows during incremental updates, reducing rendering work as output arrives.
+- **GPU-accelerated rendering on Windows.** Still uses Direct3D 11 and Direct2D for rendering and DirectWrite for text. If hardware initialization fails, Still falls back to WARP software rendering. Glyph caching and incremental row redraws reduce rendering work as output arrives. Ghostty VT handles terminal emulation, and Microsoft ConPTY connects shell sessions.
 - **Room for terminal apps to use their own shortcuts.** The `tui` preset passes keys such as Alt+letter to the running app. Still also supports the Kitty keyboard protocol and inline previews for static Kitty images. The sample configuration includes launch profiles for Codex CLI and Claude Code. [Example configuration](config.ini.example)
 - **Keep several tasks in view.** Drag tabs to reorder them and split a tab right or down into independent sessions. Search the active pane’s scrollback, edit multiline clipboard text before sending it, and save reusable launch profiles with their own arguments, working directory, and environment variables. [User guide](docs/user-guide.md)
 
