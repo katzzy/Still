@@ -54,8 +54,6 @@ struct LaunchOptions {
     std::optional<Shell> shell;
     std::wstring profile;
     bool help = false;
-    std::wstring imagePath;
-    int imageColumns = 0;
 };
 
 std::wstring widen(std::string_view text);
@@ -67,6 +65,7 @@ bool ensureConfigFile(const std::wstring& path);
 Config readConfig();
 bool saveBashPath(const std::wstring& path);
 bool saveDefaultShell(Shell shell);
+bool saveInstallerPreference(std::wstring_view key, const std::wstring& value);
 bool isWindowsExecutable(const std::wstring& path);
 bool isAppExecutionAlias(const std::wstring& path);
 std::optional<Shell> parseShell(std::wstring_view value);

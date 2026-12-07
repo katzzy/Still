@@ -57,6 +57,8 @@ paste=none
 
 The installer’s **Default shell** page lists the shells it detects on your computer. A fresh installation preselects Windows PowerShell. During an upgrade, **Keep my current default** retains your settings. Choosing a shell on this page also switches the default away from any custom launch profile.
 
+In **Keyboard shortcuts**, choose Still's left Alt shortcuts, Windows style, or **Terminal apps first** (the `tui` preset). In **Personalize Still Terminal**, you can preview three font sizes and browse for a default starting folder. For a new configuration, Setup preselects the Still shortcut preset, 12 pt, and your home folder. If you already have a configuration, including one from the portable build, Setup defaults to keeping your settings. Custom shortcut bindings keep their priority over the selected preset. A folder passed on the command line or through **Open Still here** takes priority over this starting folder. Silent installation leaves the configuration alone.
+
 Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. Still opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and creates it from the built-in defaults when needed. Keep its UTF-16 LE encoding when editing non-ASCII paths or font names. Save and restart Still to apply changes. The installer and portable ZIP both use this file for the current Windows account.
 
 | Setting in `[terminal]` | Default | Accepted values or purpose |
@@ -118,17 +120,6 @@ Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and O
 | Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 reads and writes Unicode text from the focused pane when enabled in its profile. |
 | Kitty graphics | Static images over direct PNG, RGB, and RGBA transfers, with chunking, placement, layering, and deletion. |
 | Accessibility | Windows UI Automation exposes tab navigation, the pane structure, and session recovery actions. Search and paste review use native Windows controls. |
-
-### Displaying images inline
-
-Applications can display images in Still using the Kitty graphics protocol. To show a local PNG, run Still's native `--show-image` command inside a pane. From PowerShell, wait for the command to finish so the prompt appears below the preview.
-
-```powershell
-$still = "$env:LOCALAPPDATA\Programs\Still Terminal\Still.exe"
-Start-Process -FilePath $still -NoNewWindow -Wait -ArgumentList '--show-image ".\example.png" --columns 40'
-```
-
-For the portable build, set `$still` to the extracted `Still.exe`. Use `--columns` to set the maximum width. Still fits the preview to the pane and scales large PNGs before sending them.
 
 ## Troubleshooting
 

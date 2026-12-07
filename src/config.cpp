@@ -227,6 +227,22 @@ bool saveDefaultShell(Shell shell) {
            WritePrivateProfileStringW(L"terminal", L"default-profile", L"", file.c_str());
 }
 
+bool saveInstallerPreference(std::wstring_view key, const std::wstring& value) {
+    if (key == L"shortcut-style") {
+        if (value != L"mac" && value != L"windows" && value != L"tui") return false;
+    } else if (key == L"font-size") {
+        if (value != L"12" && value != L"14" && value != L"16") return false;
+    } else if (key == L"directory") {
+        if (value.find_first_of(L"\r\n\"") != value.npos ||
+            !std::filesystem::path(value).is_absolute() || !directoryExists(value)) return false;
+    } else {
+        return false;
+    }
+    const auto file = configFilePath(configPath());
+    const std::wstring setting(key);
+    return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", setting.c_str(), value.c_str(), file.c_str());
+}
+
 bool isWindowsExecutable(const std::wstring& path) {
     if (!fileExists(path)) return false;
     DWORD type{};
@@ -420,22 +436,12 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
             options.help = true;
             break;
         }
-        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile" &&
-            option != L"--show-image" && option != L"--columns")
+        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile")
             return fail(L"Unknown option: " + option);
         if (++i == count || !*args[i])
             return fail(L"Missing value for " + option + L".");
         const std::wstring value(args[i]);
-        if (option == L"--show-image") {
-            if (!options.imagePath.empty()) return fail(L"Specify --show-image only once.");
-            options.imagePath = value;
-        } else if (option == L"--columns") {
-            wchar_t* end = nullptr;
-            const auto columns = std::wcstol(value.c_str(), &end, 10);
-            if (options.imageColumns || *end || columns < 1 || columns > 1000)
-                return fail(L"Specify one --columns value between 1 and 1000.");
-            options.imageColumns = static_cast<int>(columns);
-        } else if (option == L"--working-directory") {
+        if (option == L"--working-directory") {
             if (!options.directory.empty()) return fail(L"Specify --working-directory only once.");
             const DWORD size = GetFullPathNameW(value.c_str(), 0, nullptr, nullptr);
             if (!size) return fail(L"Invalid working directory: " + value);
@@ -455,9 +461,6 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
             }
         }
     }
-    if (options.imageColumns && options.imagePath.empty()) return fail(L"--columns requires --show-image.");
-    if (!options.imagePath.empty() && (!options.directory.empty() || options.shell || !options.profile.empty()))
-        return fail(L"--show-image accepts only --columns.");
     return options;
 }
 

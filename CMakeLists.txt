@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.4.1 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.4.2 LANGUAGES CXX RC)
 
 if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -90,11 +90,11 @@ function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
     src/accessibility.cpp src/diagnostics.cpp src/keyboard.cpp src/window.cpp src/window_layout.cpp
     src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
-    src/window_benchmark.cpp src/image_command.cpp
+    src/window_benchmark.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi
-    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore crypt32)
+    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
 
