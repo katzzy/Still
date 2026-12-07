@@ -13,7 +13,8 @@ public:
 
     bool initialize();
     std::optional<std::string_view> encode(GhosttyTerminal terminal, KeyboardMode mode, bool shiftEnterAsCtrlJ,
-        GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text, uint32_t baseCodepoint);
+        GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text, uint32_t baseCodepoint,
+        unsigned repeat, bool& native);
 
 private:
     GhosttyKeyEncoder encoder_{};

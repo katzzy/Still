@@ -2,6 +2,7 @@
 #include "diagnostics.h"
 
 #include <algorithm>
+#include <utility>
 #include <cmath>
 #include <dwrite_2.h>
 #include <limits>
@@ -66,9 +67,12 @@ HRESULT terminalFontAdvance(IDWriteFontCollection* fonts, const wchar_t* name, d
 }
 
 bool Graphics::initialize(HWND window, const Config& config) {
+#ifdef STILL_WINDOW_TESTS
+    if (std::exchange(failInitialize_, false)) return false;
+#endif
     window_ = window;
     font_ = config.font;
-    forceSoftware_ = GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
+    forceSoftware_ |= GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                     reinterpret_cast<IUnknown**>(write_.ReleaseAndGetAddressOf()))) ||
         FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf())))
@@ -179,6 +183,9 @@ bool Graphics::createDevice() {
 }
 
 bool Graphics::begin(UINT width, UINT height, uint32_t background) {
+#ifdef STILL_WINDOW_TESTS
+    if (std::exchange(failBegin_, false)) return false;
+#endif
     if (!width || !height || !factory_ || (!swap_ && !createDevice())) return false;
     if (width_ != width || height_ != height || !target_) {
         context_->SetTarget(nullptr);
@@ -215,7 +222,12 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
 
 bool Graphics::end() {
     const auto drawn = context_->EndDraw();
-    const auto result = FAILED(drawn) ? drawn : swap_->Present(1, 0);
+#ifdef STILL_WINDOW_TESTS
+    const bool failPresent = std::exchange(failPresent_, false);
+#else
+    constexpr bool failPresent = false;
+#endif
+    const auto result = FAILED(drawn) ? drawn : failPresent ? E_FAIL : swap_->Present(1, 0);
     if (FAILED(result)) {
         diagnose(FAILED(drawn) ? DiagnosticOperation::Draw : DiagnosticOperation::Present,
                  DiagnosticDomain::HResult, result);

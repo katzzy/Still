@@ -112,7 +112,7 @@ Keep release ZIPs, installers, and checksum manifests under `dist\`. Use a fresh
 pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate
 ```
 
-Packaging builds and tests the application, then creates the portable ZIP, installer, and `SHA256SUMS-<version>.txt`. The portable ZIP contains the executable, runtime files, licenses, sample configuration, and both user guides. Verification checks the package hashes and expected files, then runs the dependency check from a directory whose name contains spaces and non-ASCII characters.
+Packaging builds and tests the application, then creates the portable ZIP, installer, `SHA256SUMS-<version>.txt`, and `PROVENANCE-<version>.json`. The provenance records the source revision and working tree status, tool versions, dependency pins, signatures, and payload hashes. The portable ZIP contains the executable, runtime files, licenses, sample configuration, and both user guides. Verification checks the package hashes, PE versions, and the portable ZIP hash embedded in the installer. It then checks the expected files and runs the dependency check from a directory whose name contains spaces and non-ASCII characters. The install lifecycle also compares the installed files against the portable payload.
 
 To verify Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle check from a disposable Windows user profile. Add `-PreviousInstaller <path>` to cover upgrades.
 

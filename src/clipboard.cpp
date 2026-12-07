@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <memory>
+#include <thread>
 
 namespace still {
 namespace {
@@ -26,7 +27,7 @@ ClipboardMemory clipboardMemory(const void* bytes, size_t size, size_t terminato
     if (!memory) return {};
     auto* buffer = static_cast<char*>(GlobalLock(memory.get()));
     if (!buffer) return {};
-    std::memcpy(buffer, bytes, size);
+    if (size) std::memcpy(buffer, bytes, size);
     std::memset(buffer + size, 0, terminator);
     GlobalUnlock(memory.get());
     return memory;
@@ -51,9 +52,15 @@ std::string clipboardHtml(std::string_view html) {
 }
 }
 
-ClipboardRead readClipboardText(HWND window, size_t limit, std::wstring& text, bool allowImage) {
+static ClipboardRead readText(HWND window, size_t limit, std::wstring& text, bool allowImage,
+                              DWORD* sequence = nullptr) {
     if (!OpenClipboard(window)) return ClipboardRead::Busy;
     ClipboardScope clipboard;
+    if (sequence && *sequence != GetClipboardSequenceNumber()) return ClipboardRead::Unavailable;
+    struct SaveSequence {
+        DWORD* value;
+        ~SaveSequence() { if (value) *value = GetClipboardSequenceNumber(); }
+    } saveSequence{sequence};
     const auto noText = [allowImage] {
         if (allowImage && (IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB) ||
                            IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG"))))
@@ -73,8 +80,34 @@ ClipboardRead readClipboardText(HWND window, size_t limit, std::wstring& text, b
     return ClipboardRead::Success;
 }
 
+ClipboardRead readClipboardText(HWND window, size_t limit, std::wstring& text, bool allowImage) {
+    return readText(window, limit, text, allowImage);
+}
+
+std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit) {
+    // Windows may wait for a delayed clipboard owner. Bound both UI wait and worker count.
+    static constinit std::atomic_flag busy{};
+    if (busy.test_and_set()) return {};
+    try {
+        auto request = std::make_shared<ClipboardReadRequest>();
+        request->sequence = GetClipboardSequenceNumber();
+        std::thread([request, limit] {
+            try {
+                request->result = readText(nullptr, limit, request->text, true, &request->sequence);
+            } catch (...) {
+                request->result = ClipboardRead::Unavailable;
+            }
+            request->completedAt = GetTickCount64();
+            busy.clear();
+        }).detach();
+        return request;
+    } catch (...) {
+        busy.clear();
+        throw;
+    }
+}
+
 bool writeClipboard(HWND window, std::wstring_view text, std::string_view html) {
-    if (text.empty()) return false;
     auto plain = clipboardMemory(text.data(), text.size() * sizeof(wchar_t), sizeof(wchar_t));
     if (!plain) return false;
     ClipboardMemory rich;

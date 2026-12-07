@@ -10,7 +10,8 @@ bool modifiedEnter(GhosttyKey key, GhosttyMods chord) {
            (chord == GHOSTTY_MODS_SHIFT || chord == GHOSTTY_MODS_CTRL);
 }
 
-std::string_view nativeKey(std::array<char, 128>& buffer, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action) {
+std::string_view nativeKey(std::array<char, 128>& buffer, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
+                           unsigned repeat) {
     const auto chord = static_cast<GhosttyMods>(mods & ChordModifiers);
     unsigned vk = 0, scan = 0, character = 0;
     unsigned state = (mods & GHOSTTY_MODS_NUM_LOCK ? NUMLOCK_ON : 0) |
@@ -38,8 +39,9 @@ std::string_view nativeKey(std::array<char, 128>& buffer, GhosttyKey key, Ghostt
     }
     if (!vk) return {};
     // Microsoft's Win32 input mode, validated against the packaged OpenConsole by the raw-input smoke test.
-    const auto length = std::snprintf(buffer.data(), buffer.size(), "\x1b[%u;%u;%u;%u;%u;1_",
-                                     vk, scan, character, unsigned(action != GHOSTTY_KEY_ACTION_RELEASE), state);
+    const auto length = std::snprintf(buffer.data(), buffer.size(), "\x1b[%u;%u;%u;%u;%u;%u_",
+                                     vk, scan, character, unsigned(action != GHOSTTY_KEY_ACTION_RELEASE),
+                                     state, repeat);
     return length > 0 && static_cast<size_t>(length) < buffer.size()
         ? std::string_view(buffer.data(), length) : std::string_view{};
 }
@@ -56,7 +58,9 @@ bool SessionKeyboard::initialize() {
 }
 
 std::optional<std::string_view> SessionKeyboard::encode(GhosttyTerminal terminal, KeyboardMode mode, bool shiftEnterAsCtrlJ,
-    GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text, uint32_t baseCodepoint) {
+    GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text, uint32_t baseCodepoint,
+    unsigned repeat, bool& native) {
+    native = false;
     const auto chord = static_cast<GhosttyMods>(mods & ChordModifiers);
     const bool release = action == GHOSTTY_KEY_ACTION_RELEASE;
     if (shiftEnterAsCtrlJ && key == GHOSTTY_KEY_ENTER) {
@@ -69,8 +73,11 @@ std::optional<std::string_view> SessionKeyboard::encode(GhosttyTerminal terminal
     const auto queried = ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_KITTY_KEYBOARD_FLAGS, &kitty);
     if (queried != GHOSTTY_SUCCESS || !kitty) {
         if (mode == KeyboardMode::Native && queried == GHOSTTY_SUCCESS) {
-            const auto encoded = nativeKey(buffer_, key, mods, action);
-            if (!encoded.empty()) return encoded;
+            const auto encoded = nativeKey(buffer_, key, mods, action, repeat);
+            if (!encoded.empty()) {
+                native = true;
+                return encoded;
+            }
         } else {
             // Plain VT cannot preserve modified Enter. Sending CR instead could submit the user's input.
             if (modifiedEnter(key, chord)) return std::string_view{};

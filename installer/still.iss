@@ -23,6 +23,7 @@ RestartApplications=no
 ChangesAssociations=yes
 VersionInfoVersion={#StillVersion}.0
 VersionInfoProductVersion={#StillVersion}.0
+VersionInfoProductTextVersion={#PortableSha256}
 
 [Files]
 Source: "{#PayloadDir}\Still.exe"; DestDir: "{app}"; Flags: ignoreversion

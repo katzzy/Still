@@ -1,16 +1,20 @@
 #include "terminal.h"
 #include "terminal_vt.h"
 #include "diagnostics.h"
+#include "png.h"
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 using still::rgb;
 using still::view;
 
-void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration) {
+void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
+                             std::vector<ImageDecode>& decodes) {
     if (!images_) return;
     uint64_t generation = 0;
     if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION, &generation)
@@ -22,6 +26,8 @@ void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGene
     std::unordered_map<uint64_t, std::shared_ptr<const Frame::Image::Pixels>> pixels;
     for (const auto& image : snapshotImages_) pixels.try_emplace(image.generation, image.pixels);
     std::vector<Frame::Image> placements;
+    std::unordered_set<uint64_t> counted;
+    size_t remaining = still::ImageBytesPerSession;
     while (ghostty_render_state_image_iterator_next(images_)) {
         Frame::Image image;
         uint32_t id = 0;
@@ -65,28 +71,42 @@ void Terminal::captureImages(GhosttyKittyGraphics graphics, uint64_t storageGene
             const size_t channels = (gray ? 1u : 3u) + alpha;
             if (!decoded->width || !decoded->height || decoded->width > 8192 || decoded->height > 8192) continue;
             const auto count = size_t{decoded->width} * decoded->height;
-            if (!raw.ptr || raw.len != count * channels) continue;
+            if (!raw.ptr || raw.len != count * channels || count > remaining / 4) continue;
             decoded->bgra.resize(count * 4);
-            for (size_t i = 0; i < count; ++i) {
-                const auto* src = raw.ptr + i * channels;
-                auto* dst = decoded->bgra.data() + i * 4;
-                const unsigned opacity = alpha ? src[channels - 1] : 255;
-                const auto premultiply = [opacity](uint8_t value) {
-                    return static_cast<uint8_t>((value * opacity + 127) / 255);
-                };
-                dst[0] = premultiply(src[gray ? 0 : 2]);
-                dst[1] = premultiply(src[gray ? 0 : 1]);
-                dst[2] = premultiply(src[0]);
-                dst[3] = static_cast<uint8_t>(opacity);
-            }
+            std::memcpy(decoded->bgra.data(), raw.ptr, raw.len);
+            decodes.push_back({decoded, gray, alpha});
             image.pixels = std::move(decoded);
             pixels.emplace(image.generation, image.pixels);
+        }
+        if (!counted.contains(image.generation)) {
+            if (image.pixels->bgra.size() > remaining) continue;
+            remaining -= image.pixels->bgra.size();
+            counted.insert(image.generation);
         }
         placements.push_back(std::move(image));
     }
     snapshotImages_ = std::move(placements);
     imagePlacementsGeneration_ = generation;
     imageStorageGeneration_ = storageGeneration;
+}
+
+void Terminal::convertImages(const std::vector<ImageDecode>& decodes) {
+    for (const auto& decode : decodes) {
+        auto& bytes = decode.pixels->bgra;
+        const size_t channels = (decode.gray ? 1u : 3u) + decode.alpha;
+        // Work backwards so expanding Gray and RGB cannot overwrite unconverted bytes.
+        for (size_t i = bytes.size() / 4; i-- > 0;) {
+            const auto* source = bytes.data() + i * channels;
+            const unsigned opacity = decode.alpha ? source[channels - 1] : 255;
+            const auto premultiply = [opacity](uint8_t value) {
+                return static_cast<uint8_t>((value * opacity + 127) / 255);
+            };
+            const std::array<uint8_t, 4> pixel{
+                premultiply(source[decode.gray ? 0 : 2]), premultiply(source[decode.gray ? 0 : 1]),
+                premultiply(source[0]), static_cast<uint8_t>(opacity)};
+            std::memcpy(bytes.data() + i * 4, pixel.data(), pixel.size());
+        }
+    }
 }
 
 const Frame& Terminal::frame() {
@@ -126,8 +146,10 @@ const Frame& Terminal::frame() {
         if (!storageGeneration) capture.unlock();
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
-        if (update) captureImages(capture.owns_lock() ? graphics : nullptr, storageGeneration);
+        std::vector<ImageDecode> decodes;
+        if (update) captureImages(capture.owns_lock() ? graphics : nullptr, storageGeneration, decodes);
         if (capture.owns_lock()) capture.unlock();
+        convertImages(decodes);
         GhosttyRenderStateColors colors{};
         colors.size = sizeof(colors);
         GhosttyRenderStateCursor cursor{};
@@ -180,6 +202,7 @@ const Frame& Terminal::frame() {
                 cell.underline = static_cast<GhosttySgrUnderline>(GHOSTTY_STYLE_UNDERLINE(style));
                 if (cell.flags & GHOSTTY_STYLE_FLAG_INVERSE) std::swap(cell.foreground, cell.background);
                 if (selection == GHOSTTY_SUCCESS && row.size() - 1 >= selected.start_x && row.size() - 1 <= selected.end_x) {
+                    cell.selected = true;
                     cell.foreground = 0xffffff;
                     cell.background = 0x405774;
                 }
@@ -213,7 +236,12 @@ const Frame& Terminal::frame() {
         }
         frame_.rows.reserve(lines);
         frame_.rowStates.reserve(lines);
-        frame_.images = snapshotImages_;
+        if (frameImagePlacementsGeneration_ != imagePlacementsGeneration_ ||
+            frameImageStorageGeneration_ != imageStorageGeneration_) {
+            frame_.images = snapshotImages_;
+            frameImagePlacementsGeneration_ = imagePlacementsGeneration_;
+            frameImageStorageGeneration_ = imageStorageGeneration_;
+        }
         frame_.rows.resize(lines);
         frame_.rowStates.resize(lines);
         if (!updates.empty()) ++rowRevision_;
@@ -241,7 +269,7 @@ const Frame& Terminal::frame() {
 UINT Terminal::frameDelay() const {
     const auto now = GetTickCount64();
     UINT delay = 0;
-    const auto warning = inputWarningUntil_.load();
+    const auto warning = std::max(inputWarningUntil_.load(), replyWarningUntil_.load());
     const auto retry = frameRetry_.load();
     auto hold = holdDeadline_.load();
     if (hold && hold <= now && retry > now) hold = retry;

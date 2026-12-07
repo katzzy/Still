@@ -8,10 +8,17 @@ namespace still {
 namespace { UINT_PTR nextSession = 0; }
 
 std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile) {
-    if (!profile && (shell == Shell::Bash || shell == Shell::PowerShell7) &&
-        !benchmarkEnabled() && shellPath(shell, config_).empty())
-        shell = Shell::PowerShell;
-    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile);
+    std::optional<std::wstring> executable;
+    if (!profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled() &&
+        !(shell == Shell::Bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty())) {
+        executable = shellPath(shell, config_);
+        if (executable->empty()) {
+            shell = Shell::PowerShell;
+            executable.reset();
+        }
+    }
+    return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile,
+                                      std::move(executable));
 }
 
 std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const LaunchProfile* profile) {
@@ -21,6 +28,7 @@ std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const La
 }
 
 void Window::beginSessionSwitch() {
+    cancelPaste();
     cancelDrag();
     resetSearch();
     releaseKeys();
@@ -167,6 +175,7 @@ void Window::closeWindowSessions() {
     if (destroyed_) return;
     destroyed_ = true;
     ++closingWindows;
+    armShutdownDeadline();
     beginSessionSwitch();
     ShowWindow(window_, SW_HIDE);
     for (auto& tab : sessions_.tabs_) retire(std::move(tab.root));

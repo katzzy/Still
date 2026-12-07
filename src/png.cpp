@@ -32,7 +32,7 @@ bool decodePng(void*, const GhosttyAllocator* allocator, const uint8_t* bytes,
 
     UINT width = 0, height = 0;
     if (FAILED(frame->GetSize(&width, &height)) || !width || !height ||
-        width > 8192 || height > 8192 ||
+        width > 8192 || height > 8192 || size_t{width} * height > still::ImageBytesPerSession / 4 ||
         FAILED(factory->CreateFormatConverter(&rgba)) ||
         FAILED(rgba->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
                                 nullptr, 0, WICBitmapPaletteTypeCustom))) return false;

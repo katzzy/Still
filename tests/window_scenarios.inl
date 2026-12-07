@@ -439,11 +439,8 @@ int runWindowTests(bool simulateTimeout) {
         constexpr char result[] = "Final window finished cleaning up\n";
         DWORD written{};
         WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), result, sizeof(result) - 1, &written, nullptr);
-        const auto deadline = GetTickCount64() + SessionShutdownGraceMs + 2000;
-        while (IsWindow(hwnd) && GetTickCount64() < deadline) {
-            Window::maintainWindows();
-            Sleep(40);
-        }
+        // The deadline must still fire when the UI thread stops dispatching messages.
+        Sleep(SessionShutdownGraceMs + 2000);
         return 5;
     }
     const auto require = [](bool success, const char* message) {
@@ -770,6 +767,27 @@ int runWindowTests(bool simulateTimeout) {
         if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&
                      accessibility.items[2].selected && accessibility.items[3].kind == AccessibleItem::Pane,
                      "Accessibility exposes tab selection and the visible pane")) return false;
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        TerminalTestAccess::output(*window.terminal(), "\x1b[?1049h\x1b[HUIA-中文");
+        window.terminal()->frame();
+        window.updateAccessibility();
+        Microsoft::WRL::ComPtr<IRawElementProviderSimple> paneProvider;
+        Microsoft::WRL::ComPtr<IUnknown> pattern;
+        Microsoft::WRL::ComPtr<ITextProvider> textProvider;
+        Microsoft::WRL::ComPtr<ITextRangeProvider> range;
+        BSTR contents = nullptr;
+        const auto paneId = window.terminal()->id();
+        const bool readable = SUCCEEDED(accessiblePaneProvider(window.accessibility_, paneId, paneProvider.GetAddressOf())) &&
+            SUCCEEDED(paneProvider->GetPatternProvider(UIA_TextPatternId, pattern.GetAddressOf())) && pattern &&
+            SUCCEEDED(pattern.As(&textProvider)) && SUCCEEDED(textProvider->get_DocumentRange(range.GetAddressOf())) &&
+            SUCCEEDED(range->GetText(-1, &contents)) && contents &&
+            std::wstring_view(contents, SysStringLen(contents)).find(L"UIA-中文") != std::wstring_view::npos;
+        SysFreeString(contents);
+        TerminalTestAccess::output(*window.terminal(), "\x1b[?1049l");
+        ShowWindow(hwnd, SW_HIDE);
+        window.updateAccessibility();
+        if (!require(readable, "UI Automation TextPattern reads visible Unicode text through a published snapshot"))
+            return false;
         SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Tab, accessibility.items[1].id);
         if (!require(window.terminal()->id() == original, "Accessible tab activation selects its session")) return false;
         SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Tab, accessibility.items[2].id);
@@ -914,6 +932,25 @@ int runWindowTests(bool simulateTimeout) {
                      window.pretranslate(closeSearch) && !window.searching(),
                      "Search keeps its query when reopened and Close responds to Enter")) return false;
 
+        const auto repaint = [&] {
+            window.graphicsRetryAt_ = 0;
+            InvalidateRect(hwnd, nullptr, FALSE);
+            UpdateWindow(hwnd);
+        };
+        window.graphicsReady_ = false;
+        GraphicsTestAccess::failInitialize(window.graphics_);
+        repaint();
+        if (!require(window.graphicsFailures_ == 1 && window.graphicsRetryAt_ > GetTickCount64(),
+                     "Graphics initialization failure schedules recovery")) return false;
+        GraphicsTestAccess::failBegin(window.graphics_);
+        repaint();
+        GraphicsTestAccess::failPresent(window.graphics_);
+        repaint();
+        if (!require(window.graphicsFailures_ == 3,
+                     "A successful Begin does not clear earlier failures when Present fails")) return false;
+        repaint();
+        if (!require(window.graphicsFailures_ == 0 && window.graphics_.software(),
+                     "Recovery presents through WARP and resets the failure count")) return false;
         auto* session = window.terminal();
         const auto originalSize = TerminalTestAccess::requestedSize(*session);
         SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);

@@ -1,5 +1,7 @@
 #include "config.h"
 
+#include <memory>
+
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <bcrypt.h>
@@ -276,7 +278,7 @@ std::vector<std::filesystem::path> pathFolders() {
     return folders;
 }
 
-std::wstring findBash(const Config& config) {
+std::wstring findBash(const SessionConfig& config) {
     if (isWindowsExecutable(config.bash)) return config.bash;
     std::wstring rootBuffer(32768, L'\0');
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
@@ -373,7 +375,7 @@ const wchar_t* shellExecutableName(Shell shell) {
     }
 }
 
-std::wstring shellPath(Shell shell, const Config& config) {
+std::wstring shellPath(Shell shell, const SessionConfig& config) {
     if (shell == Shell::Bash) return findBash(config);
     if (shell == Shell::PowerShell7) return findPowerShell7();
     wchar_t system[MAX_PATH]{};
@@ -490,7 +492,7 @@ std::wstring profileExecutable(const LaunchProfile& profile) {
     return resolved;
 }
 
-std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const LaunchProfile* profile,
+std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, const LaunchProfile* profile,
                                       std::wstring_view integrationScript) {
     struct Less {
         bool operator()(const std::wstring& left, const std::wstring& right) const {
@@ -498,13 +500,14 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const Config& config, const L
         }
     };
     std::map<std::wstring, std::wstring, Less> entries;
-    if (auto block = GetEnvironmentStringsW()) {
-        for (auto* item = block; *item; item += std::wcslen(item) + 1) {
+    const std::unique_ptr<wchar_t, decltype(&FreeEnvironmentStringsW)>
+        block(GetEnvironmentStringsW(), FreeEnvironmentStringsW);
+    if (block) {
+        for (auto* item = block.get(); *item; item += std::wcslen(item) + 1) {
             std::wstring value(item);
             auto separator = value.find(L'=', 1);
             if (separator != value.npos) entries[value.substr(0, separator)] = value.substr(separator + 1);
         }
-        FreeEnvironmentStringsW(block);
     }
     entries[L"TERM"] = L"xterm-256color";
     entries[L"COLORTERM"] = L"truecolor";
