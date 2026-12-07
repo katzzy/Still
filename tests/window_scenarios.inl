@@ -26,6 +26,10 @@ bool testKittyCompositing(Graphics& graphics) {
     auto& row = frame.rows.emplace_back(2);
     row[0].background = cellBackground;
     row[1].background = background;
+    auto& textRow = frame.rows.emplace_back(2, Cell{.background = background});
+    textRow[0].text = L"A";
+    textRow[0].foreground = 0xffffff;
+    frame.rowStates = {{1}, {2}};
     auto pixels = std::make_shared<Frame::Image::Pixels>();
     pixels->width = pixels->height = 1;
     pixels->bgra = {0, 0, 255, 255};
@@ -46,9 +50,13 @@ bool testKittyCompositing(Graphics& graphics) {
                sample(cellWidth + cellWidth / 2) == 0xff0000 &&
                sample(cellWidth * 2) == background;
     };
-    return matches(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, cellBackground) &&
-           matches(GHOSTTY_IMAGE_LAYER_BELOW_TEXT, 0xff0000) &&
-           matches(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, 0xff0000);
+    if (!matches(GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, cellBackground) ||
+        !matches(GHOSTTY_IMAGE_LAYER_BELOW_TEXT, 0xff0000) ||
+        GraphicsTestAccess::atlas(graphics).hits == 0 ||
+        !matches(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, 0xff0000) ||
+        !GraphicsTestAccess::retained(graphics, 0)) return false;
+    return matches(GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, 0xff0000) &&
+           GraphicsTestAccess::paintedRows(graphics) == 0;
 }
 
 bool testTextAtlas(Graphics& graphics) {
@@ -404,16 +412,24 @@ int runWindowTests(bool simulateTimeout) {
             if (window.terminal()->finished() || last.terminal()->finished() || GetTickCount64() >= start) return 2;
             Sleep(10);
         }
-        TerminalTestAccess::delayShutdown(*window.terminal(), 15000);
+        TerminalTestAccess::delayShutdown(*window.terminal(), 25000);
         TerminalTestAccess::delayShutdown(*last.terminal(), 500);
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
-        TerminalTestAccess::expireShutdown(*window.sessions_.retired_.front());
-        Window::maintainWindows();
-        if (!IsWindow(hwnd) || !window.sessions_.retired_.front()->shutdownOverdue()) return 3;
-        SendMessageW(other, WM_CLOSE, 0, 0);
         // Exercise the normal maintenance path after simulating a failed window timer.
         KillTimer(hwnd, ReapTimer);
         window.sessions_.reapFallback_ = true;
+        const auto isolationDeadline = GetTickCount64() + SessionShutdownGraceMs + 250;
+        while (IsWindow(hwnd) && IsWindow(other) && GetTickCount64() < isolationDeadline) {
+            Window::maintainWindows();
+            Sleep(40);
+        }
+        if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.sessions_.retired_.empty() ||
+            !window.sessions_.retired_.front()->shutdownOverdue() ||
+            last.terminal()->paste(L"echo STILL-SHUTDOWN-ISOLATED", false) != PasteResult::Queued) {
+            std::fputs("A stalled session should stay isolated while another window accepts input.\n", stderr);
+            return 3;
+        }
+        SendMessageW(other, WM_CLOSE, 0, 0);
         const auto completeBy = GetTickCount64() + 4000;
         while (IsWindow(other) && GetTickCount64() < completeBy) {
             Window::maintainWindows();

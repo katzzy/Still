@@ -74,7 +74,7 @@ jobs:
             $ManifestKey = if ($env:CANDIDATE_DEPENDENCY -eq 'ghostty') { 'GhosttyManifest' } else { 'ConptyManifest' }
             $Overrides[$ManifestKey] = $Manifest
           }
-          .\scripts\build.ps1 -Package @Overrides
+          .\scripts\build.ps1 -Package -WarningsAsErrors @Overrides
       - name: Verify packages and fresh install lifecycle
         shell: pwsh
         run: .\scripts\verify-package.ps1 -Directory dist -InstallLifecycle
