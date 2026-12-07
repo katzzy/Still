@@ -57,6 +57,8 @@ paste=none
 
 安装器的 **Default shell** 页面会列出本机检测到的 Shell。全新安装时预选 Windows PowerShell，升级时预选 **Keep my current default**，保留当前设置。在此页面选定 Shell 后，它会取代原先设为默认项的自定义启动配置。
 
+在 **Keyboard shortcuts** 页面可选择 Still 的左 Alt 快捷键、Windows 风格或终端应用优先（`tui`）。在 **Personalize Still Terminal** 页面可预览三种字号，并浏览选择默认启动目录。没有配置文件时，安装器预选 Still 默认快捷键、12 pt 和用户主目录。已有配置时，包括便携版创建的配置，安装器默认保留每项设置。自定义快捷键仍优先于所选方案。通过命令行或资源管理器的 **Open Still here** 指定的目录优先于默认启动目录。静默安装保留配置原状。
+
 按当前预设的 `左 Alt+,` 或 `Ctrl+,`，可在记事本中打开 `%LOCALAPPDATA%\Still Terminal\config.ini`。首次打开时，Still 会用内置默认值生成文件。编辑中文路径或字体名时，请保留 UTF-16 LE 编码。保存后重启 Still 生效。同一 Windows 用户的安装版和便携版共用该文件。
 
 | `[terminal]` 配置项 | 默认值 | 取值或用途 |
@@ -118,17 +120,6 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。启用对应选项后，焦点分屏可通过 OSC 52 读写 Unicode 文本。 |
 | Kitty 图像 | 支持直接传输 PNG、RGB 和 RGBA，以及分块、放置、分层和删除。首版支持范围为直接传输的静态图像。 |
 | 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作。搜索和多行粘贴编辑使用原生 Windows 控件。 |
-
-### 在终端内显示图片
-
-应用可以通过 Kitty Graphics Protocol 在 Still 窗格里绘制图片。使用 Still.exe 内置的 `--show-image` 命令可以显示本地 PNG。在 PowerShell 中用 `-Wait` 等待命令完成，提示符就会出现在预览下方。
-
-```powershell
-$still = "$env:LOCALAPPDATA\Programs\Still Terminal\Still.exe"
-Start-Process -FilePath $still -NoNewWindow -Wait -ArgumentList '--show-image ".\example.png" --columns 40'
-```
-
-使用便携版时，把 `$still` 改为解压后的 `Still.exe` 路径。`--columns` 设置最大列数。Still 会让预览适应窗格，并在传输前缩小大图。
 
 ## 常见问题
 
