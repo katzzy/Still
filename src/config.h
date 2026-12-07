@@ -59,6 +59,7 @@ struct LaunchOptions {
     std::optional<Shell> shell;
     std::wstring profile;
     bool help = false;
+    std::optional<std::wstring> executable;
 };
 
 std::wstring widen(std::string_view text);

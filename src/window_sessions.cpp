@@ -7,9 +7,9 @@
 namespace still {
 namespace { UINT_PTR nextSession = 0; }
 
-std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile) {
-    std::optional<std::wstring> executable;
-    if (!profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled() &&
+std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile,
+                                              std::optional<std::wstring> executable) {
+    if (!executable && !profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled() &&
         !(shell == Shell::Bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty())) {
         executable = shellPath(shell, config_);
         if (executable->empty()) {
@@ -21,9 +21,10 @@ std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shel
                                       std::move(executable));
 }
 
-std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const LaunchProfile* profile) {
+std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const LaunchProfile* profile,
+                                   std::optional<std::wstring> executable) {
     auto result = std::make_unique<Pane>();
-    result->terminal = newTerminal(std::move(directory), shell, profile);
+    result->terminal = newTerminal(std::move(directory), shell, profile, std::move(executable));
     return result;
 }
 
@@ -43,17 +44,18 @@ void Window::finishSessionSwitch() {
     redraw();
 }
 
-void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile) {
+void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,
+                    std::optional<std::wstring> executable) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
     if (!shell && !profile && benchmarkEnabled()) shell = Shell::Bash;
     if (!shell && !profile && !config_.defaultProfile.empty()) profile = findLaunchProfile(config_, config_.defaultProfile);
     if (directory.empty() && profile) directory = profile->directory;
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
-    auto root = pane(std::move(directory), shell.value_or(config_.shell), profile);
+    auto root = pane(std::move(directory), shell.value_or(config_.shell), profile, std::move(executable));
     auto* leaf = root.get();
     const auto id = leaf->terminal->id();
     beginSessionSwitch();
-    sessions_.tabs_.push_back({std::move(root), leaf, {}, {}, id});
+    sessions_.tabs_.push_back({std::move(root), leaf, id});
     sessions_.active_ = sessions_.tabs_.size() - 1;
     chrome_.offset = std::min(chrome_.offset, sessions_.active_);
     layout();

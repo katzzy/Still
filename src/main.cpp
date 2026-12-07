@@ -7,9 +7,10 @@
 using namespace still;
 
 namespace {
-bool shellAvailable(Shell shell, const Config& config) {
-    const auto path = shellPath(shell, config);
-    return shell == Shell::PowerShell7 ? !path.empty() : isWindowsExecutable(path);
+std::optional<std::wstring> availableShellPath(Shell shell, const Config& config) {
+    auto path = shellPath(shell, config);
+    if (shell == Shell::PowerShell7 ? path.empty() : !isWindowsExecutable(path)) return std::nullopt;
+    return path;
 }
 
 constexpr wchar_t Usage[] =
@@ -35,16 +36,20 @@ void showCommandLineMessage(const std::wstring& message, bool error) {
     MessageBoxW(nullptr, message.c_str(), L"Still Terminal", MB_OK | (error ? MB_ICONERROR : MB_ICONINFORMATION));
 }
 
-std::wstring validateLaunchTarget(const LaunchOptions& options, const Config& config) {
-    if (options.shell && !shellAvailable(*options.shell, config))
-        return std::wstring(L"Shell is unavailable: ") + shellName(*options.shell);
+std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
+    if (options.shell) {
+        options.executable = availableShellPath(*options.shell, config);
+        if (!options.executable) return std::wstring(L"Shell is unavailable: ") + shellName(*options.shell);
+    }
     if (options.profile.empty()) return {};
     const auto* profile = findLaunchProfile(config, options.profile);
     if (!profile) return L"Unknown launch profile: " + options.profile;
-    if (!isWindowsExecutable(profileExecutable(*profile)))
+    auto executable = profileExecutable(*profile);
+    if (!isWindowsExecutable(executable))
         return L"Executable is unavailable or invalid for launch profile: " + profile->name;
     if (options.directory.empty() && !profile->directory.empty() && !directoryExists(profile->directory))
         return L"Starting folder is unavailable for launch profile: " + profile->directory;
+    options.executable = std::move(executable);
     return {};
 }
 }
@@ -56,13 +61,13 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         // The installer uses the low bits for BuiltinShells and 0x100 to recognize a valid result.
         int result = 0x100;
         for (size_t i = 0; i < std::size(BuiltinShells); ++i)
-            if (shellAvailable(BuiltinShells[i], config)) result |= 1 << i;
+            if (availableShellPath(BuiltinShells[i], config)) result |= 1 << i;
         return result;
     }
     constexpr std::wstring_view setDefault = L"--installer-default-shell ";
     if (command.starts_with(setDefault)) {
         const auto shell = parseShell(command.substr(setDefault.size()));
-        return shell && shellAvailable(*shell, readConfig()) && saveDefaultShell(*shell) ? 0 : 1;
+        return shell && availableShellPath(*shell, readConfig()) && saveDefaultShell(*shell) ? 0 : 1;
     }
     constexpr std::wstring_view setPreference = L"--installer-preference ";
     if (command.starts_with(setPreference)) {
@@ -98,7 +103,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     }
     if (benchmarkEnabled()) benchmarkEvent(L"entry");
     auto config = readConfig();
-    error = validateLaunchTarget(*options, config);
+    error = resolveLaunchTarget(*options, config);
     if (!error.empty()) {
         showCommandLineMessage(error, true);
         return 2;

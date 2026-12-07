@@ -19,8 +19,7 @@ uint32_t glyphKey(const Cell& cell) {
     const bool kana = ch >= 0x3041 && ch <= 0x30fa && ch != 0x3099 && ch != 0x309a;
     const bool hangul = ch >= 0xac00 && ch <= 0xd7a3;
     if (!ascii && !han && !kana && !hangul) return 0;
-    const unsigned format = ((cell.flags & GHOSTTY_STYLE_FLAG_BOLD) ? 1u : 0u) |
-                            ((cell.flags & GHOSTTY_STYLE_FLAG_ITALIC) ? 2u : 0u);
+    const auto format = fontFormat(cell);
     return static_cast<uint32_t>(ch) | (format << 16) | (static_cast<uint32_t>(cell.width) << 18);
 }
 
@@ -168,16 +167,6 @@ void rasterizeTiles(ID2D1DeviceContext3* context, ID2D1SolidColorBrush* brush,
         first = end;
     }
 }
-
-int64_t ticks() {
-#ifdef STILL_WINDOW_TESTS
-    LARGE_INTEGER now{};
-    QueryPerformanceCounter(&now);
-    return now.QuadPart;
-#else
-    return 0;
-#endif
-}
 }
 
 void TextAtlas::reset() {
@@ -268,14 +257,18 @@ void TextAtlas::drawBatch(const Batch& batch, ID2D1Bitmap1* bitmap) {
     if (!batch.commands) return;
     context_->DrawSpriteBatch(batch.commands.Get(), bitmap, D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
                               D2D1_SPRITE_OPTIONS_CLAMP_TO_SOURCE_RECTANGLE);
+#ifdef STILL_WINDOW_TESTS
     ++counters_.batches;
+#endif
 }
 
 bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
                      const std::array<ComPtr<IDWriteTextFormat>, 4>& fonts, std::span<const TextRow> rows,
                      D2D1_RECT_F clip, float left, int cellWidth, int cellHeight,
                      std::optional<uint32_t> background, bool textBlinkOn) {
+#ifdef STILL_WINDOW_TESTS
     counters_ = {};
+#endif
     if (rows.empty() || !initialize(context, factory)) return false;
     ++pass_;
     backgrounds_.sprites.clear();
@@ -294,13 +287,14 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
             const auto key = visibleText(cell) ? glyphKey(cell) : 0;
             if (!key) continue;
             if (const auto found = glyphs_.find(key); found != glyphs_.end()) {
+#ifdef STILL_WINDOW_TESTS
                 ++counters_.hits;
+#endif
                 if (found->second->used != pass_) {
                     found->second->used = pass_;
                     lru_.splice(lru_.begin(), lru_, found->second);
                 }
             } else {
-                ++counters_.misses;
                 if (!uniqueMissing.insert(key).second) continue;
                 const auto ch = key & 0xffff;
                 const auto script = ch < 0x80 ? 0 : ch < 0x3400 ? 1 : ch < 0xa000 ? 2 : 3;
@@ -310,7 +304,6 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
     }
 
     std::array<std::vector<AtlasRaster>, MaxPages> rasters;
-    const auto shapeStart = ticks();
     for (size_t group = 0; group < missing.size(); ++group) {
         const auto& keys = missing[group];
         for (size_t start = 0; start < keys.size(); start += ShapeBatchSize) {
@@ -324,7 +317,9 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
                                                  65536.f, static_cast<float>(cellHeight), &layout)) ||
                 FAILED(layout->SetTypography(typography_.Get(), {0, static_cast<UINT32>(length)})) ||
                 FAILED(layout->Draw(nullptr, &shaped, 0, 0))) continue;
+#ifdef STILL_WINDOW_TESTS
             ++counters_.shapedRuns;
+#endif
             for (size_t i = 0; i < length; ++i) {
                 if (!shaped.glyphs[i].face) continue;
                 auto* entry = allocate(keys[start + i], cellWidth * 2 + AtlasGutter * 2,
@@ -333,9 +328,7 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
             }
         }
     }
-    counters_.shapeTicks = ticks() - shapeStart;
 
-    const auto rasterStart = ticks();
     if (!uniqueMissing.empty()) {
         ComPtr<ID2D1Image> destination;
         context_->GetTarget(&destination);
@@ -345,26 +338,23 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
             context_->SetTarget(pages_[page].bitmap.Get());
             context_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             rasterizeTiles(context_.Get(), whiteBrush_.Get(), rasters[page], cellWidth, cellHeight);
+#ifdef STILL_WINDOW_TESTS
             counters_.rasters += rasters[page].size();
+#endif
         }
         context_->SetTarget(destination.Get());
         context_->SetTextAntialiasMode(antialias);
     }
-    counters_.rasterTicks = ticks() - rasterStart;
 
-    const auto batchStart = ticks();
     drawn_.clear();
     drawn_.reserve(cells);
     for (const auto& row : rows) {
         const auto& line = *row.cells;
-        for (size_t first = 0; background && first < line.size();) {
-            size_t end = first + 1;
-            while (end < line.size() && line[end].background == line[first].background) ++end;
-            if (line[first].background != *background) {
-                backgrounds_.sprites.push_back({D2D1::RectF(left + first * cellWidth, row.top,
-                    left + end * cellWidth, row.top + cellHeight), {0, 0, 1, 1}, D2D1::ColorF(line[first].background)});
-            }
-            first = end;
+        if (background) {
+            forEachRowBackground(row, left, cellWidth, cellHeight, *background,
+                [this](D2D1_RECT_F rect, uint32_t color) {
+                    backgrounds_.sprites.push_back({rect, {0, 0, 1, 1}, D2D1::ColorF(color)});
+                });
         }
         for (size_t column = 0; column < line.size(); ++column) {
             const auto& cell = line[column];
@@ -393,6 +383,5 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
     for (const auto& page : pages_) drawBatch(page.batch, page.bitmap.Get());
     context_->PopAxisAlignedClip();
     context_->SetAntialiasMode(antialias);
-    counters_.batchTicks = ticks() - batchStart;
     return true;
 }
