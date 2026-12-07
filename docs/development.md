@@ -119,6 +119,8 @@ pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate
 
 Packaging builds and tests the application, then creates the portable ZIP, installer, `SHA256SUMS-<version>.txt`, and `PROVENANCE-<version>.json`. The provenance records the source revision and working tree status, tool versions, dependency pins, signatures, and payload hashes. The portable ZIP contains the executable, runtime files, licenses, sample configuration, and both user guides. Verification checks the package hashes, PE versions, and the portable ZIP hash embedded in the installer. It then checks the expected files and runs the dependency check from a directory whose name contains spaces and non-ASCII characters. The install lifecycle also compares the installed files against the portable payload.
 
+Both packages include the Ghostty license from the verified Windows ZIP. The versioned files under `licenses/` supply the notices for code linked into Ghostty VT and the upstream Windows Terminal license and notices. ConPTY 1.25.261109001 uses the files from the Windows Terminal [v1.25.3131.0 source tag](https://github.com/microsoft/terminal/tree/v1.25.3131.0).
+
 To verify Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle check from a disposable Windows user profile. Add `-PreviousInstaller <path>` to cover upgrades.
 
 ```powershell
@@ -133,7 +135,7 @@ Run **Windows CI** manually, choose `ghostty` or `conpty`, and provide the upstr
 
 To run the same validation locally, pass the candidate details to `scripts\dependency-candidate.ps1` with a fresh `-OutputFile`. Pass that manifest to `scripts\build.ps1 -Package` using `-GhosttyManifest` or `-ConptyManifest`. Choose fresh build and package directories and, if needed, use `-DependencyDirectory` for a separate download cache. Verify the resulting package.
 
-Review the upstream changes and hashes before updating the matching manifest in the repository. Restoring that manifest and rebuilding restores the previous dependency combination.
+Before packaging a new dependency version, add its upstream license and notice files under `licenses/<component>/<version>/` and update `installer/payload.txt` if the file list changes. Run candidate CI from the branch containing those files. Review the upstream changes and hashes before updating the matching dependency manifest in the repository.
 
 ## Measure startup and rendering
 

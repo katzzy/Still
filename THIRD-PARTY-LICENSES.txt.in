@@ -1,31 +1,14 @@
 Third-party runtime components distributed with Still Terminal
 
 libghostty-vt @GHOSTTY_VERSION@ (ghostty-vt.dll)
-Source: https://github.com/ghostty-org/ghostty
-Release: https://release.files.ghostty.org/libghostty-vt/@GHOSTTY_VERSION@/ghostty-vt-@GHOSTTY_VERSION@-x86_64-windows-gnu.zip
 Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
+License: MIT (licenses/ghostty-vt/LICENSE, from the release ZIP)
+Release: https://release.files.ghostty.org/libghostty-vt/@GHOSTTY_VERSION@/ghostty-vt-@GHOSTTY_VERSION@-x86_64-windows-gnu.zip
+Bundled code and upstream licenses: licenses/ghostty-vt/DEPENDENCIES.txt
 
 Microsoft.Windows.Console.ConPTY @CONPTY_VERSION@ (conpty.dll and OpenConsole.exe)
+Copyright (c) Microsoft Corporation
+License: MIT (licenses/conpty/LICENSE, from the Windows Terminal source)
+Upstream third-party notices: licenses/conpty/NOTICE.md
 Source: https://github.com/microsoft/terminal
 Package: https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/@CONPTY_VERSION@
-Copyright (c) Microsoft Corporation
-
-MIT License (applies to both components above)
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.

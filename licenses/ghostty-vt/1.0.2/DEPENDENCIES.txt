@@ -1,0 +1,28 @@
+Code bundled in libghostty-vt 1.0.2 for Windows x64
+
+Highway 1.2.0 (Apache-2.0 OR BSD-3-Clause)
+  highway/LICENSE, highway/LICENSE-BSD3
+simdutf 9.0.0 (Apache-2.0 OR MIT)
+  simdutf/LICENSE-APACHE, simdutf/LICENSE-MIT
+translate_c 2.0.0 (MIT)
+  translate_c/LICENSE
+uucode 0.2.0 (MIT and third-party notices, including Unicode-3.0)
+  uucode/LICENSE.md, uucode/licenses/
+Wuffs 0.4.0-alpha.10 (Apache-2.0 OR MIT)
+  wuffs/LICENSE, wuffs/LICENSE-APACHE, wuffs/LICENSE-MIT
+Zig 0.17.1 standard library and compiler runtime (MIT)
+  zig/LICENSE
+musl-derived routines in the Zig compiler runtime (MIT)
+  zig/musl/COPYRIGHT
+MinGW-w64 runtime code bundled with Zig 0.17.1
+  zig/mingw/COPYING
+
+The libghostty-vt dependency manifest identifies the versions and sources of
+the linked packages. Their license files are from the official 1.0.2 source and
+dependency archives. The two notices referenced by the uucode license are
+from its pinned upstream commit.
+
+https://github.com/ghostty-org/ghostty/blob/vt-1.0.2/deps/libghostty-vt-third-party.json
+https://release.files.ghostty.org/libghostty-vt/1.0.2/
+https://github.com/jacobsandlund/uucode/tree/1fb73433bba5d93366c57f23ff2e9d7939746500/licenses
+https://codeberg.org/ziglang/zig/src/tag/0.17.1
