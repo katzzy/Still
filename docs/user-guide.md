@@ -14,7 +14,7 @@
 
 ### Launch from another shell
 
-Run these examples from the folder containing `Still.exe`. The last example uses a profile named **Build Tools** from your configuration.
+Run these examples from the folder containing `Still.exe`. The `--profile` example uses a profile named **Build Tools** from your configuration.
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
@@ -32,6 +32,10 @@ The first session uses the folder passed on the command line, then the launch pr
 Still enables shell integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. These shells report their local folder and mark prompts in scrollback. Use **Ctrl+Alt+PageUp** and **Ctrl+Alt+PageDown** to jump between prompts. The prompt uses a blinking bar. While a command runs, terminal apps can set their own cursor style.
 
 Set `shell-integration=off` under `[terminal]` to disable automatic startup, or `shell-integration-cursor=off` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
+
+### Close a session
+
+Closing a pane, tab, or window stops its shell and the processes it started in that session. Still does the cleanup in the background so other sessions stay usable. If cleanup stalls when the last window closes, Still exits after a five-second grace period.
 
 ## Search, copy, and paste
 
@@ -101,6 +105,8 @@ Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first*
 | `input-mode` | `native` | Use `vt` for the standard VT compatibility path, or override it in a launch profile. |
 | `default-profile` | Empty | Name of the launch profile to use by default |
 | `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
+| `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. |
+| `shell-integration-cursor` | `on` | Sets the integrated shell prompt cursor to a blinking bar. Use `off` to keep the shell’s cursor style. |
 
 ### Launch profiles
 
@@ -148,7 +154,7 @@ paste=none
 
 ## Terminal compatibility
 
-Still uses Ghostty VT for emulation, bundled Microsoft ConPTY and OpenConsole for shell I/O, and DirectWrite for text. Sessions receive `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Still`.
+Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole for shell I/O. The renderer uses Direct3D 11 and Direct2D, with DirectWrite for text and WARP as a software fallback. Sessions receive `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Still`.
 
 | Area | Behavior |
 | --- | --- |
@@ -156,11 +162,9 @@ Still uses Ghostty VT for emulation, bundled Microsoft ConPTY and OpenConsole fo
 | Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
 | Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
-| Accessibility | UI Automation exposes the rendered text, caret and selection of visible panes. The text interface is read-only. Scroll to bring retained history into view. Hidden cells and inactive tabs are excluded. |
 | Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 writes Unicode text from the focused pane when enabled in its profile. Kitty clipboard acknowledgements and paste events are unavailable. |
 | Kitty graphics | Static images over direct PNG, RGB, and RGBA transfers, with chunking, placement, layering, and deletion. |
-| Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
-| Accessibility | Windows UI Automation exposes tab navigation, the pane structure, and session recovery actions. Search and paste review use native Windows controls. |
+| Accessibility | Windows UI Automation exposes tabs, panes, recovery actions, and read-only text, caret, and selection for visible panes. Scroll to bring retained history into view. Search and paste review use native Windows controls. |
 
 ## Troubleshooting
 

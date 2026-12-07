@@ -33,6 +33,10 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 在 `[terminal]` 中设置 `shell-integration=off` 可以关闭自动加载。设置 `shell-integration-cursor=off` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
 
+### 关闭会话
+
+关闭分屏、标签页或窗口时，对应的 Shell 及它在会话中启动的进程也会停止。Still 在后台清理这些进程，其他会话可以继续使用。如果最后一个窗口关闭时清理卡住，Still 会在等待五秒后退出。
+
 ## 搜索、复制和粘贴
 
 - **找回之前的输出。** 在当前分屏打开搜索。按 **Enter** 跳到下一个结果，按 **Shift+Enter** 跳到上一个，按 **Esc** 关闭搜索。
@@ -101,6 +105,8 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 | `input-mode` | `native` | 设为 `vt` 使用标准 VT 兼容路径，也可在启动配置中单独设置。 |
 | `default-profile` | 空 | 默认使用的启动配置名称 |
 | `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
+| `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。 |
+| `shell-integration-cursor` | `on` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `off` 可沿用 Shell 的光标样式。 |
 
 ### 启动配置
 
@@ -148,7 +154,7 @@ paste=none
 
 ## 终端兼容性
 
-Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY 和 OpenConsole 负责 Shell 输入输出，DirectWrite 负责绘制文本。会话收到 `TERM=xterm-256color`、`COLORTERM=truecolor` 和 `TERM_PROGRAM=Still`。
+Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY 和 OpenConsole 负责 Shell 输入输出。渲染使用 Direct3D 11 和 Direct2D，通过 DirectWrite 绘制文本，并提供 WARP 软件渲染回退。会话收到 `TERM=xterm-256color`、`COLORTERM=truecolor` 和 `TERM_PROGRAM=Still`。
 
 | 范围 | 行为 |
 | --- | --- |
@@ -156,11 +162,9 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 输出 | 支持备用屏幕、滚动历史和同步输出。如果应用未结束同步更新，Still 会在约一秒后显示待提交的输出。 |
 | 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
 | 文本布局 | 终端采用固定网格，支持单元格内的字素簇。跨单元格塑形和双向文本视觉重排暂不可用。 |
-| 辅助功能 | Windows UI Automation 可读出可见分屏的文字、光标和选区。文本接口为只读。滚动到历史所在位置即可读取该段内容。隐藏单元格和非活动标签页不对外提供。 |
 | 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。启动配置授权后，焦点分屏可通过 OSC 52 写入 Unicode 文本。Kitty 剪贴板写入确认和粘贴事件暂不可用。 |
 | Kitty 图像 | 支持直接传输 PNG、RGB 和 RGBA，以及分块、放置、分层和删除。首版支持范围为直接传输的静态图像。 |
-| 文本布局 | 终端采用固定网格，支持单元格内的字素簇。跨单元格塑形和双向文本视觉重排暂不可用。 |
-| 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作。搜索和多行粘贴编辑使用原生 Windows 控件。 |
+| 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作，也提供可见分屏的只读文字、光标和选区。滚动后可读取新进入视野的历史内容。搜索和多行粘贴编辑使用原生 Windows 控件。 |
 
 ## 排查问题
 
