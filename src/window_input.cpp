@@ -337,7 +337,8 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
 void Window::move(POINT point) {
     TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window_, 0};
     TrackMouseEvent(&tracking);
-    bool headerChanged = point.y < header() || (input_.hover_.y >= 0 && input_.hover_.y < header());
+    const auto previous = input_.hover_;
+    const bool headerChanged = point.y < header() || (previous.y >= 0 && previous.y < header());
     input_.hover_ = point;
     if (!input_.pressedLink_.empty()) {
         if (pastDragThreshold(point)) cancelDrag();
@@ -380,7 +381,18 @@ void Window::move(POINT point) {
                 static_cast<float>(x), static_cast<float>(y), appMouse);
         }
     }
-    if (headerChanged) redraw();
+    if (headerChanged) {
+        redraw();
+    } else if (!sessions_.tabs_.empty()) {
+        auto& root = *sessions_.tabs_[sessions_.active_].root;
+        const auto overRecovery = [&](POINT position) {
+            auto* pane = paneAt(root, position);
+            if (!pane) return pane;
+            const auto button = recoveryButtonRect(*pane);
+            return PtInRect(&button, position) ? pane : nullptr;
+        };
+        if (overRecovery(previous) != overRecovery(point)) redraw();
+    }
 }
 
 void Window::release(POINT point, GhosttyMouseButton button) {
@@ -594,6 +606,15 @@ bool Window::pretranslate(const MSG& message) try {
     if (message.hwnd != window_) {
         if (!searching()) return false;
         if (key == VK_ESCAPE) { toggleSearch(false); return true; }
+        if (key == VK_TAB && !(mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER))) {
+            const std::array controls{searchInput_, searchNext_, searchClose_};
+            const auto current = std::find(controls.begin(), controls.end(), message.hwnd);
+            if (current == controls.end()) return false;
+            const auto step = (mods & GHOSTTY_MODS_SHIFT) ? controls.size() - 1 : 1;
+            SetFocus(controls[(current - controls.begin() + step) % controls.size()]);
+            return true;
+        }
+        if (key == VK_RETURN && message.hwnd == searchClose_) { toggleSearch(false); return true; }
         if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
         return false;
     }

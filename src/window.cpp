@@ -424,17 +424,44 @@ void Window::recover() {
     }
 }
 
+uint32_t Window::searchColor(unsigned amount, int systemColor) const {
+    if (!searchHighContrast_) return blend(config_.background, config_.foreground, amount);
+    const auto color = GetSysColor(systemColor);
+    return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
+}
+
+void Window::setSearchFont() {
+    LOGFONTW description{};
+    description.lfHeight = -scale(13);
+    description.lfWeight = FW_NORMAL;
+    wcscpy_s(description.lfFaceName, L"Segoe UI");
+    const auto font = CreateFontIndirectW(&description);
+    if (!font) return;
+    for (auto child : {searchInput_, searchNext_, searchClose_})
+        SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    if (searchFont_) DeleteObject(searchFont_);
+    searchFont_ = font;
+}
+
 void Window::toggleSearch(bool show) {
     cancelDrag();
     if (show && !searchInput_) {
-        searchInput_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
+        searchInput_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
             0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
-        searchNext_ = CreateWindowExW(0, L"BUTTON", L"Find", WS_CHILD | BS_PUSHBUTTON,
+        searchNext_ = CreateWindowExW(0, L"BUTTON", L"Find", WS_CHILD | BS_OWNERDRAW,
             0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
-        searchClose_ = CreateWindowExW(0, L"BUTTON", L"×", WS_CHILD | BS_PUSHBUTTON,
+        searchClose_ = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | BS_OWNERDRAW,
             0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
-        for (auto child : {searchInput_, searchNext_, searchClose_})
-            SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
+        if (!searchInput_ || !searchNext_ || !searchClose_) {
+            for (auto* child : {&searchInput_, &searchNext_, &searchClose_})
+                if (*child) DestroyWindow(std::exchange(*child, nullptr));
+            return;
+        }
+        searchHighContrast_ = highContrastEnabled();
+        searchBrush_ = CreateSolidBrush(winColor(searchColor(0, COLOR_WINDOW)));
+        setSearchFont();
+        styleChromeButton(searchNext_);
+        styleChromeButton(searchClose_);
         SendMessageW(searchInput_, EM_SETLIMITTEXT, 2048, 0);
     }
     for (auto child : {searchInput_, searchNext_, searchClose_}) if (child) ShowWindow(child, show ? SW_SHOW : SW_HIDE);
@@ -456,7 +483,7 @@ void Window::search(bool reverse) {
     KillTimer(window_, SearchTimer);
     auto result = terminal()->find(query, reverse);
     if (!result && !SetTimer(window_, SearchTimer, 10, nullptr))
-        result = L"Could not schedule search. Press Enter to retry.";
+        result = L"Press Enter to retry";
     showSearchResult(std::move(result));
 }
 
@@ -631,6 +658,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wparam);
+        if (searchInput_) setSearchFont();
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
             OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
         auto& rect = *reinterpret_cast<RECT*>(lparam);
@@ -747,9 +775,42 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         blink_ = true;
         redraw();
         break;
+    case WM_SETTINGCHANGE:
+    case WM_SYSCOLORCHANGE:
+        if (searchInput_) {
+            searchHighContrast_ = highContrastEnabled();
+            if (const auto brush = CreateSolidBrush(winColor(searchColor(0, COLOR_WINDOW)))) {
+                if (searchBrush_) DeleteObject(searchBrush_);
+                searchBrush_ = brush;
+            }
+            RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        }
+        break;
+    case WM_CTLCOLOREDIT:
+        if (reinterpret_cast<HWND>(lparam) == searchInput_ && searchBrush_) {
+            const auto dc = reinterpret_cast<HDC>(wparam);
+            SetTextColor(dc, winColor(searchColor(100, COLOR_WINDOWTEXT)));
+            SetBkColor(dc, winColor(searchColor(0, COLOR_WINDOW)));
+            return reinterpret_cast<LRESULT>(searchBrush_);
+        }
+        break;
+    case WM_DRAWITEM: {
+        const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+        if (button.hwndItem != searchNext_ && button.hwndItem != searchClose_) break;
+        const bool pressed = (button.itemState & ODS_SELECTED) != 0;
+        const bool hot = pressed || chromeButtonHovered(button.hwndItem);
+        const bool focused = (button.itemState & ODS_FOCUS) != 0;
+        const bool primary = button.hwndItem == searchNext_;
+        drawChromeButton(button, winColor(searchColor(4, COLOR_WINDOW)),
+            winColor(searchColor((primary ? 14 : 7) + (pressed ? 14 : hot ? 7 : 0),
+                                 hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE)),
+            winColor(searchColor(focused ? 78 : 24, focused ? COLOR_HIGHLIGHT : COLOR_BTNTEXT)),
+            winColor(searchColor(100, hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT)));
+        return TRUE;
+    }
     case WM_COMMAND:
-        if (LOWORD(wparam) == SearchInput && HIWORD(wparam) == EN_CHANGE) {
-            resetSearch();
+        if (LOWORD(wparam) == SearchInput) {
+            if (HIWORD(wparam) == EN_CHANGE) resetSearch();
             redraw();
         }
         if (LOWORD(wparam) == SearchNext) search(false);
@@ -885,7 +946,10 @@ Window::Window(LaunchOptions options, Config config) : config_(std::move(config)
     sessions_.retired_.reserve(32);
 }
 
-Window::~Window() = default;
+Window::~Window() {
+    if (searchFont_) DeleteObject(searchFont_);
+    if (searchBrush_) DeleteObject(searchBrush_);
+}
 
 bool registerWindowClass(HINSTANCE module) {
     instance = module;

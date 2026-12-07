@@ -822,6 +822,29 @@ int runWindowTests(bool simulateTimeout) {
                      "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
 
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        window.toggleSearch(true);
+        RECT edit{};
+        GetWindowRect(window.searchInput_, &edit);
+        MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
+        if (!require(window.searching() && window.searchFont_ && window.searchBrush_ &&
+                     !(GetWindowLongPtrW(window.searchInput_, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) &&
+                     edit.left > window.searchField_.left && edit.top > window.searchField_.top &&
+                     edit.right < window.searchField_.right && edit.bottom < window.searchField_.bottom &&
+                     (GetWindowLongPtrW(window.searchNext_, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
+                     (GetWindowLongPtrW(window.searchClose_, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
+                     "Search uses an inset native editor and styled buttons")) return false;
+        SendMessageW(window.searchInput_, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
+        SendMessageW(window.searchNext_, BM_CLICK, 0, 0);
+        if (!require(!window.searchStatus_.empty(), "Find displays a search result or progress")) return false;
+        const MSG escapeSearch{window.searchInput_, WM_KEYDOWN, VK_ESCAPE, 1};
+        if (!require(window.pretranslate(escapeSearch) && !window.searching() && window.searchStatus_.empty(),
+                     "Escape closes search and clears its status")) return false;
+        window.toggleSearch(true);
+        const MSG closeSearch{window.searchClose_, WM_KEYDOWN, VK_RETURN, 1};
+        if (!require(window.searching() && GetWindowTextLengthW(window.searchInput_) == 12 &&
+                     window.pretranslate(closeSearch) && !window.searching(),
+                     "Search keeps its query when reopened and Close responds to Enter")) return false;
+
         auto* session = window.terminal();
         const auto originalSize = TerminalTestAccess::requestedSize(*session);
         SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);

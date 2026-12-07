@@ -40,14 +40,20 @@ void Window::layout() {
         tab.hit = chrome_.tabs[i].hit;
         tab.close = chrome_.tabs[i].close;
     }
-    bool searching = searchInput_ && IsWindowVisible(searchInput_);
     int top = header();
-    if (searching) {
-        int inputWidth = std::min(scale(260), std::max(scale(100), static_cast<int>(client.right) - scale(185)));
-        MoveWindow(searchInput_, scale(12), top + scale(5), inputWidth, scale(25), TRUE);
-        MoveWindow(searchNext_, scale(18) + inputWidth, top + scale(5), scale(60), scale(25), TRUE);
-        MoveWindow(searchClose_, scale(82) + inputWidth, top + scale(5), scale(32), scale(25), TRUE);
-        top += scale(36);
+    if (searching()) {
+        const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
+        const int height = scale(28), gap = scale(6), inset = scale(8);
+        const int y = top + gap, lineHeight = scale(18);
+        searchField_ = sizeRect(inset, y, inputWidth, height);
+        MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
+                   inputWidth - inset * 2, lineHeight, TRUE);
+        int x = searchField_.right + gap;
+        MoveWindow(searchNext_, x, y, scale(54), height, TRUE);
+        x += scale(54) + gap;
+        MoveWindow(searchClose_, x, y, scale(54), height, TRUE);
+        searchResult_ = {x + scale(64), y, client.right - inset, y + height};
+        top += height + 2 * gap;
     }
     if (!sessions_.tabs_.empty()) layoutPane(*sessions_.tabs_[sessions_.active_].root, sizeRect(0, top, client.right, client.bottom - top));
 }

@@ -107,6 +107,9 @@ Pane* paneAt(Pane& pane, POINT point);
 uint32_t blend(uint32_t base, uint32_t ink, unsigned amount);
 COLORREF winColor(uint32_t color);
 bool highContrastEnabled();
+void styleChromeButton(HWND button);
+bool chromeButtonHovered(HWND button);
+void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
 const wchar_t* recoveryLabel(RecoveryAction action);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
 HWND createWindow(LaunchOptions options, Config config = readConfig());
@@ -183,6 +186,8 @@ private:
     void recover();
     void readAccessibility(AccessibilitySnapshot& snapshot);
     void toggleSearch(bool show);
+    void setSearchFont();
+    uint32_t searchColor(unsigned amount, int systemColor) const;
     void search(bool reverse);
     void resetSearch();
     void showSearchResult(std::optional<std::wstring> result);
@@ -193,6 +198,10 @@ private:
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
+    HFONT searchFont_{};
+    HBRUSH searchBrush_{};
+    RECT searchField_{}, searchResult_{};
+    bool searchHighContrast_ = false;
     Config config_;
     std::vector<ShortcutBinding> bindings_;
     Graphics graphics_;
