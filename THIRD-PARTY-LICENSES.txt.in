@@ -1,9 +1,9 @@
 Third-party runtime components distributed with Still Terminal
 
-Maple Mono 7.9 (embedded in Still.exe)
-Copyright 2022 The Maple Mono Project Authors
-License: SIL Open Font License 1.1 (licenses/maple-mono/OFL.txt)
-Release: https://github.com/subframe7536/maple-font/releases/tag/v7.9
+JetBrains Mono 2.304 (embedded in Still.exe)
+Copyright 2020 The JetBrains Mono Project Authors
+License: SIL Open Font License 1.1 (licenses/jetbrains-mono/OFL.txt)
+Release: https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304
 
 libghostty-vt @GHOSTTY_VERSION@ (ghostty-vt.dll)
 Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
