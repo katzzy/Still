@@ -19,9 +19,10 @@ constexpr const wchar_t* Operations[]{
     L"Start shell process", L"Session worker", L"Read console output", L"Write console input", L"Wait for child",
     L"Resize console", L"Update render snapshot", L"Create graphics device", L"Resize swap chain", L"Draw frame",
     L"Present frame", L"Dispatch window message", L"Handle keyboard message", L"Start Still", L"Select terminal font",
+    L"Initialize glyph atlas",
 };
 constexpr const wchar_t* Domains[]{L"Win32", L"HRESULT", L"Ghostty", L"Integrity", L"Version", L"Exception"};
-static_assert(std::size(Operations) == static_cast<size_t>(DiagnosticOperation::TerminalFont) + 1);
+static_assert(std::size(Operations) == static_cast<size_t>(DiagnosticOperation::TextAtlas) + 1);
 static_assert(std::size(Domains) == static_cast<size_t>(DiagnosticDomain::Exception) + 1);
 
 SRWLOCK lock = SRWLOCK_INIT;

@@ -24,6 +24,8 @@ From the repository root, run the build in PowerShell, then launch the Release e
 
 The script selects a Visual Studio generator, downloads and verifies the pinned Ghostty VT archive and Microsoft ConPTY NuGet package, builds the application and runtime files, and runs CTest. Keep local builds under `build\`. To switch Visual Studio versions or recover from an incompatible CMake cache, choose a fresh output directory.
 
+Windows CI enables `-WarningsAsErrors`. Use the same switch to reproduce its compiler warning checks locally.
+
 ```powershell
 .\scripts\build.ps1 -BuildDirectory build\vs-fresh
 ```
@@ -46,9 +48,11 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | CTest entry | Coverage |
 | --- | --- |
 | `git-bash-integration` | Shell launch and I/O, representative terminal applications, and native and VT input paths |
+| `shell-integration` | Automatic shell integration, prompt markers, working-directory reporting, and cursor settings |
+| `clipboard-paste` | Clipboard formats and paste errors on a private Windows clipboard |
 | `ghostty-loading` | Runtime dependency loading and failure handling |
 | `window-regressions` | Rendering, tab and pane behavior, input, search, paste, and window lifecycle |
-| `shutdown-deadline` | Deadline for quitting when a session stalls during shutdown |
+| `shutdown-deadline` | Isolation while another window remains open, and the deadline for quitting after the last window closes |
 
 Set `STILL_TEST_BASH` to the full path of a Git for Windows `bin\bash.exe` to test that installation. Set `STILL_TEST_CODEX` to the full path of an installed Codex CLI executable to include its sign-in-screen and quit check using a temporary Codex configuration.
 

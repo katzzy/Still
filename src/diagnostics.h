@@ -8,7 +8,7 @@
 enum class DiagnosticOperation {
     Ghostty, Conpty, OpenConsole, CreatePipes, CreatePseudoconsole, StartProcess, SessionWorker,
     ReadOutput, WriteInput, WaitForChild, ResizeConsole, Snapshot, GraphicsDevice, ResizeSwapChain,
-    Draw, Present, WindowMessage, KeyboardMessage, Startup, TerminalFont,
+    Draw, Present, WindowMessage, KeyboardMessage, Startup, TerminalFont, TextAtlas,
 };
 enum class DiagnosticDomain { Win32, HResult, Ghostty, Integrity, Version, Exception };
 

@@ -1,7 +1,16 @@
-MIT License
+Third-party runtime components distributed with Still Terminal
 
+libghostty-vt @GHOSTTY_VERSION@ (ghostty-vt.dll)
+Source: https://github.com/ghostty-org/ghostty
+Release: https://release.files.ghostty.org/libghostty-vt/@GHOSTTY_VERSION@/ghostty-vt-@GHOSTTY_VERSION@-x86_64-windows-gnu.zip
 Copyright (c) 2024 Mitchell Hashimoto, Ghostty contributors
-Copyright (c) Microsoft Corporation (Microsoft ConPTY and OpenConsole)
+
+Microsoft.Windows.Console.ConPTY @CONPTY_VERSION@ (conpty.dll and OpenConsole.exe)
+Source: https://github.com/microsoft/terminal
+Package: https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/@CONPTY_VERSION@
+Copyright (c) Microsoft Corporation
+
+MIT License (applies to both components above)
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

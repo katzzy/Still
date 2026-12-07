@@ -1,4 +1,5 @@
 #include "text_atlas.h"
+#include "diagnostics.h"
 
 #include <algorithm>
 #include <dwrite_2.h>
@@ -188,10 +189,12 @@ void TextAtlas::reset() {
     whiteBrush_.Reset();
     typography_.Reset();
     context_.Reset();
+    initializationFailure_ = S_OK;
 }
 
 bool TextAtlas::initialize(ID2D1DeviceContext* context, IDWriteFactory* factory) {
     if (context_) return true;
+    if (initializationFailure_ == E_NOINTERFACE) return false;
     ComPtr<ID2D1DeviceContext3> batches;
     ComPtr<IDWriteTypography> typography;
     ComPtr<ID2D1Bitmap1> white;
@@ -199,14 +202,24 @@ bool TextAtlas::initialize(ID2D1DeviceContext* context, IDWriteFactory* factory)
     constexpr uint32_t pixel = 0xffffffff;
     const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
         D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-    if (FAILED(context->QueryInterface(IID_PPV_ARGS(&batches))) || FAILED(factory->CreateTypography(&typography)) ||
-        FAILED(context->CreateBitmap(D2D1::SizeU(1, 1), &pixel, sizeof(pixel), &properties, &white)) ||
-        FAILED(context->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush))) return false;
+    auto result = context->QueryInterface(IID_PPV_ARGS(&batches));
+    if (SUCCEEDED(result)) result = factory->CreateTypography(&typography);
+    if (SUCCEEDED(result)) result = context->CreateBitmap(D2D1::SizeU(1, 1), &pixel, sizeof(pixel), &properties, &white);
+    if (SUCCEEDED(result)) result = context->CreateSolidColorBrush(D2D1::ColorF(D2D1::ColorF::White), &brush);
     for (const auto feature : {DWRITE_FONT_FEATURE_TAG_KERNING, DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES,
                                DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES,
                                DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES}) {
-        if (FAILED(typography->AddFontFeature({feature, 0}))) return false;
+        if (FAILED(result)) break;
+        result = typography->AddFontFeature({feature, 0});
     }
+    if (FAILED(result)) {
+        if (result != initializationFailure_) {
+            diagnose(DiagnosticOperation::TextAtlas, DiagnosticDomain::HResult, static_cast<uint32_t>(result));
+            initializationFailure_ = result;
+        }
+        return false;
+    }
+    initializationFailure_ = S_OK;
     context_ = std::move(batches);
     typography_ = std::move(typography);
     whitePixel_ = std::move(white);
@@ -260,7 +273,8 @@ void TextAtlas::drawBatch(const Batch& batch, ID2D1Bitmap1* bitmap) {
 
 bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
                      const std::array<ComPtr<IDWriteTextFormat>, 4>& fonts, std::span<const TextRow> rows,
-                     D2D1_RECT_F clip, float left, int cellWidth, int cellHeight, uint32_t background, bool textBlinkOn) {
+                     D2D1_RECT_F clip, float left, int cellWidth, int cellHeight,
+                     std::optional<uint32_t> background, bool textBlinkOn) {
     counters_ = {};
     if (rows.empty() || !initialize(context, factory)) return false;
     ++pass_;
@@ -343,10 +357,10 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
     drawn_.reserve(cells);
     for (const auto& row : rows) {
         const auto& line = *row.cells;
-        for (size_t first = 0; first < line.size();) {
+        for (size_t first = 0; background && first < line.size();) {
             size_t end = first + 1;
             while (end < line.size() && line[end].background == line[first].background) ++end;
-            if (line[first].background != background) {
+            if (line[first].background != *background) {
                 backgrounds_.sprites.push_back({D2D1::RectF(left + first * cellWidth, row.top,
                     left + end * cellWidth, row.top + cellHeight), {0, 0, 1, 1}, D2D1::ColorF(line[first].background)});
             }

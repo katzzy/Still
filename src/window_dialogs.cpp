@@ -277,11 +277,29 @@ void Window::paste() {
             !terminal() || terminal()->id() != session) return;
         result = terminal()->paste(text, true);
     }
-    if (result != PasteResult::Queued) {
-        MessageBoxW(window_, result == PasteResult::QueueFull
-            ? L"The text does not fit in the terminal input queue. Try a smaller paste or wait for the shell to catch up."
-            : L"The terminal could not accept the paste.", L"Paste failed", MB_OK | MB_ICONWARNING);
+    const wchar_t* message = L"The terminal could not accept the paste.";
+    switch (result) {
+    case PasteResult::Queued:
+        return;
+    case PasteResult::QueueFull:
+        message = L"The text does not fit in the terminal input queue. Try a smaller paste or wait for the shell to catch up.";
+        break;
+    case PasteResult::ClipboardBusy:
+        message = L"Could not open the clipboard. If another app is using it, try again in a moment.";
+        break;
+    case PasteResult::ClipboardDenied:
+        message = L"Clipboard access was denied.";
+        break;
+    case PasteResult::ClipboardUnavailable:
+        message = L"The clipboard has no readable text or supported image.";
+        break;
+    case PasteResult::ClipboardTooLarge:
+        message = L"The clipboard text exceeds the paste size limit. Copy a smaller selection.";
+        break;
+    default:
+        break;
     }
+    MessageBoxW(window_, message, L"Paste failed", MB_OK | MB_ICONWARNING);
 }
 
 bool Window::locateBash() {

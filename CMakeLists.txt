@@ -96,6 +96,7 @@ add_custom_target(still-shell-integration COMMAND "${CMAKE_COMMAND}" -E make_dir
 configure_file(src/still.manifest.in still.manifest @ONLY)
 configure_file(config.ini.example still-default.ini @ONLY NEWLINE_STYLE CRLF)
 configure_file(src/still.rc.in still.rc @ONLY)
+configure_file(THIRD-PARTY-LICENSES.txt.in THIRD-PARTY-LICENSES.txt @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n")
 
 function(add_still_window target)
@@ -114,7 +115,7 @@ add_still_window(Still)
 add_dependencies(Still still-shell-integration)
 install(TARGETS Still RUNTIME DESTINATION .)
 install(FILES "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" config.ini.example README.md README.zh-CN.md
-  LICENSE THIRD-PARTY-LICENSES.txt ${SHELL_INTEGRATION_SCRIPTS} DESTINATION .)
+  LICENSE "${CMAKE_CURRENT_BINARY_DIR}/THIRD-PARTY-LICENSES.txt" ${SHELL_INTEGRATION_SCRIPTS} DESTINATION .)
 install(FILES docs/user-guide.md docs/user-guide.zh-CN.md docs/still-terminal.jpg
   docs/pane-search.jpg docs/paste-review.jpg docs/installer-preferences.jpg DESTINATION docs)
 
@@ -123,11 +124,14 @@ if(BUILD_TESTING)
   add_executable(still-smoke tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration)
-  target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS)
+  set(smoke_watchdog_seconds 80)
+  math(EXPR smoke_ctest_seconds "${smoke_watchdog_seconds} + 10")
+  target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS STILL_SMOKE_WATCHDOG_SECONDS=${smoke_watchdog_seconds})
   target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32)
   add_test(NAME git-bash-integration COMMAND still-smoke)
   add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
+  add_test(NAME clipboard-paste COMMAND still-smoke --clipboard-paste)
   # Let Windows PowerShell find its own modules when CTest was launched from PowerShell 7.
   set_tests_properties(git-bash-integration shell-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
   add_test(NAME ghostty-loading COMMAND "${CMAKE_COMMAND}"
@@ -143,5 +147,6 @@ if(BUILD_TESTING)
   add_test(NAME window-regressions COMMAND still-window-tests)
   add_test(NAME shutdown-deadline COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:still-window-tests>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shutdown-deadline.cmake")
-  set_tests_properties(git-bash-integration shell-integration window-regressions ghostty-loading shutdown-deadline PROPERTIES TIMEOUT 45)
+  set_tests_properties(git-bash-integration shell-integration clipboard-paste PROPERTIES TIMEOUT ${smoke_ctest_seconds})
+  set_tests_properties(window-regressions ghostty-loading shutdown-deadline PROPERTIES TIMEOUT 45)
 endif()

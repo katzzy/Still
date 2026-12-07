@@ -61,7 +61,7 @@ private:
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
     bool drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F bounds, int padding, bool textBlinkOn);
-    void drawRows(D2D1_RECT_F bounds, float left, uint32_t background, bool textBlinkOn);
+    void drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn);
     void drawRowBackground(const TextRow& row, float left, uint32_t background);
     void drawRow(const TextRow& row, float left, bool textBlinkOn, std::span<const uint8_t> atlasDrawn);
     void drawImages(const Frame& frame, GhosttyImageLayer layer, float left, float top);

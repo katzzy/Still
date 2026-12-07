@@ -67,6 +67,7 @@ try {
     $app = Join-Path $portable 'Still.exe'
     $payload = @('Still.exe', 'ghostty-vt.dll', 'conpty.dll', 'OpenConsole.exe', 'LICENSE',
                  'THIRD-PARTY-LICENSES.txt', 'config.ini.example', 'README.md', 'README.zh-CN.md',
+                 'still-integration.bash', 'still-integration.ps1',
                  'docs/user-guide.md', 'docs/user-guide.zh-CN.md', 'docs/still-terminal.jpg',
                  'docs/pane-search.jpg', 'docs/paste-review.jpg', 'docs/installer-preferences.jpg')
     $files = Get-ChildItem -LiteralPath $portable -Recurse -File -Force | ForEach-Object {
