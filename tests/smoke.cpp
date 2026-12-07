@@ -793,6 +793,13 @@ void testTerminalState(HWND window, const Config& config) {
         require(screen(scroll).starts_with(L"ALTERNATE"), "Fullscreen TUI can draw in an alternate screen");
         TerminalTestAccess::output(scroll, "\x1b[?1049l");
         require(screen(scroll).find(L"ALTERNATE") == std::wstring::npos, "Exiting fullscreen restores the main grid");
+        scroll.select(2, 0, true, true);
+        require(scroll.hasSelection(), "Text in scrollback can be selected before clearing the screen");
+        scroll.clearScreen();
+        require(screen(scroll).find(L"line ") == std::wstring::npos && !scroll.hasSelection(),
+                "Clear Screen returns to the live viewport and clears the grid and selection");
+        scroll.scroll(-1000);
+        require(screen(scroll).find(L"line 0") != std::wstring::npos, "Clear Screen preserves scrollback");
     }
     {
         Terminal links(window, 7, config, config.directory);

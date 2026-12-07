@@ -637,24 +637,23 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_NCCALCSIZE: {
+        if (IsZoomed(window_)) return 0;
         RECT& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                               : *reinterpret_cast<RECT*>(lparam);
         const LONG top = client.top;
-        const UINT dpi = GetDpiForWindow(window_);
         DefWindowProcW(window_, message, wparam, lparam);
         client.top = top;
-        if (IsZoomed(window_))
-            client.top += GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
         return 0;
     }
     case WM_NCHITTEST: {
-        auto native = DefWindowProcW(window_, message, wparam, lparam);
-        if (native == HTLEFT || native == HTRIGHT || native == HTTOP || native == HTBOTTOM ||
-            native == HTTOPLEFT || native == HTTOPRIGHT || native == HTBOTTOMLEFT || native == HTBOTTOMRIGHT)
-            return native;
+        const bool maximized = IsZoomed(window_);
+        if (!maximized) {
+            auto native = DefWindowProcW(window_, message, wparam, lparam);
+            if (native >= HTLEFT && native <= HTBOTTOMRIGHT) return native;
+        }
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
-        if (!IsZoomed(window_) && point.y < scale(4)) return HTTOP;
+        if (!maximized && point.y < scale(4)) return HTTOP;
         if (int caption = chrome_.captionAt(point); caption >= 0) return CaptionHit[caption];
         if (point.y >= header()) return HTCLIENT;
         if (chrome_.containsTabControl(point)) return HTCLIENT;
@@ -689,6 +688,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_GETMINMAXINFO: {
         auto& info = *reinterpret_cast<MINMAXINFO*>(lparam);
         info.ptMinTrackSize = {scale(400), scale(230)};
+        MONITORINFO monitor{};
+        monitor.cbSize = sizeof(monitor);
+        if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+            const auto& work = monitor.rcWork;
+            info.ptMaxPosition = {work.left - monitor.rcMonitor.left, work.top - monitor.rcMonitor.top};
+            info.ptMaxSize = {work.right - work.left, work.bottom - work.top};
+        }
         return 0;
     }
     case WM_DPICHANGED: {

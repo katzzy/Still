@@ -111,6 +111,8 @@ public:
     std::wstring webLinkAt(int column, int row);
     void select(int column, int row, bool begin, bool word = false);
     void clearSearch();
+    void clearScreen();
+    bool hasSelection();
     std::wstring copy(std::string* html = nullptr);
     PasteResult pasteClipboard(still::ClipboardRead result, std::wstring_view text);
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
