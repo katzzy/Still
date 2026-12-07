@@ -2,9 +2,11 @@
 
 [Project home](../README.md) · [简体中文首页](../README.zh-CN.md)
 
-[Build from source](#build-from-source) · [Run tests](#run-tests) · [Find the code](#find-the-code) · [Package a release](#package-a-release) · [Validate a dependency update](#validate-a-dependency-update) · [Measure startup and rendering](#measure-startup-and-rendering)
+[Build from source](#build-from-source) · [Run tests](#run-tests) · [Static analysis and fuzz testing](#run-static-analysis-and-fuzz-testing) · [Find the code](#find-the-code) · [Package a release](#package-a-release) · [Validate a dependency update](#validate-a-dependency-update) · [Measure startup and rendering](#measure-startup-and-rendering)
 
-Still is a native Windows x64 application written in C++20. The Win32 window owns tabs, panes, and input routing. Each session uses Microsoft ConPTY for shell I/O and Ghostty VT for terminal state. Direct3D 11, Direct2D, and DirectWrite draw the window and terminal text.
+Still is a native Windows x64 application written in C++20. The Win32 UI thread owns tabs, panes, input routing, and rendering. Session workers launch shells and handle ConPTY I/O, and Ghostty VT maintains the terminal state. Direct3D 11 and Direct2D render the window, with DirectWrite for text and WARP as a software fallback. Pane surfaces retain unchanged rows, and a glyph atlas reuses text rasterizations.
+
+Each shell runs in a Windows job configured to end its process tree when the job closes. Window shutdown hands session cleanup to the workers. When all windows are closing, a five-second deadline bounds application exit if ConPTY or a session worker stalls. Open windows continue running while another window cleans up.
 
 ## Build from source
 
@@ -24,7 +26,7 @@ From the repository root, run the build in PowerShell, then launch the Release e
 
 The script selects a Visual Studio generator, downloads and verifies the pinned Ghostty VT archive and Microsoft ConPTY NuGet package, builds the application and runtime files, and runs CTest. Keep local builds under `build\`. To switch Visual Studio versions or recover from an incompatible CMake cache, choose a fresh output directory.
 
-For direct CMake builds, set `GHOSTTY_ARCHIVE` to the pinned ZIP path. If an existing cache uses the legacy `GHOSTTY_ROOT` directory hint, pass `-U GHOSTTY_ROOT -DGHOSTTY_ARCHIVE=<zip-path>` when reconfiguring.
+For direct CMake builds, set `GHOSTTY_ARCHIVE` to the pinned ZIP and `CONPTY_ROOT` to the extracted Microsoft ConPTY NuGet package. CMake verifies the Ghostty archive before extraction and checks the runtime binary hashes. If an existing cache uses the legacy `GHOSTTY_ROOT` directory hint, pass `-U GHOSTTY_ROOT -DGHOSTTY_ARCHIVE=<zip-path>` when reconfiguring.
 
 Windows CI enables `-WarningsAsErrors`. Use the same switch to reproduce its compiler warning checks locally.
 
@@ -92,15 +94,16 @@ The default fuzz run mutates 20,000 inputs per parser using seed 127355. It chec
 | Window keyboard, mouse, and IME routing | `src/window_input.cpp` |
 | Tabs, panes, and session lifetime | `src/window_sessions.cpp` |
 | Window rendering, UIA snapshots, and frame benchmarks | `src/window_view.cpp`, `src/window_benchmark.cpp` |
-| Clipboard and dialogs | `src/window_dialogs.cpp` |
+| Clipboard and dialogs | `src/clipboard.cpp`, `src/window_dialogs.cpp` |
 | Shell startup, ConPTY I/O, and session workers | `src/terminal_session.cpp` |
 | Runtime verification and dependency loading | `src/terminal_runtime.cpp` |
 | Render snapshots and Kitty image pixels | `src/terminal_frame.cpp` |
 | Ghostty VT state and terminal interaction | `src/terminal.cpp` |
 | Session keyboard encoding and runtime diagnostics | `src/keyboard.cpp`, `src/diagnostics.cpp` |
-| Direct3D 11, Direct2D, and DirectWrite rendering | `src/graphics.cpp` |
+| Direct3D 11, Direct2D, DirectWrite, and the glyph atlas | `src/graphics.cpp`, `src/text_atlas.cpp` |
 | INI parsing, shell lookup, and environment | `src/config.cpp` |
-| Windows UI Automation providers | `src/accessibility.cpp` |
+| Shell integration scripts | `scripts/still-integration.bash`, `scripts/still-integration.ps1` |
+| Windows UI Automation providers and text ranges | `src/accessibility.cpp`, `src/accessibility_text.cpp` |
 | Regression scenarios and Windows CI | `tests/` and `.github/workflows/windows-ci.yml` |
 
 For a pull request, describe the user-visible change and how you verified it. Include screenshots for visible UI changes and check Windows CI before requesting review.
@@ -141,6 +144,6 @@ Collect a baseline and an output stress run from the repository root.
 .\scripts\benchmark.ps1 -Count 10 -Stress -OutputFile build\stress.json
 ```
 
-The script records when Still first presents a frame and when Git Bash can execute a command. The stress run adds a stream of terminal output and measures input-to-echo presentation latency, failed presents, and the longest gap between presents.
+The script measures two startup milestones separately, the first presented frame and the first command Git Bash can execute. Each sample records the rendering backend as `hardware` or `warp`. The stress run adds a stream of terminal output and measures input-to-echo presentation latency, failed presents, and the longest gap between presents.
 
-Use `-Executable` to measure another build, `-CleanBash` to skip Bash startup files, and `-Warp` to force software rendering. Include the Windows version, shell version, executable, and benchmark options when sharing results.
+Use `-Executable` to measure another build, `-CleanBash` to skip Bash startup files, and `-Warp` to force software rendering. Still's automatic shell integration is disabled in benchmark mode. When sharing results, include the Windows version, hardware, shell version, executable, and benchmark options.

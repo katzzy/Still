@@ -4,15 +4,16 @@
 
 **A native Windows terminal for everyday shells and interactive command-line tools.**
 
-Run PowerShell, Command Prompt, and Git Bash side by side. Keep a build running while you work in Codex CLI or Claude Code, search the output in one pane, and review multiline commands before sending them to the shell.
+Keep a build running next to the shell you’re working in. Still brings PowerShell, Command Prompt, Git Bash, and tools like Codex CLI and Claude Code together in a compact Windows window.
 
 ![Still Terminal with PowerShell and Command Prompt tabs, and side-by-side panes showing Git status and CTest results](docs/still-terminal.jpg)
 
 ## Why Still?
 
-- **GPU-accelerated rendering on Windows.** Still uses Direct3D 11 and Direct2D for rendering and DirectWrite for text. If hardware initialization fails, Still falls back to WARP software rendering. Glyph caching and incremental row redraws reduce rendering work as output arrives. Ghostty VT handles terminal emulation, and Microsoft ConPTY connects shell sessions.
-- **Room for terminal apps to use their own shortcuts.** The `tui` preset passes keys such as Alt+letter to the running app. Still also supports the Kitty keyboard protocol and inline previews for static Kitty images. The sample configuration includes launch profiles for Codex CLI and Claude Code. [Example configuration](config.ini.example)
-- **Keep several tasks in view.** Drag tabs to reorder them and split a tab right or down into independent sessions. Search the active pane’s scrollback, edit multiline clipboard text before sending it, and save reusable launch profiles with their own arguments, working directory, and environment variables. [User guide](docs/user-guide.md)
+- **Quick to open and responsive as output scrolls.** Still starts shell sessions off the UI thread and uses GPU acceleration, cached glyphs, and incremental row redraws to keep rendering work down. It falls back to WARP software rendering if hardware initialization fails. [Startup and rendering benchmarks](https://github.com/katzzy/Still/blob/HEAD/docs/development.md#measure-startup-and-rendering)
+- **Close a session and move on.** Still cleans up the session’s process tree in the background when you close its pane, tab, or window. If cleanup stalls after the last window closes, a timeout lets Still exit. [Session lifecycle](docs/user-guide.md#close-a-session)
+- **Find the command or output you need.** Keep tasks visible in independent panes, search one pane’s scrollback, and jump between prompts in supported shells. New sessions can pick up the current directory, and multiline paste gives you a chance to edit before sending. [User guide](docs/user-guide.md)
+- **Set up terminal apps once.** Launch profiles save the command, arguments, working directory, and environment. The `tui` preset leaves common shortcuts to the running app, and Kitty support adds extended keyboard input and inline static image previews. [Codex CLI and Claude Code examples](config.ini.example)
 
 ## Install
 
@@ -47,4 +48,4 @@ Build on Windows x64 with Visual Studio’s **Desktop development with C++** wor
 
 When reporting a terminal issue, include your Windows version, the shell or application involved, and steps to reproduce it. The development guide covers build requirements, regression tests, packaging, and how to measure startup and rendering. [Development guide](https://github.com/katzzy/Still/blob/HEAD/docs/development.md)
 
-Still Terminal is open source under the MIT License. [License](LICENSE) · [Third-party notices](THIRD-PARTY-LICENSES.txt)
+Still Terminal is open source under the MIT License. Release packages include third-party notices in `THIRD-PARTY-LICENSES.txt`. [License](LICENSE) · [Third-party notice template](https://github.com/katzzy/Still/blob/HEAD/THIRD-PARTY-LICENSES.txt.in)
