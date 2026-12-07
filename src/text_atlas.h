@@ -14,6 +14,8 @@
 struct TextRow {
     const std::vector<Cell>* cells;
     float top;
+    std::optional<size_t> cursorColumn{};
+    std::span<const uint8_t> shaped{};
 };
 
 inline unsigned fontFormat(const Cell& cell) {

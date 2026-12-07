@@ -12,7 +12,7 @@ enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class KeyboardMode { Native, Vt };
-inline constexpr wchar_t DefaultTerminalFont[] = L"Consolas";
+inline constexpr wchar_t DefaultTerminalFont[] = L"Maple Mono";
 inline constexpr int MinFontPoints = 8, MaxFontPoints = 36;
 
 using Settings = std::vector<std::pair<std::wstring, std::wstring>>;
@@ -43,6 +43,7 @@ struct SessionConfig {
 struct Config : SessionConfig {
     Shell shell = Shell::PowerShell;
     std::wstring font = DefaultTerminalFont;
+    bool fontLigatures = true;
     float points = 12;
     int padding = 12;
     uint32_t background = 0x15171b;

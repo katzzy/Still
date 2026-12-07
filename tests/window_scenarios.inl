@@ -396,6 +396,88 @@ bool testTerminalFonts(HWND hwnd) {
     return true;
 }
 
+bool testProgrammingLigatures(HWND hwnd) {
+    Graphics graphics;
+    Config config;
+    if (!graphics.initialize(hwnd, config) || GraphicsTestAccess::font(graphics) != DefaultTerminalFont) return false;
+
+    constexpr int columns = 8, rows = 3;
+    Frame frame;
+    frame.background = 0x15171b;
+    frame.rows.resize(rows);
+    for (auto& row : frame.rows) {
+        for (wchar_t ch : std::wstring_view(L"a->b x  "))
+            row.push_back({std::wstring(1, ch), 0xe2e4e9, frame.background});
+    }
+    const auto render = [&] {
+        const int width = columns * graphics.cellWidth(), height = rows * graphics.cellHeight();
+        if (!graphics.begin(width, height, frame.background)) return std::vector<uint32_t>{};
+        graphics.terminal(0, frame, {0, 0, width, height}, 0, true, false, true);
+        return GraphicsTestAccess::readFrame(graphics);
+    };
+
+    for (UINT dpi : {96u, 144u}) {
+        const auto fail = [dpi](const char* stage) {
+            std::fprintf(stderr, "Ligature check at %u DPI failed during %s.\n", dpi, stage);
+            return false;
+        };
+        config.fontLigatures = false;
+        frame.rows[2][2].selected = false;
+        frame.rowStates = {{1}, {2}, {3}};
+        frame.cursor = {};
+        graphics.resetDevice();
+        if (!graphics.initialize(hwnd, config) || !graphics.setFont(config.points, dpi)) return fail("plain font setup");
+        const auto plain = render();
+        frame.rowStates.clear();
+        GraphicsTestAccess::directText(graphics, true);
+        const auto plainDirect = render();
+        GraphicsTestAccess::directText(graphics, false);
+        frame.rowStates = {{1}, {2}, {3}};
+        const int cellWidth = graphics.cellWidth(), cellHeight = graphics.cellHeight();
+        const int width = columns * cellWidth;
+        if (plain.size() != static_cast<size_t>(width) * rows * cellHeight || plainDirect.size() != plain.size())
+            return fail("plain rendering");
+        const auto matches = [&](const auto& baseline, const auto& pixels, int row, int first, int end) {
+            for (int y = row * cellHeight; y < (row + 1) * cellHeight; ++y) {
+                const size_t start = y * width + first * cellWidth;
+                const size_t stop = y * width + end * cellWidth;
+                if (!std::equal(baseline.begin() + start, baseline.begin() + stop, pixels.begin() + start)) return false;
+            }
+            return true;
+        };
+
+        config = Config{};
+        graphics.resetDevice();
+        if (!graphics.initialize(hwnd, config) || !graphics.setFont(config.points, dpi) ||
+            graphics.cellWidth() != cellWidth || graphics.cellHeight() != cellHeight) return fail("fixed grid setup");
+        frame.rows[2][2].selected = true;
+        const auto shaped = render();
+        if (shaped.size() != plain.size() || !GraphicsTestAccess::retained(graphics, 0)) return fail("initial draw");
+        if (matches(plain, shaped, 0, 1, 3)) return fail("arrow substitution");
+        if (!matches(plain, shaped, 0, 3, columns)) return fail("following columns");
+        if (!matches(plain, shaped, 2, 0, columns)) return fail("selection boundary");
+
+        frame.cursor.visible = frame.cursor.viewport_has_value = frame.cursor.blinking = true;
+        frame.cursor.viewport_x = 1;
+        const auto first = render();
+        if (first.size() != plain.size() || !matches(plain, first, 0, 0, columns) || matches(plain, first, 1, 1, 3) ||
+            GraphicsTestAccess::paintedRows(graphics) != 1) return fail("first cursor row");
+        frame.cursor.viewport_x = 2;
+        frame.cursor.viewport_y = 1;
+        const auto second = render();
+        if (second.size() != plain.size() || matches(plain, second, 0, 1, 3) || !matches(plain, second, 1, 0, columns) ||
+            GraphicsTestAccess::paintedRows(graphics) != 2) return fail("cursor row change");
+
+        frame.rowStates.clear();
+        GraphicsTestAccess::directText(graphics, true);
+        const auto direct = render();
+        GraphicsTestAccess::directText(graphics, false);
+        if (direct.size() != plain.size() || matches(plainDirect, direct, 0, 1, 3) ||
+            !matches(plainDirect, direct, 1, 1, 3)) return fail("direct text rendering");
+    }
+    return true;
+}
+
 int runWindowTests(bool simulateTimeout) {
     LaunchOptions options;
     if (simulateTimeout) options.shell = Shell::Cmd;
@@ -461,6 +543,9 @@ int runWindowTests(bool simulateTimeout) {
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
         if (!require(testTerminalFonts(hwnd), "Terminal fonts preserve fixed grid metrics and diagnose fallback"))
+            return false;
+        if (!require(testProgrammingLigatures(hwnd),
+                     "Programming ligatures preserve grid columns and break at cursor and selection boundaries"))
             return false;
         const auto startup = [&](LaunchOptions launch, const wchar_t* expectedProfile, const std::wstring& directory) {
             Config config;
@@ -560,6 +645,7 @@ int runWindowTests(bool simulateTimeout) {
         const bool seeded = ensureConfigFile(settings) && configValue(L"font") == defaultConfig.font &&
                             configValue(L"shell") == L"powershell" &&
                             configValue(L"font-size") == std::to_wstring(static_cast<int>(defaultConfig.points)) &&
+                            configValue(L"font-ligatures") == L"on" &&
                             configValue(L"padding") == std::to_wstring(defaultConfig.padding) &&
                             configValue(L"scrollback-mib") == std::to_wstring(defaultConfig.scrollback / (1024 * 1024)) &&
                             configValue(L"shortcut-style") == L"mac";
@@ -578,12 +664,14 @@ int runWindowTests(bool simulateTimeout) {
         const bool longCreated = ensureConfigFile(configPath());
         const bool invalidWritten = longCreated &&
             WritePrivateProfileStringW(L"terminal", L"shell", nullptr, longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"font-ligatures", nullptr, longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"font-size", L"17junk", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"padding", L"", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"scrollback-mib", L"999999999999", longConfig.c_str());
         const auto defaults = readConfig();
         const bool validWritten = invalidWritten &&
             WritePrivateProfileStringW(L"terminal", L"shell", L"CMD", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"terminal", L"font-ligatures", L"OFF", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"shortcut-style", L"tui", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"input-mode", L"vt", longConfig.c_str()) &&
@@ -622,6 +710,8 @@ int runWindowTests(bool simulateTimeout) {
                      configured.profiles[0].keyboardMode == KeyboardMode::Native &&
                      configured.profiles[0].environment == Settings{{L"STILL_PROBE", L"some value"}},
                      "Existing INI handling supports Unicode launch profiles and shortcut overrides")) return false;
+        if (!require(defaults.fontLigatures && !configured.fontLigatures,
+                     "Programming ligatures are enabled by default and respect an explicit opt-out")) return false;
         {
             auto saved = std::exchange(window.config_, legacy);
             window.config_.defaultProfile.clear();

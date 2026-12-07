@@ -94,7 +94,8 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 | `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
 | `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
 | `directory` | `%USERPROFILE%` | 后备起始目录 |
-| `font` | `Consolas` | 本机已安装、各字形样式格宽一致的等宽字体族。指定的字体不可用或不兼容时，依次回退到 Consolas、Courier New。 |
+| `font` | `Maple Mono` | Still 内置的字体。也可指定本机已安装、各字形样式格宽一致的等宽字体族。指定的字体不可用或不兼容时，依次回退到 Maple Mono、Consolas、Courier New。 |
+| `font-ligatures` | `on` | Maple Mono 等支持编程连字的字体会对相邻的 ASCII 字符显示连字。字符各自保留原来的列，光标移到连字上时会显示独立字符。设为 `off` 可关闭。 |
 | `font-size` | `12` | 整数磅值，配置和缩放范围均为 8–36 |
 | `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | 十六进制 RGB 颜色 |

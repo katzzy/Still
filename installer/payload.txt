@@ -7,6 +7,7 @@ still-integration.bash|scripts/still-integration.bash
 still-integration.ps1|scripts/still-integration.ps1
 LICENSE|LICENSE
 THIRD-PARTY-LICENSES.txt|@CMAKE_CURRENT_BINARY_DIR@/THIRD-PARTY-LICENSES.txt
+licenses/maple-mono/OFL.txt|licenses/maple-mono/OFL.txt
 licenses/conpty/LICENSE|licenses/conpty/@CONPTY_VERSION@/LICENSE
 licenses/conpty/NOTICE.md|licenses/conpty/@CONPTY_VERSION@/NOTICE.md
 licenses/ghostty-vt/LICENSE|@GHOSTTY_LICENSE@
