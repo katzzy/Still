@@ -44,9 +44,9 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 - **检查多行粘贴。** 粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
 - **打开网页链接。** 使用 `mac` 预设时按住 **左 Alt**，`windows` 按住 **Ctrl**，`tui` 按住 **Ctrl+Shift**，再点击链接。终端里的 HTTP、HTTPS 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
 
-![分屏搜索框显示 window-regressions 的第 1 个匹配项，共 2 个，并在右侧分屏中高亮结果](pane-search.jpg)
+![Still 的搜索栏在右侧分屏中高亮 window-regressions 的唯一匹配项](pane-search.jpg)
 
-搜索框旁的计数只统计当前分屏。图中的两个匹配项都来自右侧的 CTest 输出。
+搜索框旁的计数只统计当前分屏。图中高亮的是右侧 CTest 输出里匹配的测试名称。
 
 ![多行粘贴审阅对话框显示两行可编辑的 PowerShell 命令，以及取消和粘贴到终端按钮](paste-review.jpg)
 

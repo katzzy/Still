@@ -44,9 +44,9 @@ Closing a pane, tab, or window stops its shell and the processes it started in t
 - **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
 - **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
 
-![Pane search showing match 1 of 2 for window-regressions and highlighting it in the right pane](pane-search.jpg)
+![Still's search bar highlights the only match for window-regressions in the right pane](pane-search.jpg)
 
-The match counter belongs to the active pane. In this example, Still finds two matches in the CTest output on the right.
+The match counter belongs to the active pane. Here, Still highlights the matching test name in the CTest output on the right.
 
 ![Review paste dialog with two editable PowerShell commands and the Cancel and Paste into terminal buttons](paste-review.jpg)
 
