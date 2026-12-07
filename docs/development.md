@@ -1,38 +1,46 @@
-# Building and releasing Still Terminal
+# Still Terminal developer guide
 
-[Home](../README.md) · [简体中文首页](../README.zh-CN.md)
+[Project home](../README.md) · [简体中文首页](../README.zh-CN.md)
 
-## Prerequisites
+[Build from source](#build-from-source) · [Run tests](#run-tests) · [Find the code](#find-the-code) · [Package a release](#package-a-release) · [Validate a dependency update](#validate-a-dependency-update) · [Measure startup and rendering](#measure-startup-and-rendering)
 
-- Windows x64 and Visual Studio or Visual Studio Build Tools with **Desktop development with C++**, including MSVC x64 and a Windows SDK.
-- CMake 3.24 or newer for Visual Studio 2022. Use CMake 4.2 or newer for Visual Studio 2026.
-- Git for Windows for the Git Bash integration test.
-- Inno Setup 6.3 or newer to build the installer and PowerShell 7 to run the package verifier.
+Still is a native Windows x64 application written in C++20. The Win32 window owns tabs, panes, and input routing. Each session uses Microsoft ConPTY for shell I/O and Ghostty VT for terminal state. Direct3D 11, Direct2D, and DirectWrite draw the window and terminal text.
 
-## Build and test
+## Build from source
 
-From the repository root, run the build script in PowerShell.
+| Tool | Requirement |
+| --- | --- |
+| Visual Studio or Visual Studio Build Tools | **Desktop development with C++**, x64 MSVC, and a Windows SDK |
+| CMake | 3.24 or newer with Visual Studio 2022. 4.2 or newer with Visual Studio 2026. |
+| Git for Windows | Used by the Git Bash shell integration test |
+| Inno Setup and PowerShell 7 | Inno Setup 6.3 or newer builds the installer. PowerShell 7 runs the package verifier. |
+
+From the repository root, run the build in PowerShell, then launch the Release executable.
 
 ```powershell
 .\scripts\build.ps1
+.\build\Release\Still.exe
 ```
 
-If Windows PowerShell blocks local scripts, use `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts\build.ps1`. This applies the policy to that process.
-
-The script selects a Visual Studio generator, downloads and verifies the pinned Ghostty VT archive and Microsoft ConPTY NuGet package, and builds `build\Release\Still.exe` with its runtime files. It runs CTest by default. If you change Visual Studio versions or have an incompatible CMake cache, use a fresh output directory.
+The script selects a Visual Studio generator, downloads and verifies the pinned Ghostty VT archive and Microsoft ConPTY NuGet package, builds the application and runtime files, and runs CTest. Keep local builds under `build\`. To switch Visual Studio versions or recover from an incompatible CMake cache, choose a fresh output directory.
 
 ```powershell
 .\scripts\build.ps1 -BuildDirectory build\vs-fresh
 ```
 
-To repeat the tests after a build, use the same CMake installation’s CTest. Set `STILL_TEST_BASH` to a Git for Windows `bin\bash.exe` to select a specific Git Bash installation. Set `STILL_TEST_CODEX` to the absolute path of an installed Codex CLI executable to include its sign-in-screen and quit check with a temporary Codex configuration directory.
+If Windows PowerShell blocks local scripts, launch the build with a process-scoped execution policy.
 
-With `STILL_TEST_CODEX` set, run `.\build\Release\still-smoke.exe --private-clipboard` to check Win32 Unicode and HTML clipboard formats and Codex image attachment. The probe creates a private Windows clipboard and uses a local Codex test configuration.
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File scripts\build.ps1
+```
 
-Use `--private-clipboard-preview` with a Codex release that supports Kitty previews to verify it sends thumbnail pixels with Still's default configuration.
+## Run tests
+
+Use the CTest executable from the same CMake installation as the build. Run the whole suite or select the native window scenarios.
 
 ```powershell
 ctest --test-dir build -C Release --output-on-failure
+ctest --test-dir build -C Release -R window-regressions --output-on-failure
 ```
 
 | CTest entry | Coverage |
@@ -42,34 +50,18 @@ ctest --test-dir build -C Release --output-on-failure
 | `window-regressions` | Rendering, tab and pane behavior, input, search, paste, and window lifecycle |
 | `shutdown-deadline` | Deadline for quitting when a session stalls during shutdown |
 
-For a TUI change, also check interactive typing and keybindings, multiline paste with a trailing newline, selection and scrolling while output arrives, and resizing a split. Exercise both inline and alternate-screen layouts when the app offers them.
+Set `STILL_TEST_BASH` to the full path of a Git for Windows `bin\bash.exe` to test that installation. Set `STILL_TEST_CODEX` to the full path of an installed Codex CLI executable to include its sign-in-screen and quit check using a temporary Codex configuration.
 
-## Package and verify
-
-The packaging command builds and tests the application, then creates the portable ZIP, installer, and `SHA256SUMS-<version>.txt`. The version comes from `CMakeLists.txt`. Use a fresh output directory for each version because the verifier expects one checksum manifest per directory.
+With `STILL_TEST_CODEX` set, the smoke executable can check Win32 clipboard formats and Codex image attachment on a private Windows clipboard. The preview test requires a Codex release that sends Kitty image previews.
 
 ```powershell
-.\scripts\build.ps1 -Package -OutputDirectory dist\candidate
-pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate
+.\build\Release\still-smoke.exe --private-clipboard
+.\build\Release\still-smoke.exe --private-clipboard-preview
 ```
 
-The portable package contains the executable, its runtime files, licenses, sample configuration, and the documentation linked from the README. The verifier checks the package hashes, extracts the ZIP to a path containing spaces and non-ASCII characters, and runs the dependency check.
+For terminal UI changes, also exercise typing and keybindings, multiline paste with a trailing newline, selection and scrolling while output arrives, and split resizing. If the application offers both inline and alternate-screen layouts, check both.
 
-To verify Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to test an upgrade.
-
-```powershell
-pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate -InstallLifecycle
-```
-
-For signed packages, supply `-SigningThumbprint <thumbprint>`, `-SignTool <path>`, and `-TimestampUrl <url>` to the packaging command along with `-RequireSigned`. The build signs the application and installer before computing package hashes. Pass `-RequireSigned` to the verifier to require valid signatures.
-
-## Validate a dependency update
-
-Run **Windows CI** manually and choose `ghostty` or `conpty`. Supply the upstream release version plus independently verified archive and runtime DLL hashes. A ConPTY candidate also needs the hash of `OpenConsole.exe`. The workflow changes one input manifest for the candidate build and runs the native input, rendering, packaging, and disposable-profile installer checks. Push and pull request builds continue to use the checked-in pins.
-
-For a local run, pass the same values to `scripts/dependency-candidate.ps1` with a fresh `-OutputFile`. Supply that file to `scripts/build.ps1 -Package` as `-GhosttyManifest` or `-ConptyManifest`. Use fresh build and package directories, and use `-DependencyDirectory` to isolate the download cache if needed. Run `verify-package.ps1` on the package output. Review the upstream changes and hashes before updating only the matching checked-in manifest. Reverting that manifest and rebuilding restores the previous release combination.
-
-## Source map
+## Find the code
 
 | Area | Location |
 | --- | --- |
@@ -86,11 +78,44 @@ For a local run, pass the same values to `scripts/dependency-candidate.ps1` with
 | Windows UI Automation providers | `src/accessibility.cpp` |
 | Regression scenarios and Windows CI | `tests/` and `.github/workflows/windows-ci.yml` |
 
+For a pull request, describe the user-visible change and how you verified it. Include screenshots for visible UI changes and check Windows CI before requesting review.
+
+## Package a release
+
+Keep release ZIPs, installers, and checksum manifests under `dist\`. Use a fresh subdirectory for each version because the verifier expects one checksum manifest per directory. The package version comes from `CMakeLists.txt`.
+
+```powershell
+.\scripts\build.ps1 -Package -OutputDirectory dist\candidate
+pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate
+```
+
+Packaging builds and tests the application, then creates the portable ZIP, installer, and `SHA256SUMS-<version>.txt`. The portable ZIP contains the executable, runtime files, licenses, sample configuration, and both user guides. Verification checks the package hashes and expected files, then runs the dependency check from a directory whose name contains spaces and non-ASCII characters.
+
+To verify Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle check from a disposable Windows user profile. Add `-PreviousInstaller <path>` to cover upgrades.
+
+```powershell
+pwsh -File .\scripts\verify-package.ps1 -Directory dist\candidate -InstallLifecycle
+```
+
+To sign the application and installer before hashing, supply `-SigningThumbprint <thumbprint>`, `-SignTool <path>`, and `-TimestampUrl <url>` with `-RequireSigned` to the build script. Pass `-RequireSigned` to the verifier to require valid signatures.
+
+## Validate a dependency update
+
+Run **Windows CI** manually, choose `ghostty` or `conpty`, and provide the upstream version and independently verified hashes for the archive and runtime DLL. A ConPTY update also needs the hash for `OpenConsole.exe`. The candidate workflow changes the selected manifest for that run and exercises native input, rendering, packaging, and the installer lifecycle. Push and pull request builds use the checked-in pins.
+
+To run the same validation locally, pass the candidate details to `scripts\dependency-candidate.ps1` with a fresh `-OutputFile`. Pass that manifest to `scripts\build.ps1 -Package` using `-GhosttyManifest` or `-ConptyManifest`. Choose fresh build and package directories and, if needed, use `-DependencyDirectory` for a separate download cache. Verify the resulting package.
+
+Review the upstream changes and hashes before updating the matching manifest in the repository. Restoring that manifest and rebuilding restores the previous dependency combination.
+
 ## Measure startup and rendering
+
+Collect a baseline and an output stress run from the repository root.
 
 ```powershell
 .\scripts\benchmark.ps1 -Count 10 -OutputFile build\startup.json
 .\scripts\benchmark.ps1 -Count 10 -Stress -OutputFile build\stress.json
 ```
 
-The script measures the first presented frame and when Git Bash can execute a command. `-Stress` adds a stream of terminal output and measures input-to-echo presentation latency, failed presents, and the longest gap between presents. Use `-Executable` for a build outside the default output directory, `-CleanBash` to skip Bash startup files, and `-Warp` to force software rendering. Record the OS, shell version, executable, and benchmark options with any results you share.
+The script records when Still first presents a frame and when Git Bash can execute a command. The stress run adds a stream of terminal output and measures input-to-echo presentation latency, failed presents, and the longest gap between presents.
+
+Use `-Executable` to measure another build, `-CleanBash` to skip Bash startup files, and `-Warp` to force software rendering. Include the Windows version, shell version, executable, and benchmark options when sharing results.

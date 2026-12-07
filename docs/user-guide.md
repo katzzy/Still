@@ -1,12 +1,20 @@
-# Using Still Terminal
+# Still Terminal user guide
 
-[简体中文](user-guide.zh-CN.md) · [Home](../README.md)
+[简体中文](user-guide.zh-CN.md) · [Project home](../README.md)
 
-## Tabs, panes, and working directories
+[Sessions and folders](#sessions-and-folders) · [Search, copy, and paste](#search-copy-and-paste) · [Terminal apps](#terminal-apps) · [Configuration](#configuration-file) · [Shortcuts](#keyboard-shortcuts) · [Compatibility](#terminal-compatibility) · [Troubleshooting](#troubleshooting)
 
-Use **+** to start the default session and the adjacent arrow to choose a shell or launch profile. Drag tabs to reorder them. A split starts a separate session using the active pane’s shell or profile. Drag the divider to resize the panes.
+## Sessions and folders
 
-To choose the first session’s working directory, use **Open Still here** in File Explorer or run this from the directory containing `Still.exe`.
+### Set up your workspace
+
+- Click **+** to open the default session. Use the adjacent arrow to choose another shell or a saved launch profile. Drag tabs to reorder them.
+- Press **Left Alt+D** to split right or **Left Alt+Shift+D** to split down with the default shortcuts. Each pane runs a separate session using the active pane's shell or profile. Drag the divider to resize the panes.
+- Open a folder in File Explorer and choose **Open Still here** if you enabled the option during installation. On Windows 11, look under **Show more options**.
+
+### Launch from another shell
+
+Run these examples from the folder containing `Still.exe`. The last example uses a profile named **Build Tools** from your configuration.
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
@@ -15,51 +23,53 @@ To choose the first session’s working directory, use **Open Still here** in Fi
 .\Still.exe --help
 ```
 
-`--shell` accepts `bash`, `cmd`, `powershell`, and `pwsh`. `--profile` accepts a launch profile name from `config.ini`. Choose one of the two for the first tab. An explicit `--working-directory` takes precedence over the profile's directory, followed by the general fallback.
+Use either `--shell` or `--profile` to choose what opens in the first tab. Built-in shell names are `bash`, `cmd`, `powershell`, and `pwsh`.
 
-A shell can report its current local directory to Still via OSC 7. Still uses that directory for ordinary new tabs, panes, and windows when available. A new tab with a launch profile uses the profile’s `directory` if set, and a split of a profile session can reuse its original starting folder. Set `directory` under `[terminal]` for the general fallback.
+The first session uses the folder passed on the command line, then the launch profile's `directory`, then the fallback `directory` under `[terminal]`. When a running shell reports its current local folder through OSC 7, ordinary new tabs, panes, and windows can start there. A profile chosen for a new tab uses its configured directory when present. Splitting a profile session can also reuse its original starting folder.
 
-## Search, select, and paste
+## Search, copy, and paste
 
-- **Search** opens a text field for the active pane. Press `Enter` for the next match, `Shift+Enter` for the previous match, or `Esc` to close it.
-- **Selection and scrolling** use the mouse. When an app such as Vim captures mouse input, hold `Shift` while dragging to select or while rolling the wheel to scroll the terminal’s history.
-- **Open web links** in your default browser by holding `Left Alt` (`mac`), `Ctrl` (`windows`), or `Ctrl+Shift` (`tui`) and left-clicking a link. This works with printed `http://` and `https://` URLs and OSC 8 hyperlinks to web pages.
-- **Multiline paste** opens an editor. `Enter` inserts a line break, **Paste into terminal** sends the edited text, and `Esc` cancels. Single-line text goes directly to the session.
+- **Find earlier output.** Open search in the active pane. Press **Enter** for the next match, **Shift+Enter** for the previous one, and **Esc** to close search.
+- **Select and copy output.** Drag over text and use the Copy shortcut. Still puts Unicode text and formatted HTML on the clipboard. If an app such as Vim has captured the mouse, hold **Shift** while dragging to select or while using the wheel to scroll terminal history.
+- **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
+- **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
 
-## Keyboard shortcuts
+## Terminal apps
 
-Choose a preset with `shortcut-style` under `[terminal]`. The default `mac` preset uses the left Alt key and leaves chords such as `Ctrl+C` to the shell. The `tui` preset leaves Alt letter keys, `Ctrl+Tab`, and `Shift+PageUp/PageDown` available to terminal apps.
+### Use the app's keyboard shortcuts
 
-| Action name | `mac` | `windows` | `tui` |
-| --- | --- | --- | --- |
-| `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
-| `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
-| `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
-| `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
-| `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
-| `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
-| `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
-| `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
-| `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
-| `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Mouse wheel |
-| `open-config` | Alt+, | Ctrl+, | Ctrl+, |
-| `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+Choose the `tui` shortcut preset when an app needs Alt+letter combinations, Ctrl+Tab, or Shift+PageUp/PageDown. For apps that use Ctrl+J to insert a line break, add `shift-enter=ctrl-j` to that app's launch profile.
 
-Override a preset binding in `[shortcuts]` using an action name from the table. Use `Ctrl`, `Shift`, or `Alt` with a letter, digit, or supported named key such as `PageUp`. Function keys `F1`–`F24` can also be used alone. Set a binding to `none` to disable it.
+Still uses Kitty keyboard encoding when the app negotiates it. With `input-mode=vt`, Shift+Tab and Esc use standard VT sequences. Still suppresses unmapped Shift+Enter and Ctrl+Enter so they do not submit commands as plain Enter.
 
-```ini
-[shortcuts]
-search=Ctrl+Shift+F
-paste=none
-```
+When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to the app. Use **Shift+wheel** for terminal history. While an app occupies the alternate screen, use the app's own history controls.
 
-## Configure Still
+### Attach a screenshot in Codex CLI
 
-The installer’s **Default shell** page lists the shells it detects on your computer. A fresh installation preselects Windows PowerShell. During an upgrade, **Keep my current default** retains your settings. Choosing a shell on this page also switches the default away from any custom launch profile.
+1. Copy the screenshot to the Windows clipboard.
+2. In native Windows Codex CLI, press **Ctrl+Alt+V**. If the clipboard contains only an image, Still's Paste shortcut also passes the request to the app. Use **Left Alt+V** in `mac` or **Ctrl+Shift+V** in `windows` and `tui`.
 
-In **Keyboard shortcuts**, choose Still's left Alt shortcuts, Windows style, or **Terminal apps first** (the `tui` preset). In **Personalize Still Terminal**, you can preview three font sizes and browse for a default starting folder. For a new configuration, Setup preselects the Still shortcut preset, 12 pt, and your home folder. If you already have a configuration, including one from the portable build, Setup defaults to keeping your settings. Custom shortcut bindings keep their priority over the selected preset. A folder passed on the command line or through **Open Still here** takes priority over this starting folder. Silent installation leaves the configuration alone.
+Still can display inline static image previews when the app sends them through the Kitty graphics protocol.
 
-Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. Still opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and creates it from the built-in defaults when needed. Keep its UTF-16 LE encoding when editing non-ASCII paths or font names. Save and restart Still to apply changes. The installer and portable ZIP both use this file for the current Windows account.
+### Share clipboard text with a profile
+
+For a trusted launch profile, use `clipboard-write=on` to let the focused pane write text via OSC 52, or `clipboard-read=on` to let it read text. Both settings default to off. Read access also applies to remote programs reached through the profile.
+
+## Configuration file
+
+### Edit settings
+
+Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. Still opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and creates it from the built-in defaults when needed. Keep its UTF-16 LE encoding for non-ASCII paths or font names. Save and restart Still to apply changes.
+
+The installer and portable ZIP share this file for the current Windows account. The repository includes examples for PowerShell 7, Codex CLI, and Claude Code. [Example configuration](../config.ini.example)
+
+### Choose settings at installation
+
+The installer lists detected shells on **Default shell**. A fresh installation preselects Windows PowerShell. An upgrade preselects **Keep my current default**. Selecting a shell makes it the default in place of a custom default profile.
+
+Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first** preset. Use **Personalize Still Terminal** to preview three font sizes or browse for a starting folder. With no existing configuration, Setup preselects Still shortcuts, 12 pt, and your home folder. If a configuration already exists, Setup defaults to keeping it, including settings created by the portable build. Custom shortcut bindings retain priority over the preset. A folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation leaves the configuration as it is.
+
+### Terminal settings
 
 | Setting in `[terminal]` | Default | Accepted values or purpose |
 | --- | --- | --- |
@@ -78,11 +88,9 @@ Open the configuration with `Left Alt+,` or `Ctrl+,`, depending on your preset. 
 | `default-profile` | Empty | Name of the launch profile to use by default |
 | `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
 
-See the [example configuration](../config.ini.example) for a ready-to-edit starting point.
-
 ### Launch profiles
 
-Define a `[profile:Name]` section, then select its name from the menu next to **+**. Set `default-profile=Name` under `[terminal]` to use it for standard launches and the **+** button. Splitting or restarting a failed session reuses its profile.
+Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
 
 ```ini
 [profile:PowerShell 7 (custom)]
@@ -94,23 +102,38 @@ directory=%USERPROFILE%
 EDITOR=notepad.exe
 ```
 
-`executable` can be an absolute path or an executable name on `PATH`. Use Windows command-line quoting in `arguments`. To launch a batch file, set `executable=cmd.exe` and invoke the file from `arguments`. `[environment:Name]` sets environment variables for that profile’s child process.
+Use an absolute path or an executable on `PATH`. Arguments follow Windows command-line quoting. For a batch file, use `cmd.exe` as the executable and invoke the file from `arguments`. The matching `[environment:Name]` section sets variables for that profile's child process.
 
-### Terminal apps
+## Keyboard shortcuts
 
-For apps such as Codex CLI and Claude Code, use the `tui` preset when you need their own keybindings. Set `shift-enter=ctrl-j` in a profile if the app uses Ctrl+J for a line break.
+Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left Alt key and passes chords such as Ctrl+C to the shell. The `windows` preset uses Windows-style shortcuts. The `tui` preset reserves common app keys described in [Terminal apps](#terminal-apps).
 
-To attach a screenshot in native Windows Codex CLI, copy it to the Windows clipboard and press `Ctrl+Alt+V`. Still's Paste shortcut also delegates to the app when the clipboard contains an image and no text. Use `Alt+V` in the default `mac` preset or `Ctrl+Shift+V` in the `windows` and `tui` presets.
+| Action name | `mac` | `windows` | `tui` |
+| --- | --- | --- | --- |
+| `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
+| `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
+| `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
+| `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
+| `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
+| `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
+| `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
+| `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
+| `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Mouse wheel |
+| `open-config` | Alt+, | Ctrl+, | Ctrl+, |
+| `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
-For a trusted profile, set `clipboard-write=on` to let the focused pane write clipboard text with OSC 52, or `clipboard-read=on` to let it read clipboard text. Both options default to off. Read access applies to programs running in that profile, including remote processes connected through it.
+Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it.
 
-When a client negotiates Kitty keyboard mode, Still uses that encoding. In `input-mode=vt`, Shift+Tab and Esc use standard VT sequences. Shift/Ctrl+Enter without an explicit mapping is suppressed to avoid submitting the command as a plain Enter.
-
-When a TUI has mouse reporting enabled, the `tui` preset passes `Ctrl+wheel` to the app. Use `Shift+wheel` to scroll terminal history. Use the app’s own history controls while it occupies the alternate screen.
+```ini
+[shortcuts]
+search=Ctrl+Shift+F
+paste=none
+```
 
 ## Terminal compatibility
 
-Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and OpenConsole for shell I/O, and DirectWrite for text. Sessions receive `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Still`.
+Still uses Ghostty VT for emulation, bundled Microsoft ConPTY and OpenConsole for shell I/O, and DirectWrite for text. Sessions receive `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Still`.
 
 | Area | Behavior |
 | --- | --- |
@@ -123,7 +146,15 @@ Still uses Ghostty VT for terminal emulation, the bundled Microsoft ConPTY and O
 
 ## Troubleshooting
 
-- **Copy diagnostics.** Use `Left Alt+Shift+F12` in Mac style or `Ctrl+Shift+F12` in Windows and TUI styles. The summary contains application and dependency versions and recent error codes. For startup failures, `Still.exe --dependency-report` prints dependency details when stdout is redirected.
-- **Git Bash is missing from the menu.** Select **Add Git Bash…** or fill in `bash` under `[terminal]`. Use the `bin\bash.exe` from Git for Windows.
-- **A dependency error appears at startup.** Extract or reinstall the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` beside `Still.exe` from the same release.
-- **A session starts in a different folder.** Check the profile’s `directory`, the shell’s startup scripts, and whether the previous session reported a local path via OSC 7.
+| Symptom | What to check |
+| --- | --- |
+| Git Bash is missing | Use **Add Git Bash…** to select the Git for Windows `bin\bash.exe`, or set `bash` under `[terminal]`. |
+| Still reports a missing dependency | Reinstall or extract the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` from the same release next to `Still.exe`. |
+| A session starts in another folder | Check the profile's `directory`, startup scripts that may change folders, and whether the preceding shell reported its current folder via OSC 7. |
+| Terminal app keys trigger Still shortcuts | Try the `tui` preset or remap the conflicting action in `[shortcuts]`. |
+
+To copy a diagnostic summary, press **Left Alt+Shift+F12** in `mac` or **Ctrl+Shift+F12** in `windows` and `tui`. It includes the Still and dependency versions and recent error codes. If Still fails to start, run the dependency report with redirected standard output.
+
+```powershell
+.\Still.exe --dependency-report > dependency-report.txt
+```

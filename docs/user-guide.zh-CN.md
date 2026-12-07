@@ -2,11 +2,19 @@
 
 [English](user-guide.md) · [项目首页](../README.zh-CN.md)
 
-## 标签页、分屏和工作目录
+[会话与目录](#会话与目录) · [搜索、复制和粘贴](#搜索复制和粘贴) · [终端应用](#终端应用) · [配置文件](#配置文件) · [快捷键](#快捷键) · [终端兼容性](#终端兼容性) · [排查问题](#排查问题)
 
-点击 **+** 启动默认会话，点击旁边的箭头选择 Shell 或启动配置。拖动标签页可以排序。拆分时，Still 会使用当前分屏的 Shell 或启动配置打开一个独立会话。拖动分隔线可以调整各分屏的大小。
+## 会话与目录
 
-如需指定首个会话的工作目录，可以从文件资源管理器的右键菜单选择 **Open Still here**，也可以在 `Still.exe` 所在目录运行以下命令。
+### 用标签页和分屏安排任务
+
+- 点击 **+** 打开默认会话，点击旁边的箭头选择其他 Shell 或启动配置。拖动标签页可调整顺序。
+- 默认快捷键 **左 Alt+D** 向右分屏，**左 Alt+Shift+D** 向下分屏。新分屏沿用当前分屏的 Shell 或启动配置，运行独立会话。拖动分隔线可调整大小。
+- 如果安装时启用了 **Open Still here**，可在资源管理器中右键单击一个文件夹，从该目录启动 Still。在 Windows 11 上，这项功能位于 **显示更多选项** 中。
+
+### 从命令行启动
+
+在 `Still.exe` 所在目录运行下列命令。第三条命令使用你在配置文件中定义的 **Build Tools** 启动配置。
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
@@ -15,51 +23,53 @@
 .\Still.exe --help
 ```
 
-`--shell` 支持 `bash`、`cmd`、`powershell` 和 `pwsh`。也可以用 `--profile` 指定 `config.ini` 中的启动配置名称。两项只能选其一，且仅作用于首个标签页。起始目录按 `--working-directory`、启动配置目录、通用后备目录的顺序选择。
+用 `--shell` 或 `--profile` 指定首个标签页的启动方式，两项只能选其一。内置 Shell 名称为 `bash`、`cmd`、`powershell` 和 `pwsh`。
 
-Shell 可通过 OSC 7 向 Still 报告当前本地目录。普通新标签页、分屏和窗口会优先使用这个目录。通过启动配置新建标签页时，如果该配置指定了 `directory`，则使用该目录。拆分使用启动配置的会话时，还可以沿用该会话的原始起始目录。`[terminal]` 下的 `directory` 是通用后备目录。
+首个会话优先使用命令行指定的目录，其次是启动配置的 `directory`，最后是 `[terminal]` 中的后备目录。Shell 通过 OSC 7 报告当前本地目录后，普通新标签页、分屏和窗口可以沿用该目录。通过启动配置新建标签页时，如果配置指定了目录，则使用该目录。拆分使用启动配置的会话时，还可沿用会话原来的起始目录。
 
-## 搜索、选择和粘贴
+## 搜索、复制和粘贴
 
-- **搜索**仅作用于当前分屏。按 `Enter` 跳到下一个匹配项，按 `Shift+Enter` 跳到上一个匹配项，按 `Esc` 关闭搜索。
-- **选择和滚动**可使用鼠标。如果 Vim 等程序捕获了鼠标，按住 `Shift` 再拖动鼠标选择文本，或滚动滚轮查看终端历史。
-- **打开网页链接**时，按住 `左 Alt`（`mac`）、`Ctrl`（`windows`）或 `Ctrl+Shift`（`tui`），再用鼠标左键点击。终端中显示的 `http://`、`https://` 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
-- **多行粘贴**会先打开编辑框。按 `Enter` 添加换行，点击 **Paste into terminal** 发送编辑后的文本，按 `Esc` 取消。单行文本会直接发送给会话。
+- **找回之前的输出。** 在当前分屏打开搜索。按 **Enter** 跳到下一个结果，按 **Shift+Enter** 跳到上一个，按 **Esc** 关闭搜索。
+- **选择并复制输出。** 用鼠标拖选文字，再按复制快捷键。Still 会同时提供 Unicode 纯文本和 HTML 富文本。如果 Vim 等应用捕获了鼠标，按住 **Shift** 再拖动可选中文字，按住 **Shift** 滚轮可浏览终端历史。
+- **检查多行粘贴。** 粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
+- **打开网页链接。** 使用 `mac` 预设时按住 **左 Alt**，`windows` 按住 **Ctrl**，`tui` 按住 **Ctrl+Shift**，再点击链接。终端里的 HTTP、HTTPS 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
 
-## 快捷键
+## 终端应用
 
-在 `[terminal]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt 键，并将 `Ctrl+C` 等组合键交给 Shell。`tui` 预设将 Alt 字母组合键、`Ctrl+Tab` 和 `Shift+PageUp/PageDown` 交给终端应用。
+### 使用应用自己的快捷键
 
-| 操作与配置键 | `mac` | `windows` | `tui` |
-| --- | --- | --- | --- |
-| 新建标签页 `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
-| 选择 Shell `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
-| 新建窗口 `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
-| 前后切换标签页 `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
-| 向右或向下分屏 `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
-| 前后切换分屏 `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
-| 关闭当前分屏或标签页 `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
-| 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
-| 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
-| 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
-| 打开配置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
-| 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+如果应用需要 Alt 加字母、Ctrl+Tab 或 Shift+PageUp/PageDown，选择 `tui` 快捷键预设。如果应用用 Ctrl+J 换行，可以在它的启动配置中设置 `shift-enter=ctrl-j`。
 
-在 `[shortcuts]` 中使用表中的配置键覆盖预设。可以用 `Ctrl`、`Shift` 或 `Alt` 搭配字母、数字或 `PageUp` 等按键，也可以单独使用 `F1` 到 `F24`。将绑定设为 `none` 可禁用对应快捷键。
+应用协商 Kitty 键盘模式后，Still 会使用该协议编码。在 `input-mode=vt` 模式下，Shift+Tab 和 Esc 使用标准 VT 序列。没有显式映射的 Shift+Enter 和 Ctrl+Enter 会被忽略，避免按普通 Enter 提交命令。
 
-```ini
-[shortcuts]
-search=Ctrl+Shift+F
-paste=none
-```
+应用启用鼠标报告后，`tui` 预设会把 **Ctrl+滚轮** 交给应用。用 **Shift+滚轮** 浏览终端历史。应用占用备用屏幕时，请使用应用自己的历史浏览操作。
+
+### 在 Codex CLI 中附加截图
+
+1. 将截图复制到 Windows 剪贴板。
+2. 在 Windows 原生 Codex CLI 中按 **Ctrl+Alt+V**。如果剪贴板里只有图片，也可以按 Still 的粘贴快捷键，由 Still 把请求交给应用。`mac` 预设用 **左 Alt+V**，`windows` 和 `tui` 用 **Ctrl+Shift+V**。
+
+应用通过 Kitty 图像协议发送静态图片时，Still 可以在终端内显示预览。
+
+### 为启动配置启用剪贴板文本访问
+
+对于受信任的启动配置，可设置 `clipboard-write=on`，允许焦点分屏通过 OSC 52 写入剪贴板文本，或设置 `clipboard-read=on` 允许读取。两项默认关闭。读取权限也会提供给通过该配置连接的远程程序。
 
 ## 配置文件
 
-安装器的 **Default shell** 页面会列出本机检测到的 Shell。全新安装时预选 Windows PowerShell，升级时预选 **Keep my current default**，保留当前设置。在此页面选定 Shell 后，它会取代原先设为默认项的自定义启动配置。
+### 打开并编辑配置
 
-在 **Keyboard shortcuts** 页面可选择 Still 的左 Alt 快捷键、Windows 风格或终端应用优先（`tui`）。在 **Personalize Still Terminal** 页面可预览三种字号，并浏览选择默认启动目录。没有配置文件时，安装器预选 Still 默认快捷键、12 pt 和用户主目录。已有配置时，包括便携版创建的配置，安装器默认保留每项设置。自定义快捷键仍优先于所选方案。通过命令行或资源管理器的 **Open Still here** 指定的目录优先于默认启动目录。静默安装保留配置原状。
+默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。Still 会用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，文件不存在时会用内置默认值创建。编辑中文路径或字体名时，请保留 UTF-16 LE 编码。保存后重启 Still 生效。
 
-按当前预设的 `左 Alt+,` 或 `Ctrl+,`，可在记事本中打开 `%LOCALAPPDATA%\Still Terminal\config.ini`。首次打开时，Still 会用内置默认值生成文件。编辑中文路径或字体名时，请保留 UTF-16 LE 编码。保存后重启 Still 生效。同一 Windows 用户的安装版和便携版共用该文件。
+同一 Windows 用户的安装版和便携版共用这个文件。仓库提供了 PowerShell 7、Codex CLI 和 Claude Code 的启动配置示例。 [配置示例](../config.ini.example)
+
+### 在安装时选择偏好
+
+安装器的 **Default shell** 页面会列出检测到的 Shell。全新安装预选 Windows PowerShell，升级时预选 **Keep my current default**。如果在这一步选定了 Shell，它会取代原先的默认启动配置。
+
+在 **Keyboard shortcuts** 页面可选 Still、Windows 或 **Terminal apps first** 预设。在 **Personalize Still Terminal** 页面可以预览三种字号并选择启动目录。没有配置文件时，安装器预选 Still 快捷键、12 pt 和用户主目录。已有配置时，安装器默认保留设置，包括便携版创建的设置。自定义快捷键优先于预设。命令行或资源管理器指定的文件夹优先于配置中的启动目录。静默安装保留现有配置。
+
+### 终端设置
 
 | `[terminal]` 配置项 | 默认值 | 取值或用途 |
 | --- | --- | --- |
@@ -78,11 +88,9 @@ paste=none
 | `default-profile` | 空 | 默认使用的启动配置名称 |
 | `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
 
-可参照[配置示例](../config.ini.example)修改。
-
 ### 启动配置
 
-定义 `[profile:名称]` 后，可以从 **+** 旁边的菜单启动它。在 `[terminal]` 下设定 `default-profile=名称`，可用于默认启动和 **+** 按钮。拆分或重启失败的会话会沿用原来的启动配置。
+在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
 
 ```ini
 [profile:PowerShell 7 (custom)]
@@ -94,23 +102,38 @@ directory=%USERPROFILE%
 EDITOR=notepad.exe
 ```
 
-`executable` 可填写绝对路径或 `PATH` 上的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。如需启动批处理文件，把 `executable` 设为 `cmd.exe`，再通过 `arguments` 指定批处理文件。`[environment:名称]` 为该配置的子进程设置环境变量。
+`executable` 可填写绝对路径或 `PATH` 中的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。要运行批处理文件，将 `executable` 设为 `cmd.exe`，再通过 `arguments` 调用批处理文件。使用同名的 `[environment:名称]` 为该配置的子进程设定环境变量。
 
-### 终端应用
+## 快捷键
 
-如果需要使用 Codex CLI、Claude Code 等应用自身的快捷键，可选用 `tui` 预设。若应用以 Ctrl+J 插入换行，可在启动配置中设置 `shift-enter=ctrl-j`。
+在 `[terminal]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt，并把 Ctrl+C 等组合键交给 Shell。`windows` 使用 Windows 风格的快捷键。`tui` 会把常用组合键留给[终端应用](#终端应用)。
 
-在 Windows 原生 Codex CLI 中附加截图时，先将截图复制到系统剪贴板，再按 `Ctrl+Alt+V`。剪贴板里只有图片时，Still 的粘贴快捷键也会把图片粘贴请求交给应用。默认 `mac` 预设用 `Alt+V`，`windows` 和 `tui` 预设用 `Ctrl+Shift+V`。
+| 操作与配置键 | `mac` | `windows` | `tui` |
+| --- | --- | --- | --- |
+| 新建标签页 `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
+| 选择 Shell `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
+| 新建窗口 `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
+| 前后切换标签页 `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
+| 向右或向下分屏 `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
+| 前后切换分屏 `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
+| 关闭当前分屏或标签页 `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
+| 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
+| 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
+| 打开配置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
+| 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
-对于受信任的启动配置，可设置 `clipboard-write=on`，允许焦点分屏通过 OSC 52 写入剪贴板文本，或设置 `clipboard-read=on` 允许读取文本。两项默认关闭。读取权限也适用于经该配置连接的远程程序。
+在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。
 
-客户端协商 Kitty 键盘协议时，Still 会使用该协议。在 `input-mode=vt` 下，Shift+Tab 和 Esc 使用标准 VT 序列。未配置映射的 Shift/Ctrl+Enter 会被忽略，避免按普通 Enter 提交命令。
-
-终端应用启用鼠标报告时，`tui` 预设会将 `Ctrl+滚轮` 交给应用。使用 `Shift+滚轮` 可滚动终端历史。应用占用备用屏幕时，请使用应用自己的历史浏览操作。
+```ini
+[shortcuts]
+search=Ctrl+Shift+F
+paste=none
+```
 
 ## 终端兼容性
 
-Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY 和 OpenConsole 处理 Shell 输入输出，DirectWrite 负责绘制文本。会话会收到 `TERM=xterm-256color`、`COLORTERM=truecolor` 和 `TERM_PROGRAM=Still`。
+Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY 和 OpenConsole 负责 Shell 输入输出，DirectWrite 负责绘制文本。会话收到 `TERM=xterm-256color`、`COLORTERM=truecolor` 和 `TERM_PROGRAM=Still`。
 
 | 范围 | 行为 |
 | --- | --- |
@@ -121,9 +144,17 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | Kitty 图像 | 支持直接传输 PNG、RGB 和 RGBA，以及分块、放置、分层和删除。首版支持范围为直接传输的静态图像。 |
 | 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作。搜索和多行粘贴编辑使用原生 Windows 控件。 |
 
-## 常见问题
+## 排查问题
 
-- **复制诊断。** Mac 预设用 `左 Alt+Shift+F12`，Windows 和 TUI 预设用 `Ctrl+Shift+F12`。摘要包含应用版本、依赖版本和近期错误码。应用启动失败时，可以重定向 `Still.exe --dependency-report` 的标准输出查看依赖检查结果。
-- **菜单里没有 Git Bash。** 点击 **Add Git Bash…**，或填写 `[terminal]` 下的 `bash`。请选择 Git for Windows 的 `bin\bash.exe`。
-- **启动时提示缺少或无法加载依赖。** 重新解压或安装完整软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。
-- **会话在其他文件夹启动。** 检查启动配置的 `directory`、Shell 的启动脚本，以及前一会话是否通过 OSC 7 报告了本地目录。
+| 遇到的问题 | 可以检查什么 |
+| --- | --- |
+| 菜单中没有 Git Bash | 用 **Add Git Bash…** 选择 Git for Windows 的 `bin\bash.exe`，或在 `[terminal]` 中设置 `bash`。 |
+| 启动时提示缺少依赖 | 重新安装或完整解压软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。 |
+| 会话在其他文件夹启动 | 检查启动配置的 `directory`、可能切换目录的 Shell 启动脚本，以及上一会话是否通过 OSC 7 报告过当前目录。 |
+| 应用快捷键触发了 Still 的操作 | 切换到 `tui` 预设，或在 `[shortcuts]` 中修改冲突的绑定。 |
+
+复制诊断摘要时，`mac` 预设用 **左 Alt+Shift+F12**，`windows` 和 `tui` 用 **Ctrl+Shift+F12**。摘要包含 Still 版本、依赖版本和近期错误码。如果 Still 无法启动，可将依赖报告重定向到文本文件。
+
+```powershell
+.\Still.exe --dependency-report > dependency-report.txt
+```
