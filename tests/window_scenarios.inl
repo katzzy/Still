@@ -273,12 +273,12 @@ bool testRetainedRendering(Graphics& graphics) {
 
 bool testShellMenuAppearance(HWND owner) {
     const Config config;
-    ShellPopup popup(96, config);
+    PopupMenu popup(96, config, ShellChosen);
     const std::wstring label = L"Build & Test";
     popup.append(label, 0, true);
     POINT anchor{};
     ClientToScreen(owner, &anchor);
-    if (!popup.show(owner, anchor)) return false;
+    if (!popup.show(owner, anchor, L"Choose Shell")) return false;
     wchar_t listText[32]{};
     const bool hasLabel = SendMessageW(popup.list, LB_GETTEXT, 0, reinterpret_cast<LPARAM>(listText)) ==
                           static_cast<LRESULT>(label.size()) && listText == label;
@@ -286,7 +286,7 @@ bool testShellMenuAppearance(HWND owner) {
     SendMessageW(popup.list, WM_KEYDOWN, VK_ESCAPE, 0);
     if (!borderless || !hasLabel || popup.window) return false;
     popup.append(L"Windows PowerShell", 2);
-    if (!popup.show(owner, anchor)) return false;
+    if (!popup.show(owner, anchor, L"Choose Shell")) return false;
     SendMessageW(popup.list, LB_SETCURSEL, 1, 0);
     SendMessageW(popup.list, WM_KEYDOWN, VK_RETURN, 0);
     MSG choice{};
@@ -625,7 +625,7 @@ int runWindowTests(bool simulateTimeout) {
         {
             auto saved = std::exchange(window.config_, legacy);
             window.config_.defaultProfile.clear();
-            ShellPopup missing(96, window.config_), installed(96, window.config_);
+            PopupMenu missing(96, window.config_, ShellChosen), installed(96, window.config_, ShellChosen);
             window.populateShellMenu(missing, false, false);
             window.populateShellMenu(installed, true, true);
             window.config_ = std::move(saved);
@@ -935,6 +935,31 @@ int runWindowTests(bool simulateTimeout) {
                      "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
 
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        window.terminal()->select(4, 4, true, true);
+        SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
+        auto* context = window.popup_.get();
+        const PopupMenu shellStyle(window.dpi_, window.config_, ShellChosen);
+        if (!require(context && context->window && context->commandMessage == TerminalMenuChosen &&
+                     context->surface == shellStyle.surface && context->highlight == shellStyle.highlight &&
+                     context->edge == shellStyle.edge && context->items.size() == 3 && context->items[1].enabled,
+                     "The terminal context menu shares the shell menu palette and enables Copy for selected text")) return false;
+        SendMessageW(context->list, WM_KEYDOWN, VK_ESCAPE, 0);
+        window.terminal()->select(4, 4, true);
+        SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
+        context = window.popup_.get();
+        if (!require(context && context->window && !context->items[1].enabled,
+                     "The context menu disables Copy without a selection")) return false;
+        SendMessageW(context->list, LB_SETCURSEL, 1, 0);
+        SendMessageW(context->list, WM_KEYDOWN, VK_RETURN, 0);
+        if (!require(context->window, "Activating the disabled Copy entry leaves the context menu open")) return false;
+        SendMessageW(context->list, LB_SETCURSEL, 2, 0);
+        SendMessageW(context->list, WM_KEYDOWN, VK_RETURN, 0);
+        MSG menuChoice{};
+        if (!require(!context->window && GetFocus() == hwnd &&
+                     PeekMessageW(&menuChoice, hwnd, TerminalMenuChosen, TerminalMenuChosen, PM_REMOVE) &&
+                     menuChoice.wParam == static_cast<WPARAM>(TerminalMenuAction::ClearScreen) &&
+                     static_cast<UINT_PTR>(menuChoice.lParam) == window.terminal()->id(),
+                     "Selecting a menu action restores terminal focus and targets the session that opened it")) return false;
         window.toggleSearch(true);
         RECT edit{};
         GetWindowRect(window.searchInput_, &edit);

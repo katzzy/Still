@@ -97,7 +97,7 @@ struct ShortcutBinding {
     GhosttyMods mods = 0;
 };
 
-struct ShellPopup;
+struct PopupMenu;
 std::vector<ShortcutBinding> readBindings(const Settings& settings);
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, const std::vector<ShortcutBinding>& bindings,
@@ -150,7 +150,7 @@ private:
     void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
                 const LaunchProfile* profile = nullptr, std::optional<std::wstring> executable = std::nullopt);
     void openShellMenu();
-    void populateShellMenu(ShellPopup& popup, bool hasBash, bool hasPowerShell7) const;
+    void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
     void split(bool stacked);
@@ -234,7 +234,7 @@ private:
     UINT dpi_ = 96;
     int graphicsFailures_ = 0;
     UINT frameDelay_ = 0;
-    std::unique_ptr<ShellPopup> shellPopup_;
+    std::unique_ptr<PopupMenu> popup_;
     std::wstring searchStatus_;
     int benchmarkFrame_ = -1;
 };
