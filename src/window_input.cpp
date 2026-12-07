@@ -9,6 +9,14 @@
 #include <utility>
 
 namespace still {
+namespace {
+struct ImeContext {
+    HWND window;
+    HIMC value;
+    ~ImeContext() { if (value) ImmReleaseContext(window, value); }
+};
+}
+
 GhosttyMods modifiers() {
     auto down = [](int key) { return (GetKeyState(key) & 0x8000) != 0; };
     GhosttyMods mods = 0;
@@ -480,11 +488,16 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
 void Window::updateIme() {
     auto* selected = focus();
     if (!selected || !selected->terminal->valid()) return;
-    HIMC context = ImmGetContext(window_);
+    const auto& frame = selected->terminal->frame();
+    const auto& cursor = frame.cursor;
+    if (!cursor.viewport_has_value || cursor.viewport_y >= frame.rows.size() ||
+        cursor.viewport_x >= frame.rows[cursor.viewport_y].size()) return;
+    const POINT point{selected->area.left + padding() + cursor.viewport_x * graphics_.cellWidth(),
+                      selected->area.top + padding() + cursor.viewport_y * graphics_.cellHeight()};
+    if (!PtInRect(&selected->area, point)) return;
+    const ImeContext ime{window_, ImmGetContext(window_)};
+    const auto context = ime.value;
     if (!context) return;
-    auto& cursor = selected->terminal->frame().cursor;
-    POINT point{selected->area.left + padding() + cursor.viewport_x * graphics_.cellWidth(),
-                selected->area.top + padding() + cursor.viewport_y * graphics_.cellHeight()};
     COMPOSITIONFORM form{CFS_POINT, point, {}};
     ImmSetCompositionWindow(context, &form);
     CANDIDATEFORM candidate{0, CFS_EXCLUDE, {point.x, point.y + graphics_.cellHeight()},
@@ -494,7 +507,6 @@ void Window::updateIme() {
     font.lfHeight = -MulDiv(static_cast<int>(points_), graphics_.fontDpi(), 72);
     wcsncpy_s(font.lfFaceName, config_.font.c_str(), _TRUNCATE);
     ImmSetCompositionFontW(context, &font);
-    ImmReleaseContext(window_, context);
 }
 
 void Window::resetCursorBlink() {
@@ -504,19 +516,27 @@ void Window::resetCursorBlink() {
     else KillTimer(window_, BlinkTimer);
 }
 
-void Window::insertText(std::wstring_view text) {
+void Window::insertText(std::wstring_view text, unsigned repeat) {
     if (!terminal() || text.empty()) return;
-    terminal()->commitText(narrow(text));
+    const auto unit = narrow(text);
+    if (repeat == 1) {
+        terminal()->commitText(unit);
+    } else {
+        std::string bytes;
+        bytes.reserve(unit.size() * repeat);
+        for (unsigned index = 0; index < repeat; ++index) bytes += unit;
+        terminal()->commitText(bytes);
+    }
     resetCursorBlink();
     redraw();
 }
 
 void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
-                     uint32_t codepoint, std::string_view text) {
+                     uint32_t codepoint, std::string_view text, unsigned repeat) {
     auto* current = terminal();
     if (!current) return;
     if (action == GHOSTTY_KEY_ACTION_REPEAT && input_.pressedKeys_[slot].key == GHOSTTY_KEY_UNIDENTIFIED) return;
-    if (current->key(key, mods, action, text, codepoint) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS)
+    if (current->key(key, mods, action, text, codepoint, repeat) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS)
         input_.pressedKeys_[slot] = {key, mods, codepoint};
     if (action != GHOSTTY_KEY_ACTION_RELEASE) resetCursorBlink();
     redraw();
@@ -527,10 +547,8 @@ void Window::releaseKeys() {
     input_.highSurrogate_ = 0;
     input_.imeSession_ = 0;
     if (std::exchange(input_.imeComposing_, false)) {
-        if (auto context = ImmGetContext(window_)) {
-            ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
-            ImmReleaseContext(window_, context);
-        }
+        const ImeContext ime{window_, ImmGetContext(window_)};
+        if (ime.value) ImmNotifyIME(ime.value, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
     }
     auto* current = terminal();
     for (auto& entry : input_.pressedKeys_) {
@@ -650,7 +668,8 @@ bool Window::pretranslate(const MSG& message) try {
         return false;
     }
     if (terminal() && input_.textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED) {
-        sendKey(keySlot(key, message.lParam), input_.textPhysical_, mods, input_.textAction_, input_.textBase_);
+        sendKey(keySlot(key, message.lParam), input_.textPhysical_, mods, input_.textAction_, input_.textBase_,
+                {}, std::max<unsigned>(1, LOWORD(message.lParam)));
         return true;
     }
     return false;
@@ -708,9 +727,11 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         auto character = static_cast<wchar_t>(wparam);
         if (character < L' ' || character == 0x7f) return 0;
         const auto scan = keyScan(lparam);
+        auto repeat = std::max<unsigned>(1, LOWORD(lparam));
         if (IS_HIGH_SURROGATE(character)) {
             input_.highSurrogate_ = character;
             input_.surrogateScan_ = scan;
+            input_.surrogateRepeat_ = repeat;
             return 0;
         }
         wchar_t text[]{character, 0};
@@ -721,12 +742,13 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
             text[0] = leading;
             text[1] = character;
             length = 2;
+            repeat = std::min(repeat, input_.surrogateRepeat_);
         }
         if (input_.pendingTextKey_ && (!scan || scan == *input_.pendingTextKey_)) {
-            sendKey(*input_.pendingTextKey_, input_.textPhysical_, input_.textMods_, input_.textAction_, input_.textBase_, narrow({text, length}));
+            sendKey(*input_.pendingTextKey_, input_.textPhysical_, input_.textMods_, input_.textAction_, input_.textBase_, narrow({text, length}), repeat);
             return 0;
         }
-        if (!scan && message == WM_CHAR) insertText({text, length});
+        if (!scan && message == WM_CHAR) insertText({text, length}, repeat);
         return 0;
     }
     case WM_UNICHAR: {
@@ -755,14 +777,15 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
     case WM_IME_COMPOSITION:
         updateIme();
         if (lparam & GCS_RESULTSTR) {
-            if (auto context = terminal() && terminal()->id() == input_.imeSession_ ? ImmGetContext(window_) : nullptr) {
+            const ImeContext ime{window_, terminal() && terminal()->id() == input_.imeSession_
+                ? ImmGetContext(window_) : nullptr};
+            if (const auto context = ime.value) {
                 LONG size = ImmGetCompositionStringW(context, GCS_RESULTSTR, nullptr, 0);
                 if (size > 0) {
                     std::wstring text(size / sizeof(wchar_t), L'\0');
                     if (ImmGetCompositionStringW(context, GCS_RESULTSTR, text.data(), size) == size)
                         insertText(text);
                 }
-                ImmReleaseContext(window_, context);
             }
             lparam &= ~GCS_RESULTSTR;
         }

@@ -2,12 +2,14 @@
 
 #include <algorithm>
 #include <iterator>
+#include <cmath>
+#include <wrl/client.h>
 #include <new>
 
 namespace {
 class Provider final : public IRawElementProviderFragmentRoot, public IRawElementProviderFragment,
                        public IRawElementProviderSimple,
-                       public IInvokeProvider {
+                       public IInvokeProvider, public ITextProvider {
 public:
     Provider(const AccessibleWindow& window, AccessibleItem::Kind kind, UINT_PTR id)
         : window_(window), kind_(kind), id_(id) {}
@@ -23,6 +25,8 @@ public:
             *output = static_cast<IRawElementProviderFragmentRoot*>(this);
         else if (iid == __uuidof(IInvokeProvider) && (kind_ == AccessibleItem::Tab || kind_ == AccessibleItem::Recovery))
             *output = static_cast<IInvokeProvider*>(this);
+        else if (iid == __uuidof(ITextProvider) && kind_ == AccessibleItem::Pane)
+            *output = static_cast<ITextProvider*>(this);
         if (!*output) return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -44,7 +48,10 @@ public:
         return kind_ == AccessibleItem::Root ? UiaHostProviderFromHwnd(window, result) : S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern, IUnknown** result) noexcept override {
+        if (!result) return E_POINTER;
         *result = nullptr;
+        if (pattern == UIA_TextPatternId && kind_ == AccessibleItem::Pane)
+            return QueryInterface(__uuidof(ITextProvider), reinterpret_cast<void**>(result));
         if (pattern == UIA_InvokePatternId && (kind_ == AccessibleItem::Tab || kind_ == AccessibleItem::Recovery))
             return QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void**>(result));
         return S_OK;
@@ -156,21 +163,88 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke() noexcept override { return action(); }
 
+    HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider** result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        const auto text = currentText();
+        return text ? accessibleTextRange(window_, id_, text, 0, text->value.size(), result)
+                    : UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE GetVisibleRanges(SAFEARRAY** result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        Microsoft::WRL::ComPtr<ITextRangeProvider> range;
+        const auto status = get_DocumentRange(range.GetAddressOf());
+        return FAILED(status) ? status : arrayForRange(range.Get(), result);
+    }
+    HRESULT STDMETHODCALLTYPE GetSelection(SAFEARRAY** result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        const auto text = currentText();
+        if (!text) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!text->selection && !text->caret) return arrayForRange(nullptr, result);
+        const auto range = text->selection.value_or(std::pair{text->caret.value_or(0), text->caret.value_or(0)});
+        Microsoft::WRL::ComPtr<ITextRangeProvider> provider;
+        const auto status = accessibleTextRange(window_, id_, text, range.first, range.second,
+                                                provider.GetAddressOf());
+        return FAILED(status) ? status : arrayForRange(provider.Get(), result);
+    }
+    HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(SupportedTextSelection* result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = SupportedTextSelection_None;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple*, ITextRangeProvider** result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE RangeFromPoint(UiaPoint point, ITextRangeProvider** result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        if (!std::isfinite(point.x) || !std::isfinite(point.y)) return E_INVALIDARG;
+        const auto text = currentText();
+        if (!text) return UIA_E_ELEMENTNOTAVAILABLE;
+        size_t offset = 0;
+        if (!text->rows.empty()) {
+            const auto row = static_cast<size_t>(std::clamp((point.y - text->origin.y) / text->cellHeight,
+                                                            0.0, double(text->rows.size() - 1)));
+            const auto& columns = text->rows[row].columns;
+            const auto column = static_cast<size_t>(std::clamp((point.x - text->origin.x) / text->cellWidth,
+                                                               0.0, double(columns.size() - 1)));
+            offset = columns[column];
+        }
+        return accessibleTextRange(window_, id_, text, offset, offset, result);
+    }
+
 private:
-    bool query(AccessibilitySnapshot& snapshot) const noexcept {
-        auto window = window_->window.load();
-        if (!window) return false;
-        try {
-            UINT_PTR token;
-            {
-                std::lock_guard lock(window_->mutex);
-                token = ++window_->next;
-                window_->requests.emplace(token, &snapshot);
+    static HRESULT arrayForRange(ITextRangeProvider* range, SAFEARRAY** result) noexcept {
+        auto array = SafeArrayCreateVector(VT_UNKNOWN, 0, range ? 1 : 0);
+        if (!array) return E_OUTOFMEMORY;
+        if (range) {
+            LONG index = 0;
+            const auto status = SafeArrayPutElement(array, &index, static_cast<IUnknown*>(range));
+            if (FAILED(status)) {
+                SafeArrayDestroy(array);
+                return status;
             }
-            const auto result = SendMessageW(window, AccessibilityQuery, token, 0);
-            std::lock_guard lock(window_->mutex);
-            window_->requests.erase(token);
-            return result != 0;
+        }
+        *result = array;
+        return S_OK;
+    }
+    std::shared_ptr<const AccessibleText> currentText() const noexcept {
+        const auto snapshot = window_->snapshot.load();
+        if (!window_->window || !snapshot) return {};
+        for (const auto& item : snapshot->items)
+            if (item.kind == kind_ && item.id == id_) return item.text;
+        return {};
+    }
+    bool query(AccessibilitySnapshot& snapshot) const noexcept {
+        const auto published = window_->snapshot.load();
+        if (!window_->window || !published) return false;
+        try {
+            snapshot = *published;
+            return true;
         } catch (...) { return false; }
     }
     std::vector<AccessibleItem>::iterator find(AccessibilitySnapshot& snapshot) const noexcept {
@@ -192,6 +266,52 @@ private:
     UINT_PTR id_;
     std::atomic<ULONG> references_{1};
 };
+}
+
+bool AccessibleText::sameLayout(const AccessibleText& other) const {
+    return EqualRect(&viewport, &other.viewport) && origin.x == other.origin.x && origin.y == other.origin.y &&
+           cellWidth == other.cellWidth && cellHeight == other.cellHeight && rows == other.rows;
+}
+
+HRESULT accessiblePaneProvider(const AccessibleWindow& window, UINT_PTR id,
+                               IRawElementProviderSimple** result) noexcept {
+    if (!result) return E_POINTER;
+    *result = nullptr;
+    if (!window->window) return UIA_E_ELEMENTNOTAVAILABLE;
+    *result = new (std::nothrow) Provider(window, AccessibleItem::Pane, id);
+    return *result ? S_OK : E_OUTOFMEMORY;
+}
+
+void publishAccessibility(AccessibleWindow window, std::shared_ptr<AccessibilitySnapshot> snapshot) {
+    const auto previous = window->snapshot.load();
+    struct Change { UINT_PTR id; bool text; bool selection; bool focus; };
+    std::vector<Change> changes;
+    const bool listening = UiaClientsAreListening();
+    for (auto& item : snapshot->items) {
+        if (item.kind != AccessibleItem::Pane) continue;
+        const AccessibleItem* old = nullptr;
+        if (previous) {
+            const auto match = std::find_if(previous->items.begin(), previous->items.end(),
+                [&](const auto& candidate) { return candidate.kind == item.kind && candidate.id == item.id; });
+            if (match != previous->items.end()) old = &*match;
+        }
+        const auto oldText = old ? old->text : nullptr;
+        const auto text = item.text;
+        const bool changed = text && (!oldText || text->value != oldText->value);
+        const bool selection = text && (oldText ? text->selection != oldText->selection || text->caret != oldText->caret
+                                                : text->selection.has_value() || text->caret.has_value());
+        if (oldText && text && !changed && !selection && text->sameLayout(*oldText)) item.text = oldText;
+        const bool focused = item.focused && (!old || !old->focused);
+        if (listening && (changed || selection || focused)) changes.push_back({item.id, changed, selection, focused});
+    }
+    window->snapshot = std::move(snapshot);
+    for (const auto& change : changes) {
+        Microsoft::WRL::ComPtr<IRawElementProviderSimple> provider;
+        if (FAILED(accessiblePaneProvider(window, change.id, provider.GetAddressOf()))) continue;
+        if (change.focus) UiaRaiseAutomationEvent(provider.Get(), UIA_AutomationFocusChangedEventId);
+        if (change.text) UiaRaiseAutomationEvent(provider.Get(), UIA_Text_TextChangedEventId);
+        if (change.selection) UiaRaiseAutomationEvent(provider.Get(), UIA_Text_TextSelectionChangedEventId);
+    }
 }
 
 LRESULT accessibleWindowObject(const AccessibleWindow& window, WPARAM wparam, LPARAM lparam) {

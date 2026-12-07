@@ -21,6 +21,7 @@ public:
     bool begin(UINT width, UINT height, uint32_t background);
     bool end();
     void resetDevice();
+    void preferSoftware() { forceSoftware_ = true; }
     bool software() const { return software_; }
     int cellWidth() const { return cellWidth_; }
     int cellHeight() const { return cellHeight_; }
@@ -93,5 +94,6 @@ private:
 #ifdef STILL_WINDOW_TESTS
     size_t paintedRows_ = 0;
     bool forceDirectText_ = false;
+    bool failInitialize_ = false, failBegin_ = false, failPresent_ = false;
 #endif
 };

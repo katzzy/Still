@@ -26,6 +26,9 @@
 struct GraphicsTestAccess {
     static const std::wstring& font(const Graphics& graphics) { return graphics.font_; }
     static size_t paintedRows(const Graphics& graphics) { return graphics.paintedRows_; }
+    static void failInitialize(Graphics& graphics) { graphics.failInitialize_ = true; }
+    static void failBegin(Graphics& graphics) { graphics.failBegin_ = true; }
+    static void failPresent(Graphics& graphics) { graphics.failPresent_ = true; }
     static auto atlas(const Graphics& graphics) { return graphics.textAtlas_.counters(); }
     static auto atlasPages(const Graphics& graphics) { return graphics.textAtlas_.pageCount(); }
     static void directText(Graphics& graphics, bool value) { graphics.forceDirectText_ = value; }
@@ -91,6 +94,46 @@ int windows = 0;
 int closingWindows = 0;
 bool timerFallback = false;
 static ULONGLONG shutdownDeadline = 0;
+static SRWLOCK shutdownLock = SRWLOCK_INIT;
+
+static void scheduleShutdownTimer(PTP_TIMER timer, ULONGLONG milliseconds) {
+    const ULONGLONG relative = 0ull - milliseconds * 10000;
+    FILETIME due{static_cast<DWORD>(relative), static_cast<DWORD>(relative >> 32)};
+    SetThreadpoolTimer(timer, &due, 0, 0);
+}
+
+static PTP_TIMER shutdownTimer() {
+    static PTP_TIMER timer = CreateThreadpoolTimer([](PTP_CALLBACK_INSTANCE, void*, PTP_TIMER current) {
+        AcquireSRWLockExclusive(&shutdownLock);
+        if (shutdownDeadline) {
+            const auto now = GetTickCount64();
+            if (now >= shutdownDeadline) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+            else scheduleShutdownTimer(current, shutdownDeadline - now);
+        }
+        ReleaseSRWLockExclusive(&shutdownLock);
+    }, nullptr, nullptr);
+    return timer;
+}
+
+void armShutdownDeadline() {
+    if (!closingWindows || closingWindows != windows) return;
+    const auto timer = shutdownTimer();
+    AcquireSRWLockExclusive(&shutdownLock);
+    if (!shutdownDeadline) {
+        shutdownDeadline = GetTickCount64() + SessionShutdownGraceMs;
+        if (timer) scheduleShutdownTimer(timer, SessionShutdownGraceMs);
+    }
+    ReleaseSRWLockExclusive(&shutdownLock);
+}
+
+static void cancelShutdownDeadline() {
+    AcquireSRWLockExclusive(&shutdownLock);
+    if (shutdownDeadline) {
+        shutdownDeadline = 0;
+        if (const auto timer = shutdownTimer()) SetThreadpoolTimer(timer, nullptr, 0, 0);
+    }
+    ReleaseSRWLockExclusive(&shutdownLock);
+}
 
 uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
     uint32_t color = 0;
@@ -549,20 +592,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_GETOBJECT:
-        if (static_cast<LONG>(lparam) == UiaRootObjectId)
+        if (static_cast<LONG>(lparam) == UiaRootObjectId && !destroyed_) {
+            if (!accessibilityObserved_) {
+                accessibilityObserved_ = true;
+                updateAccessibility();
+            }
             return accessibleWindowObject(accessibility_, wparam, lparam);
-        break;
-    case AccessibilityQuery: {
-        AccessibilitySnapshot* request = nullptr;
-        {
-            std::lock_guard lock(accessibility_->mutex);
-            if (auto entry = accessibility_->requests.find(wparam); entry != accessibility_->requests.end())
-                request = entry->second;
         }
-        if (!request || destroyed_) return FALSE;
-        readAccessibility(*request);
-        return TRUE;
-    }
+        break;
     case AccessibilityInvoke:
         if (destroyed_ || sessions_.tabs_.empty()) return 0;
         if (wparam == AccessibleItem::Tab) {
@@ -588,13 +625,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
         BOOL dark = TRUE;
-        DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark));
-        DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
+        if (FAILED(DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark))))
+            DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
+        cancelShutdownDeadline();
+        ++windows;
+        counted_ = true;
         auto launch = std::move(sessions_.initialLaunch_);
         newTab(std::move(launch.directory), launch.shell, findLaunchProfile(config_, launch.profile));
-        ++windows;
-        shutdownDeadline = 0;
-        counted_ = true;
         SetTimer(window_, StartupTimer, 32, nullptr);
         return 0;
     }
@@ -683,6 +720,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             redraw();
         }
         return 0;
+    case WM_MOVE: queueAccessibility(); break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT paintInfo{};
@@ -713,8 +751,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 redraw();
             }
             auto clipboard = updated->takeClipboardWrite();
-            if (foreground && GetFocus() == window_ && !clipboard.empty())
-                writeClipboard(window_, clipboard);
+            if (foreground && GetFocus() == window_ && clipboard && !writeClipboard(window_, *clipboard)) {
+                diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError(),
+                         updated->id(), L"Could not commit the terminal clipboard write.");
+                MessageBeep(MB_ICONWARNING);
+            }
             if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
                 framePending_ = true;
                 if (!SetTimer(window_, FrameTimer, 10, nullptr)) {
@@ -727,7 +768,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == FrameDeadlineTimer) {
+        if (wparam == AccessibilityTimer) {
+            updateAccessibility();
+        } else if (wparam == ClipboardTimer) {
+            completePaste();
+        } else if (wparam == FrameDeadlineTimer) {
             KillTimer(window_, wparam);
             if (!IsIconic(window_)) redraw();
         } else if (wparam == FrameTimer || wparam == StartupTimer) {
@@ -759,6 +804,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_ACTIVATE:
         activated_ = LOWORD(wparam) != WA_INACTIVE;
         if (!activated_) {
+            cancelPaste();
             cancelDrag();
             releaseKeys();
         }
@@ -768,7 +814,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         redraw();
         break;
     case WM_SETFOCUS: case WM_KILLFOCUS:
-        if (message == WM_KILLFOCUS) releaseKeys();
+        if (message == WM_KILLFOCUS) {
+            cancelPaste();
+            releaseKeys();
+        }
         if (terminal()) terminal()->focus(activated_ && message == WM_SETFOCUS);
         resetCursorBlink();
         redraw();
@@ -819,13 +868,15 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CLOSE:
         if (!destroyed_ && shellPopup_) shellPopup_->close(false);
         closeWindowSessions();
-        // Start the process-wide grace period after the final window has stopped its sessions.
-        if (!shutdownDeadline && closingWindows && closingWindows == windows)
-            shutdownDeadline = GetTickCount64() + SessionShutdownGraceMs;
         return 0;
     case WM_DESTROY:
         if (destroyed_) --closingWindows;
-        if (counted_ && --windows == 0) PostQuitMessage(0);
+        if (counted_ && --windows == 0) {
+            cancelShutdownDeadline();
+            PostQuitMessage(0);
+        } else if (counted_) {
+            armShutdownDeadline();
+        }
         return 0;
     }
     return DefWindowProcW(window_, message, wparam, lparam);
@@ -848,6 +899,7 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
     if (message == WM_NCDESTROY) {
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         self->accessibility_->window = nullptr;
+        self->accessibility_->snapshot = nullptr;
         delete self;
         return DefWindowProcW(window, message, wparam, lparam);
     }
@@ -857,7 +909,7 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
         diagnoseException(DiagnosticOperation::WindowMessage);
         if (message == WM_CREATE) return -1;
         if (message == WM_PAINT) {
-            self->graphics_.resetDevice();
+            self->graphicsFailure();
             return 0;
         }
         return DefWindowProcW(window, message, wparam, lparam);
@@ -872,10 +924,13 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
         state->frameFallbackAt_ = 0;
         SendMessageW(window, WM_TIMER, FrameDeadlineTimer, 0);
     }
+    if (state->clipboardTimerFallback_) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
+    state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!state) return TRUE;
     if (state->sessions_.reapFallback_ || (state->destroyed_ && !state->sessions_.retired_.empty()))
         SendMessageW(window, WM_TIMER, ReapTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_))
+    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback_))
         *reinterpret_cast<bool*>(fallback) = true;
     return TRUE;
 }
@@ -900,7 +955,7 @@ void Window::maintainWindows() {
     const auto thread = GetCurrentThreadId();
     timerFallback = false;
     EnumThreadWindows(thread, maintainTimers, reinterpret_cast<LPARAM>(&timerFallback));
-    if (shutdownDeadline && closingWindows && closingWindows == windows && GetTickCount64() >= shutdownDeadline) {
+    if (shutdownDeadline && !shutdownTimer() && closingWindows == windows && GetTickCount64() >= shutdownDeadline) {
         bool timedOut = false;
         EnumThreadWindows(thread, reportShutdownTimeouts, reinterpret_cast<LPARAM>(&timedOut));
         if (timedOut) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);

@@ -39,14 +39,22 @@ jobs:
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
       - name: Provision pinned packaging and Git Bash tools
         shell: pwsh
         run: |
-          choco install innosetup --version=6.6.1 --allow-downgrade --force -y
-          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup provisioning failed.' }
+          $innoSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.6.1.exe'
+          $innoHome = Join-Path $env:RUNNER_TEMP 'inno-6.6.1'
+          Invoke-WebRequest 'https://files.jrsoftware.org/is/6/innosetup-6.6.1.exe' -OutFile $innoSetup
+          if ((Get-FileHash -LiteralPath $innoSetup).Hash -ne 'D243CE440C02705530699554FB9612B9B2BD7A2A90629CDB7F41E66F5FAEB91F') {
+            throw 'Inno Setup SHA-256 mismatch.'
+          }
+          $install = Start-Process $innoSetup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+            '/CURRENTUSER', ('/DIR="{0}"' -f $innoHome)) -WindowStyle Hidden -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw 'Inno Setup provisioning failed.' }
+          "STILL_CI_ISCC=$innoHome\ISCC.exe" >> $env:GITHUB_ENV
           $portable = Join-Path $env:RUNNER_TEMP 'portable-git.exe'
           $gitHome = Join-Path $env:RUNNER_TEMP 'portable-git'
           Invoke-WebRequest 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe' -OutFile $portable
@@ -77,7 +85,7 @@ jobs:
             $ManifestKey = if ($env:CANDIDATE_DEPENDENCY -eq 'ghostty') { 'GhosttyManifest' } else { 'ConptyManifest' }
             $Overrides[$ManifestKey] = $Manifest
           }
-          .\scripts\build.ps1 -Package -WarningsAsErrors @Overrides
+          .\scripts\build.ps1 -Package -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors @Overrides
       - name: Verify packages and fresh install lifecycle
         shell: pwsh
         run: .\scripts\verify-package.ps1 -Directory dist -InstallLifecycle

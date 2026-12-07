@@ -12,10 +12,12 @@
 namespace still {
 inline constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer = 4;
 inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTimer = 7;
+inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
 extern bool timerFallback;
+void armShutdownDeadline();
 
 struct Pane {
     std::unique_ptr<Terminal> terminal;
@@ -64,7 +66,7 @@ struct WindowInputState {
     bool imeComposing_ = false;
     UINT_PTR imeSession_ = 0;
     wchar_t highSurrogate_ = 0;
-    unsigned surrogateScan_ = 0;
+    unsigned surrogateScan_ = 0, surrogateRepeat_ = 1;
     int wheelDelta_ = 0, zoomWheelDelta_ = 0;
     UINT_PTR wheelTarget_ = 0;
     bool wheelHorizontal_ = false;
@@ -157,9 +159,13 @@ private:
     void focusPane(Pane* pane);
     void layout();
     void layoutPane(Pane& pane, RECT area);
-    void redraw() { InvalidateRect(window_, nullptr, FALSE); }
+    void redraw();
+    void queueAccessibility();
+    void updateAccessibility();
     void resetCursorBlink();
     void paint(HDC dc);
+    void graphicsFailure();
+    void scheduleFrameDeadline(UINT delay);
     void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame);
     void reapSessions();
     void closeWindowSessions();
@@ -177,16 +183,19 @@ private:
     void cancelDrag();
     void wheel(POINT point, int delta, bool horizontal = false);
     void updateIme();
-    void insertText(std::wstring_view text);
+    void insertText(std::wstring_view text, unsigned repeat = 1);
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
-                 uint32_t codepoint, std::string_view text = {});
+                 uint32_t codepoint, std::string_view text = {}, unsigned repeat = 1);
     void releaseKeys();
     void copy();
     void paste();
+    void completePaste();
+    void cancelPaste();
+    void showPasteResult(PasteResult result);
     bool locateBash();
     void retry(std::wstring directory = {});
     void recover();
-    void readAccessibility(AccessibilitySnapshot& snapshot);
+    void readAccessibility(AccessibilitySnapshot& snapshot, bool includeText = false);
     void toggleSearch(bool show);
     void setSearchFont();
     uint32_t searchColor(unsigned amount, int systemColor) const;
@@ -215,7 +224,12 @@ private:
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
     bool textBlink_ = true, hasBlinkingText_ = false;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
-    ULONGLONG frameFallbackAt_ = 0;
+    ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
+    std::shared_ptr<ClipboardReadRequest> clipboardRead_;
+    ULONGLONG clipboardDeadline_ = 0;
+    UINT_PTR clipboardSession_ = 0;
+    bool clipboardTimerFallback_ = false;
+    bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
     int graphicsFailures_ = 0;
     UINT frameDelay_ = 0;

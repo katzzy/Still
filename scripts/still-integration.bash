@@ -21,6 +21,17 @@ if [[ -n ${STILL_SHELL_INTEGRATION-} ]]; then
 fi
 
 [[ ! ${__still_integration_loaded-} ]] || return
+
+# Preserve startup files that make a prompt variable read-only or use a special type.
+__still_prompt_decl=$(declare -p PROMPT_COMMAND 2>/dev/null) || __still_prompt_decl=
+__still_ps0_decl=$(declare -p PS0 2>/dev/null) || __still_ps0_decl=
+__still_ps1_decl=$(declare -p PS1 2>/dev/null) || __still_ps1_decl=
+if [[ ( -n $__still_prompt_decl && ! $__still_prompt_decl =~ ^declare\ -[-ax]+\  ) ||
+      ( -n $__still_ps0_decl && ! $__still_ps0_decl =~ ^declare\ -[-x]+\  ) ||
+      ( -n $__still_ps1_decl && ! $__still_ps1_decl =~ ^declare\ -[-x]+\  ) ]]; then
+    unset __still_prompt_decl __still_ps0_decl __still_ps1_decl STILL_SHELL_INTEGRATION_CURSOR
+    return 0
+fi
 __still_integration_loaded=1
 __still_command_start=$'\e]133;C\a'
 __still_prompt_cursor=
@@ -58,14 +69,15 @@ __still_prompt() {
     fi
     printf '\e]133;P;k=i\a'
     local suffix='\[\e]133;B\a\]'"$__still_prompt_cursor"
-    [[ $PS1 == *"$suffix" ]] || PS1+=$suffix
+    [[ ${PS1-} == *"$suffix" ]] || PS1+=$suffix
     local before_command='${__still_running:=$__still_command_start}'
     [[ ${PS0-} == *"$before_command" ]] || PS0+=$before_command
     return "$__still_status"
 }
 
-if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
+if [[ $__still_prompt_decl =~ ^declare\ -[-ax]*a[-ax]*\  ]]; then
     PROMPT_COMMAND=(__still_save_status "${PROMPT_COMMAND[@]}" __still_prompt)
 else
     PROMPT_COMMAND=$'__still_save_status\n'"${PROMPT_COMMAND-}"$'\n__still_prompt'
 fi
+unset __still_prompt_decl __still_ps0_decl __still_ps1_decl

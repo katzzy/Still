@@ -53,6 +53,9 @@ for ($Index = 1; $Index -le $Count; $Index++) {
                 $ProbeScript.Replace('\', '/'))) {
                 $Info.ArgumentList.Add($Argument)
             }
+        } else {
+            $Info.ArgumentList.Add('--shell')
+            $Info.ArgumentList.Add('bash')
         }
         try {
             $env:STILL_BENCH_COMPARE_FILE = $Marker.Replace('\', '/')

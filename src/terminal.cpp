@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include "terminal_vt.h"
+#include "png.h"
 #include "diagnostics.h"
 
 #include <algorithm>
@@ -16,7 +17,12 @@ using still::rgb;
 using still::view;
 
 constexpr size_t InputCapacity = 8 * 1024 * 1024;
-constexpr size_t InteractiveReserve = 64 * 1024;
+constexpr size_t InputItems = 8192;
+constexpr size_t MinimumScrollback = 1024 * 1024;
+constexpr size_t ExtraScrollbackBudget = (512 - 32) * MinimumScrollback;
+std::atomic_size_t extraScrollbackUsed{0};
+constexpr size_t InputReserveBytes = 32 * 1024;
+constexpr size_t InputReserveItems = 128;
 
 GhosttyString vtString(std::string_view value) {
     return {reinterpret_cast<const uint8_t*>(value.data()), value.size()};
@@ -100,8 +106,9 @@ bool reportsMouse(GhosttyTerminal terminal) {
 }
 
 Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
-                   std::optional<Shell> shell, const LaunchProfile* profile)
-    : window_(window), id_(id), config_(config), initialDirectory_(std::move(directory)),
+                   std::optional<Shell> shell, const LaunchProfile* profile, std::optional<std::wstring> executable)
+    : window_(window), id_(id), config_(config), executable_(std::move(executable)),
+      initialDirectory_(std::move(directory)),
       shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
       status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…") {
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -121,14 +128,20 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         return;
     }
     if (ghostty_render_state_image_iterator_new(nullptr, &images_) == GHOSTTY_SUCCESS) {
-        const uint64_t imageBudget = 32 * 1024 * 1024;
+        const uint64_t imageBudget = still::ImageBytesPerSession;
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageBudget);
     }
     auto foreground = rgb(config.foreground);
     auto background = rgb(config.background);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &config_.scrollback);
+    auto available = extraScrollbackUsed.load();
+    const auto requested = std::max(config.scrollback, MinimumScrollback) - MinimumScrollback;
+    do {
+        extraScrollback_ = std::min(requested, ExtraScrollbackBudget - available);
+    } while (!extraScrollbackUsed.compare_exchange_weak(available, available + extraScrollback_));
+    const auto scrollback = MinimumScrollback + extraScrollback_;
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
     const bool defaultCursorBlink = true;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &defaultCursorBlink);
     const GhosttyTerminalModeConfig initialCursorBlink{GHOSTTY_MODE_CURSOR_BLINKING, true};
@@ -148,7 +161,13 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (!self.pasteBuffer_) {
-            self.send(view({bytes, size}));
+            if (self.send(view({bytes, size}), InputPriority::Reply) == PasteResult::QueueFull &&
+                self.replyWarningUntil_ <= GetTickCount64()) {
+                self.replyWarningUntil_ = GetTickCount64() + 3000;
+                diagnose(DiagnosticOperation::WriteInput, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_QUOTA, self.id_,
+                         L"A terminal protocol reply could not be queued.");
+                self.notify();
+            }
         } else if (!self.pasteOverflow_) {
             // libghostty may emit the opening marker, text and closing marker separately.
             if (size > InputCapacity - self.pasteBuffer_->size()) {
@@ -163,7 +182,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
-    if (config_.bell) {
+    if (config.bell) {
         GhosttyTerminalBellFn bell = [](GhosttyTerminal, void* data) noexcept {
             auto& self = *static_cast<Terminal*>(data);
             if (!self.bellPending_.exchange(true)) self.notify();
@@ -176,28 +195,38 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             auto& self = *static_cast<Terminal*>(data);
             if (!self.focused_ || request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD ||
                 request->can_remember || request->name.len) return;
-            for (size_t i = 0; i < request->contents_len; ++i) {
-                const auto& content = request->contents[i];
-                if (view(content.mime) != "text/plain") continue;
-                const auto bytes = view(content.data);
-                if (bytes.empty() || bytes.size() > 1024 * 1024 || bytes.find('\0') != bytes.npos) return;
-                try {
-                    auto text = widen(bytes);
-                    if (text.empty()) return;
-                    {
-                        std::lock_guard lock(self.clipboardMutex_);
+            try {
+                std::optional<std::wstring> text;
+                if (!request->contents_len) text.emplace();
+                for (size_t i = 0; i < request->contents_len; ++i) {
+                    const auto& content = request->contents[i];
+                    if (view(content.mime) != "text/plain") continue;
+                    const auto bytes = view(content.data);
+                    if (bytes.size() > 1024 * 1024 || bytes.find('\0') != bytes.npos) return;
+                    text = widen(bytes);
+                    if (text->empty() && !bytes.empty()) return;
+                    break;
+                }
+                if (!text) return;
+                bool queued = false;
+                {
+                    std::lock_guard lock(self.clipboardMutex_);
+                    if (!self.clipboardWrite_) {
                         self.clipboardWrite_ = std::move(text);
+                        queued = true;
                     }
-                    self.notify();
-                    GhosttyClipboardWriteReply reply{sizeof(reply), GHOSTTY_CLIPBOARD_WRITE_RESULT_SUCCESS, false};
-                    request->reply(request, &reply);
-                } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
-                return;
-            }
+                }
+                // OSC 52 ignores the reply. Kitty acknowledgements cannot be completed asynchronously.
+                const GhosttyClipboardWriteReply reply{sizeof(reply), queued
+                    ? GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED : GHOSTTY_CLIPBOARD_WRITE_RESULT_BUSY, false};
+                request->reply(request, &reply);
+                if (queued) self.notify();
+            } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
         };
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                              reinterpret_cast<const void*>(clipboard));
     }
+#ifdef STILL_SMOKE_TESTS
     if (profile_ && profile_->clipboardRead) {
         GhosttyTerminalClipboardReadFn clipboard = [](GhosttyTerminal, void* data,
                                                       const GhosttyClipboardRead* request) noexcept {
@@ -211,7 +240,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 std::wstring text;
                 GhosttyClipboardReadReply reply{};
                 reply.size = sizeof(reply);
-                const auto result = self.readFocusedClipboard(text, limit);
+                const auto result = self.readClipboardFixture(text, limit);
                 const auto bytes = narrow(text);
                 const GhosttyClipboardContent content{vtString(mime), vtString(bytes)};
                 switch (result) {
@@ -231,6 +260,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
                              reinterpret_cast<const void*>(clipboard));
     }
+#endif
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (active && !self.holdDeadline_) try {
@@ -243,7 +273,9 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics);
                 if (graphics)
                     ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
-                self.captureImages(graphics, storageGeneration);
+                std::vector<ImageDecode> decodes;
+                self.captureImages(graphics, storageGeneration, decodes);
+                convertImages(decodes);
             }
         } catch (...) {
             diagnoseException(DiagnosticOperation::Snapshot, self.id_);
@@ -260,25 +292,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ++instances_;
 }
 
-still::ClipboardRead Terminal::readFocusedClipboard(std::wstring& text, size_t limit) const {
 #ifdef STILL_SMOKE_TESTS
-    if (clipboardReadFixture_) {
-        if (clipboardReadFixture_->size() > limit) return still::ClipboardRead::TooLarge;
-        text = *clipboardReadFixture_;
-        return still::ClipboardRead::Success;
-    }
-#endif
-    // The callback runs on the output worker. Query focus on the window's UI thread.
-    const auto thread = GetWindowThreadProcessId(window_, nullptr);
-    const auto foreground = [&] {
-        GUITHREADINFO gui{sizeof(gui)};
-        return thread && GetForegroundWindow() == window_ && GetGUIThreadInfo(thread, &gui) &&
-               gui.hwndFocus == window_;
-    };
-    if (!foreground()) return still::ClipboardRead::Denied;
-    const auto result = still::readClipboardText(window_, limit, text);
-    return foreground() ? result : still::ClipboardRead::Denied;
+still::ClipboardRead Terminal::readClipboardFixture(std::wstring& text, size_t limit) const {
+    if (!clipboardReadFixture_) return still::ClipboardRead::Denied;
+    if (clipboardReadFixture_->size() > limit) return still::ClipboardRead::TooLarge;
+    text = *clipboardReadFixture_;
+    return still::ClipboardRead::Success;
 }
+#endif
 
 Terminal::~Terminal() {
     stop();
@@ -293,12 +314,13 @@ Terminal::~Terminal() {
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
     if (terminal_) ghostty_terminal_free(terminal_);
+    extraScrollbackUsed -= extraScrollback_;
     --instances_;
 }
 
-std::wstring Terminal::takeClipboardWrite() {
+std::optional<std::wstring> Terminal::takeClipboardWrite() {
     std::lock_guard lock(clipboardMutex_);
-    return std::exchange(clipboardWrite_, {});
+    return std::exchange(clipboardWrite_, std::nullopt);
 }
 
 void Terminal::finish(std::wstring status, RecoveryAction recovery) {
@@ -310,10 +332,10 @@ void Terminal::finish(std::wstring status, RecoveryAction recovery) {
     stopWriter();
 }
 
-PasteResult Terminal::send(std::string_view bytes, bool motion) noexcept {
+PasteResult Terminal::send(std::string_view bytes, InputPriority priority, bool motion) noexcept {
     auto result = PasteResult::QueueFull;
     try {
-        if (bytes.size() <= InputCapacity) result = queueInput(std::string(bytes), InteractiveReserve, motion);
+        if (bytes.size() <= InputCapacity) result = queueInput(std::string(bytes), priority, motion);
     } catch (...) { diagnoseException(DiagnosticOperation::WriteInput, id_); }
     if (result == PasteResult::QueueFull) {
         const auto now = GetTickCount64();
@@ -327,24 +349,28 @@ PasteResult Terminal::send(std::string_view bytes, bool motion) noexcept {
 
 const wchar_t* Terminal::warning() const {
     if (ioFailed_) return L"Session I/O failed. Restart the shell.";
-    if (resizeFailed_) return L"Terminal resize failed.";
+    if (resizeFailed_) return L"Terminal resize failed. Resize again to retry.";
+    if (replyWarningUntil_ > GetTickCount64()) return L"Input queue full. A terminal reply was rejected.";
     if (inputWarningUntil_ > GetTickCount64()) return L"Input queue full. Some input was rejected.";
     return nullptr;
 }
 
-PasteResult Terminal::queueInput(std::string bytes, size_t reserve, bool motion) {
+PasteResult Terminal::queueInput(std::string bytes, InputPriority priority, bool motion) {
     if (bytes.empty()) return PasteResult::Queued;
+    const auto reserve = static_cast<size_t>(priority);
+    const auto byteLimit = InputCapacity + reserve * InputReserveBytes;
+    const auto itemLimit = InputItems + reserve * InputReserveItems;
     {
         std::lock_guard lock(queueMutex_);
         if (writerStopped_ || stopping_) return PasteResult::Unavailable;
         if (motion && lastInputMotion_) {
             const auto next = inputBytes_ - input_.back().size() + bytes.size();
-            if (next > InputCapacity + reserve) return PasteResult::QueueFull;
+            if (next > byteLimit) return PasteResult::QueueFull;
             input_.back() = std::move(bytes);
             inputBytes_ = next;
             return PasteResult::Queued;
         }
-        if (input_.size() >= 8192 || inputBytes_ + bytes.size() > InputCapacity + reserve)
+        if (input_.size() >= itemLimit || inputBytes_ + bytes.size() > byteLimit)
             return PasteResult::QueueFull;
         const auto size = bytes.size();
         input_.emplace_back(std::move(bytes));
@@ -391,7 +417,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     std::lock_guard lock(terminalMutex_);
     ghostty_terminal_vt_write(terminal_, bytes, size);
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
-    if (reporting && !focusReporting_ && focused_) send("\x1b[I");
+    if (reporting && !focusReporting_ && focused_) send("\x1b[I", InputPriority::Control);
     focusReporting_ = reporting;
 }
 
@@ -447,15 +473,41 @@ std::wstring Terminal::status() {
 }
 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,
-                          uint32_t baseCodepoint) {
+                          uint32_t baseCodepoint, unsigned repeat) {
     if (!ready_ || done_) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
     const auto mode = profile_ ? profile_->keyboardMode.value_or(config_.keyboardMode) : config_.keyboardMode;
-    const auto encoded = keyboard_.encode(terminal_, mode, profile_ && profile_->shiftEnterAsCtrlJ,
-                                          key, mods, action, text, baseCodepoint);
+    repeat = action == GHOSTTY_KEY_ACTION_RELEASE ? 1 : std::clamp(repeat, 1u, 65535u);
+    const bool shiftEnterAsCtrlJ = profile_ && profile_->shiftEnterAsCtrlJ;
+    bool native = false;
+    const auto encoded = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods, action,
+                                          text, baseCodepoint, repeat, native);
     if (!encoded) return PasteResult::Unavailable;
-    if (encoded->empty()) return PasteResult::Queued;
-    const auto queued = send(*encoded);
+    const bool control = action == GHOSTTY_KEY_ACTION_RELEASE ||
+                         (key == GHOSTTY_KEY_C && (mods & GHOSTTY_MODS_CTRL));
+    const auto priority = control ? InputPriority::Control : InputPriority::Normal;
+    PasteResult queued;
+    if (repeat == 1 || native) {
+        if (encoded->empty()) return PasteResult::Queued;
+        queued = send(*encoded, priority);
+    } else {
+        std::string bytes;
+        if (action == GHOSTTY_KEY_ACTION_PRESS) {
+            bytes = *encoded;
+            --repeat;
+        }
+        const auto repeated = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods,
+                                               GHOSTTY_KEY_ACTION_REPEAT, text, baseCodepoint, 1, native);
+        if (!repeated) return PasteResult::Unavailable;
+        if (bytes.size() > InputCapacity || repeated->size() > (InputCapacity - bytes.size()) / repeat)
+            return PasteResult::QueueFull;
+        bytes.reserve(bytes.size() + repeat * repeated->size());
+        if (!repeated->empty()) {
+            for (unsigned index = 0; index < repeat; ++index) bytes.append(*repeated);
+        }
+        if (bytes.empty()) return PasteResult::Queued;
+        queued = send(bytes, priority);
+    }
     if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(queued);
     return queued;
 }
@@ -502,7 +554,9 @@ bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, Ghost
     uint8_t output[128];
     size_t written = 0;
     if (ghostty_mouse_encoder_encode(mouseEncoder_, mouseEvent_, output, sizeof(output), &written) == GHOSTTY_SUCCESS)
-        send(view({output, written}), action == GHOSTTY_MOUSE_ACTION_MOTION);
+        send(view({output, written}),
+             action == GHOSTTY_MOUSE_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal,
+             action == GHOSTTY_MOUSE_ACTION_MOTION);
     return true;
 }
 
@@ -534,8 +588,12 @@ void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool hel
 void Terminal::focus(bool focused) {
     if (!ready_ || done_) return;
     std::lock_guard lock(terminalMutex_);
-    if (std::exchange(focused_, focused) != focused && focusReporting_)
-        send(focused ? "\x1b[I" : "\x1b[O");
+    if (std::exchange(focused_, focused) == focused) return;
+    if (!focused) {
+        std::lock_guard clipboardLock(clipboardMutex_);
+        clipboardWrite_.reset();
+    }
+    if (focusReporting_) send(focused ? "\x1b[I" : "\x1b[O", InputPriority::Control);
 }
 
 bool Terminal::applicationKeypad() {
@@ -711,8 +769,15 @@ std::wstring Terminal::copy(std::string* html) {
     return text;
 }
 
+#ifdef STILL_SMOKE_TESTS
 PasteResult Terminal::pasteFromClipboard(std::wstring& text, size_t limit) {
-    switch (still::readClipboardText(window_, limit, text, true)) {
+    const auto result = still::readClipboardText(window_, limit, text, true);
+    return pasteClipboard(result, text);
+}
+#endif
+
+PasteResult Terminal::pasteClipboard(still::ClipboardRead clipboardResult, std::wstring_view text) {
+    switch (clipboardResult) {
     case still::ClipboardRead::Success:
         return paste(text, false);
     case still::ClipboardRead::Image: {
@@ -760,7 +825,8 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
     auto mime = vtString("text/plain");
     GhosttyPaste paste{};
     paste.size = sizeof(paste);
-    paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD;
+    // The fixed Ghostty API cannot defer the Kitty paste-event clipboard read.
+    paste.source = GHOSTTY_PASTE_SOURCE_TEXT;
     paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
     paste.mimes = &mime;
     paste.mimes_len = 1;
@@ -777,7 +843,7 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
     if (result == GHOSTTY_REJECTED) return PasteResult::NeedsConfirmation;
     if (result != GHOSTTY_SUCCESS) return PasteResult::Unavailable;
     if (pasteOverflow_) return PasteResult::QueueFull;
-    const auto queued = queueInput(std::move(encoded));
+    const auto queued = queueInput(std::move(encoded), InputPriority::Bulk);
     followInput(queued);
     return queued;
 }
@@ -815,9 +881,12 @@ std::optional<std::wstring> Terminal::advanceSearch() {
             std::lock_guard lock(terminalMutex_);
             if (ghostty_search_feed(search_) != GHOSTTY_SUCCESS) return L"Search unavailable";
         }
-        // The tick only reads search-owned data and lets the ConPTY reader proceed.
         GhosttySearchStatus status{};
-        if (ghostty_search_tick(search_, &status) != GHOSTTY_SUCCESS) return L"Search unavailable";
+        {
+            // The pinned implementation may access terminal-tracked history pins.
+            std::lock_guard lock(terminalMutex_);
+            if (ghostty_search_tick(search_, &status) != GHOSTTY_SUCCESS) return L"Search unavailable";
+        }
         if (status == GHOSTTY_SEARCH_STATUS_COMPLETE) {
             std::lock_guard lock(terminalMutex_);
             const auto result = searchBackward_ ? ghostty_search_select_prev(search_) : ghostty_search_select_next(search_);

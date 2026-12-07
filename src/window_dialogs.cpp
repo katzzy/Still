@@ -15,7 +15,7 @@ void Window::copy() {
     if (terminal()) {
         std::string html;
         const auto text = terminal()->copy(&html);
-        writeClipboard(window_, text, html);
+        if (!text.empty()) writeClipboard(window_, text, html);
     }
 }
 
@@ -266,17 +266,58 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
 }
 
 void Window::paste() {
-    if (!terminal()) return;
-    std::wstring text;
+    if (!terminal() || clipboardRead_) return;
+    clipboardRead_ = readClipboardAsync(ClipboardTextLimit);
+    if (!clipboardRead_) {
+        showPasteResult(PasteResult::ClipboardBusy);
+        return;
+    }
+    clipboardSession_ = terminal()->id();
+    clipboardDeadline_ = GetTickCount64() + 1000;
+    clipboardTimerFallback_ = !SetTimer(window_, ClipboardTimer, 20, nullptr);
+    timerFallback |= clipboardTimerFallback_;
+}
+
+void Window::cancelPaste() {
+    if (!clipboardRead_) return;
+    KillTimer(window_, ClipboardTimer);
+    clipboardTimerFallback_ = false;
+    clipboardRead_.reset();
+}
+
+void Window::completePaste() {
+    if (!clipboardRead_) return;
+    if (!terminal() || terminal()->id() != clipboardSession_ || GetFocus() != window_ ||
+        GetForegroundWindow() != window_) {
+        cancelPaste();
+        return;
+    }
+    const auto completed = clipboardRead_->completedAt.load();
+    if (!completed && GetTickCount64() < clipboardDeadline_) return;
+    auto request = clipboardRead_;
+    cancelPaste();
+    if (!completed || completed > clipboardDeadline_) {
+        showPasteResult(PasteResult::ClipboardBusy);
+        return;
+    }
+    if (request->sequence != GetClipboardSequenceNumber()) {
+        showPasteResult(PasteResult::ClipboardUnavailable);
+        return;
+    }
+    auto text = std::move(request->text);
     const auto owner = window_;
-    const auto session = terminal()->id();
-    auto result = terminal()->pasteFromClipboard(text, ClipboardTextLimit);
+    const auto session = clipboardSession_;
+    auto result = terminal()->pasteClipboard(request->result, text);
     if (result == PasteResult::NeedsConfirmation) {
         if (!reviewPaste(owner, text, config_, points_) ||
             reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this ||
             !terminal() || terminal()->id() != session) return;
         result = terminal()->paste(text, true);
     }
+    showPasteResult(result);
+}
+
+void Window::showPasteResult(PasteResult result) {
     const wchar_t* message = L"The terminal could not accept the paste.";
     switch (result) {
     case PasteResult::Queued:

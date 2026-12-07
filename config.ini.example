@@ -42,7 +42,7 @@ default-profile=
 ; executable=claude.exe
 ; shift-enter=ctrl-j
 ; clipboard-write=on
-; clipboard-read=on
+; Application-initiated clipboard reads are currently unavailable.
 
 ; [environment:Codex]
 ; EDITOR=notepad.exe

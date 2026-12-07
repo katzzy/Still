@@ -20,6 +20,7 @@ struct Cell {
     uint32_t background = 0;
     GhosttyStyleFlags flags = 0;
     uint8_t width = 1;
+    bool selected = false;
     GhosttySgrUnderline underline = GHOSTTY_SGR_UNDERLINE_NONE;
     uint32_t underlineColor = 0;
     bool operator==(const Cell&) const = default;
@@ -61,7 +62,8 @@ enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 class Terminal {
 public:
     Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
-             std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr);
+             std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr,
+             std::optional<std::wstring> executable = std::nullopt);
     ~Terminal();
     Terminal(const Terminal&) = delete;
     Terminal& operator=(const Terminal&) = delete;
@@ -74,12 +76,13 @@ public:
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return bellPending_.exchange(false); }
-    std::wstring takeClipboardWrite();
+    std::optional<std::wstring> takeClipboardWrite();
     static bool hasCapacity() { return instances_ < 32; }
     void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame();
+    const Frame& publishedFrame() const { return frame_; }
     UINT frameDelay() const;
     std::wstring title();
     std::wstring directory();
@@ -89,7 +92,7 @@ public:
     bool applicationKeypad();
     RecoveryAction recovery() const { return recovery_; }
     PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {},
-                    uint32_t baseCodepoint = 0);
+                    uint32_t baseCodepoint = 0, unsigned repeat = 1);
     PasteResult commitText(std::string_view text);
     bool mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                float x, float y, bool held);
@@ -101,7 +104,10 @@ public:
     void select(int column, int row, bool begin, bool word = false);
     void clearSearch();
     std::wstring copy(std::string* html = nullptr);
+    PasteResult pasteClipboard(still::ClipboardRead result, std::wstring_view text);
+#ifdef STILL_SMOKE_TESTS
     PasteResult pasteFromClipboard(std::wstring& text, size_t limit);
+#endif
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
     std::optional<std::wstring> find(std::wstring_view text, bool backward);
     std::optional<std::wstring> advanceSearch();
@@ -112,16 +118,25 @@ private:
     friend struct TerminalTestAccess;
     void run();
     void notify() noexcept;
-    PasteResult send(std::string_view bytes, bool motion = false) noexcept;
-    PasteResult queueInput(std::string bytes, size_t reserve = 0, bool motion = false);
+    enum class InputPriority { Bulk, Normal, Control, Reply };
+    PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
+    PasteResult queueInput(std::string bytes, InputPriority priority, bool motion = false);
     void followInput(PasteResult result);
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     void stopWriter();
     void reportReady(std::string_view bytes);
     void consumeOutput(const uint8_t* bytes, size_t size);
-    void captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration);
-    still::ClipboardRead readFocusedClipboard(std::wstring& text, size_t limit) const;
+    struct ImageDecode {
+        std::shared_ptr<Frame::Image::Pixels> pixels;
+        bool gray, alpha;
+    };
+    void captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
+                       std::vector<ImageDecode>& decodes);
+    static void convertImages(const std::vector<ImageDecode>& decodes);
+#ifdef STILL_SMOKE_TESTS
+    still::ClipboardRead readClipboardFixture(std::wstring& text, size_t limit) const;
+#endif
     void clearSearchSelectionLocked();
     struct Size {
         uint16_t columns = 80, rows = 24;
@@ -133,7 +148,9 @@ private:
 
     HWND window_;
     UINT_PTR id_;
-    Config config_;
+    SessionConfig config_;
+    std::optional<std::wstring> executable_;
+    size_t extraScrollback_ = 0;
     std::wstring initialDirectory_;
     Shell shell_;
     std::optional<LaunchProfile> profile_;
@@ -148,6 +165,7 @@ private:
     std::vector<Frame::Image> snapshotImages_;
     uint64_t imagePlacementsGeneration_ = 0;
     uint64_t imageStorageGeneration_ = 0;
+    uint64_t frameImagePlacementsGeneration_ = 0, frameImageStorageGeneration_ = 0;
     GhosttySearch search_{};
     SessionKeyboard keyboard_;
     GhosttyMouseEncoder mouseEncoder_{};
@@ -158,6 +176,8 @@ private:
     Frame frame_;
     uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
+    uint64_t resizeGeneration_ = 0;
+    bool resizeMismatch_ = false;
     bool focused_ = false, focusReporting_ = false;
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
@@ -174,18 +194,18 @@ private:
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
     std::atomic_bool stopping_{false}, done_{false}, notified_{false};
-    std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0};
+    std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0}, replyWarningUntil_{0};
     std::atomic_bool resizeFailed_{false}, ioFailed_{false};
     std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};
     std::atomic_bool visible_{true};
     std::atomic_bool bellPending_{false};
     std::mutex clipboardMutex_;
-    std::wstring clipboardWrite_;
+    std::optional<std::wstring> clipboardWrite_;
 #ifdef STILL_SMOKE_TESTS
     std::optional<std::wstring> clipboardReadFixture_;
     std::wstring smokeDesktop_;
-    std::atomic_bool failNextResize_{false};
+    std::atomic_uint failResizeAttempts_{0};
     std::atomic_bool failNextRead_{false};
     std::wstring smokeRcPath_;
     bool holdOutputWriter_ = false;
