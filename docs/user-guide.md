@@ -94,7 +94,8 @@ Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first*
 | `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
 | `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
 | `directory` | `%USERPROFILE%` | Fallback starting folder |
-| `font` | `Consolas` | Installed monospaced font family with consistent cell widths across styles. Still uses Consolas for unavailable or incompatible fonts, or Courier New if Consolas is unavailable. |
+| `font` | `Maple Mono` | Bundled font. You can also specify an installed monospaced family with consistent cell widths across styles. Still falls back to Maple Mono, Consolas, then Courier New. |
+| `font-ligatures` | `on` | Shows programming ligatures between adjacent ASCII characters in Maple Mono or another font that supports them. Characters retain their terminal columns. Moving the cursor onto a ligature reveals its individual characters. Set to `off` to disable ligatures. |
 | `font-size` | `12` | Integer points, 8–36. Zoom uses the same range. |
 | `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | Hex RGB colors |

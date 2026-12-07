@@ -26,6 +26,7 @@ VersionInfoProductVersion={#StillVersion}.0
 VersionInfoProductTextVersion={#PortableSha256}
 
 [Files]
+Source: "..\src\fonts\MapleMono-Regular.ttf"; Flags: dontcopy
 #include PayloadFiles
 
 [InstallDelete]
@@ -65,11 +66,24 @@ var
   FolderDisplay: TNewEdit;
   ClearFolder: TNewButton;
   FirstFontIndex: Integer;
-  StartingFolder, DefaultFolderText: String;
+  StartingFolder, DefaultFolderText, PreviewFontFile: String;
 
 const
   FirstFontSize = 12;
   FontSizeStep = 2;
+  FR_PRIVATE = $10;
+
+function AddFontResourceEx(const FileName: String; Flags, Reserved: LongWord): Integer;
+  external 'AddFontResourceExW@gdi32.dll stdcall';
+
+function RemoveFontResourceEx(const FileName: String; Flags, Reserved: LongWord): Boolean;
+  external 'RemoveFontResourceExW@gdi32.dll stdcall';
+
+procedure DeinitializeSetup;
+begin
+  if PreviewFontFile <> '' then
+    RemoveFontResourceEx(PreviewFontFile, FR_PRIVATE, 0);
+end;
 
 procedure AddShellChoice(const LabelText, Key: String);
 var
@@ -178,6 +192,12 @@ begin
   FontPreview.Parent := PersonalizationPage.Surface;
   FontPreview.Top := ScaleY(56);
   FontPreview.Font.Name := 'Consolas';
+  ExtractTemporaryFile('MapleMono-Regular.ttf');
+  PreviewFontFile := ExpandConstant('{tmp}\MapleMono-Regular.ttf');
+  if AddFontResourceEx(PreviewFontFile, FR_PRIVATE, 0) > 0 then
+    FontPreview.Font.Name := 'Maple Mono'
+  else
+    PreviewFontFile := '';
   FontPreview.Caption := 'PS C:\Projects> git status';
 
   FontSize := TNewComboBox.Create(PersonalizationPage);

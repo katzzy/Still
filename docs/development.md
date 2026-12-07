@@ -121,6 +121,8 @@ Packaging builds and tests the application, then creates the portable ZIP, insta
 
 Both packages include the Ghostty license from the verified Windows ZIP. The versioned files under `licenses/` supply the notices for code linked into Ghostty VT and the upstream Windows Terminal license and notices. ConPTY 1.25.261109001 uses the files from the Windows Terminal [v1.25.3131.0 source tag](https://github.com/microsoft/terminal/tree/v1.25.3131.0).
 
+`Still.exe` embeds the Regular, Bold, Italic, and Bold Italic faces from the Maple Mono v7.9 hinted TrueType archive. The source archive has SHA-256 `c83b45a07dcdceacbd49986a862b56f60f31c8b976546faea1a3f2ba3dba4035`. Both packages include the upstream SIL Open Font License. [Maple Mono release](https://github.com/subframe7536/maple-font/releases/tag/v7.9)
+
 To verify Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle check from a disposable Windows user profile. Add `-PreviousInstaller <path>` to cover upgrades.
 
 ```powershell

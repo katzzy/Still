@@ -283,7 +283,9 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
     size_t cells = 0;
     for (const auto& row : rows) {
         cells += row.cells->size();
-        for (const auto& cell : *row.cells) {
+        for (size_t column = 0; column < row.cells->size(); ++column) {
+            if (!row.shaped.empty() && row.shaped[column]) continue;
+            const auto& cell = (*row.cells)[column];
             const auto key = visibleText(cell) ? glyphKey(cell) : 0;
             if (!key) continue;
             if (const auto found = glyphs_.find(key); found != glyphs_.end()) {
@@ -358,7 +360,8 @@ bool TextAtlas::draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
         }
         for (size_t column = 0; column < line.size(); ++column) {
             const auto& cell = line[column];
-            const auto key = visibleText(cell) ? glyphKey(cell) : 0;
+            const bool shaped = !row.shaped.empty() && row.shaped[column];
+            const auto key = !shaped && visibleText(cell) ? glyphKey(cell) : 0;
             const auto found = key ? glyphs_.find(key) : glyphs_.end();
             drawn_.push_back(found != glyphs_.end());
             if (found == glyphs_.end()) continue;
