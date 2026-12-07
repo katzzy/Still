@@ -47,7 +47,7 @@ jobs:
         run: |
           $innoSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.6.1.exe'
           $innoHome = Join-Path $env:RUNNER_TEMP 'inno-6.6.1'
-          Invoke-WebRequest 'https://files.jrsoftware.org/is/6/innosetup-6.6.1.exe' -OutFile $innoSetup
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_6_1/innosetup-6.6.1.exe' -OutFile $innoSetup
           if ((Get-FileHash -LiteralPath $innoSetup).Hash -ne 'D243CE440C02705530699554FB9612B9B2BD7A2A90629CDB7F41E66F5FAEB91F') {
             throw 'Inno Setup SHA-256 mismatch.'
           }
