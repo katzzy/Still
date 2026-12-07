@@ -50,6 +50,7 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | `git-bash-integration` | Shell launch and I/O, representative terminal applications, and native and VT input paths |
 | `shell-integration` | Automatic shell integration, prompt markers, working-directory reporting, and cursor settings |
 | `clipboard-paste` | Clipboard formats and paste errors on a private Windows clipboard |
+| `config-fuzz` | Seeded mutations of OSC 7 directory reports and command-line options |
 | `ghostty-loading` | Runtime dependency loading and failure handling |
 | `window-regressions` | Rendering, tab and pane behavior, input, search, paste, and window lifecycle |
 | `shutdown-deadline` | Isolation while another window remains open, and the deadline for quitting after the last window closes |
@@ -65,6 +66,21 @@ With `STILL_TEST_CODEX` set, the smoke executable can check Win32 clipboard form
 
 For terminal UI changes, also exercise typing and keybindings, multiline paste with a trailing newline, selection and scrolling while output arrives, and split resizing. If the application offers both inline and alternate-screen layouts, check both.
 
+## Run static analysis and fuzz testing
+
+Windows CI runs MSVC static analysis on the Windows 2022 runner and the configuration fuzz test on both runners. Reproduce the static analysis build and instrument the fuzz executable with the Visual Studio **C++ AddressSanitizer** component.
+
+```powershell
+.\scripts\build.ps1 -BuildDirectory build\analysis -WarningsAsErrors -Analyze -FuzzAddressSanitizer
+ctest --test-dir build\analysis -C Release -R "^config-fuzz$" --output-on-failure
+```
+
+The default fuzz run mutates 20,000 inputs per parser using seed 127355. It checks that accepted directory reports produce stable, local Windows paths and that command-line options maintain their success and error invariants. To repeat a failed sequence or try another seed, pass the seed and case count to the regular Release fuzz executable. An AddressSanitizer build can also run this command from an x64 Visual Studio developer shell.
+
+```powershell
+.\build\Release\still-config-fuzz.exe 127355 200000
+```
+
 ## Find the code
 
 | Area | Location |
@@ -75,7 +91,10 @@ For terminal UI changes, also exercise typing and keybindings, multiline paste w
 | Tabs, panes, and session lifetime | `src/window_sessions.cpp` |
 | Window rendering, UIA snapshots, and frame benchmarks | `src/window_view.cpp`, `src/window_benchmark.cpp` |
 | Clipboard and dialogs | `src/window_dialogs.cpp` |
-| Shell sessions, ConPTY, and Ghostty VT | `src/terminal.cpp` |
+| Shell startup, ConPTY I/O, and session workers | `src/terminal_session.cpp` |
+| Runtime verification and dependency loading | `src/terminal_runtime.cpp` |
+| Render snapshots and Kitty image pixels | `src/terminal_frame.cpp` |
+| Ghostty VT state and terminal interaction | `src/terminal.cpp` |
 | Session keyboard encoding and runtime diagnostics | `src/keyboard.cpp`, `src/diagnostics.cpp` |
 | Direct3D 11, Direct2D, and DirectWrite rendering | `src/graphics.cpp` |
 | INI parsing, shell lookup, and environment | `src/config.cpp` |

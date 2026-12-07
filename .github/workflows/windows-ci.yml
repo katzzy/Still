@@ -66,6 +66,9 @@ jobs:
           CANDIDATE_HOST: ${{ inputs.host_sha256 }}
         run: |
           $Overrides = @{}
+          if ('${{ matrix.runner }}' -eq 'windows-2022') {
+            $Overrides['Analyze'] = $true
+          }
           if ($env:CANDIDATE_DEPENDENCY) {
             $Manifest = .\scripts\dependency-candidate.ps1 -Dependency $env:CANDIDATE_DEPENDENCY `
               -Version $env:CANDIDATE_VERSION -ArchiveSha256 $env:CANDIDATE_ARCHIVE `

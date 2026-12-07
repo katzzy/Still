@@ -72,17 +72,29 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/still-int
 file(READ scripts/still-integration.ps1 POWERSHELL_INTEGRATION)
 configure_file(src/shell_integration.h.in shell_integration.h @ONLY)
 
-function(configure_still_target target)
+option(STILL_ENABLE_ANALYSIS "Run MSVC static code analysis" OFF)
+option(STILL_FUZZ_ASAN "Build the configuration fuzz test with AddressSanitizer" OFF)
+
+function(configure_still_compiler target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00 GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
-    GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}" STILL_VERSION=L"${PROJECT_VERSION}"
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${PROJECT_VERSION}")
+  target_compile_options(${target} PRIVATE
+    $<$<COMPILE_LANGUAGE:CXX>:/W4>
+    $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
+    $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${STILL_ENABLE_ANALYSIS}>>:/analyze>)
+  set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+endfunction()
+
+function(configure_still_target target)
+  configure_still_compiler(${target})
+  target_compile_definitions(${target} PRIVATE GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
+    GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}"
     CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}"
     CONPTY_EXPECTED_VERSION="${CONPTY_VERSION}")
   target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}" "${CMAKE_CURRENT_BINARY_DIR}")
-  target_sources(${target} PRIVATE src/clipboard.cpp src/png.cpp)
-  target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/utf-8>)
-  set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+  target_sources(${target} PRIVATE src/clipboard.cpp src/png.cpp
+    src/terminal.cpp src/terminal_frame.cpp src/terminal_runtime.cpp src/terminal_session.cpp)
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs ole32)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
   add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -100,7 +112,7 @@ configure_file(THIRD-PARTY-LICENSES.txt.in THIRD-PARTY-LICENSES.txt @ONLY)
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n")
 
 function(add_still_window target)
-  add_executable(${target} WIN32 src/main.cpp src/config.cpp src/terminal.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
+  add_executable(${target} WIN32 src/main.cpp src/config.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
     src/accessibility.cpp src/diagnostics.cpp src/keyboard.cpp src/window.cpp src/window_layout.cpp
     src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
     src/window_benchmark.cpp
@@ -121,7 +133,7 @@ install(FILES docs/user-guide.md docs/user-guide.zh-CN.md docs/still-terminal.jp
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/terminal.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
+  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration)
   set(smoke_watchdog_seconds 80)
@@ -132,6 +144,18 @@ if(BUILD_TESTING)
   add_test(NAME git-bash-integration COMMAND still-smoke)
   add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
   add_test(NAME clipboard-paste COMMAND still-smoke --clipboard-paste)
+  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config.cpp)
+  configure_still_compiler(still-config-fuzz)
+  target_include_directories(still-config-fuzz PRIVATE src)
+  target_link_libraries(still-config-fuzz PRIVATE bcrypt shell32 version)
+  add_test(NAME config-fuzz COMMAND still-config-fuzz)
+  set_tests_properties(config-fuzz PROPERTIES TIMEOUT 30)
+  if(STILL_FUZZ_ASAN)
+    target_compile_options(still-config-fuzz PRIVATE /fsanitize=address /Zi)
+    target_link_options(still-config-fuzz PRIVATE /DEBUG /INCREMENTAL:NO)
+    get_filename_component(msvc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
+    set_tests_properties(config-fuzz PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${msvc_bin}")
+  endif()
   # Let Windows PowerShell find its own modules when CTest was launched from PowerShell 7.
   set_tests_properties(git-bash-integration shell-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
   add_test(NAME ghostty-loading COMMAND "${CMAKE_COMMAND}"

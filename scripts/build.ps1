@@ -11,7 +11,9 @@ param(
     [string]$SignTool,
     [ValidatePattern('^[0-9a-fA-F]{40}$')][string]$SigningThumbprint,
     [string]$TimestampUrl,
-    [switch]$RequireSigned
+    [switch]$RequireSigned,
+    [switch]$Analyze,
+    [switch]$FuzzAddressSanitizer
 )
 
 $ErrorActionPreference = 'Stop'
@@ -136,11 +138,14 @@ function Invoke-CMake([string[]]$Arguments) {
 }
 
 $WarningMode = if ($WarningsAsErrors) { 'ON' } else { 'OFF' }
+$AnalysisMode = if ($Analyze) { 'ON' } else { 'OFF' }
+$FuzzAsanMode = if ($FuzzAddressSanitizer) { 'ON' } else { 'OFF' }
 Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
     "-DGHOSTTY_METADATA=$GhosttyManifest", "-DCONPTY_METADATA=$ConptyManifest",
     "-DGHOSTTY_ROOT=$Library", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
-    "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode")
+    "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode",
+    "-DSTILL_ENABLE_ANALYSIS=$AnalysisMode", "-DSTILL_FUZZ_ASAN=$FuzzAsanMode")
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 if (!$SkipTests) {
     if ($env:STILL_TEST_BASH) {
