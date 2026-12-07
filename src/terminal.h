@@ -201,7 +201,5 @@ private:
     std::string benchmarkTail_;
 };
 
-bool checkVt();
-bool checkConpty();
 bool benchmarkEnabled() noexcept;
 void benchmarkEvent(const wchar_t* name) noexcept;

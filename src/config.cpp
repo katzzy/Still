@@ -318,12 +318,13 @@ bool isPowerShell7(const std::wstring& path) {
 
 std::wstring findPowerShell7() {
     constexpr auto appPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pwsh.exe";
-    wchar_t registered[32768];
+    std::vector<wchar_t> registered(32768);
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
         for (auto view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
-            DWORD size = sizeof(registered);
-            if (RegGetValueW(hive, appPath, nullptr, RRF_RT_REG_SZ | view, nullptr, registered, &size) == ERROR_SUCCESS &&
-                std::filesystem::path(registered).is_absolute() && isPowerShell7(registered)) return registered;
+            DWORD size = static_cast<DWORD>(registered.size() * sizeof(wchar_t));
+            if (RegGetValueW(hive, appPath, nullptr, RRF_RT_REG_SZ | view, nullptr, registered.data(), &size) == ERROR_SUCCESS &&
+                std::filesystem::path(registered.data()).is_absolute() && isPowerShell7(registered.data()))
+                return registered.data();
         }
     }
     for (auto key : {L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {

@@ -139,7 +139,7 @@ bool testAtlasEviction(Graphics& graphics, float points) {
                 auto& cell = row[column];
                 cell.background = background;
                 cell.foreground = 0xffffff;
-                cell.width = column % 2 ? 0 : 2;
+                cell.width = (column % 2 != 0) ? 0 : 2;
                 if (cell.width) cell.text.assign(1, start++);
             }
         }
