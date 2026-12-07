@@ -52,7 +52,10 @@ struct Frame {
     bool hasBlinkingText = false;
 };
 
-enum class PasteResult { Queued, NeedsConfirmation, QueueFull, Unavailable };
+enum class PasteResult {
+    Queued, NeedsConfirmation, QueueFull, Unavailable,
+    ClipboardBusy, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
+};
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 
 class Terminal {

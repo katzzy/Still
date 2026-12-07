@@ -1,6 +1,7 @@
 param(
     [switch]$Package,
     [switch]$SkipTests,
+    [switch]$WarningsAsErrors,
     [string]$InnoCompiler,
     [string]$BuildDirectory,
     [string]$OutputDirectory,
@@ -134,10 +135,12 @@ function Invoke-CMake([string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "CMake failed ($LASTEXITCODE)." }
 }
 
+$WarningMode = if ($WarningsAsErrors) { 'ON' } else { 'OFF' }
 Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
     "-DGHOSTTY_METADATA=$GhosttyManifest", "-DCONPTY_METADATA=$ConptyManifest",
-    "-DGHOSTTY_ROOT=$Library", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON')
+    "-DGHOSTTY_ROOT=$Library", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
+    "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode")
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 if (!$SkipTests) {
     if ($env:STILL_TEST_BASH) {

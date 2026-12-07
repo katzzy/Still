@@ -75,7 +75,6 @@ struct TerminalTestAccess {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
-    static void expireShutdown(Terminal& terminal) { terminal.stopTime_ = GetTickCount64() - SessionShutdownGraceMs; }
     static auto requestedSize(Terminal& terminal) {
         std::lock_guard lock(terminal.terminalMutex_);
         return terminal.desiredSize_;

@@ -1624,10 +1624,15 @@ PasteResult Terminal::pasteFromClipboard(std::wstring& text, size_t limit) {
         return result;
     }
     case still::ClipboardRead::TooLarge:
-        return PasteResult::QueueFull;
-    default:
-        return PasteResult::Queued;
+        return PasteResult::ClipboardTooLarge;
+    case still::ClipboardRead::Busy:
+        return PasteResult::ClipboardBusy;
+    case still::ClipboardRead::Denied:
+        return PasteResult::ClipboardDenied;
+    case still::ClipboardRead::Unavailable:
+        return PasteResult::ClipboardUnavailable;
     }
+    return PasteResult::ClipboardUnavailable;
 }
 
 PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {

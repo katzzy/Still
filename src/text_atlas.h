@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <array>
 #include <list>
+#include <optional>
 #include <span>
 #include <unordered_map>
 
@@ -26,7 +27,7 @@ public:
     bool draw(ID2D1DeviceContext* context, IDWriteFactory* factory,
               const std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4>& fonts,
               std::span<const TextRow> rows, D2D1_RECT_F clip, float left, int cellWidth, int cellHeight,
-              uint32_t background, bool textBlinkOn);
+              std::optional<uint32_t> background, bool textBlinkOn);
     const std::vector<uint8_t>& drawn() const { return drawn_; }
     const Counters& counters() const { return counters_; }
     size_t resident() const { return glyphs_.size(); }
@@ -65,6 +66,7 @@ private:
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> whiteBrush_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> whitePixel_;
     Microsoft::WRL::ComPtr<IDWriteTypography> typography_;
+    HRESULT initializationFailure_ = S_OK;
     std::vector<Page> pages_;
     std::list<AtlasGlyph> lru_;
     std::unordered_map<uint32_t, std::list<AtlasGlyph>::iterator> glyphs_;

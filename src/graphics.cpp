@@ -372,31 +372,37 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
     const auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
                                    static_cast<float>(area.right), static_cast<float>(area.bottom));
     const float left = bounds.left + padding, top = bounds.top + padding;
+    auto grid = bounds;
     if (!frame.images.empty()) {
-        fill(bounds, frame.background);
         const auto columns = frame.rows.empty() ? 0 : frame.rows.front().size();
         const auto right = std::min(bounds.right, left + columns * cellWidth_);
         const auto bottom = std::min(bounds.bottom, top + frame.rows.size() * cellHeight_);
-        if (left >= right || top >= bottom) return;
-        clip(D2D1::RectF(left, top, right, bottom));
+        if (left >= right || top >= bottom) {
+            fill(bounds, frame.background);
+            return;
+        }
+        grid = D2D1::RectF(left, top, right, bottom);
+    }
+    const bool imagesUnderText = std::any_of(frame.images.begin(), frame.images.end(), [](const Frame::Image& image) {
+        return image.layer != GHOSTTY_IMAGE_LAYER_ABOVE_TEXT;
+    });
+    if (imagesUnderText) {
+        fill(bounds, frame.background);
+        clip(grid);
         drawImages(frame, GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND, left, top);
         float y = top;
+        paintRows_.clear();
         for (const auto& row : frame.rows) {
-            drawRowBackground({&row, y}, left, frame.background);
+            const TextRow run{&row, y};
+            drawRowBackground(run, left, frame.background);
+            paintRows_.push_back(run);
             y += cellHeight_;
         }
         drawImages(frame, GHOSTTY_IMAGE_LAYER_BELOW_TEXT, left, top);
-        y = top;
-        for (const auto& row : frame.rows) {
-            drawRow({&row, y}, left, textBlinkOn, {});
-            y += cellHeight_;
-        }
-        drawCursor(frame, left, top, active, cursorBlinkOn, textBlinkOn);
-        drawImages(frame, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, left, top);
+        // Release the clip before the atlas switches render targets to rasterize new glyphs.
         unclip();
-        return;
-    }
-    if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
+        drawRows(grid, left, std::nullopt, textBlinkOn);
+    } else if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
         fill(bounds, frame.background);
         float y = top;
         paintRows_.clear();
@@ -406,8 +412,9 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
         }
         drawRows(bounds, left, frame.background, textBlinkOn);
     }
-    clip(bounds);
+    clip(grid);
     drawCursor(frame, left, top, active, cursorBlinkOn, textBlinkOn);
+    drawImages(frame, GHOSTTY_IMAGE_LAYER_ABOVE_TEXT, left, top);
     unclip();
 }
 
@@ -433,7 +440,7 @@ void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float lef
     }
 }
 
-void Graphics::drawRows(D2D1_RECT_F bounds, float left, uint32_t background, bool textBlinkOn) {
+void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn) {
     if (paintRows_.empty()) return;
     const bool batched =
 #ifdef STILL_WINDOW_TESTS
@@ -445,7 +452,7 @@ void Graphics::drawRows(D2D1_RECT_F bounds, float left, uint32_t background, boo
     clip(bounds);
     for (const auto& row : paintRows_) {
         const size_t length = row.cells->size();
-        if (!batched) drawRowBackground(row, left, background);
+        if (!batched && background) drawRowBackground(row, left, *background);
         drawRow(row, left, textBlinkOn, batched ? drawn.first(length) : std::span<const uint8_t>{});
         if (batched) drawn = drawn.subspan(length);
     }

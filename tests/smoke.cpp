@@ -49,9 +49,9 @@ class SmokeDeadline {
     std::condition_variable_any wake_;
     std::jthread worker_{[this](std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        wake_.wait_for(lock, stop, std::chrono::seconds(38), [] { return false; });
+        wake_.wait_for(lock, stop, std::chrono::seconds(STILL_SMOKE_WATCHDOG_SECONDS), [] { return false; });
         if (stop.stop_requested()) return;
-        std::fputs("Git Bash smoke watchdog expired. See the last checkpoint above.\n", stderr);
+        std::fputs("Still smoke watchdog expired. See the last checkpoint above.\n", stderr);
         std::fflush(stderr);
         TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
     }};
@@ -318,9 +318,7 @@ void checkInstalledCodex(HWND window, const Config& config, const std::filesyste
     }
 }
 
-void testPrivateClipboard(const std::filesystem::path& scratch, bool expectPreview) {
-    const auto executable = environment(L"STILL_TEST_CODEX");
-    require(!executable.empty(), "Set STILL_TEST_CODEX to run the Codex image paste probe");
+void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_view mode) {
     const auto originalStation = GetProcessWindowStation();
     const auto originalDesktop = GetThreadDesktop(GetCurrentThreadId());
     const auto station = CreateWindowStationW(nullptr, 0, GENERIC_READ | WINSTA_CREATEDESKTOP |
@@ -353,16 +351,30 @@ void testPrivateClipboard(const std::filesystem::path& scratch, bool expectPrevi
     require(restore.window != nullptr, "Create the clipboard fixture window");
     const auto window = restore.window;
 
-    require(still::writeClipboard(window, L"中文", "<b>&#20013;&#25991;</b>"), "Write plain text and CF_HTML together");
+    const Config pasteConfig;
+    Terminal pasteTarget(window, 1, pasteConfig, L"", Shell::Cmd);
     std::wstring text;
+    require(pasteTarget.pasteFromClipboard(text, 32) == PasteResult::ClipboardUnavailable,
+            "An empty clipboard reports that paste data is unavailable");
+    require(still::writeClipboard(window, L"中文", "<b>&#20013;&#25991;</b>"), "Write plain text and CF_HTML together");
+    require(pasteTarget.pasteFromClipboard(text, 1) == PasteResult::ClipboardTooLarge,
+            "Clipboard text that exceeds its size limit is reported separately from a full terminal queue");
     require(still::readClipboardText(window, 32, text) == still::ClipboardRead::Success && text == L"中文",
             "Read back Unicode text from the Win32 clipboard");
-    require(OpenClipboard(window), "Open the private clipboard to inspect the HTML data");
+    require(OpenClipboard(nullptr), "Open the private clipboard to inspect the HTML data");
     const auto html = GetClipboardData(RegisterClipboardFormatW(L"HTML Format"));
     const auto* bytes = html ? static_cast<const char*>(GlobalLock(html)) : nullptr;
     std::string payload = bytes ? bytes : "";
     if (bytes) GlobalUnlock(html);
+    PasteResult busyResult{};
+    {
+        std::jthread contender([&] {
+            std::wstring read;
+            busyResult = pasteTarget.pasteFromClipboard(read, 32);
+        });
+    }
     CloseClipboard();
+    require(busyResult == PasteResult::ClipboardBusy, "A clipboard held open by another thread reports that it is busy");
     const auto fragment = payload.find("<b>");
     const auto fragmentEnd = payload.find("<!--EndFragment-->");
     char offsets[96];
@@ -370,6 +382,11 @@ void testPrivateClipboard(const std::filesystem::path& scratch, bool expectPrevi
                   fragment, fragmentEnd);
     require(fragment != payload.npos && fragmentEnd != payload.npos &&
             payload.find(offsets) != payload.npos, "CF_HTML offsets designate the formatted fragment");
+
+    if (mode == L"--clipboard-paste") return;
+    const auto executable = environment(L"STILL_TEST_CODEX");
+    require(!executable.empty(), "Set STILL_TEST_CODEX to run the Codex image paste probe");
+    const bool expectPreview = mode == L"--private-clipboard-preview";
 
     struct Bitmap {
         BITMAPINFOHEADER header;
@@ -472,10 +489,11 @@ int wmain(int argc, wchar_t** argv) {
         ownsScratch = std::filesystem::create_directory(scratch);
         require(ownsScratch, "Create the smoke fixture directory");
         const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
-        if (testMode == L"--private-clipboard" || testMode == L"--private-clipboard-preview") {
-            testPrivateClipboard(scratch, testMode == L"--private-clipboard-preview");
+        if (testMode == L"--clipboard-paste" || testMode == L"--private-clipboard" ||
+            testMode == L"--private-clipboard-preview") {
+            testPrivateClipboard(scratch, testMode);
             std::filesystem::remove_all(scratch);
-            std::cout << "Passed Win32 clipboard formats, Codex clipboard image attachment and multiline draft.\n";
+            std::cout << "Passed Win32 clipboard checks.\n";
             return 0;
         }
         {
