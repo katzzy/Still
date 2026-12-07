@@ -23,6 +23,7 @@ public:
     void resetDevice();
     void preferSoftware() { forceSoftware_ = true; }
     bool software() const { return software_; }
+    size_t paintedRows() const { return paintedRows_; }
     int cellWidth() const { return cellWidth_; }
     int cellHeight() const { return cellHeight_; }
     UINT fontDpi() const { return dpi_; }
@@ -91,8 +92,8 @@ private:
     std::unordered_map<uint64_t, ImageBitmap> imageBitmaps_;
     TextAtlas textAtlas_;
     std::vector<TextRow> paintRows_;
-#ifdef STILL_WINDOW_TESTS
     size_t paintedRows_ = 0;
+#ifdef STILL_WINDOW_TESTS
     bool forceDirectText_ = false;
     bool failInitialize_ = false, failBegin_ = false, failPresent_ = false;
 #endif

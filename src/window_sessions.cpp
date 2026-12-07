@@ -9,8 +9,7 @@ namespace { UINT_PTR nextSession = 0; }
 
 std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile,
                                               std::optional<std::wstring> executable) {
-    if (!executable && !profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled() &&
-        !(shell == Shell::Bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty())) {
+    if (!executable && !profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled()) {
         executable = shellPath(shell, config_);
         if (executable->empty()) {
             shell = Shell::PowerShell;
@@ -47,7 +46,6 @@ void Window::finishSessionSwitch() {
 void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,
                     std::optional<std::wstring> executable) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
-    if (!shell && !profile && benchmarkEnabled()) shell = Shell::Bash;
     if (!shell && !profile && !config_.defaultProfile.empty()) profile = findLaunchProfile(config_, config_.defaultProfile);
     if (directory.empty() && profile) directory = profile->directory;
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;

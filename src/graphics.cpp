@@ -214,9 +214,7 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     context_->Clear(D2D1::ColorF(background));
     for (auto& [session, pane] : paneSurfaces_) pane.seen = false;
     for (auto& [generation, image] : imageBitmaps_) image.seen = false;
-#ifdef STILL_WINDOW_TESTS
     paintedRows_ = 0;
-#endif
     return true;
 }
 
@@ -453,6 +451,7 @@ void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float lef
 
 void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn) {
     if (paintRows_.empty()) return;
+    paintedRows_ += paintRows_.size();
     const bool batched =
 #ifdef STILL_WINDOW_TESTS
         !forceDirectText_ &&
@@ -477,9 +476,6 @@ void Graphics::drawRowBackground(const TextRow& run, float left, uint32_t backgr
 
 void Graphics::drawRow(const TextRow& run, float left, bool textBlinkOn,
                        std::span<const uint8_t> atlasDrawn) {
-#ifdef STILL_WINDOW_TESTS
-    ++paintedRows_;
-#endif
     const auto& row = *run.cells;
     const float top = run.top;
     for (size_t column = 0; column < row.size(); ++column) {

@@ -167,7 +167,7 @@ private:
     void paint(HDC dc);
     void graphicsFailure();
     void scheduleFrameDeadline(UINT delay);
-    void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame);
+    void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, LONGLONG paintStart);
     void reapSessions();
     void closeWindowSessions();
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
@@ -235,6 +235,6 @@ private:
     UINT frameDelay_ = 0;
     std::unique_ptr<ShellPopup> shellPopup_;
     std::wstring searchStatus_;
-    struct { wchar_t key = L'a'; bool pending = false; } benchmark_;
+    int benchmarkFrame_ = -1;
 };
 }

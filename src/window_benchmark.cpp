@@ -1,30 +1,10 @@
 #include "window.h"
 
+#include <cwchar>
+
 namespace still {
-void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame) {
+void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, LONGLONG paintStart) {
     static bool firstFrame = false;
-    if (backgroundFrame && backgroundPane->terminal->benchmarkStress()) {
-        if (benchmark_.pending) {
-            auto marker = std::wstring(L"STILL-INPUT-") + benchmark_.key;
-            for (const auto& row : backgroundFrame->rows) {
-                if (row.size() < marker.size()) continue;
-                if (!std::equal(marker.begin(), marker.end(), row.begin(), [](wchar_t c, const Cell& cell) {
-                    return cell.text.size() == 1 && cell.text.front() == c;
-                })) continue;
-                benchmarkEvent(L"stress-key-present");
-                benchmark_.pending = false;
-                benchmark_.key = benchmark_.key == L'a' ? L'b' : L'a';
-                break;
-            }
-        }
-        if (!benchmark_.pending) {
-            const char key = static_cast<char>(benchmark_.key);
-            const auto physical = key == 'a' ? GHOSTTY_KEY_A : GHOSTTY_KEY_B;
-            benchmarkEvent(L"stress-key");
-            benchmark_.pending = backgroundPane->terminal->key(physical, 0, GHOSTTY_KEY_ACTION_PRESS,
-                                                              {&key, 1}) == PasteResult::Queued;
-        }
-    }
     if (!firstFrame) {
         firstFrame = true;
         benchmarkEvent(graphics_.software() ? L"frame-warp" : L"frame-hardware");
@@ -51,6 +31,36 @@ void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backg
         }
     }
     benchmarkEvent(L"present");
+    if (!backgroundFrame || backgroundFrame->rows.empty() || !backgroundPane->terminal->benchmarkStress()) return;
+
+    LARGE_INTEGER finished{};
+    QueryPerformanceCounter(&finished);
+    wchar_t event[128];
+    const auto& row = backgroundFrame->rows.front();
+    swprintf_s(event, L"workload-paint-%ls-%zu-%zu-%zu-%lld", graphics_.software() ? L"warp" : L"hardware",
+               graphics_.paintedRows(), row.size(), backgroundFrame->rows.size(), finished.QuadPart - paintStart);
+    benchmarkEvent(event);
+
+    constexpr std::wstring_view prefix = L"STILL-FRAME-";
+    constexpr size_t digits = 4;
+    if (row.size() < prefix.size() + digits ||
+        !std::equal(prefix.begin(), prefix.end(), row.begin(), [](wchar_t c, const Cell& cell) {
+            return cell.text.size() == 1 && cell.text.front() == c;
+        })) return;
+
+    int frame = 0;
+    for (size_t i = prefix.size(); i < prefix.size() + digits; ++i) {
+        const auto& text = row[i].text;
+        if (text.size() != 1 || text.front() < L'0' || text.front() > L'9') return;
+        frame = frame * 10 + (text.front() - L'0');
+    }
+    if (frame != benchmarkFrame_ + 1) return;
+    ULONG64 cycles = 0;
+    QueryProcessCycleTime(GetCurrentProcess(), &cycles);
+    swprintf_s(event, L"workload-frame-%d-%llu", frame, cycles);
+    benchmarkEvent(event);
+    benchmarkFrame_ = frame;
+    backgroundPane->terminal->key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a");
 }
 
 }
