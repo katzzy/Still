@@ -407,7 +407,7 @@ void Terminal::reportReady(std::string_view bytes) {
     benchmarkTail_.append(bytes);
     if (!readyReported_ && benchmarkTail_.find(ready) != std::string::npos) {
         readyReported_ = true;
-        benchmarkEvent(L"bash-ready");
+        benchmarkEvent(L"shell-ready");
     }
     if (!stressStarted_ && benchmarkTail_.find(start) != std::string::npos) {
         stressStarted_ = true;

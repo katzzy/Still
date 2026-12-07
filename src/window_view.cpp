@@ -96,6 +96,9 @@ void Window::paint(HDC dc) {
     const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
     const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
     const auto muted = blend(background, foreground, 68);
+    LARGE_INTEGER paintStart{};
+    const bool benchmarking = benchmarkEnabled();
+    if (benchmarking) QueryPerformanceCounter(&paintStart);
     if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
         graphicsFailure();
         paintFallback();
@@ -221,7 +224,7 @@ void Window::paint(HDC dc) {
     }
     const bool presented = graphics_.end();
     if (!presented) {
-        if (benchmarkEnabled()) benchmarkEvent(L"present-failed");
+        if (benchmarking) benchmarkEvent(L"present-failed");
         graphicsFailure();
         paintFallback();
         return;
@@ -229,7 +232,7 @@ void Window::paint(HDC dc) {
     graphicsFailures_ = 0;
     graphicsRetryAt_ = 0;
     scheduleFrameDeadline(frameDelay_);
-    if (benchmarkEnabled()) recordBenchmarkFrame(backgroundPane, backgroundFrame);
+    if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, paintStart.QuadPart);
     queueAccessibility();
 }
 

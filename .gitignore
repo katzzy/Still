@@ -2,7 +2,6 @@
 /build/
 /dist/
 /.vs/
-/PERFORMANCE.md
 
 # Local CMake settings and in-source configuration output
 /CMakeUserPresets.json
