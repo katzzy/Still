@@ -136,16 +136,9 @@ void Terminal::run() {
     // Startup errors belong in the session status, including on unattended desktops.
     SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, nullptr);
     const bool bash = !profile_ && shell_ == Shell::Bash;
-    const bool comparison = bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty();
-    const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
-    const auto executable = comparison ? environment(L"STILL_BENCH_COMPARE_BASH") :
-        executable_ ? *executable_ : profile_ ? profileExecutable(*profile_) : shellPath(shell_, config_);
+    const auto executable = executable_ ? *executable_ : profile_ ? profileExecutable(*profile_) : shellPath(shell_, config_);
     const std::wstring name = profile_ ? profile_->name : shellName(shell_);
     const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
-    if (comparison && (executable.empty() || script.empty())) {
-        finish(L"The comparison requires an explicit Git Bash executable and probe script.");
-        return;
-    }
     if (executable.empty()) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_FILE_NOT_FOUND, id_);
         finish(name + L" was not found.", executableRecovery);
@@ -248,7 +241,7 @@ void Terminal::run() {
     auto command = L"\"" + executable + L"\"";
     if (profile_ && !profile_->arguments.empty()) command += L" " + profile_->arguments;
     std::wstring integrationScript;
-    const bool integrate = config_.shellIntegration && !profile_ && !comparison && !benchmarkEnabled();
+    const bool integrate = config_.shellIntegration && !profile_ && !benchmarkEnabled();
     if (integrate && bash) {
         integrationScript = still::applicationFilePath(L"still-integration.bash");
         const auto scriptAttributes = GetFileAttributesW(integrationScript.c_str());
@@ -267,11 +260,7 @@ void Terminal::run() {
             std::replace(integrationScript.begin(), integrationScript.end(), L'\\', L'/');
             arguments = L" --noprofile --login --posix -i";
         }
-        wchar_t controlled[2]{};
-        if (benchmarkEnabled() && GetEnvironmentVariableW(L"STILL_BENCH_CLEAN", controlled, 2))
-            arguments = L" --noprofile --norc -i";
         command += arguments;
-        if (comparison) command += L" \"" + script + L"\"";
     } else if (integrate && shell_ != Shell::Cmd) {
         command += powerShellIntegrationArguments();
     }
@@ -392,17 +381,6 @@ void Terminal::run() {
             status_.clear();
         }
         notify();
-        if (bash && benchmarkEnabled() && !comparison) {
-            send("printf 'STILL:%s\\n' '[READY]'\r");
-            if (GetEnvironmentVariableW(L"STILL_BENCH_STRESS", nullptr, 0)) {
-                send("printf 'STILL:%s\\n' '[STRESS-BEGIN]'; "
-                     "for ((b=0;b<30;b++)); do for ((i=0;i<160;i++)); do "
-                     "printf '\\033[36m%04d\\033[0m Still Terminal render workload — 运行中\\n' \"$((b*160+i))\"; "
-                     "done; if IFS= read -r -s -N 1 -t .06 key; then "
-                     "printf 'STILL-INPUT-%s\\n' \"$key\"; sleep .03; fi; "
-                     "done; printf 'STILL:%s\\n' '[STRESS-END]'\r");
-            }
-        }
         HANDLE events[]{process.value, control_};
         while (!stopping_ && !ioFailed_) {
             const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);

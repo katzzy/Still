@@ -139,13 +139,19 @@ Before packaging a new dependency version, add its upstream license and notice f
 
 ## Measure startup and rendering
 
-Collect a baseline and an output stress run from the repository root.
+See the published baseline in the performance report ([English](performance.md) · [简体中文](performance.zh-CN.md)). Build Release and run the benchmark from the repository root in an interactive Windows desktop session. It uses the system Windows PowerShell with `-NoProfile` and isolates Still's configuration under `build/`.
 
 ```powershell
-.\scripts\benchmark.ps1 -Count 10 -OutputFile build\startup.json
-.\scripts\benchmark.ps1 -Count 10 -Stress -OutputFile build\stress.json
+.\scripts\benchmark.ps1 -Count 10 -Updates 60 -OutputFile build\performance.json
 ```
 
-The script measures two startup milestones separately, the first presented frame and the first command Git Bash can execute. Each sample records the rendering backend as `hardware` or `warp`. The stress run adds a stream of terminal output and measures input-to-echo presentation latency, failed presents, and the longest gap between presents.
+Each scenario alternates hardware and WARP launches. Startup measures the first successful DXGI present and the PowerShell readiness marker received over ConPTY. The rendering scenarios maximize Still and send numbered screen updates. `Sparse` rewrites one row, `Full` replaces the text and colors throughout the grid, and `Scroll` appends 120 colored lines per update. Each update waits for its first successful present before the shell writes the next one. The rendering results include update latency through P99, present intervals, process CPU cycles per update, and the fraction of text rows drawn.
 
-Use `-Executable` to measure another build, `-CleanBash` to skip Bash startup files, and `-Warp` to force software rendering. Still's automatic shell integration is disabled in benchmark mode. When sharing results, include the Windows version, hardware, shell version, executable, and benchmark options.
+Use `-Scenario` to run selected scenarios, `-Backend Hardware` or `-Backend Warp` to run one backend, and `-Executable` to select another instrumented build. For comparable rendering results, keep the window on the same monitor and leave its size unchanged during the run. The JSON includes the grid dimensions, individual update latencies, paint-and-present timings, row counts, and the location of the event logs.
+
+Install Alacritty and run the comparison in an interactive session with the benchmark windows unobstructed. Each terminal streams the same Windows PowerShell output at a fixed text width. The observer samples the desktop for the final color marker and records the terminal process's CPU cycles and working set. Use `-Still` and `-Alacritty` to select other executables.
+
+```powershell
+.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -OutputFile build\alacritty-comparison.json
+.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -OutputFile build\alacritty-full-viewport.json
+```
