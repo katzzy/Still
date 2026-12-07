@@ -30,7 +30,6 @@ struct Pane {
 struct Tab {
     std::unique_ptr<Pane> root;
     Pane* focus = nullptr;
-    RECT hit{}, close{};
     UINT_PTR id = 0;
     bool attention = false;
 };
@@ -142,12 +141,14 @@ private:
     int header() const { return scale(34); }
     Pane* focus() { return sessions_.focus(); }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
-    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr);
-    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr);
+    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
+                                      std::optional<std::wstring> executable = std::nullopt);
+    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
+                                      std::optional<std::wstring> executable = std::nullopt);
     void beginSessionSwitch();
     void finishSessionSwitch();
     void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
-                const LaunchProfile* profile = nullptr);
+                const LaunchProfile* profile = nullptr, std::optional<std::wstring> executable = std::nullopt);
     void openShellMenu();
     void populateShellMenu(ShellPopup& popup, bool hasBash, bool hasPowerShell7) const;
     void selectTab(size_t index);
@@ -172,7 +173,6 @@ private:
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
     RECT recoveryButtonRect(const Pane& pane) const;
-    int captionAt(POINT point) const;
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
     void release(POINT point, GhosttyMouseButton button);

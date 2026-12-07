@@ -9,6 +9,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <thread>
 
 inline constexpr UINT SessionUpdate = WM_APP + 1;
@@ -45,7 +46,14 @@ struct Frame {
     };
     std::vector<std::vector<Cell>> rows;
     std::vector<RowState> rowStates;
-    std::vector<Image> images;
+    struct ImageBatch {
+        uint64_t placementsGeneration, storageGeneration;
+        std::vector<Image> placements;
+    };
+    std::shared_ptr<const ImageBatch> imageBatch;
+    std::span<const Image> images() const {
+        return imageBatch ? std::span<const Image>(imageBatch->placements) : std::span<const Image>{};
+    }
     uint32_t background = 0;
     uint32_t foreground = 0;
     uint32_t cursorColor = 0;
@@ -105,9 +113,6 @@ public:
     void clearSearch();
     std::wstring copy(std::string* html = nullptr);
     PasteResult pasteClipboard(still::ClipboardRead result, std::wstring_view text);
-#ifdef STILL_SMOKE_TESTS
-    PasteResult pasteFromClipboard(std::wstring& text, size_t limit);
-#endif
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
     std::optional<std::wstring> find(std::wstring_view text, bool backward);
     std::optional<std::wstring> advanceSearch();
@@ -120,6 +125,8 @@ private:
     void notify() noexcept;
     enum class InputPriority { Bulk, Normal, Control, Reply };
     PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
+    PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;
+    PasteResult warnInputFull() noexcept;
     PasteResult queueInput(std::string bytes, InputPriority priority, bool motion = false);
     void followInput(PasteResult result);
     std::wstring reportedDirectory();
@@ -131,8 +138,8 @@ private:
         std::shared_ptr<Frame::Image::Pixels> pixels;
         bool gray, alpha;
     };
-    void captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
-                       std::vector<ImageDecode>& decodes);
+    std::shared_ptr<const Frame::ImageBatch> captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
+                                                         std::vector<ImageDecode>& decodes);
     static void convertImages(const std::vector<ImageDecode>& decodes);
 #ifdef STILL_SMOKE_TESTS
     still::ClipboardRead readClipboardFixture(std::wstring& text, size_t limit) const;
@@ -162,10 +169,7 @@ private:
     GhosttyRenderStateRowIterator rows_{};
     GhosttyRenderStateRowCells cells_{};
     GhosttyRenderStateImageIterator images_{};
-    std::vector<Frame::Image> snapshotImages_;
-    uint64_t imagePlacementsGeneration_ = 0;
-    uint64_t imageStorageGeneration_ = 0;
-    uint64_t frameImagePlacementsGeneration_ = 0, frameImageStorageGeneration_ = 0;
+    std::shared_ptr<const Frame::ImageBatch> snapshotImages_;
     GhosttySearch search_{};
     SessionKeyboard keyboard_;
     GhosttyMouseEncoder mouseEncoder_{};

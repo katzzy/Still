@@ -274,8 +274,9 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 if (graphics)
                     ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
                 std::vector<ImageDecode> decodes;
-                self.captureImages(graphics, storageGeneration, decodes);
+                auto images = self.captureImages(graphics, storageGeneration, decodes);
                 convertImages(decodes);
+                if (images) self.snapshotImages_ = std::move(images);
             }
         } catch (...) {
             diagnoseException(DiagnosticOperation::Snapshot, self.id_);
@@ -333,18 +334,27 @@ void Terminal::finish(std::wstring status, RecoveryAction recovery) {
 }
 
 PasteResult Terminal::send(std::string_view bytes, InputPriority priority, bool motion) noexcept {
-    auto result = PasteResult::QueueFull;
     try {
-        if (bytes.size() <= InputCapacity) result = queueInput(std::string(bytes), priority, motion);
+        if (bytes.size() <= InputCapacity) return sendOwned(std::string(bytes), priority, motion);
     } catch (...) { diagnoseException(DiagnosticOperation::WriteInput, id_); }
-    if (result == PasteResult::QueueFull) {
-        const auto now = GetTickCount64();
-        if (inputWarningUntil_ <= now) {
-            inputWarningUntil_ = now + 3000;
-            notify();
-        }
+    return warnInputFull();
+}
+
+PasteResult Terminal::sendOwned(std::string bytes, InputPriority priority, bool motion) noexcept {
+    try {
+        const auto result = queueInput(std::move(bytes), priority, motion);
+        if (result != PasteResult::QueueFull) return result;
+    } catch (...) { diagnoseException(DiagnosticOperation::WriteInput, id_); }
+    return warnInputFull();
+}
+
+PasteResult Terminal::warnInputFull() noexcept {
+    const auto now = GetTickCount64();
+    if (inputWarningUntil_ <= now) {
+        inputWarningUntil_ = now + 3000;
+        notify();
     }
-    return result;
+    return PasteResult::QueueFull;
 }
 
 const wchar_t* Terminal::warning() const {
@@ -492,13 +502,14 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
         queued = send(*encoded, priority);
     } else {
         std::string bytes;
+        auto repeated = encoded;
         if (action == GHOSTTY_KEY_ACTION_PRESS) {
             bytes = *encoded;
             --repeat;
+            repeated = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods,
+                                        GHOSTTY_KEY_ACTION_REPEAT, text, baseCodepoint, 1, native);
+            if (!repeated) return PasteResult::Unavailable;
         }
-        const auto repeated = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods,
-                                               GHOSTTY_KEY_ACTION_REPEAT, text, baseCodepoint, 1, native);
-        if (!repeated) return PasteResult::Unavailable;
         if (bytes.size() > InputCapacity || repeated->size() > (InputCapacity - bytes.size()) / repeat)
             return PasteResult::QueueFull;
         bytes.reserve(bytes.size() + repeat * repeated->size());
@@ -506,7 +517,7 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
             for (unsigned index = 0; index < repeat; ++index) bytes.append(*repeated);
         }
         if (bytes.empty()) return PasteResult::Queued;
-        queued = send(bytes, priority);
+        queued = sendOwned(std::move(bytes), priority);
     }
     if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(queued);
     return queued;
@@ -768,13 +779,6 @@ std::wstring Terminal::copy(std::string* html) {
     }
     return text;
 }
-
-#ifdef STILL_SMOKE_TESTS
-PasteResult Terminal::pasteFromClipboard(std::wstring& text, size_t limit) {
-    const auto result = still::readClipboardText(window_, limit, text, true);
-    return pasteClipboard(result, text);
-}
-#endif
 
 PasteResult Terminal::pasteClipboard(still::ClipboardRead clipboardResult, std::wstring_view text) {
     switch (clipboardResult) {

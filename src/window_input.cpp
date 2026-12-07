@@ -288,9 +288,9 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
         if (sessions_.active_ + 1 < sessions_.tabs_.size()) selectTab(sessions_.active_ + 1);
         return;
     }
-    for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-        if (!PtInRect(&sessions_.tabs_[i].hit, point)) continue;
-        if ((button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&sessions_.tabs_[i].close, point)) ||
+    for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
+        if (!PtInRect(&chrome_.tabs[i].hit, point)) continue;
+        if ((button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.tabs[i].close, point)) ||
             button == GHOSTTY_MOUSE_BUTTON_MIDDLE) closeTab(i);
         else if (button == GHOSTTY_MOUSE_BUTTON_LEFT && sessions_.tabs_.size() > 1) {
             selectTab(i);
@@ -359,8 +359,8 @@ void Window::move(POINT point) {
     }
     if (input_.tabDrag_ != SIZE_MAX) {
         if (std::abs(point.x - input_.dragStart_.x) > GetSystemMetrics(SM_CXDRAG)) input_.draggingTab_ = true;
-        for (size_t i = 0; input_.draggingTab_ && i < sessions_.tabs_.size(); ++i) {
-            if (i == input_.tabDrag_ || !PtInRect(&sessions_.tabs_[i].hit, point)) continue;
+        for (size_t i = 0; input_.draggingTab_ && i < chrome_.tabs.size(); ++i) {
+            if (i == input_.tabDrag_ || !PtInRect(&chrome_.tabs[i].hit, point)) continue;
             if (i < input_.tabDrag_) std::rotate(sessions_.tabs_.begin() + i, sessions_.tabs_.begin() + input_.tabDrag_, sessions_.tabs_.begin() + input_.tabDrag_ + 1);
             else std::rotate(sessions_.tabs_.begin() + input_.tabDrag_, sessions_.tabs_.begin() + input_.tabDrag_ + 1, sessions_.tabs_.begin() + i + 1);
             sessions_.active_ = input_.tabDrag_ = i;
@@ -682,7 +682,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
     switch (message) {
     case WM_MOUSEMOVE:
         if (input_.captionPressed_ >= 0) {
-            input_.captionHot_ = captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+            input_.captionHot_ = chrome_.captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
             redraw();
         } else move({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
         return 0;
@@ -695,7 +695,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
     case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP:
         if (message == WM_LBUTTONUP && input_.captionPressed_ >= 0) {
             int button = input_.captionPressed_;
-            bool commit = captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}) == button;
+            bool commit = chrome_.captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}) == button;
             ReleaseCapture();
             if (commit) {
                 if (button == 2) PostMessageW(window_, WM_CLOSE, 0, 0);

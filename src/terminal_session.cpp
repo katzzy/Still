@@ -138,8 +138,8 @@ void Terminal::run() {
     const bool bash = !profile_ && shell_ == Shell::Bash;
     const bool comparison = bash && !environment(L"STILL_BENCH_COMPARE_FILE").empty();
     const auto script = comparison ? environment(L"STILL_BENCH_COMPARE_SCRIPT") : std::wstring{};
-    const auto executable = profile_ ? profileExecutable(*profile_) :
-        comparison ? environment(L"STILL_BENCH_COMPARE_BASH") : executable_ ? *executable_ : shellPath(shell_, config_);
+    const auto executable = comparison ? environment(L"STILL_BENCH_COMPARE_BASH") :
+        executable_ ? *executable_ : profile_ ? profileExecutable(*profile_) : shellPath(shell_, config_);
     const std::wstring name = profile_ ? profile_->name : shellName(shell_);
     const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
     if (comparison && (executable.empty() || script.empty())) {

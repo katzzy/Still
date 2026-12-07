@@ -1,0 +1,17 @@
+Still.exe|TARGET
+ghostty-vt.dll|@GHOSTTY_DLL@
+conpty.dll|@CONPTY_DLL@
+OpenConsole.exe|@CONPTY_HOST@
+config.ini.example|config.ini.example
+still-integration.bash|scripts/still-integration.bash
+still-integration.ps1|scripts/still-integration.ps1
+LICENSE|LICENSE
+THIRD-PARTY-LICENSES.txt|@CMAKE_CURRENT_BINARY_DIR@/THIRD-PARTY-LICENSES.txt
+README.md|README.md
+README.zh-CN.md|README.zh-CN.md
+docs/user-guide.md|docs/user-guide.md
+docs/user-guide.zh-CN.md|docs/user-guide.zh-CN.md
+docs/still-terminal.jpg|docs/still-terminal.jpg
+docs/pane-search.jpg|docs/pane-search.jpg
+docs/paste-review.jpg|docs/paste-review.jpg
+docs/installer-preferences.jpg|docs/installer-preferences.jpg

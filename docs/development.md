@@ -24,6 +24,8 @@ From the repository root, run the build in PowerShell, then launch the Release e
 
 The script selects a Visual Studio generator, downloads and verifies the pinned Ghostty VT archive and Microsoft ConPTY NuGet package, builds the application and runtime files, and runs CTest. Keep local builds under `build\`. To switch Visual Studio versions or recover from an incompatible CMake cache, choose a fresh output directory.
 
+For direct CMake builds, set `GHOSTTY_ARCHIVE` to the pinned ZIP path. If an existing cache uses the legacy `GHOSTTY_ROOT` directory hint, pass `-U GHOSTTY_ROOT -DGHOSTTY_ARCHIVE=<zip-path>` when reconfiguring.
+
 Windows CI enables `-WarningsAsErrors`. Use the same switch to reproduce its compiler warning checks locally.
 
 ```powershell
@@ -105,7 +107,7 @@ For a pull request, describe the user-visible change and how you verified it. In
 
 ## Package a release
 
-Keep release ZIPs, installers, and checksum manifests under `dist\`. Use a fresh subdirectory for each version because the verifier expects one checksum manifest per directory. The package version comes from `CMakeLists.txt`.
+Keep release ZIPs, installers, and checksum manifests under `dist\`. Use a fresh subdirectory for each version because the verifier expects one checksum manifest per directory. The package version comes from `CMakeLists.txt`. Edit `installer/payload.txt` to change the files shipped in the ZIP and installer. The package verifier reads the same manifest.
 
 ```powershell
 .\scripts\build.ps1 -Package -OutputDirectory dist\candidate

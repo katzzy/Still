@@ -58,9 +58,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID property, VARIANT* result) noexcept override {
         VariantInit(result);
-        AccessibilitySnapshot snapshot;
-        const auto item = find(snapshot);
-        if (item == snapshot.items.end()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto item = find(*snapshot);
+        if (item == snapshot->items.end()) return UIA_E_ELEMENTNOTAVAILABLE;
         switch (property) {
         case UIA_NamePropertyId:
             result->bstrVal = SysAllocString(item->name.c_str());
@@ -95,19 +96,20 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** result) noexcept override {
         *result = nullptr;
-        AccessibilitySnapshot snapshot;
-        const auto item = find(snapshot);
-        const auto end = snapshot.items.end();
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto item = find(*snapshot);
+        const auto end = snapshot->items.end();
         if (item == end) return UIA_E_ELEMENTNOTAVAILABLE;
         if (kind_ == AccessibleItem::Root) {
-            if (snapshot.items.size() < 2) return S_OK;
-            if (direction == NavigateDirection_FirstChild) return fragment(snapshot.items[1], result);
-            if (direction == NavigateDirection_LastChild) return fragment(snapshot.items.back(), result);
+            if (snapshot->items.size() < 2) return S_OK;
+            if (direction == NavigateDirection_FirstChild) return fragment(snapshot->items[1], result);
+            if (direction == NavigateDirection_LastChild) return fragment(snapshot->items.back(), result);
         } else {
-            if (direction == NavigateDirection_Parent) return fragment(snapshot.items.front(), result);
+            if (direction == NavigateDirection_Parent) return fragment(snapshot->items.front(), result);
             if (direction == NavigateDirection_NextSibling && std::next(item) != end)
                 return fragment(*std::next(item), result);
-            if (direction == NavigateDirection_PreviousSibling && item != std::next(snapshot.items.begin()))
+            if (direction == NavigateDirection_PreviousSibling && item != std::next(snapshot->items.begin()))
                 return fragment(*std::prev(item), result);
         }
         return S_OK;
@@ -127,9 +129,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* result) noexcept override {
         *result = {};
-        AccessibilitySnapshot snapshot;
-        const auto item = find(snapshot);
-        if (item == snapshot.items.end()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto item = find(*snapshot);
+        if (item == snapshot->items.end()) return UIA_E_ELEMENTNOTAVAILABLE;
         const auto& r = item->screen;
         *result = {double(r.left), double(r.top), double(r.right - r.left), double(r.bottom - r.top)};
         return S_OK;
@@ -147,18 +150,18 @@ public:
     }
     HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment** result) noexcept override {
         *result = nullptr;
-        AccessibilitySnapshot snapshot;
-        if (!query(snapshot)) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return UIA_E_ELEMENTNOTAVAILABLE;
         POINT point{static_cast<LONG>(x), static_cast<LONG>(y)};
-        for (auto item = snapshot.items.rbegin(); item != snapshot.items.rend(); ++item)
+        for (auto item = snapshot->items.rbegin(); item != snapshot->items.rend(); ++item)
             if (PtInRect(&item->screen, point)) return fragment(*item, result);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** result) noexcept override {
         *result = nullptr;
-        AccessibilitySnapshot snapshot;
-        if (!query(snapshot)) return UIA_E_ELEMENTNOTAVAILABLE;
-        for (const auto& item : snapshot.items) if (item.focused) return fragment(item, result);
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return UIA_E_ELEMENTNOTAVAILABLE;
+        for (const auto& item : snapshot->items) if (item.focused) return fragment(item, result);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE Invoke() noexcept override { return action(); }
@@ -232,23 +235,18 @@ private:
         *result = array;
         return S_OK;
     }
+    std::shared_ptr<const AccessibilitySnapshot> currentSnapshot() const noexcept {
+        auto snapshot = window_->snapshot.load();
+        if (!window_->window) return {};
+        return snapshot;
+    }
     std::shared_ptr<const AccessibleText> currentText() const noexcept {
-        const auto snapshot = window_->snapshot.load();
-        if (!window_->window || !snapshot) return {};
-        for (const auto& item : snapshot->items)
-            if (item.kind == kind_ && item.id == id_) return item.text;
-        return {};
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return {};
+        const auto item = find(*snapshot);
+        return item == snapshot->items.end() ? nullptr : item->text;
     }
-    bool query(AccessibilitySnapshot& snapshot) const noexcept {
-        const auto published = window_->snapshot.load();
-        if (!window_->window || !published) return false;
-        try {
-            snapshot = *published;
-            return true;
-        } catch (...) { return false; }
-    }
-    std::vector<AccessibleItem>::iterator find(AccessibilitySnapshot& snapshot) const noexcept {
-        if (!query(snapshot)) return snapshot.items.end();
+    std::vector<AccessibleItem>::const_iterator find(const AccessibilitySnapshot& snapshot) const noexcept {
         return std::find_if(snapshot.items.begin(), snapshot.items.end(), [&](const auto& item) {
             return item.kind == kind_ && item.id == id_;
         });

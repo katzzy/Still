@@ -34,6 +34,30 @@ function Read-DependencyPin([string]$Manifest, [switch]$OpenConsole) {
     return $Pin
 }
 
+function Get-VerifiedArchive([string]$Url, [string]$Path, [string]$Sha256) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf)) {
+        $Download = "$Path.$([Guid]::NewGuid().ToString('N')).download"
+        try {
+            & curl.exe --fail --location --silent --show-error --retry 2 $Url -o $Download
+            if ($LASTEXITCODE -ne 0) { throw "Download failed ($LASTEXITCODE) for $Url." }
+            if ((Get-FileHash -LiteralPath $Download -Algorithm SHA256).Hash -ne $Sha256) {
+                throw "Downloaded archive SHA-256 mismatch for $Url."
+            }
+            try {
+                [IO.File]::Move($Download, $Path)
+                return
+            } catch [IO.IOException] {
+                if (!(Test-Path -LiteralPath $Path -PathType Leaf)) { throw }
+            }
+        } finally {
+            if (Test-Path -LiteralPath $Download) { Remove-Item -LiteralPath $Download -Force }
+        }
+    }
+    if ((Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash -ne $Sha256) {
+        throw "Cached archive SHA-256 mismatch for $Path."
+    }
+}
+
 if (!$GhosttyManifest) { $GhosttyManifest = Join-Path $Project 'ghostty-dependency.json' }
 if (!$ConptyManifest) { $ConptyManifest = Join-Path $Project 'conpty-dependency.json' }
 $GhosttyManifest = (Resolve-Path -LiteralPath $GhosttyManifest).Path
@@ -95,37 +119,15 @@ if (!$CMake) {
 Write-Output "CMake generator: $Generator ($Instance)"
 
 New-Item -ItemType Directory -Force -Path $Deps | Out-Null
-if (!(Test-Path -LiteralPath $Archive)) {
-    $Download = "$Archive.download"
-    $Url = "https://release.files.ghostty.org/libghostty-vt/$GhosttyVersion/$Asset.zip"
-    & curl.exe --fail --location --silent --show-error --retry 2 $Url -o $Download
-    if ($LASTEXITCODE -ne 0) { throw "Ghostty download failed ($LASTEXITCODE)." }
-    if ((Get-FileHash -LiteralPath $Download -Algorithm SHA256).Hash -ne $AssetHash) {
-        throw 'Ghostty release SHA-256 mismatch.'
-    }
-    Move-Item -LiteralPath $Download -Destination $Archive
-}
-if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $AssetHash) {
-    throw 'Cached Ghostty release SHA-256 mismatch.'
-}
+$GhosttyUrl = "https://release.files.ghostty.org/libghostty-vt/$GhosttyVersion/$Asset.zip"
+Get-VerifiedArchive $GhosttyUrl $Archive $AssetHash
 
 $ConptyVersion = $Conpty.version
 $ConptyName = 'microsoft.windows.console.conpty'
 $ConptyRoot = Join-Path $Deps "$ConptyName-$ConptyVersion"
 $ConptyArchive = "$ConptyRoot.nupkg"
-if (!(Test-Path -LiteralPath $ConptyArchive -PathType Leaf)) {
-    $Download = "$ConptyArchive.download"
-    $Url = "https://api.nuget.org/v3-flatcontainer/$ConptyName/$ConptyVersion/$ConptyName.$ConptyVersion.nupkg"
-    & curl.exe --fail --location --silent --show-error --retry 2 $Url -o $Download
-    if ($LASTEXITCODE -ne 0) { throw "Microsoft ConPTY download failed ($LASTEXITCODE)." }
-    if ((Get-FileHash -LiteralPath $Download -Algorithm SHA256).Hash -ne $Conpty.archiveSha256) {
-        throw 'Microsoft ConPTY package SHA-256 mismatch.'
-    }
-    Move-Item -LiteralPath $Download -Destination $ConptyArchive
-}
-if ((Get-FileHash -LiteralPath $ConptyArchive -Algorithm SHA256).Hash -ne $Conpty.archiveSha256) {
-    throw 'Cached Microsoft ConPTY package SHA-256 mismatch.'
-}
+$ConptyUrl = "https://api.nuget.org/v3-flatcontainer/$ConptyName/$ConptyVersion/$ConptyName.$ConptyVersion.nupkg"
+Get-VerifiedArchive $ConptyUrl $ConptyArchive $Conpty.archiveSha256
 New-Item -ItemType Directory -Force -Path $ConptyRoot | Out-Null
 & tar.exe -xf $ConptyArchive -C $ConptyRoot runtimes/win-x64/native/conpty.dll build/native/runtimes/x64/OpenConsole.exe
 if ($LASTEXITCODE -ne 0) { throw "Microsoft ConPTY extraction failed ($LASTEXITCODE)." }
@@ -208,7 +210,9 @@ try {
         [regex]::Matches($PortableHash, '..') | ForEach-Object { [Convert]::ToByte($_.Value, 16) }
     ))
     $InstallerScript = Join-Path $Project 'installer\still.iss'
-    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/DPortableSha256=$PortableDigest" "/O$Dist" "/F$BaseName-setup" $InstallerScript
+    $PayloadFiles = Join-Path $Build 'installer-files.iss'
+    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
+        "/DPortableSha256=$PortableDigest" "/O$Dist" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
     Sign-Binary $Installer
     $sourceCommit = $null
