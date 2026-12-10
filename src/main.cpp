@@ -17,7 +17,7 @@ constexpr wchar_t Usage[] =
     L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>]\r\n"
     L"Still.exe --help\r\n\r\n"
     L"Shells: bash, cmd, powershell, pwsh.\r\n"
-    L"A profile is a named [profile:<name>] section in config.ini.\r\n"
+    L"Profiles include detected Codex CLI and Claude Code installations and [profile:<name>] sections in config.ini.\r\n"
     L"Launch options apply to the first tab.";
 
 void showCommandLineMessage(const std::wstring& message, bool error) {
@@ -42,14 +42,15 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
         if (!options.executable) return std::wstring(L"Shell is unavailable: ") + shellName(*options.shell);
     }
     if (options.profile.empty()) return {};
-    const auto* profile = findLaunchProfile(config, options.profile);
+    auto profile = resolveLaunchProfile(config, options.profile);
     if (!profile) return L"Unknown launch profile: " + options.profile;
     auto executable = profileExecutable(*profile);
-    if (!isWindowsExecutable(executable))
+    if (!isProfileExecutable(executable))
         return L"Executable is unavailable or invalid for launch profile: " + profile->name;
     if (options.directory.empty() && !profile->directory.empty() && !directoryExists(profile->directory))
         return L"Starting folder is unavailable for launch profile: " + profile->directory;
     options.executable = std::move(executable);
+    options.resolvedProfile = std::move(profile);
     return {};
 }
 }

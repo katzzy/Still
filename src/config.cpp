@@ -264,12 +264,13 @@ bool isAppExecutionAlias(const std::wstring& path) {
 }
 
 namespace {
-std::vector<std::filesystem::path> pathFolders() {
+std::vector<std::filesystem::path> pathFolders(bool expandEntries = true) {
     std::vector<std::filesystem::path> folders;
     const auto paths = environment(L"PATH");
     for (size_t start = 0; start < paths.size();) {
         const auto end = paths.find(L';', start);
-        auto entry = expand(paths.substr(start, end - start));
+        auto entry = paths.substr(start, end - start);
+        if (expandEntries) entry = expand(entry);
         start = end == paths.npos ? paths.size() : end + 1;
         if (entry.size() > 1 && entry.front() == L'"' && entry.back() == L'"')
             entry = entry.substr(1, entry.size() - 2);
@@ -319,17 +320,22 @@ bool isPowerShell7(const std::wstring& path) {
            HIWORD(static_cast<const VS_FIXEDFILEINFO*>(value)->dwProductVersionMS) == 7;
 }
 
-std::wstring findPowerShell7() {
-    constexpr auto appPath = L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\pwsh.exe";
+std::wstring registeredExecutable(const wchar_t* executable, bool (*validate)(const std::wstring&)) {
+    const auto appPath = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\") + executable;
     std::vector<wchar_t> registered(32768);
     for (auto hive : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
         for (auto view : {RRF_SUBKEY_WOW6464KEY, RRF_SUBKEY_WOW6432KEY}) {
             DWORD size = static_cast<DWORD>(registered.size() * sizeof(wchar_t));
-            if (RegGetValueW(hive, appPath, nullptr, RRF_RT_REG_SZ | view, nullptr, registered.data(), &size) == ERROR_SUCCESS &&
-                std::filesystem::path(registered.data()).is_absolute() && isPowerShell7(registered.data()))
+            if (RegGetValueW(hive, appPath.c_str(), nullptr, RRF_RT_REG_SZ | view, nullptr, registered.data(), &size) == ERROR_SUCCESS &&
+                std::filesystem::path(registered.data()).is_absolute() && validate(registered.data()))
                 return registered.data();
         }
     }
+    return {};
+}
+
+std::wstring findPowerShell7() {
+    if (auto registered = registeredExecutable(L"pwsh.exe", isPowerShell7); !registered.empty()) return registered;
     for (auto key : {L"ProgramW6432", L"ProgramFiles", L"ProgramFiles(x86)", L"LOCALAPPDATA"}) {
         auto root = environment(key);
         if (root.empty()) continue;
@@ -482,10 +488,81 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
 }
 
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name) {
-    const auto found = std::find_if(config.profiles.begin(), config.profiles.end(), [&](const LaunchProfile& profile) {
-        return _wcsicmp(profile.name.c_str(), name.c_str()) == 0;
-    });
-    return found == config.profiles.end() ? nullptr : &*found;
+    const auto find = [&](const wchar_t* label) -> const LaunchProfile* {
+        const auto found = std::find_if(config.profiles.begin(), config.profiles.end(), [&](const LaunchProfile& profile) {
+            return _wcsicmp(profile.name.c_str(), label) == 0;
+        });
+        return found == config.profiles.end() ? nullptr : &*found;
+    };
+    if (const auto* profile = find(name.c_str())) return profile;
+    if (_wcsicmp(name.c_str(), CodexProfileName) == 0) return find(L"Codex");
+    if (_wcsicmp(name.c_str(), L"Codex") == 0) return find(CodexProfileName);
+    return nullptr;
+}
+
+bool isBatchScript(const std::wstring& path) {
+    const auto extension = std::filesystem::path(path).extension().wstring();
+    return _wcsicmp(extension.c_str(), L".cmd") == 0 || _wcsicmp(extension.c_str(), L".bat") == 0;
+}
+
+bool isProfileExecutable(const std::wstring& path) {
+    return isBatchScript(path) ? fileExists(path) : isAppExecutionAlias(path) || isWindowsExecutable(path);
+}
+
+std::optional<LaunchProfile> detectLaunchProfile(const std::wstring& name) {
+    const bool codex = _wcsicmp(name.c_str(), CodexProfileName) == 0 || _wcsicmp(name.c_str(), L"Codex") == 0;
+    if (!codex && _wcsicmp(name.c_str(), ClaudeProfileName) != 0) return std::nullopt;
+    LaunchProfile profile;
+    profile.name = codex ? CodexProfileName : ClaudeProfileName;
+    const auto* executable = codex ? L"codex.exe" : L"claude.exe";
+    auto folders = pathFolders(false);
+    const auto pathFolderCount = folders.size();
+    auto addFolder = [&](const wchar_t* key, const wchar_t* subfolder) {
+        std::filesystem::path root(environment(key));
+        if (root.is_absolute()) folders.push_back(root / subfolder);
+    };
+    if (codex) {
+        addFolder(L"CODEX_INSTALL_DIR", L"");
+        addFolder(L"LOCALAPPDATA", L"Programs\\OpenAI\\Codex\\bin");
+        if (environment(L"CODEX_HOME").empty())
+            addFolder(L"USERPROFILE", L".codex\\packages\\standalone\\current\\bin");
+        else
+            addFolder(L"CODEX_HOME", L"packages\\standalone\\current\\bin");
+    } else {
+        addFolder(L"USERPROFILE", L".local\\bin");
+    }
+    addFolder(L"LOCALAPPDATA", L"Microsoft\\WinGet\\Links");
+    addFolder(L"LOCALAPPDATA", L"Microsoft\\WindowsApps");
+    addFolder(L"ProgramFiles", L"WinGet\\Links");
+    addFolder(L"APPDATA", L"npm");
+    addFolder(L"PNPM_HOME", L"");
+    addFolder(L"LOCALAPPDATA", L"pnpm");
+    addFolder(L"USERPROFILE", L".bun\\bin");
+    addFolder(L"USERPROFILE", L"scoop\\shims");
+
+    auto find = [&](const wchar_t* filename, size_t first, size_t last) {
+        for (size_t i = first; i < last; ++i) {
+            auto candidate = (folders[i] / filename).wstring();
+            if (isProfileExecutable(candidate)) return candidate;
+        }
+        return std::wstring{};
+    };
+    profile.executable = find(executable, 0, pathFolderCount);
+    const auto* cmd = codex ? L"codex.cmd" : L"claude.cmd";
+    const auto* bat = codex ? L"codex.bat" : L"claude.bat";
+    if (profile.executable.empty()) profile.executable = find(cmd, 0, pathFolderCount);
+    if (profile.executable.empty()) profile.executable = find(bat, 0, pathFolderCount);
+    if (profile.executable.empty()) profile.executable = registeredExecutable(executable, isProfileExecutable);
+    if (profile.executable.empty()) profile.executable = find(executable, pathFolderCount, folders.size());
+    if (profile.executable.empty()) profile.executable = find(cmd, pathFolderCount, folders.size());
+    if (profile.executable.empty()) profile.executable = find(bat, pathFolderCount, folders.size());
+    if (profile.executable.empty()) return std::nullopt;
+    return profile;
+}
+
+std::optional<LaunchProfile> resolveLaunchProfile(const Config& config, const std::wstring& name) {
+    if (const auto* profile = findLaunchProfile(config, name)) return *profile;
+    return detectLaunchProfile(name);
 }
 
 std::wstring profileExecutable(const LaunchProfile& profile) {
@@ -505,7 +582,7 @@ std::wstring profileExecutable(const LaunchProfile& profile) {
 }
 
 std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, const LaunchProfile* profile,
-                                      std::wstring_view integrationScript) {
+                                      std::wstring_view integrationScript, std::wstring_view batchScript) {
     struct Less {
         bool operator()(const std::wstring& left, const std::wstring& right) const {
             return _wcsicmp(left.c_str(), right.c_str()) < 0;
@@ -547,6 +624,7 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
     if (profile) {
         for (const auto& [key, value] : profile->environment) entries[key] = expand(value);
     }
+    if (!batchScript.empty()) entries[L"STILL_LAUNCH_SCRIPT"] = batchScript;
     std::vector<wchar_t> output;
     for (const auto& [key, value] : entries) {
         output.insert(output.end(), key.begin(), key.end());
