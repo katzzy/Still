@@ -1029,15 +1029,19 @@ int runWindowTests(bool simulateTimeout) {
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         auto* context = window.popup_.get();
         const PopupMenu shellStyle(window.dpi_, window.config_, ShellChosen);
-        if (!require(context && context->window && context->commandMessage == TerminalMenuChosen &&
-                     context->surface == shellStyle.surface && context->highlight == shellStyle.highlight &&
-                     context->edge == shellStyle.edge && context->items.size() == 3 && context->items[1].enabled,
+        if (!context || !context->window || !context->list || context->items.size() != 3)
+            return require(false, "The terminal context menu opens with three entries");
+        if (!require(context->commandMessage == TerminalMenuChosen && context->surface == shellStyle.surface &&
+                     context->highlight == shellStyle.highlight && context->edge == shellStyle.edge &&
+                     context->items[1].enabled,
                      "The terminal context menu shares the shell menu palette and enables Copy for selected text")) return false;
         SendMessageW(context->list, WM_KEYDOWN, VK_ESCAPE, 0);
         window.terminal()->select(4, 4, true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         context = window.popup_.get();
-        if (!require(context && context->window && !context->items[1].enabled,
+        if (!context || !context->window || !context->list || context->items.size() != 3)
+            return require(false, "The terminal context menu reopens with three entries");
+        if (!require(!context->items[1].enabled,
                      "The context menu disables Copy without a selection")) return false;
         SendMessageW(context->list, LB_SETCURSEL, 1, 0);
         SendMessageW(context->list, WM_KEYDOWN, VK_RETURN, 0);
