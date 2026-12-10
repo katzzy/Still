@@ -46,7 +46,11 @@ void Window::finishSessionSwitch() {
 void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,
                     std::optional<std::wstring> executable) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
-    if (!shell && !profile && !config_.defaultProfile.empty()) profile = findLaunchProfile(config_, config_.defaultProfile);
+    std::optional<LaunchProfile> defaultProfile;
+    if (!shell && !profile && !config_.defaultProfile.empty()) {
+        defaultProfile = resolveLaunchProfile(config_, config_.defaultProfile);
+        if (defaultProfile) profile = &*defaultProfile;
+    }
     if (directory.empty() && profile) directory = profile->directory;
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
     auto root = pane(std::move(directory), shell.value_or(config_.shell), profile, std::move(executable));

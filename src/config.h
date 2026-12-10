@@ -61,6 +61,7 @@ struct LaunchOptions {
     std::wstring profile;
     bool help = false;
     std::optional<std::wstring> executable;
+    std::optional<LaunchProfile> resolvedProfile;
 };
 
 std::wstring widen(std::string_view text);
@@ -82,6 +83,12 @@ std::wstring shellPath(Shell shell, const SessionConfig& config);
 std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);
+inline constexpr wchar_t CodexProfileName[] = L"Codex CLI";
+inline constexpr wchar_t ClaudeProfileName[] = L"Claude Code";
+std::optional<LaunchProfile> detectLaunchProfile(const std::wstring& name);
+std::optional<LaunchProfile> resolveLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
+bool isBatchScript(const std::wstring& path);
+bool isProfileExecutable(const std::wstring& path);
 std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, const LaunchProfile* profile = nullptr,
-                                      std::wstring_view integrationScript = {});
+                                      std::wstring_view integrationScript = {}, std::wstring_view batchScript = {});

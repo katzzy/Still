@@ -1016,6 +1016,46 @@ int wmain(int argc, wchar_t** argv) {
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
+        if (testMode == L"--cli-profiles") {
+            const auto bin = scratch / L"CLI (%TEMP%) & !";
+            std::filesystem::create_directory(bin);
+            const auto codexExe = bin / L"codex.exe";
+            const auto claudeScript = bin / L"claude.cmd";
+            std::filesystem::copy_file(shellPath(Shell::Cmd, config), codexExe);
+            {
+                std::ofstream script(claudeScript, std::ios::binary);
+                script << "@echo off\r\n"
+                          "if not \"%~1\"==\"two words\" exit /b 1\r\n"
+                          "if not exist launch-folder.marker exit /b 2\r\n"
+                          "echo STILL-CLI-LAUNCH-OK\r\n";
+                require(static_cast<bool>(script), "Write npm-style launcher fixture");
+            }
+            std::ofstream(scratch / L"launch-folder.marker").close();
+            const auto originalPath = environment(L"PATH");
+            require(SetEnvironmentVariableW(L"PATH", bin.c_str()), "Set PATH to the CLI fixture directory");
+            auto codex = detectLaunchProfile(CodexProfileName);
+            auto claude = detectLaunchProfile(ClaudeProfileName);
+            Config customized;
+            customized.profiles.push_back({.name = L"Codex", .executable = L"custom-codex.exe"});
+            const auto custom = resolveLaunchProfile(customized, CodexProfileName);
+            SetEnvironmentVariableW(L"PATH", originalPath.empty() ? nullptr : originalPath.c_str());
+            require(codex && codex->executable == codexExe.wstring() &&
+                    claude && claude->executable == claudeScript.wstring() &&
+                    custom && custom->executable == L"custom-codex.exe",
+                    "Discover a native executable and a command shim, and prefer a configured Codex profile");
+            claude->arguments = L"\"two words\"";
+            {
+                Terminal cli(window, 31, config, scratch.wstring(), std::nullopt, &*claude);
+                cli.start();
+                waitUntil([&] { return cli.finished(); }, "Run a discovered command shim inside ConPTY");
+                require(screen(cli).find(L"STILL-CLI-LAUNCH-OK") != std::wstring::npos,
+                        "The command shim preserves spaces, percent signs, arguments, and the starting directory");
+            }
+            checkInstalledCodex(window, config, scratch / L"codex-home");
+            std::filesystem::remove_all(scratch);
+            DestroyWindow(window);
+            return 0;
+        }
         if (testMode == L"--shell-integration") {
             require(std::filesystem::create_directory(integrationDir), "Create the integration directory fixture");
             require(SetEnvironmentVariableW(L"APPDATA", scratch.c_str()) && SetEnvironmentVariableW(L"HOME", scratch.c_str()),

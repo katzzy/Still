@@ -113,6 +113,8 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
 
+Still 会在 `PATH` 和常见的 Windows 安装位置查找 **Codex CLI** 和 **Claude Code**，包括原生安装器目录、WinGet 链接和 npm 启动器。检测到哪个，菜单就显示哪个。点击后会在当前终端所在目录新开标签页。也可以用 `--profile "Codex CLI"` 或 `--profile "Claude Code"` 从命令行启动，或将相同名称设为 `default-profile`。手动配置了 **Codex**、**Codex CLI** 或 **Claude Code** 时，Still 会优先使用对应的手动配置。安装在 WSL 内的 CLI 可以通过调用 `wsl.exe` 的自定义配置启动。
+
 ```ini
 [profile:PowerShell 7 (custom)]
 executable=pwsh.exe

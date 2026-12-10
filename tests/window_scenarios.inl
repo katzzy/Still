@@ -718,6 +718,16 @@ int runWindowTests(bool simulateTimeout) {
             PopupMenu missing(96, window.config_, ShellChosen), installed(96, window.config_, ShellChosen);
             window.populateShellMenu(missing, false, false);
             window.populateShellMenu(installed, true, true);
+            PopupMenu codex(96, window.config_, ShellChosen), claude(96, window.config_, ShellChosen);
+            window.populateShellMenu(codex, true, true, true, false);
+            window.populateShellMenu(claude, true, true, false, true);
+            window.config_.defaultProfile = ClaudeProfileName;
+            PopupMenu both(96, window.config_, ShellChosen);
+            window.populateShellMenu(both, true, true, true, true);
+            window.config_.profiles.push_back({.name = L"Codex", .executable = L"codex.exe"});
+            window.config_.defaultProfile = CodexProfileName;
+            PopupMenu customized(96, window.config_, ShellChosen);
+            window.populateShellMenu(customized, true, true, true, true);
             window.config_ = std::move(saved);
             if (!require(missing.items.size() == 4 && missing.items[0].command == 1 &&
                          missing.items[1].command == 2 && missing.defaultIndex == 1 &&
@@ -726,6 +736,13 @@ int runWindowTests(bool simulateTimeout) {
                          installed.items[0].command == 0 && installed.items[3].label == L"PowerShell 7" &&
                          installed.items[3].command == 3 && installed.items[4].command == 4 && installed.defaultIndex == 0,
                          "The menu lists optional shells when detected and keeps profile commands stable")) return false;
+            if (!require(codex.items.size() == 6 && codex.items[4].command == LaunchCodex &&
+                         claude.items.size() == 6 && claude.items[4].command == LaunchClaude &&
+                         both.items.size() == 7 && both.items[4].label == CodexProfileName &&
+                         both.items[5].label == ClaudeProfileName && both.defaultIndex == 5 &&
+                         customized.items.size() == 7 && customized.items[4].command == LaunchClaude &&
+                         customized.items[6].label == L"Codex" && customized.defaultIndex == 6,
+                         "The menu lists each detected CLI and lets an existing Codex profile override discovery")) return false;
         }
 
         const auto originalSession = window.terminal()->id();

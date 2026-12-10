@@ -150,7 +150,8 @@ private:
     void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
                 const LaunchProfile* profile = nullptr, std::optional<std::wstring> executable = std::nullopt);
     void openShellMenu();
-    void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7) const;
+    void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7,
+                           bool hasCodex = false, bool hasClaude = false) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
     void split(bool stacked);

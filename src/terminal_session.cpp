@@ -163,10 +163,24 @@ void Terminal::run() {
             finish(L"Could not start " + name + detail);
         }
     };
-    const bool alias = !profile_ && shell_ == Shell::PowerShell7 && isAppExecutionAlias(executable);
+    const bool alias = (profile_ || shell_ == Shell::PowerShell7) && isAppExecutionAlias(executable);
+    const bool batch = profile_ && isBatchScript(executable);
+    auto application = executable;
+    if (batch) {
+        if (const auto attrs = GetFileAttributesW(executable.c_str());
+            attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            reportLaunchError(ERROR_FILE_NOT_FOUND);
+            return;
+        }
+        application = shellPath(Shell::Cmd, config_);
+        if (application.empty()) {
+            reportLaunchError(ERROR_FILE_NOT_FOUND);
+            return;
+        }
+    }
     // App execution aliases have a reparse tag instead of an executable image.
     DWORD binaryType = 0;
-    if (!alias && !GetBinaryTypeW(executable.c_str(), &binaryType)) {
+    if (!alias && !GetBinaryTypeW(application.c_str(), &binaryType)) {
         const auto error = GetLastError();
         if (error == ERROR_BAD_FORMAT || error == ERROR_BAD_EXE_FORMAT ||
             error == ERROR_INVALID_EXE_SIGNATURE || error == ERROR_EXE_MARKED_INVALID) {
@@ -238,8 +252,11 @@ void Terminal::run() {
     if (!smokeDesktop_.empty()) startup.StartupInfo.lpDesktop = smokeDesktop_.data();
 #endif
     PROCESS_INFORMATION child{};
-    auto command = L"\"" + executable + L"\"";
+    auto command = L"\"" + application + L"\"";
+    // Expand the quoted script path once so percent signs in its filename stay literal.
+    if (batch) command += L" /d /v:off /s /c \"\"%STILL_LAUNCH_SCRIPT%\"";
     if (profile_ && !profile_->arguments.empty()) command += L" " + profile_->arguments;
+    if (batch) command += L"\"";
     std::wstring integrationScript;
     const bool integrate = config_.shellIntegration && !profile_ && !benchmarkEnabled();
     if (integrate && bash) {
@@ -264,14 +281,14 @@ void Terminal::run() {
     } else if (integrate && shell_ != Shell::Cmd) {
         command += powerShellIntegrationArguments();
     }
-    auto environment = shellEnvironment(shell_, config_, profile(), integrationScript);
+    auto environment = shellEnvironment(shell_, config_, profile(), integrationScript, batch ? executable : L"");
     if (stopping_) return;
     BOOL created = FALSE;
     DWORD error = 0;
     {
         ConsoleHandles handles;
         // Windows resolves an app execution alias from the quoted command line.
-        if (handles.ready) created = CreateProcessW(alias ? nullptr : executable.c_str(), command.data(), nullptr, nullptr, FALSE,
+        if (handles.ready) created = CreateProcessW(alias ? nullptr : application.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
                                 environment.data(), initialDirectory_.c_str(), &startup.StartupInfo, &child);
         if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;

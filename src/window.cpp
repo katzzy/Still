@@ -91,6 +91,8 @@ constexpr UINT ShellChosen = WM_APP + 10;
 constexpr UINT TerminalMenuChosen = WM_APP + 11;
 enum class TerminalMenuAction : WPARAM { Paste, Copy, ClearScreen };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
+constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
+constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
 HINSTANCE instance;
 int windows = 0;
 int closingWindows = 0;
@@ -435,26 +437,35 @@ void Window::openShellMenu() {
         if (shellMenu) return;
     }
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen);
-    populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), !shellPath(Shell::PowerShell7, config_).empty());
+    populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), !shellPath(Shell::PowerShell7, config_).empty(),
+                      detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value());
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
-    if (popup->show(window_, anchor, L"Choose Shell", scale(32))) popup_ = std::move(popup);
+    if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) popup_ = std::move(popup);
 }
 
-void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7) const {
+void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7, bool hasCodex, bool hasClaude) const {
+    hasCodex = hasCodex && !findLaunchProfile(config_, CodexProfileName);
+    hasClaude = hasClaude && !findLaunchProfile(config_, ClaudeProfileName);
+    const bool defaultIsDetectedCodex = hasCodex && (_wcsicmp(config_.defaultProfile.c_str(), CodexProfileName) == 0 ||
+                                                     _wcsicmp(config_.defaultProfile.c_str(), L"Codex") == 0);
+    const bool defaultIsDetectedClaude = hasClaude && _wcsicmp(config_.defaultProfile.c_str(), ClaudeProfileName) == 0;
+    const auto* defaultProfile = findLaunchProfile(config_, config_.defaultProfile);
+    const bool hasDefaultProfile = defaultProfile || defaultIsDetectedCodex || defaultIsDetectedClaude;
     auto defaultShell = config_.shell;
     if ((defaultShell == Shell::Bash && !hasBash) || (defaultShell == Shell::PowerShell7 && !hasPowerShell7))
         defaultShell = Shell::PowerShell;
     for (size_t i = 0; i < std::size(BuiltinShells); ++i) {
         const auto shell = BuiltinShells[i];
         if ((shell == Shell::Bash && !hasBash) || (shell == Shell::PowerShell7 && !hasPowerShell7)) continue;
-        popup.append(shellName(shell), i, config_.defaultProfile.empty() && shell == defaultShell);
+        popup.append(shellName(shell), i, !hasDefaultProfile && shell == defaultShell);
     }
     popup.dividerIndex = popup.items.size();
+    if (hasCodex) popup.append(CodexProfileName, LaunchCodex, defaultIsDetectedCodex);
+    if (hasClaude) popup.append(ClaudeProfileName, LaunchClaude, defaultIsDetectedClaude);
     for (size_t i = 0; i < config_.profiles.size(); ++i) {
         const auto& profile = config_.profiles[i];
-        popup.append(profile.name, i + std::size(BuiltinShells),
-                     _wcsicmp(profile.name.c_str(), config_.defaultProfile.c_str()) == 0);
+        popup.append(profile.name, i + std::size(BuiltinShells), &profile == defaultProfile);
     }
     if (!hasBash) popup.append(L"Add Git Bash…", AddGitBash);
 }
@@ -622,6 +633,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (destroyed_) return 0;
         if (wparam == AddGitBash) {
             if (locateBash()) newTab({}, Shell::Bash);
+        } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
+            const auto* name = wparam == LaunchCodex ? CodexProfileName : ClaudeProfileName;
+            if (const auto profile = resolveLaunchProfile(config_, name)) newTab({}, std::nullopt, &*profile);
+            else MessageBoxW(window_, (std::wstring(name) + L" is no longer available.").c_str(),
+                             L"Still Terminal", MB_OK | MB_ICONERROR);
         } else if (wparam < std::size(BuiltinShells)) newTab({}, BuiltinShells[wparam]);
         else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
             newTab({}, std::nullopt, &config_.profiles[index]);
@@ -679,7 +695,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         ++windows;
         counted_ = true;
         auto launch = std::move(sessions_.initialLaunch_);
-        newTab(std::move(launch.directory), launch.shell, findLaunchProfile(config_, launch.profile),
+        const auto* profile = launch.resolvedProfile ? &*launch.resolvedProfile : findLaunchProfile(config_, launch.profile);
+        newTab(std::move(launch.directory), launch.shell, profile,
                std::move(launch.executable));
         SetTimer(window_, StartupTimer, 32, nullptr);
         return 0;

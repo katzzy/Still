@@ -52,6 +52,7 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | CTest entry | Coverage |
 | --- | --- |
 | `git-bash-integration` | Shell launch and I/O, representative terminal applications, and native and VT input paths |
+| `cli-profiles` | Detection of installed CLI commands, custom profile precedence, and Windows script launcher arguments and working directory |
 | `shell-integration` | Automatic shell integration, prompt markers, working-directory reporting, and cursor settings |
 | `clipboard-paste` | Clipboard formats and paste errors on a private Windows clipboard |
 | `config-fuzz` | Seeded mutations of OSC 7 directory reports and command-line options |

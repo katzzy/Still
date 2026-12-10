@@ -29,6 +29,8 @@ default-profile=
 ; next-prompt=Ctrl+Alt+PageDown
 
 ; Uncomment a profile to add it to the + menu.
+; Still detects Windows installations of Codex CLI and Claude Code automatically.
+; The sample profiles below override the detected entries and let you set options.
 ; [profile:PowerShell 7 (custom)]
 ; executable=pwsh.exe
 ; arguments=-NoLogo

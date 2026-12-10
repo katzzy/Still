@@ -113,6 +113,8 @@ Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first*
 
 Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
 
+Still adds **Codex CLI** and **Claude Code** to this menu when it finds their Windows commands on `PATH` or in common installation locations, including the native installers, WinGet links, and npm shims. Each entry opens a new tab in the current terminal folder. Use `--profile "Codex CLI"` or `--profile "Claude Code"` to open it from the command line, or use the same name for `default-profile`. A custom profile named **Codex**, **Codex CLI**, or **Claude Code** takes precedence for that tool. For a WSL installation, you can create a custom profile that invokes the CLI through `wsl.exe`.
+
 ```ini
 [profile:PowerShell 7 (custom)]
 executable=pwsh.exe
