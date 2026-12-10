@@ -505,7 +505,11 @@ void Window::updateIme() {
     ImmSetCandidateWindow(context, &candidate);
     LOGFONTW font{};
     font.lfHeight = -MulDiv(static_cast<int>(points_), graphics_.fontDpi(), 72);
-    wcsncpy_s(font.lfFaceName, config_.font.c_str(), _TRUNCATE);
+    font.lfWeight = FW_NORMAL;
+    font.lfCharSet = DEFAULT_CHARSET;
+    font.lfOutPrecision = OUT_TT_PRECIS;
+    // GDI cannot see the terminal font bundled in the private DirectWrite collection.
+    wcscpy_s(font.lfFaceName, L"Segoe UI");
     ImmSetCompositionFontW(context, &font);
 }
 
