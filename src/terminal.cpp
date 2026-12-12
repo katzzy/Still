@@ -213,10 +213,11 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
-    if (config.bell) {
+    bellEnabled_ = config.bell;
+    {
         GhosttyTerminalBellFn bell = [](GhosttyTerminal, void* data) noexcept {
             auto& self = *static_cast<Terminal*>(data);
-            if (!self.bellPending_.exchange(true)) self.notify();
+            if (self.bellEnabled_ && !self.bellPending_.exchange(true)) self.notify();
         };
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_BELL, reinterpret_cast<const void*>(bell));
     }
@@ -520,6 +521,20 @@ std::wstring Terminal::status() {
         return L"Session I/O failed.";
     }
     return status_;
+}
+
+void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) {
+    std::lock_guard lock(terminalMutex_);
+    config_.keyboardMode = config.keyboardMode;
+    config_.scrollOnInput = config.scrollOnInput;
+    bellEnabled_ = config.bell;
+    if (!bellEnabled_) bellPending_ = false;
+    if (terminal_ && colorsChanged) {
+        auto foreground = rgb(config.foreground);
+        auto background = rgb(config.background);
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
+    }
 }
 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,

@@ -44,6 +44,32 @@ static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::Ne
 constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
     GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
 
+constexpr std::pair<const wchar_t*, WPARAM> namedShortcutKeys[] = {
+    {L"Tab", VK_TAB}, {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, {L"Up", VK_UP},
+    {L"Down", VK_DOWN}, {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Enter", VK_RETURN},
+    {L"Esc", VK_ESCAPE}, {L"Insert", VK_INSERT}, {L"Delete", VK_DELETE}, {L"Home", VK_HOME},
+    {L"End", VK_END}, {L"Backspace", VK_BACK}, {L"Space", VK_SPACE}, {L",", VK_OEM_COMMA},
+    {L"[", VK_OEM_4}, {L"]", VK_OEM_6}, {L"=", VK_OEM_PLUS}, {L"-", VK_OEM_MINUS},
+};
+
+std::wstring_view shortcutName(size_t index) {
+    return index < std::size(shortcutNames) ? shortcutNames[index] : L"";
+}
+
+std::wstring shortcutChord(WPARAM key, GhosttyMods mods) {
+    if (mods & GHOSTTY_MODS_ALT_SIDE) return {};
+    std::wstring chord;
+    if (mods & GHOSTTY_MODS_CTRL) chord += L"Ctrl+";
+    if (mods & GHOSTTY_MODS_ALT) chord += L"Alt+";
+    if (mods & GHOSTTY_MODS_SHIFT) chord += L"Shift+";
+    if (key >= VK_F1 && key <= VK_F24) return chord + L"F" + std::to_wstring(key - VK_F1 + 1);
+    if (chord.empty()) return {};
+    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return chord + static_cast<wchar_t>(key);
+    for (const auto& [name, code] : namedShortcutKeys)
+        if (key == code) return chord + name;
+    return {};
+}
+
 bool linkModifiers(ShortcutStyle style, GhosttyMods mods) {
     if (mods & GHOSTTY_MODS_ALT_SIDE) return false;
     constexpr auto alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
@@ -52,13 +78,6 @@ bool linkModifiers(ShortcutStyle style, GhosttyMods mods) {
 }
 
 std::vector<ShortcutBinding> readBindings(const Settings& settings) {
-    const std::pair<const wchar_t*, WPARAM> namedKeys[] = {
-        {L"Tab", VK_TAB}, {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, {L"Up", VK_UP},
-        {L"Down", VK_DOWN}, {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Enter", VK_RETURN},
-        {L"Esc", VK_ESCAPE}, {L"Insert", VK_INSERT}, {L"Delete", VK_DELETE}, {L"Home", VK_HOME},
-        {L"End", VK_END}, {L"Backspace", VK_BACK}, {L"Space", VK_SPACE}, {L",", VK_OEM_COMMA},
-        {L"[", VK_OEM_4}, {L"]", VK_OEM_6}, {L"=", VK_OEM_PLUS}, {L"-", VK_OEM_MINUS},
-    };
     std::vector<ShortcutBinding> bindings;
     for (const auto& [name, configured] : settings) {
         const auto action = std::find_if(std::begin(shortcutNames), std::end(shortcutNames),
@@ -83,7 +102,7 @@ std::vector<ShortcutBinding> readBindings(const Settings& settings) {
         if (!valid) continue;
         if (chord.size() == 1 && ((chord[0] >= L'A' && chord[0] <= L'Z') ||
                                  (chord[0] >= L'0' && chord[0] <= L'9'))) binding.key = chord[0];
-        for (const auto& [label, key] : namedKeys)
+        for (const auto& [label, key] : namedShortcutKeys)
             if (_wcsicmp(chord.c_str(), label) == 0) binding.key = key;
         if (chord.size() >= 2 && chord.size() <= 3 && chord.front() == L'F' &&
             chord.find_first_not_of(L"0123456789", 1) == chord.npos) {
@@ -94,6 +113,14 @@ std::vector<ShortcutBinding> readBindings(const Settings& settings) {
             bindings.push_back(binding);
     }
     return bindings;
+}
+
+std::wstring shortcutConfigError(const Settings& settings) {
+    for (const auto& [name, chord] : settings) {
+        if (std::ranges::any_of(shortcutNames, [&](const auto* known) { return _wcsicmp(name.c_str(), known) == 0; }) &&
+            readBindings({{name, chord}}).empty()) return L"Invalid shortcut for [shortcuts] " + name + L".";
+    }
+    return {};
 }
 
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {
@@ -570,7 +597,9 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     switch (*action) {
     case ShortcutAction::NewTab: newTab(); break;
     case ShortcutAction::ShellMenu: openShellMenu(); break;
-    case ShortcutAction::NewWindow: openWindow({.directory = terminal() ? terminal()->directory() : L""}); break;
+    case ShortcutAction::NewWindow:
+        openWindow({.directory = terminal() ? terminal()->directory() : L""}, config_);
+        break;
     case ShortcutAction::Close: closePane(); break;
     case ShortcutAction::SplitRight: split(false); break;
     case ShortcutAction::SplitDown: split(true); break;

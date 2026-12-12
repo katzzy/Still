@@ -77,7 +77,11 @@ Kitty 文件和共享内存传输读取本机 Windows 资源。SSH 或 WSL 中�
 
 ### 打开并编辑配置
 
-默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。Still 会用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，文件不存在时会用内置默认值创建。编辑中文路径或字体名时，请保留 UTF-16 LE 编码。保存后重启 Still 生效。
+默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。使用 **Apply** 保存并继续编辑，或按 **OK** 保存并关闭。
+
+在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。如果有无效值，Still 保留上一次有效设置，并在设置窗口显示错误。编辑中文路径或字体名时，使用 UTF-16 LE 或带 BOM 的 UTF-8 编码。
+
+外观、快捷键、铃声、键入后滚动和全局输入模式会更新到已打开的窗口。启动配置显式指定的输入模式优先。Shell、启动目录、环境变量、回滚容量和 Shell 集成设置在新建会话时生效。
 
 同一 Windows 用户的安装版和便携版共用这个文件。仓库提供了 PowerShell 7、Codex CLI 和 Claude Code 的启动配置示例。 [配置示例](../config.ini.example)
 
@@ -146,7 +150,7 @@ EDITOR=notepad.exe
 | 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
 | 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
 | 上一处或下一处提示符 `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
-| 打开配置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
+| 打开设置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
 在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。

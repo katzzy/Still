@@ -86,6 +86,7 @@ public:
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return bellPending_.exchange(false); }
+    void applyLiveConfig(const Config& config, bool colorsChanged);
     std::optional<std::wstring> takeClipboardWrite();
     struct Download {
         std::wstring name;
@@ -219,6 +220,7 @@ private:
     inline static std::atomic_uint instances_{0};
     std::atomic_bool visible_{true};
     std::atomic_bool bellPending_{false};
+    bool bellEnabled_ = true;
     std::mutex clipboardMutex_;
     std::optional<std::wstring> clipboardWrite_;
 #ifdef STILL_SMOKE_TESTS

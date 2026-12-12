@@ -56,6 +56,34 @@ struct Config : SessionConfig {
     bool bell = true;
 };
 
+struct ConfigEdit {
+    std::wstring section, key;
+    std::optional<std::wstring> before, after;
+};
+
+class ConfigDocument {
+public:
+    bool exists = false;
+    std::string bytes;
+    std::wstring text;
+    std::optional<std::wstring> value(std::wstring_view section, std::wstring_view key) const;
+    std::wstring syntaxError() const;
+    Settings section(std::wstring_view name) const;
+    std::vector<std::wstring> sections() const;
+    void set(const ConfigEdit& edit);
+};
+
+std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error);
+std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict = true);
+struct ConfigConflict {
+    size_t index = 0;
+    std::optional<std::wstring> onDisk;
+};
+
+enum class ConfigSave { CheckConflicts, Legacy };
+bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
+                     ConfigSave mode = ConfigSave::CheckConflicts, ConfigConflict* conflict = nullptr);
+
 struct LaunchOptions {
     std::wstring directory;
     std::optional<Shell> shell;
@@ -70,7 +98,9 @@ std::string narrow(std::wstring_view text);
 std::wstring environment(const wchar_t* key);
 bool directoryExists(const std::wstring& path);
 std::wstring configPath();
+std::wstring configFilePath(const std::wstring& path);
 bool ensureConfigFile(const std::wstring& path);
+std::optional<std::wstring> defaultConfigText();
 Config readConfig();
 bool saveBashPath(const std::wstring& path);
 bool saveDefaultShell(Shell shell);

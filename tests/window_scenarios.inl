@@ -504,10 +504,87 @@ bool testProgrammingLigatures(HWND hwnd) {
     return true;
 }
 
-int runWindowTests(bool simulateTimeout, bool graphicsOnly) {
+bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
+    const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
+    const auto folder = root / L"Still Terminal";
+    const auto path = folder / L"config.ini";
+    const auto replacement = folder / L"config.next";
+    std::error_code error;
+    if (!std::filesystem::create_directories(folder, error)) return false;
+    const auto previousLocal = environment(L"LOCALAPPDATA");
+    if (!SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str())) return false;
+    startConfigMonitor(original);
+    const auto await = [&](const auto& predicate) {
+        const auto deadline = GetTickCount64() + 4500;
+        do {
+            MSG message{};
+            while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&message);
+            if (predicate()) return true;
+            Sleep(10);
+        } while (GetTickCount64() < deadline);
+        return false;
+    };
+    const auto write = [](const auto& file, std::string_view bytes) {
+        return static_cast<bool>(std::ofstream(file, std::ios::binary) << bytes);
+    };
+    const UINT_PTR session = terminal.id();
+    TerminalTestAccess::output(terminal, "\x1b]11;#202122\x07");
+    const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont-size=15\r\npadding=7\r\nbackground=#102030\r\n[other]\r\nvalue=keep\r\n") &&
+                         await([] { return activeConfig()->points == 15 && activeConfig()->padding == 7; });
+    const auto oscColor = terminal.frame().background;
+    const bool oscPreserved = oscColor == 0x202122;
+    TerminalTestAccess::output(terminal, "\x1b]111\x07");
+    const auto defaultColor = terminal.frame().background;
+    const bool palette = defaultColor == 0x102030 && peer.frame().background == 0x102030;
+    const auto warned = [&] {
+        wchar_t title[128]{};
+        GetWindowTextW(window, title, static_cast<int>(std::size(title)));
+        return std::wstring_view(title).find(L"needs attention") != std::wstring_view::npos;
+    };
+    const bool invalid = write(path, "[terminal]\r\nfont-size=broken\r\n") &&
+                         await(warned) && activeConfig()->points == 15;
+    const bool replaced = write(replacement, "; preserve\r\n[terminal]\r\nfont-size=18\r\n[other]\r\nvalue=keep\r\n"
+                                "[profile:Example]\r\nexecutable=cmd.exe\r\narguments=\"C:\\Path With Spaces\\file.txt\"\r\n") &&
+        MoveFileExW(replacement.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) &&
+        await([] { return activeConfig()->points == 18; }) &&
+        activeConfig()->profiles.size() == 1 &&
+        activeConfig()->profiles.front().arguments == L"\"C:\\Path With Spaces\\file.txt\"";
+    std::wstring writeError;
+    ConfigConflict conflictDetail;
+    const bool conflict = !saveConfigEdits({{L"terminal", L"font-size", L"15", L"19"}}, writeError,
+                                           ConfigSave::CheckConflicts, &conflictDetail) &&
+                          writeError.starts_with(L"Config conflict") && conflictDetail.onDisk == L"18";
+    const bool saved = saveConfigEdits({{L"terminal", L"padding", {}, L"9"}}, writeError) &&
+                       await([] { return activeConfig()->padding == 9; });
+    const auto document = readConfigDocument(configPath(), writeError);
+    const bool preserved = document && document->text.starts_with(L"; preserve") &&
+                           document->value(L"other", L"value") == L"keep";
+    const bool deleted = DeleteFileW(path.c_str()) && await(warned) && activeConfig()->padding == 9;
+    const bool recreated = write(path, "[terminal]\r\npadding=11\r\n") &&
+                           await([&] { return !warned() && activeConfig()->padding == 11; });
+    stopConfigMonitor();
+    Window::showConfigStatus(L"");
+    const bool restored = Window::applyConfig(original);
+    SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
+    std::filesystem::remove(path, error);
+    std::filesystem::remove(replacement, error);
+    std::filesystem::remove(folder, error);
+    std::filesystem::remove(root, error);
+    if (!oscPreserved || !palette)
+        std::fprintf(stderr, "Hot reload reported custom/default colors #%06x and #%06x.\n", oscColor, defaultColor);
+    if (!initial || !invalid || !replaced || !conflict || !saved || !preserved || !deleted || !recreated || !restored)
+        std::fprintf(stderr, "Config checks (initial, invalid, replaced, conflict, saved, preserved, deleted, recreated, restored): "
+                     "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
+                     deleted, recreated, restored);
+    return initial && oscPreserved && palette && invalid && replaced && conflict && saved && preserved &&
+           deleted && recreated && restored && terminal.id() == session;
+}
+
+int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     LaunchOptions options;
-    if (simulateTimeout || graphicsOnly) options.shell = Shell::Cmd;
-    const auto hwnd = createWindow(options);
+    if (simulateTimeout || graphicsOnly || configReload) options.shell = Shell::Cmd;
+    if (configReload) options.directory = environment(L"SystemRoot");
+    const auto hwnd = createWindow(options, configReload ? Config{} : readConfig());
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
         return 1;
@@ -568,6 +645,25 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (configReload) {
+            const auto peerWindow = createWindow(options, Config{});
+            if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
+            auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
+            const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            SendMessageW(peerWindow, WM_CLOSE, 0, 0);
+            const auto deadline = GetTickCount64() + 3000;
+            while (IsWindow(peerWindow) && GetTickCount64() < deadline) {
+                Window::maintainWindows();
+                Sleep(10);
+            }
+            if (!require(reloaded && !IsWindow(peerWindow),
+                         "Config reload preserves the current session, OSC colors, and previous valid settings")) return false;
+            const auto settingsDialog = openSettings(hwnd, window.config_);
+            const bool singleDialog = settingsDialog && openSettings(hwnd, window.config_) == settingsDialog &&
+                                      GetDlgItem(settingsDialog, IDOK) && GetDlgItem(settingsDialog, IDCANCEL);
+            if (settingsDialog) DestroyWindow(settingsDialog);
+            return require(singleDialog, "Settings opens a single modeless dialog with save and cancel controls");
+        }
         if (graphicsOnly) {
             return require(testKittyCompositing(window.graphics_), "Kitty bitmap layers and clipping") &&
                    require(testInlineCompositing(hwnd, window.graphics_, 0x202020, 0xeeeeee),

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(StillTerminal VERSION 0.4.8 LANGUAGES C CXX RC)
-set(STILL_VERSION_SUFFIX "-alpha.1")
+set(STILL_VERSION_SUFFIX "-alpha.2")
 set(STILL_RELEASE_VERSION "${PROJECT_VERSION}${STILL_VERSION_SUFFIX}")
 set(STILL_FILE_FLAGS 0)
 if(STILL_VERSION_SUFFIX)
@@ -134,9 +134,10 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${STILL_RELEASE_VERS
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\n")
 
 function(add_still_window target)
-  add_executable(${target} WIN32 src/main.cpp src/config.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
+  add_executable(${target} WIN32 src/main.cpp src/config.cpp src/config_document.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
     src/accessibility.cpp src/accessibility_text.cpp src/diagnostics.cpp src/keyboard.cpp src/window.cpp src/window_layout.cpp
     src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
+    src/window_config.cpp src/window_settings.cpp
     src/window_benchmark.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
   configure_still_target(${target})
@@ -179,7 +180,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer-files.iss" CONTENT "
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
+  add_executable(still-smoke tests/smoke.cpp src/config.cpp src/config_document.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration)
   set(smoke_watchdog_seconds 80)
@@ -193,7 +194,7 @@ if(BUILD_TESTING)
   add_test(NAME cli-profiles COMMAND still-smoke --cli-profiles)
   add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
   add_test(NAME clipboard-paste COMMAND still-smoke --clipboard-paste)
-  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config.cpp)
+  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config.cpp src/config_document.cpp)
   configure_still_compiler(still-config-fuzz)
   target_include_directories(still-config-fuzz PRIVATE src)
   target_link_libraries(still-config-fuzz PRIVATE bcrypt shell32 version)
@@ -218,6 +219,8 @@ if(BUILD_TESTING)
   set_target_properties(still-window-tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-tests")
   add_test(NAME window-regressions COMMAND still-window-tests)
+  add_test(NAME settings-reload COMMAND still-window-tests --config-reload)
+  set_tests_properties(settings-reload PROPERTIES TIMEOUT 30)
   add_test(NAME graphics-window COMMAND still-window-tests --graphics-window)
   set_tests_properties(graphics-window PROPERTIES TIMEOUT 30)
   add_test(NAME shutdown-deadline COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:still-window-tests>"

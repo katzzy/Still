@@ -33,9 +33,9 @@
 | 新建标签页 | `左 Alt+T` |
 | 向右或向下分屏 | `左 Alt+D` / `左 Alt+Shift+D` |
 | 搜索当前分屏 | `左 Alt+F` |
-| 打开 `config.ini` | `左 Alt+,` |
+| 打开设置 | `左 Alt+,` |
 
-在 `config.ini` 中可以设置默认 Shell、字体、颜色和启动配置，也可以切换到 Windows 风格或 TUI 优先的快捷键预设，或者单独修改某个按键。保存后重启生效。 [配置说明](docs/user-guide.zh-CN.md#配置文件)
+在设置窗口可以修改默认 Shell、字体、颜色、启动配置和快捷键。也可以直接编辑 `config.ini`，Still 会在保存后自动重载。 [配置说明](docs/user-guide.zh-CN.md#配置文件)
 
 ## 从源码构建与参与贡献
 

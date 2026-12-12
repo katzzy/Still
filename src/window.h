@@ -99,6 +99,9 @@ struct ShortcutBinding {
 
 struct PopupMenu;
 std::vector<ShortcutBinding> readBindings(const Settings& settings);
+std::wstring shortcutConfigError(const Settings& settings);
+std::wstring_view shortcutName(size_t index);
+std::wstring shortcutChord(WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, const std::vector<ShortcutBinding>& bindings,
                                          WPARAM key, GhosttyMods mods);
@@ -114,12 +117,21 @@ bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
 const wchar_t* recoveryLabel(RecoveryAction action);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
+std::wstring chooseFolder(HWND owner);
+HWND openSettings(HWND owner, const Config& config);
+bool translateSettings(MSG& message);
+void refreshSettings(const std::wstring& status);
+void startConfigMonitor(const Config& config);
+void stopConfigMonitor();
+void requestConfigReload();
+void openConfigFile(HWND owner);
+const Config* activeConfig();
 HWND createWindow(LaunchOptions options, Config config = readConfig());
 void openWindow(LaunchOptions options, Config config = readConfig());
 bool registerWindowClass(HINSTANCE module);
 int runWindowApplication(LaunchOptions options, Config config);
 #ifdef STILL_WINDOW_TESTS
-int runWindowTests(bool simulateTimeout, bool graphicsOnly);
+int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 #endif
 
 class Window {
@@ -128,11 +140,13 @@ public:
     ~Window();
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static void maintainWindows();
+    static bool applyConfig(const Config& config);
+    static void showConfigStatus(const std::wstring& error);
     bool pretranslate(const MSG& message);
 
 private:
 #ifdef STILL_WINDOW_TESTS
-    friend int runWindowTests(bool, bool);
+    friend int runWindowTests(bool, bool, bool);
 #endif
     static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
     static BOOL CALLBACK reportShutdownTimeouts(HWND window, LPARAM timedOut);
@@ -219,6 +233,7 @@ private:
     std::vector<ShortcutBinding> bindings_;
     Graphics graphics_;
     float points_;
+    float zoomOffset_ = 0;
     WindowSessions sessions_;
     WindowInputState input_;
     HeaderLayout chrome_;
