@@ -119,7 +119,7 @@ void openWindow(LaunchOptions options, Config config = readConfig());
 bool registerWindowClass(HINSTANCE module);
 int runWindowApplication(LaunchOptions options, Config config);
 #ifdef STILL_WINDOW_TESTS
-int runWindowTests(bool simulateTimeout);
+int runWindowTests(bool simulateTimeout, bool graphicsOnly);
 #endif
 
 class Window {
@@ -132,7 +132,7 @@ public:
 
 private:
 #ifdef STILL_WINDOW_TESTS
-    friend int runWindowTests(bool);
+    friend int runWindowTests(bool, bool);
 #endif
     static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
     static BOOL CALLBACK reportShutdownTimeouts(HWND window, LPARAM timedOut);

@@ -89,8 +89,9 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     std::wstring error;
 #ifdef STILL_WINDOW_TESTS
     const bool simulateTimeout = std::wstring_view(arguments) == L"--shutdown-timeout";
-    auto options = simulateTimeout ? std::optional<LaunchOptions>(std::in_place)
-                                   : parseLaunchOptions(GetCommandLineW(), error);
+    const bool graphicsOnly = std::wstring_view(arguments) == L"--graphics-window";
+    auto options = simulateTimeout || graphicsOnly ? std::optional<LaunchOptions>(std::in_place)
+                                                   : parseLaunchOptions(GetCommandLineW(), error);
 #else
     auto options = parseLaunchOptions(GetCommandLineW(), error);
 #endif
@@ -123,7 +124,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     }
     if (!registerWindowClass(module)) return 1;
 #ifdef STILL_WINDOW_TESTS
-    return runWindowTests(simulateTimeout);
+    return runWindowTests(simulateTimeout, graphicsOnly);
 #else
     return runWindowApplication(std::move(*options), std::move(config));
 #endif

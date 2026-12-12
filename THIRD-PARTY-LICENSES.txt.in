@@ -17,3 +17,6 @@ License: MIT (licenses/conpty/LICENSE, from the Windows Terminal source)
 Upstream third-party notices: licenses/conpty/NOTICE.md
 Source: https://github.com/microsoft/terminal
 Package: https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/@CONPTY_VERSION@
+
+Puff 2.3 (Mark Adler, zlib contrib) is linked into Still for Kitty indexed graphics.
+See licenses/puff/LICENSE.

@@ -34,3 +34,4 @@ docs/still-terminal.jpg|docs/still-terminal.jpg
 docs/pane-search.jpg|docs/pane-search.jpg
 docs/paste-review.jpg|docs/paste-review.jpg
 docs/installer-preferences.jpg|docs/installer-preferences.jpg
+licenses/puff/LICENSE|@CMAKE_CURRENT_SOURCE_DIR@/licenses/puff/LICENSE

@@ -78,6 +78,9 @@ struct TerminalTestAccess {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
+    static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
+        return terminal.resizeGrid({columns, rows, width, height});
+    }
     static auto requestedSize(Terminal& terminal) {
         std::lock_guard lock(terminal.terminalMutex_);
         return terminal.desiredSize_;
@@ -428,6 +431,44 @@ std::wstring chooseFolder(HWND owner) {
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
         MessageBoxW(owner, L"Could not open the folder picker.", L"Still Terminal", MB_OK | MB_ICONERROR);
     return folder;
+}
+
+void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
+    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    struct Apartment {
+        HRESULT result;
+        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+    } cleanup{apartment};
+    const auto save = [&]() -> HRESULT {
+        if (FAILED(apartment)) return apartment;
+        Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
+        auto result = CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(&dialog));
+        if (FAILED(result)) return result;
+        if (FAILED(result = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
+                                               FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN))) return result;
+        if (FAILED(result = dialog->SetTitle(L"Save terminal download"))) return result;
+        if (FAILED(result = dialog->SetFileName(download.name.c_str()))) return result;
+        if (FAILED(result = dialog->Show(owner))) return result;
+        Microsoft::WRL::ComPtr<IShellItem> item;
+        if (FAILED(result = dialog->GetResult(&item))) return result;
+        PWSTR path = nullptr;
+        if (FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return result;
+        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(path, CoTaskMemFree);
+        const auto file = CreateFileW(selected.get(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                      FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+        DWORD written = 0;
+        const auto size = static_cast<DWORD>(download.bytes.size());
+        const auto ok = WriteFile(file, download.bytes.data(), size, &written, nullptr);
+        const auto error = ok ? ERROR_SUCCESS : GetLastError();
+        CloseHandle(file);
+        if (!ok) return HRESULT_FROM_WIN32(error);
+        return written == size ? S_OK : STG_E_WRITEFAULT;
+    };
+    const auto result = save();
+    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        MessageBoxW(owner, L"Could not save the terminal download.", L"Still Terminal", MB_OK | MB_ICONERROR);
 }
 
 void Window::openShellMenu() {
@@ -836,6 +877,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     framePending_ = false;
                     redraw();
                 }
+            }
+            if (foreground) {
+                if (auto download = updated->takeDownload()) saveTerminalDownload(window_, *download);
             }
             break;
         }

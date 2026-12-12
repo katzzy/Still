@@ -113,7 +113,7 @@ private:
     // Keys are views into list nodes. Remove the view before releasing its node.
     std::unordered_map<std::wstring_view, std::list<Glyph>::iterator> glyphIndex_;
     std::unordered_map<UINT_PTR, PaneSurface> paneSurfaces_;
-    std::unordered_map<uint64_t, ImageBitmap> imageBitmaps_;
+    std::unordered_map<std::shared_ptr<const Frame::Image::Pixels>, ImageBitmap> imageBitmaps_;
     TextAtlas textAtlas_;
     std::vector<TextRow> paintRows_;
     std::unordered_map<std::wstring, std::shared_ptr<const ShapedRun>> shapingCache_;

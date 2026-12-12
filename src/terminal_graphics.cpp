@@ -1,0 +1,427 @@
+#include "terminal_graphics.h"
+#include "inline_media.h"
+#include "terminal_graphics_util.h"
+#include "terminal_vt.h"
+
+#include <cstdio>
+#include <utility>
+
+using namespace still::graphics_protocol;
+
+
+namespace {
+
+unsigned dimension(std::string_view value, unsigned cell, unsigned extent) {
+    if (value.ends_with("px")) return std::min(number(value.substr(0, value.size() - 2)), extent);
+    if (value.ends_with('%')) return static_cast<unsigned>(uint64_t{extent} *
+        std::min(number(value.substr(0, value.size() - 1)), 100u) / 100);
+    return static_cast<unsigned>(std::min<uint64_t>(uint64_t{number(value)} * cell, extent));
+}
+
+std::vector<uint8_t> decodeFileParts(std::string_view encoded) {
+    std::vector<uint8_t> data;
+    while (encoded.find_first_not_of(" \t\r\n") != encoded.npos) {
+        const auto padding = encoded.find('=');
+        auto length = encoded.size();
+        if (padding != encoded.npos) {
+            length = padding + 1;
+            if (length < encoded.size() && encoded[length] == '=') ++length;
+        }
+        auto bytes = base64(encoded.substr(0, length));
+        if (bytes.empty() || bytes.size() > still::ImageBytesPerSession - data.size()) return {};
+        if (data.empty()) data = std::move(bytes);
+        else data.insert(data.end(), bytes.begin(), bytes.end());
+        encoded.remove_prefix(length);
+    }
+    return data;
+}
+
+}
+
+void TerminalGraphics::write(Terminal& session, std::string_view bytes) {
+    auto terminal = session.terminal_;
+    const auto flush = [&] {
+        feed(terminal, sequence_);
+        sequence_.clear();
+        state_ = State::Delegate;
+    };
+    while (!bytes.empty()) {
+        if (state_ == State::Delegate) {
+            GhosttyTerminalWriteStop stop{};
+            stop.size = sizeof(stop);
+            ghostty_terminal_vt_write_until(terminal, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                                           GHOSTTY_TERMINAL_BOUNDARY_GROUND, &stop);
+            bytes.remove_prefix(stop.consumed);
+            if (!stop.reached) return;
+            state_ = State::Text;
+            continue;
+        }
+        if (state_ == State::Text) {
+            const auto normal = bytes.substr(0, bytes.find_first_of("\x1b\x90\x9b\x9d"));
+            if (!normal.empty()) {
+                if (placements_.empty()) feed(terminal, normal);
+                else {
+                    // Group printable text between cursor-moving control bytes.
+                    size_t offset = 0;
+                    while (offset < normal.size()) {
+                        const auto first = offset++;
+                        if (static_cast<unsigned char>(normal[first]) >= 32) {
+                            while (offset < normal.size() && static_cast<unsigned char>(normal[offset]) >= 32) ++offset;
+                            const auto row = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+                            const auto column = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
+                            feed(terminal, normal.substr(first, offset - first));
+                            const auto nextRow = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+                            const auto nextColumn = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
+                            if (nextRow == row && nextColumn >= column) {
+                                const auto lastColumn = session.appliedSize_.columns - 1;
+                                const auto atEdge = nextColumn == lastColumn &&
+                                    (data<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP) ||
+                                     offset - first > static_cast<size_t>(nextColumn - column));
+                                erase(session, row, column, nextColumn + atEdge);
+                            } else if (nextRow > row) {
+                                erase(session, row, column, session.appliedSize_.columns);
+                                for (unsigned y = row + 1; y < nextRow; ++y)
+                                    erase(session, y, 0, session.appliedSize_.columns);
+                                erase(session, nextRow, 0, nextColumn);
+                            }
+                        } else feed(terminal, normal.substr(first, 1));
+                    }
+                }
+                bytes.remove_prefix(normal.size());
+                if (bytes.empty()) return;
+            }
+            const auto introducer = bytes.front();
+            bytes.remove_prefix(1);
+            if (introducer == '\x1b') {
+                sequence_ = Esc;
+                state_ = State::Escape;
+            } else if (!data<bool>(terminal, GHOSTTY_TERMINAL_DATA_VT_GROUND)) {
+                feed(terminal, {bytes.data() - 1, 1});
+            } else if (introducer == '\x90') {
+                sequence_ = "\x1bP";
+                state_ = State::DcsHeader;
+            } else if (introducer == '\x9b') {
+                sequence_ = "\x1b[";
+                state_ = State::Csi;
+            } else {
+                sequence_ = "\x1b]";
+                state_ = State::OscHeader;
+            }
+            continue;
+        }
+
+        const char byte = bytes.front();
+        bytes.remove_prefix(1);
+        if (state_ == State::Escape) {
+            sequence_ += byte;
+            if (byte == '[') state_ = State::Csi;
+            else if (byte == ']') state_ = State::OscHeader;
+            else if (byte == 'P') state_ = State::DcsHeader;
+            else if (byte == '_') state_ = State::ApcHeader;
+            else {
+                if (byte == 'c') {
+                    placements_.clear();
+                    placementBytes_ = 0;
+                    transfer_.reset();
+                    indexedTransfer_.reset();
+                    indexed_.clear();
+                    displayMode_ = privatePalette_ = cursorRight_ = false;
+                    colorCount_ = still::SixelColorCount;
+                    topMargin_ = bottomMargin_ = 0;
+                    leftMargin_ = rightMargin_ = 0;
+                    palette_ = still::defaultSixelPalette();
+                }
+                flush();
+            }
+            continue;
+        }
+        if (state_ == State::ApcHeader) {
+            sequence_ += byte;
+            if (byte == 'G') state_ = State::Kitty;
+            else flush();
+            continue;
+        }
+        if (state_ == State::Csi || state_ == State::DcsHeader || state_ == State::OscHeader) {
+            if (byte == '\x1b') {
+                sequence_ = Esc;
+                state_ = State::Escape;
+                continue;
+            }
+            sequence_ += byte;
+            if (state_ == State::Csi) {
+                if (byte >= '@' && byte <= '~') {
+                    if (handleCsi(session, std::string_view(sequence_).substr(2))) {
+                        sequence_.clear();
+                        state_ = State::Text;
+                    } else flush();
+                } else if (sequence_.size() > 128 || byte < ' ') flush();
+            } else if (state_ == State::DcsHeader) {
+                constexpr std::string_view tmux = "\x1bPtmux;";
+                if (sequence_ == tmux) state_ = State::Tmux;
+                else if (tmux.starts_with(sequence_)) continue;
+                else if (byte == 'q') state_ = State::Dcs;
+                else if (sequence_.size() > 40 || (byte != ';' && (byte < '0' || byte > '9'))) flush();
+            } else {
+                constexpr std::array commands{"1337;File=", "1337;MultipartFile=", "1337;FilePart=",
+                                              "1337;FileEnd", "1337;Capabilities", "1337;ReportCellSize"};
+                const auto candidate = std::string_view(sequence_).substr(2);
+                if (std::ranges::find(commands, candidate) != commands.end()) state_ = State::Osc;
+                else if (std::ranges::none_of(commands, [&](std::string_view code) {
+                    return code.starts_with(candidate);
+                })) flush();
+            }
+            continue;
+        }
+
+        const auto isOsc = state_ == State::Osc;
+        if (state_ == State::Tmux && stringEscape_ && byte == '\x1b') {
+            if (sequence_.size() < EncodedLimit + 4096) sequence_ += byte;
+            else overflow_ = true;
+            stringEscape_ = false;
+            continue;
+        }
+        if (byte == '\x18' || byte == '\x1a') {
+            if (isOsc) transfer_.reset();
+        } else if ((!stringEscape_ && (byte == '\x9c' || (isOsc && byte == '\x07'))) ||
+                   (stringEscape_ && byte == '\\')) {
+            if (!overflow_) {
+                const auto command = std::string_view(sequence_).substr(2);
+                if (isOsc) handleOsc(session, command);
+                else if (state_ == State::Tmux) {
+                    auto wrapped = std::move(sequence_);
+                    sequence_.clear();
+                    state_ = State::Text;
+                    stringEscape_ = false;
+                    if (nesting_ < 4) {
+                        ++nesting_;
+                        write(session, std::string_view(wrapped).substr(7));
+                        --nesting_;
+                    }
+                    continue;
+                }
+                else if (state_ == State::Kitty) handleKitty(session, command.substr(1));
+                else handleDcs(session, command);
+            } else if (isOsc) transfer_.reset();
+        } else if (stringEscape_) {
+            if (isOsc) transfer_.reset();
+            sequence_ = Esc;
+            state_ = State::Escape;
+            stringEscape_ = overflow_ = false;
+            bytes = std::string_view(bytes.data() - 1, bytes.size() + 1);
+            continue;
+        } else {
+            if (byte == '\x1b') stringEscape_ = true;
+            else if (sequence_.size() < (state_ == State::Kitty ? 8192 : EncodedLimit + 4096)) sequence_ += byte;
+            else overflow_ = true;
+            continue;
+        }
+        sequence_.clear();
+        state_ = State::Text;
+        stringEscape_ = overflow_ = false;
+    }
+}
+
+bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
+    auto terminal = session.terminal_;
+    const auto final = sequence.back();
+    sequence.remove_suffix(1);
+    const auto columns = session.appliedSize_.columns;
+    if (sequence.starts_with('?')) {
+        sequence.remove_prefix(1);
+        if (final == 'S') {
+            const auto item = number(part(sequence, ';'));
+            const auto action = number(part(sequence, ';'));
+            const auto value = number(sequence);
+            std::string result = "\x1b[?" + std::to_string(item) + ";";
+            if (item != 1 && item != 2) result += "1;0";
+            else if (action < 1 || action > 4) result += "2;0";
+            else if (item == 2) {
+                if (action == 3) result += "3;0";
+                else {
+                    // A complete image at both reported dimensions must fit the pixel budget.
+                    constexpr unsigned maximum = 2048;
+                    const auto& size = session.appliedSize_;
+                    const auto width = std::min(maximum, size.columns * size.width);
+                    const auto height = std::min(maximum, size.rows * size.height);
+                    result += "0;" + std::to_string(action == 4 ? maximum : width) + ";" +
+                              std::to_string(action == 4 ? maximum : height);
+                }
+            } else {
+                if (action == 2) colorCount_ = still::SixelColorCount;
+                if (action == 3 && value && value <= still::SixelColorCount) colorCount_ = value;
+                result += action == 3 && (!value || value > still::SixelColorCount) ? "3;" : "0;";
+                result += std::to_string(action == 4 ? still::SixelColorCount : colorCount_);
+            }
+            session.send(result + "S", Terminal::InputPriority::Reply);
+            return true;
+        }
+        const auto modeFlag = [&](unsigned mode) -> bool* {
+            if (mode == 80) return &displayMode_;
+            if (mode == 1070) return &privatePalette_;
+            if (mode == 8452) return &cursorRight_;
+            return nullptr;
+        };
+        if (final == 'p' && sequence.ends_with('$')) {
+            sequence.remove_suffix(1);
+            const auto mode = number(sequence);
+            if (const auto flag = modeFlag(mode)) {
+                session.send("\x1b[?" + std::to_string(mode) + ";" + (*flag ? "1$y" : "2$y"),
+                             Terminal::InputPriority::Reply);
+                return true;
+            }
+        }
+        if (final == 'h' || final == 'l') {
+            while (!sequence.empty()) {
+                const auto mode = number(part(sequence, ';'));
+                if (const auto flag = modeFlag(mode)) *flag = final == 'h';
+                if (mode == 69 && final == 'l') leftMargin_ = rightMargin_ = 0;
+                if ((mode == 1047 && final == 'l') || (mode == 1049 && final == 'h')) {
+                    std::erase_if(placements_, [&](const Placement& image) {
+                        if (image.screen != GHOSTTY_TERMINAL_SCREEN_ALTERNATE) return false;
+                        placementBytes_ -= image.bytes;
+                        return true;
+                    });
+                }
+            }
+        }
+    } else if (final == 'r' && sequence.find_first_not_of("0123456789;") == sequence.npos) {
+        const auto top = number(part(sequence, ';'), 1);
+        const auto bottom = number(sequence, session.appliedSize_.rows);
+        if (top && top < bottom && bottom <= session.appliedSize_.rows) {
+            topMargin_ = top - 1;
+            bottomMargin_ = bottom;
+        }
+    } else if (final == 's' && sequence.find_first_not_of("0123456789;") == sequence.npos) {
+        GhosttyTerminalModeConfig mode{GHOSTTY_MODE_ENABLE_LEFT_AND_RIGHT_MARGIN, false};
+        if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MODE, &mode) == GHOSTTY_SUCCESS && mode.value) {
+            const auto first = number(part(sequence, ';'), 1);
+            const auto last = number(sequence, columns);
+            if (first && first < last && last <= columns) {
+                leftMargin_ = first - 1;
+                rightMargin_ = last;
+            }
+        }
+    } else if (final == 'p' && sequence == "!") {
+        displayMode_ = privatePalette_ = cursorRight_ = false;
+        topMargin_ = bottomMargin_ = 0;
+        leftMargin_ = rightMargin_ = 0;
+    }
+    if (placements_.empty() || std::string_view("JKX@P").find(final) == std::string_view::npos) return false;
+    const auto row = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+    const auto column = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
+    if (final == 'J' && sequence.find_first_not_of("0123") == sequence.npos) {
+        eraseDisplay(session, number(sequence));
+    } else if (final == 'K' && sequence.find_first_not_of("012") == sequence.npos) {
+        const auto mode = number(sequence);
+        erase(session, row, mode ? 0 : column, mode == 1 ? column + 1 : columns);
+    } else if (final == 'X' && sequence.find_first_not_of("0123456789") == sequence.npos) {
+        erase(session, row, column, column + std::min<unsigned>(std::max(number(sequence), 1u), columns));
+    } else if ((final == '@' || final == 'P') && sequence.find_first_not_of("0123456789") == sequence.npos) {
+        editColumns(session, row, column, std::min<unsigned>(std::max(number(sequence), 1u), columns), final == '@');
+    }
+    return false;
+}
+
+void TerminalGraphics::handleDcs(Terminal& session, std::string_view sequence) {
+    const auto header = part(sequence, 'q');
+    auto privateColors = privatePalette_ ? still::defaultSixelPalette() : still::SixelPalette{};
+    const auto background = data<GhosttyColorRgb>(session.terminal_, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND);
+    auto image = still::decodeSixel(header, sequence, colorCount_, still::rgb(background),
+                                    privatePalette_ ? privateColors : palette_);
+    const auto width = image.width, height = image.height;
+    if (!image.bgra.empty()) place(session, std::move(image), width, height, true, displayMode_);
+}
+
+void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence) {
+    sequence.remove_prefix(5); // 1337;
+    if (sequence == "Capabilities") {
+        session.send("\x1b]1337;Capabilities=" + std::string(TerminalGraphicsFeatures) + "\x1b\\",
+                     Terminal::InputPriority::Reply);
+    } else if (sequence == "ReportCellSize") {
+        const auto& size = session.appliedSize_;
+        const auto dpi = GetDpiForWindow(session.window_);
+        const double scale = dpi ? dpi / 96.0 : 1.0;
+        char reply[120];
+        const auto length = std::snprintf(reply, sizeof(reply), "\x1b]1337;ReportCellSize=%.3f;%.3f;%.3f\x1b\\",
+                                          size.height / scale, size.width / scale, scale);
+        if (length > 0 && length < sizeof(reply))
+            session.send({reply, static_cast<size_t>(length)}, Terminal::InputPriority::Reply);
+    } else if (sequence.starts_with("File=")) {
+        transfer_.reset();
+        sequence.remove_prefix(5);
+        if (sequence.find(':') == sequence.npos) return;
+        const auto args = part(sequence, ':');
+        inlineImage(session, args, sequence);
+    } else if (sequence.starts_with("MultipartFile=")) {
+        sequence.remove_prefix(14);
+        if (sequence.size() > 4096) transfer_.reset();
+        else transfer_ = Transfer{std::string(sequence), {}};
+    } else if (sequence.starts_with("FilePart=")) {
+        sequence.remove_prefix(9);
+        if (!transfer_) return;
+        if (sequence.size() > EncodedLimit - transfer_->payload.size()) transfer_.reset();
+        else transfer_->payload.append(sequence);
+    } else if (sequence == "FileEnd" && transfer_) {
+        auto completed = std::exchange(transfer_, std::nullopt);
+        inlineImage(session, completed->options, completed->payload, true);
+    }
+}
+
+void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std::string_view payload, bool multipart) {
+    std::string_view widthValue, heightValue, name;
+    bool display = false, preserve = true, keepCursor = false;
+    while (!args.empty()) {
+        auto option = part(args, ';');
+        const auto key = part(option, '=');
+        if (key == "inline") display = option == "1";
+        else if (key == "width") widthValue = option;
+        else if (key == "height") heightValue = option;
+        else if (key == "preserveAspectRatio") preserve = option != "0";
+        else if (key == "doNotMoveCursor") keepCursor = option == "1";
+        else if (key == "name") name = option;
+    }
+    auto decoded = multipart ? decodeFileParts(payload) : base64(payload);
+    if (decoded.empty()) return;
+    if (!display) {
+        if (session.download_) return;
+        const auto filename = name.size() <= 1024 ? base64(name) : std::vector<uint8_t>{};
+        auto label = widen(still::view({filename.data(), filename.size()}));
+        for (auto& c : label) {
+            if (c < L' ' || std::wstring_view(L"<>:\"/\\|?*").find(c) != label.npos) c = L'_';
+        }
+        while (!label.empty() && (label.back() == L'.' || label.back() == L' ')) label.pop_back();
+        if (label.empty() || label.size() > 128) label = L"Downloaded file";
+        session.download_ = Terminal::Download{std::move(label), std::move(decoded)};
+        return;
+    }
+    still::AnimatedRaster animated;
+    const auto signature = still::view({decoded.data(), decoded.size()});
+    if (signature.starts_with("GIF")) animated = still::decodeAnimation(decoded);
+    auto image = !animated.frames.empty() ? std::move(animated.frames.front().image) :
+        signature.starts_with("%PDF-") ? still::decodePdf(decoded) : still::decodeRaster(decoded);
+    if (image.bgra.empty()) {
+        animated = still::decodeVideo(decoded);
+        if (!animated.frames.empty()) image = std::move(animated.frames.front().image);
+    }
+    if (image.bgra.empty()) return;
+    const auto& size = session.appliedSize_;
+    const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
+    auto width = dimension(widthValue, size.width, maxWidth), height = dimension(heightValue, size.height, maxHeight);
+    const auto scaleWidth = [&](unsigned h) {
+        return static_cast<unsigned>(std::max<uint64_t>(1, uint64_t{h} * image.width / image.height));
+    };
+    const auto scaleHeight = [&](unsigned w) {
+        return static_cast<unsigned>(std::max<uint64_t>(1, uint64_t{w} * image.height / image.width));
+    };
+    if (!width && !height) {
+        width = std::min(image.width, maxWidth);
+        height = std::min(image.height, maxHeight);
+    }
+    if (!width) width = preserve ? std::min(scaleWidth(height), maxWidth) : std::min(image.width, maxWidth);
+    if (!height) height = preserve ? std::min(scaleHeight(width), maxHeight) : std::min(image.height, maxHeight);
+    if (preserve) {
+        if (scaleHeight(width) > height) width = std::min(width, scaleWidth(height));
+        else height = std::min(height, scaleHeight(width));
+    }
+    place(session, std::move(image), width, height, false, keepCursor, std::move(animated));
+}

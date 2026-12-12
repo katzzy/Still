@@ -61,6 +61,32 @@ bool testKittyCompositing(Graphics& graphics) {
            GraphicsTestAccess::paintedRows(graphics) == 0;
 }
 
+bool testInlineCompositing(HWND hwnd, Graphics& graphics, uint32_t background, uint32_t foreground) {
+    const auto cellWidth = graphics.cellWidth(), cellHeight = graphics.cellHeight();
+    Config config;
+    config.background = background;
+    config.foreground = foreground;
+    Terminal left(hwnd, 100, config, L""), right(hwnd, 101, config, L"");
+    if (!TerminalTestAccess::resizeGrid(left, 4, 3, cellWidth, cellHeight) ||
+        !TerminalTestAccess::resizeGrid(right, 4, 3, cellWidth, cellHeight)) return false;
+    TerminalTestAccess::output(left, "\x1b[?25l\x1b[?80h\x1bP0;1q\"1;1;100;6#1;2;100;0;0!100~\x1b\\");
+    TerminalTestAccess::output(right, "\x1b[?25l\x1b]1337;File=inline=1;width=100%;height=1;"
+        "preserveAspectRatio=0;doNotMoveCursor=1:R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07");
+    if (left.frame().images().empty() || right.frame().images().empty()) return false;
+    const auto paint = [&](int divider) {
+        const auto width = cellWidth * 5;
+        if (!graphics.begin(width, 2 * cellHeight, background)) return false;
+        graphics.terminal(100, left.frame(), {0, 0, divider, cellHeight * 2}, 0, true, false, true);
+        graphics.terminal(101, right.frame(), {divider + 1, 0, width, cellHeight * 2}, 0, false, false, true);
+        const auto pixels = GraphicsTestAccess::readFrame(graphics);
+        if (pixels.size() != static_cast<size_t>(width) * cellHeight * 2) return false;
+        const auto rgb = [&](int x, int y) { return pixels[y * width + x] & 0xffffff; };
+        return rgb(divider - 1, 2) == 0xff0000 && rgb(divider, 2) == background &&
+               rgb(divider + 1, 2) == 0x0000ff && rgb(divider - 1, cellHeight + 1) == background;
+    };
+    return paint(cellWidth) && paint(cellWidth * 2);
+}
+
 bool testTextAtlas(Graphics& graphics) {
     constexpr UINT width = 450, height = 115;
     constexpr uint32_t background = 0x17191d;
@@ -478,9 +504,9 @@ bool testProgrammingLigatures(HWND hwnd) {
     return true;
 }
 
-int runWindowTests(bool simulateTimeout) {
+int runWindowTests(bool simulateTimeout, bool graphicsOnly) {
     LaunchOptions options;
-    if (simulateTimeout) options.shell = Shell::Cmd;
+    if (simulateTimeout || graphicsOnly) options.shell = Shell::Cmd;
     const auto hwnd = createWindow(options);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
@@ -542,6 +568,13 @@ int runWindowTests(bool simulateTimeout) {
     };
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
+        if (graphicsOnly) {
+            return require(testKittyCompositing(window.graphics_), "Kitty bitmap layers and clipping") &&
+                   require(testInlineCompositing(hwnd, window.graphics_, 0x202020, 0xeeeeee),
+                           "Inline images preserve their pixels and split boundaries with the dark palette") &&
+                   require(testInlineCompositing(hwnd, window.graphics_, 0x000000, 0xffff00),
+                           "Inline images preserve their pixels and split boundaries with high-contrast colors");
+        }
         if (!require(testTerminalFonts(hwnd), "Terminal fonts preserve fixed grid metrics and diagnose fallback"))
             return false;
         if (!require(testProgrammingLigatures(hwnd),

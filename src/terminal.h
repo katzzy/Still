@@ -3,7 +3,9 @@
 #include "clipboard.h"
 #include "config.h"
 #include "keyboard.h"
+#include "png.h"
 #include <ghostty/vt.h>
+#include <array>
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -29,16 +31,15 @@ struct Cell {
 
 struct Frame {
     struct Image {
-        struct Pixels {
-            uint32_t width = 0, height = 0;
-            std::vector<uint8_t> bgra;
-        };
+        using Pixels = still::RasterImage;
         uint64_t generation = 0;
         GhosttyImageLayer layer{};
         int32_t column = 0, row = 0;
         uint32_t offsetX = 0, offsetY = 0, width = 0, height = 0;
-        uint32_t sourceX = 0, sourceY = 0, sourceWidth = 0, sourceHeight = 0;
+        float sourceX = 0, sourceY = 0, sourceWidth = 0, sourceHeight = 0;
         std::shared_ptr<const Pixels> pixels;
+        bool inlineImage = false;
+        bool operator==(const Image&) const = default;
     };
     struct RowState {
         uint64_t revision = 0;
@@ -49,6 +50,7 @@ struct Frame {
     struct ImageBatch {
         uint64_t placementsGeneration, storageGeneration;
         std::vector<Image> placements;
+        uint64_t paletteGeneration = 0;
     };
     std::shared_ptr<const ImageBatch> imageBatch;
     std::span<const Image> images() const {
@@ -85,6 +87,11 @@ public:
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return bellPending_.exchange(false); }
     std::optional<std::wstring> takeClipboardWrite();
+    struct Download {
+        std::wstring name;
+        std::vector<uint8_t> bytes;
+    };
+    std::optional<Download> takeDownload();
     static bool hasCapacity() { return instances_ < 32; }
     void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
@@ -123,6 +130,7 @@ public:
 
 private:
     friend struct TerminalTestAccess;
+    friend class TerminalGraphics;
     void run();
     void notify() noexcept;
     enum class InputPriority { Bulk, Normal, Control, Reply };
@@ -139,6 +147,7 @@ private:
     struct ImageDecode {
         std::shared_ptr<Frame::Image::Pixels> pixels;
         bool gray, alpha;
+        std::shared_ptr<const std::array<uint32_t, 256>> palette;
     };
     std::shared_ptr<const Frame::ImageBatch> captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
                                                          std::vector<ImageDecode>& decodes);
@@ -171,6 +180,9 @@ private:
     GhosttyRenderStateRowIterator rows_{};
     GhosttyRenderStateRowCells cells_{};
     GhosttyRenderStateImageIterator images_{};
+    std::unique_ptr<class TerminalGraphics> terminalGraphics_;
+    std::optional<Download> download_;
+    std::string* kittyReply_ = nullptr;
     std::shared_ptr<const Frame::ImageBatch> snapshotImages_;
     GhosttySearch search_{};
     SessionKeyboard keyboard_;
@@ -187,6 +199,7 @@ private:
     bool focused_ = false, focusReporting_ = false;
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
+    ULONGLONG imageDeadline_ = 0;
     bool ready_ = false;
 
     HANDLE control_ = nullptr;
@@ -210,6 +223,7 @@ private:
     std::optional<std::wstring> clipboardWrite_;
 #ifdef STILL_SMOKE_TESTS
     std::optional<std::wstring> clipboardReadFixture_;
+    std::string* outputFixture_ = nullptr;
     std::wstring smokeDesktop_;
     std::atomic_uint failResizeAttempts_{0};
     std::atomic_bool failNextRead_{false};

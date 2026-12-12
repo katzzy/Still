@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include "terminal_vt.h"
+#include "terminal_graphics.h"
 #include "diagnostics.h"
 #include "png.h"
 
@@ -17,16 +18,54 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
     uint64_t storageGeneration, std::vector<ImageDecode>& decodes) {
     if (!images_) return {};
     uint64_t generation = 0;
+    std::vector<Frame::Image> inlineImages;
+    terminalGraphics_->capture(*this, inlineImages);
+    uint64_t paletteGeneration = 0;
+    std::shared_ptr<std::array<uint32_t, 256>> indexedColors;
+    if (terminalGraphics_->hasIndexedImages()) {
+        std::array<GhosttyColorRgb, 256> current{};
+        GhosttyColorRgb foreground{}, background{}, cursor{};
+        ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLOR_PALETTE, current.data());
+        ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLOR_FOREGROUND, &foreground);
+        ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, &background);
+        if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_COLOR_CURSOR, &cursor) != GHOSTTY_SUCCESS)
+            cursor = foreground;
+        indexedColors = std::make_shared<std::array<uint32_t, 256>>();
+        std::ranges::transform(current, indexedColors->begin(), [](auto color) { return rgb(color); });
+        auto& colors = *indexedColors;
+        colors[248] = rgb(background);
+        colors[249] = rgb(foreground);
+        colors[250] = 0x405774;
+        colors[251] = 0xffffff;
+        colors[252] = rgb(cursor);
+        colors[253] = rgb(background);
+        colors[254] = rgb(foreground);
+        colors[255] = rgb(foreground);
+        paletteGeneration = 14695981039346656037ull;
+        for (const auto color : colors) paletteGeneration = (paletteGeneration ^ color) * 1099511628211ull;
+    }
     if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_PLACEMENTS_GENERATION, &generation)
-        != GHOSTTY_SUCCESS ||
-        (generation == (snapshotImages_ ? snapshotImages_->placementsGeneration : 0) &&
-         storageGeneration == (snapshotImages_ ? snapshotImages_->storageGeneration : 0))) return {};
+        != GHOSTTY_SUCCESS) return {};
+    if (generation == (snapshotImages_ ? snapshotImages_->placementsGeneration : 0) &&
+        storageGeneration == (snapshotImages_ ? snapshotImages_->storageGeneration : 0) &&
+        paletteGeneration == (snapshotImages_ ? snapshotImages_->paletteGeneration : 0)) {
+        if (!snapshotImages_ && inlineImages.empty()) return {};
+        if (snapshotImages_) {
+            const auto& old = snapshotImages_->placements;
+            const auto start = std::ranges::find_if(old, &Frame::Image::inlineImage);
+            if (std::ranges::equal(start, old.end(), inlineImages.begin(), inlineImages.end())) return {};
+        }
+    }
     if (ghostty_render_state_get(snapshot_, GHOSTTY_RENDER_STATE_DATA_IMAGE_ITERATOR, &images_)
         != GHOSTTY_SUCCESS) return {};
 
     std::unordered_map<uint64_t, std::shared_ptr<const Frame::Image::Pixels>> pixels;
     if (snapshotImages_) {
-        for (const auto& image : snapshotImages_->placements) pixels.try_emplace(image.generation, image.pixels);
+        for (const auto& image : snapshotImages_->placements) {
+            if (!image.inlineImage && (paletteGeneration == snapshotImages_->paletteGeneration ||
+                                       !terminalGraphics_->indexed(image.generation)))
+                pixels.try_emplace(image.generation, image.pixels);
+        }
     }
     std::vector<Frame::Image> placements;
     std::unordered_set<uint64_t> counted;
@@ -34,6 +73,7 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
     while (ghostty_render_state_image_iterator_next(images_)) {
         Frame::Image image;
         uint32_t id = 0;
+        uint32_t sourceX = 0, sourceY = 0, sourceWidth = 0, sourceHeight = 0;
         const auto get = [this](GhosttyRenderStateImageData key, auto& value) {
             return ghostty_render_state_image_get(images_, key, &value) == GHOSTTY_SUCCESS;
         };
@@ -46,10 +86,14 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
             !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_CELL_OFFSET_Y, image.offsetY) ||
             !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_WIDTH, image.width) ||
             !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_PIXEL_HEIGHT, image.height) ||
-            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X, image.sourceX) ||
-            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, image.sourceY) ||
-            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH, image.sourceWidth) ||
-            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT, image.sourceHeight)) continue;
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_X, sourceX) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_Y, sourceY) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_WIDTH, sourceWidth) ||
+            !get(GHOSTTY_RENDER_STATE_IMAGE_DATA_SOURCE_HEIGHT, sourceHeight)) continue;
+        image.sourceX = static_cast<float>(sourceX);
+        image.sourceY = static_cast<float>(sourceY);
+        image.sourceWidth = static_cast<float>(sourceWidth);
+        image.sourceHeight = static_cast<float>(sourceHeight);
 
         if (const auto found = pixels.find(image.generation); found != pixels.end()) {
             image.pixels = found->second;
@@ -77,7 +121,8 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
             if (!raw.ptr || raw.len != count * channels || count > remaining / 4) continue;
             decoded->bgra.resize(count * 4);
             std::memcpy(decoded->bgra.data(), raw.ptr, raw.len);
-            decodes.push_back({decoded, gray, alpha});
+            const bool indexed = indexedColors && terminalGraphics_->indexed(image.generation);
+            decodes.push_back({decoded, gray, alpha, indexed ? indexedColors : nullptr});
             image.pixels = std::move(decoded);
             pixels.emplace(image.generation, image.pixels);
         }
@@ -88,7 +133,8 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
         }
         placements.push_back(std::move(image));
     }
-    return std::make_shared<Frame::ImageBatch>(generation, storageGeneration, std::move(placements));
+    for (auto& image : inlineImages) placements.push_back(std::move(image));
+    return std::make_shared<Frame::ImageBatch>(generation, storageGeneration, std::move(placements), paletteGeneration);
 }
 
 void Terminal::convertImages(const std::vector<ImageDecode>& decodes) {
@@ -102,9 +148,12 @@ void Terminal::convertImages(const std::vector<ImageDecode>& decodes) {
             const auto premultiply = [opacity](uint8_t value) {
                 return static_cast<uint8_t>((value * opacity + 127) / 255);
             };
+            const auto color = decode.palette ? (*decode.palette)[source[0]] :
+                (uint32_t{source[0]} << 16) | (uint32_t{source[decode.gray ? 0 : 1]} << 8) |
+                source[decode.gray ? 0 : 2];
             const std::array<uint8_t, 4> pixel{
-                premultiply(source[decode.gray ? 0 : 2]), premultiply(source[decode.gray ? 0 : 1]),
-                premultiply(source[0]), static_cast<uint8_t>(opacity)};
+                premultiply(static_cast<uint8_t>(color)), premultiply(static_cast<uint8_t>(color >> 8)),
+                premultiply(static_cast<uint8_t>(color >> 16)), static_cast<uint8_t>(opacity)};
             std::memcpy(bytes.data() + i * 4, pixel.data(), pixel.size());
         }
     }
@@ -140,17 +189,25 @@ const Frame& Terminal::frame() {
         GhosttyKittyGraphics graphics{};
         uint64_t storageGeneration = 0;
         if (update && images_ &&
-            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS)
+            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS) {
+            uint64_t next = 0;
+            imageDeadline_ = ghostty_kitty_graphics_animation_tick(graphics, now, &next) == GHOSTTY_SUCCESS
+                ? std::max<uint64_t>(next, now + 8) : 0;
             ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
+        }
+        if (update) {
+            const auto inlineDeadline = terminalGraphics_->advance(terminal_, now);
+            if (inlineDeadline && (!imageDeadline_ || inlineDeadline < imageDeadline_))
+                imageDeadline_ = inlineDeadline;
+        }
         const auto begin = update ? ghostty_render_state_begin_update(snapshot_, terminal_) : GHOSTTY_SUCCESS;
-        // Pixel buffers belong to the terminal, so keep it locked until those pixels are copied.
-        if (!storageGeneration) capture.unlock();
+        // Grid references and Kitty pixel buffers belong to the terminal.
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
         std::vector<ImageDecode> decodes;
         std::shared_ptr<const Frame::ImageBatch> images;
-        if (update) images = captureImages(capture.owns_lock() ? graphics : nullptr, storageGeneration, decodes);
-        if (capture.owns_lock()) capture.unlock();
+        if (update) images = captureImages(graphics, storageGeneration, decodes);
+        capture.unlock();
         convertImages(decodes);
         if (images) snapshotImages_ = std::move(images);
         GhosttyRenderStateColors colors{};
@@ -233,6 +290,7 @@ const Frame& Terminal::frame() {
                     cell.text = widen(view({text.ptr, text.len}));
                 }
                 if (result != GHOSTTY_SUCCESS) return retry();
+                if (cell.text.starts_with(L"\U0010EEEE")) cell.text.clear();
                 change.blinking |= (cell.flags & GHOSTTY_STYLE_FLAG_BLINK) &&
                             (!cell.text.empty() || cell.underline || (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH));
             }
@@ -271,7 +329,9 @@ UINT Terminal::frameDelay() const {
     const auto retry = frameRetry_.load();
     auto hold = holdDeadline_.load();
     if (hold && hold <= now && retry > now) hold = retry;
-    for (auto deadline : {hold, retry, warning > now ? warning : 0}) {
+    auto animation = hold ? 0 : imageDeadline_;
+    if (animation && animation <= now && retry > now) animation = retry;
+    for (auto deadline : {hold, retry, animation, warning > now ? warning : 0}) {
         if (!deadline) continue;
         const auto wait = static_cast<UINT>(deadline > now ? deadline - now : 1);
         delay = delay ? std::min(delay, wait) : wait;

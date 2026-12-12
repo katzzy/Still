@@ -605,6 +605,7 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
         entries.erase(key);
     entries[L"TERM_PROGRAM"] = L"Still";
     entries[L"TERM_PROGRAM_VERSION"] = STILL_VERSION;
+    entries[L"TERM_FEATURES"] = widen(TerminalGraphicsFeatures);
     // Codex checks for this variable to enable Kitty image previews on Windows.
     if (config.kittyImagePreviews) entries[L"KITTY_WINDOW_ID"] = L"0";
     else entries.erase(L"KITTY_WINDOW_ID");

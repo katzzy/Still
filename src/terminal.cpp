@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include "terminal_vt.h"
+#include "terminal_graphics.h"
 #include "png.h"
 #include "diagnostics.h"
 
@@ -130,7 +131,10 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     if (ghostty_render_state_image_iterator_new(nullptr, &images_) == GHOSTTY_SUCCESS) {
         const uint64_t imageBudget = still::ImageBytesPerSession;
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageBudget);
+        const size_t apcLimit = (still::ImageBytesPerSession + 2) / 3 * 4 + 4096;
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &apcLimit);
     }
+    terminalGraphics_ = std::make_unique<TerminalGraphics>();
     auto foreground = rgb(config.foreground);
     auto background = rgb(config.background);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
@@ -158,8 +162,35 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     graphemes.value = true;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    GhosttyTerminalDeviceAttributesFn attributes = [](GhosttyTerminal, void*, GhosttyDeviceAttributes* reply) {
+        *reply = {};
+        reply->primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT220;
+        reply->primary.features[0] = GHOSTTY_DA_FEATURE_SIXEL;
+        reply->primary.features[1] = GHOSTTY_DA_FEATURE_ANSI_COLOR;
+        reply->primary.num_features = 2;
+        reply->secondary.device_type = GHOSTTY_DA_DEVICE_TYPE_VT220;
+        return true;
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, reinterpret_cast<const void*>(attributes));
+    GhosttyTerminalSizeFn size = [](GhosttyTerminal terminal, void*, GhosttySizeReportSize* reply) {
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ROWS, &reply->rows);
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &reply->columns);
+        if (!reply->rows || !reply->columns) return false;
+        uint32_t width = 0, height = 0;
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_WIDTH_PX, &width);
+        ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_HEIGHT_PX, &height);
+        reply->cell_width = width / reply->columns;
+        reply->cell_height = height / reply->rows;
+        return reply->cell_width && reply->cell_height;
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SIZE, reinterpret_cast<const void*>(size));
     GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) noexcept {
         auto& self = *static_cast<Terminal*>(data);
+        if (self.kittyReply_) {
+            try { self.kittyReply_->append(view({bytes, size})); }
+            catch (...) { diagnoseException(DiagnosticOperation::WriteInput, self.id_); }
+            return;
+        }
         if (!self.pasteBuffer_) {
             if (self.send(view({bytes, size}), InputPriority::Reply) == PasteResult::QueueFull &&
                 self.replyWarningUntil_ <= GetTickCount64()) {
@@ -314,6 +345,7 @@ Terminal::~Terminal() {
     if (images_) ghostty_render_state_image_iterator_free(images_);
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
+    terminalGraphics_.reset();
     if (terminal_) ghostty_terminal_free(terminal_);
     extraScrollbackUsed -= extraScrollback_;
     --instances_;
@@ -322,6 +354,11 @@ Terminal::~Terminal() {
 std::optional<std::wstring> Terminal::takeClipboardWrite() {
     std::lock_guard lock(clipboardMutex_);
     return std::exchange(clipboardWrite_, std::nullopt);
+}
+
+std::optional<Terminal::Download> Terminal::takeDownload() {
+    std::lock_guard lock(terminalMutex_);
+    return std::exchange(download_, std::nullopt);
 }
 
 void Terminal::finish(std::wstring status, RecoveryAction recovery) {
@@ -425,7 +462,10 @@ void Terminal::reportReady(std::string_view bytes) {
 
 void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     std::lock_guard lock(terminalMutex_);
-    ghostty_terminal_vt_write(terminal_, bytes, size);
+#ifdef STILL_SMOKE_TESTS
+    if (outputFixture_) outputFixture_->append(view({bytes, size}));
+#endif
+    terminalGraphics_->write(*this, view({bytes, size}));
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
     if (reporting && !focusReporting_ && focused_) send("\x1b[I", InputPriority::Control);
     focusReporting_ = reporting;
@@ -603,7 +643,7 @@ void Terminal::focus(bool focused) {
     if (!focused) {
         std::lock_guard clipboardLock(clipboardMutex_);
         clipboardWrite_.reset();
-    }
+    } else if (download_) notify();
     if (focusReporting_) send(focused ? "\x1b[I" : "\x1b[O", InputPriority::Control);
 }
 
@@ -755,6 +795,7 @@ void Terminal::clearScreen() {
     if (anchor_) ghostty_tracked_grid_ref_free(std::exchange(anchor_, nullptr));
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
     searchSelection_ = false;
+    terminalGraphics_->clearScreen(terminal_);
     constexpr std::string_view erase = "\x1b[H\x1b[2J";
     ghostty_terminal_vt_write(terminal_, reinterpret_cast<const uint8_t*>(erase.data()), erase.size());
     GhosttyTerminalScrollViewport bottom{};
