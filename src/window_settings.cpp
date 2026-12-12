@@ -5,6 +5,7 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <algorithm>
+#include <cwchar>
 #include <string_view>
 #include <utility>
 
@@ -23,6 +24,7 @@ constexpr const wchar_t* shells[] = {L"powershell", L"pwsh", L"cmd", L"bash", nu
 constexpr const wchar_t* presets[] = {L"mac", L"windows", L"tui", nullptr};
 constexpr const wchar_t* shiftEnter[] = {L"", L"ctrl-j", nullptr};
 constexpr std::wstring_view TerminalSection = L"terminal";
+constexpr int ContentLeft = 135, LabelWidth = 104, FieldLeft = 240, FieldWidth = 197, FieldHeight = 17;
 
 struct Field {
     const wchar_t* key;
@@ -63,6 +65,59 @@ Text getText(HWND control) {
 
 bool same(const Text& a, const Text& b) { return _wcsicmp(a.c_str(), b.c_str()) == 0; }
 
+Text terminalValue(const Config& config, std::wstring_view key) {
+    const auto toggleValue = [](bool enabled) { return enabled ? L"on" : L"off"; };
+    if (key == L"font") return config.font;
+    if (key == L"font-size") return std::to_wstring(static_cast<int>(config.points));
+    if (key == L"font-ligatures") return toggleValue(config.fontLigatures);
+    if (key == L"padding") return std::to_wstring(config.padding);
+    if (key == L"foreground" || key == L"background") {
+        wchar_t hex[8]{};
+        swprintf_s(hex, L"#%06x", key == L"foreground" ? config.foreground : config.background);
+        return hex;
+    }
+    if (key == L"shell") {
+        switch (config.shell) {
+        case Shell::Bash: return L"bash";
+        case Shell::Cmd: return L"cmd";
+        case Shell::PowerShell7: return L"pwsh";
+        default: return L"powershell";
+        }
+    }
+    if (key == L"default-profile") return config.defaultProfile;
+    if (key == L"directory") return config.directory;
+    if (key == L"bash") return config.bash;
+    if (key == L"shortcut-style") {
+        if (config.shortcutStyle == ShortcutStyle::Windows) return L"windows";
+        return config.shortcutStyle == ShortcutStyle::Tui ? L"tui" : L"mac";
+    }
+    if (key == L"input-mode") return config.keyboardMode == KeyboardMode::Vt ? L"vt" : L"native";
+    if (key == L"bell") return toggleValue(config.bell);
+    if (key == L"scroll-on-input") return toggleValue(config.scrollOnInput);
+    if (key == L"scrollback-mib") return std::to_wstring(config.scrollback / (1024 * 1024));
+    if (key == L"shell-integration") return toggleValue(config.shellIntegration);
+    if (key == L"shell-integration-cursor") return toggleValue(config.shellIntegrationCursor);
+    if (key == L"kitty-image-previews") return toggleValue(config.kittyImagePreviews);
+    return {};
+}
+
+const wchar_t* choiceLabel(std::wstring_view value) {
+    if (value.empty()) return L"Inherit";
+    if (value == L"on") return L"On";
+    if (value == L"off") return L"Off";
+    if (value == L"native") return L"Native";
+    if (value == L"vt") return L"VT";
+    if (value == L"mac") return L"Still";
+    if (value == L"windows") return L"Windows";
+    if (value == L"tui") return L"Terminal apps first";
+    if (value == L"powershell") return L"Windows PowerShell";
+    if (value == L"pwsh") return L"PowerShell 7";
+    if (value == L"cmd") return L"Command Prompt";
+    if (value == L"bash") return L"Git Bash";
+    if (value == L"ctrl-j") return L"Send Ctrl+J";
+    return value.data();
+}
+
 bool profileNameValid(const Text& name) {
     return !name.empty() && name.size() <= 128 && name.find_first_of(L"[]\r\n") == name.npos &&
            name.front() != L' ' && name.front() != L'\t' && name.back() != L' ' && name.back() != L'\t';
@@ -75,38 +130,55 @@ struct Control {
 
 class SettingsWindow {
 public:
-    explicit SettingsWindow(const Config& config) : theme(config) {}
-    ~SettingsWindow() { if (brush) DeleteObject(brush); if (fieldBrush) DeleteObject(fieldBrush); }
+    SettingsWindow(HWND owner, const Config& config) : owner(owner), theme(config) {}
+    ~SettingsWindow() {
+        if (brush) DeleteObject(brush);
+        if (fieldBrush) DeleteObject(fieldBrush);
+        if (headingFont) DeleteObject(headingFont);
+    }
 
     HWND window = nullptr;
     bool recording = false;
 
     void initialize(HWND dialog) {
         window = dialog;
+        updateIcon();
         std::wstring error;
+        defaults = parseConfig(ConfigDocument{}, error, false).value_or(Config{});
         if (auto document = readConfigDocument(configPath(), error)) {
             missingFile = !document->exists;
             source = std::move(*document);
         }
         updateTheme();
 
-        navigation = control(L"ListBox", L"", Navigation, WS_TABSTOP | WS_BORDER | LBS_NOTIFY, 9, 12, 103, 223);
+        navigation = control(L"ListBox", L"", Navigation,
+            WS_TABSTOP | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, 11, 16, 107, 248);
+        SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
         for (const auto* label : pages) SendMessageW(navigation, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         SendMessageW(navigation, LB_SETCURSEL, 0, 0);
-        status = control(L"Static", L"", Status, 0, 10, 239, 418, 22);
-        button(L"&Reset field", Reset, 10, 266, 76);
-        button(L"&Apply", Apply, 248, 266, 56);
-        button(L"&OK", IDOK, 310, 266, 56);
-        button(L"&Cancel", IDCANCEL, 372, 266, 56);
+        status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 17);
+        button(L"&Reset field", Reset, 11, 287, 76);
+        button(L"&Apply", Apply, 245, 287, 60);
+        button(L"&OK", IDOK, 311, 287, 60);
+        button(L"&Cancel", IDCANCEL, 377, 287, 60);
         SendMessageW(window, DM_SETDEFID, IDOK, 0);
         createPage();
         setStatus(error);
     }
 
+    void updateIcon() const {
+        for (const auto type : {ICON_SMALL, ICON_BIG}) {
+            const auto metric = type == ICON_SMALL ? SM_CXSMICON : SM_CXICON;
+            const auto size = GetSystemMetricsForDpi(metric, GetDpiForWindow(window));
+            const auto icon = LoadImageW(instance, MAKEINTRESOURCEW(IDI_STILL), IMAGE_ICON, size, size, LR_SHARED);
+            SendMessageW(window, WM_SETICON, type, reinterpret_cast<LPARAM>(icon));
+        }
+    }
+
     void updateTheme() {
         highContrast = highContrastEnabled();
-        paper = color(5, COLOR_WINDOW);
-        field = color(10, COLOR_WINDOW);
+        paper = color(3, COLOR_WINDOW);
+        field = color(7, COLOR_WINDOW);
         ink = color(100, COLOR_WINDOWTEXT);
         if (brush) DeleteObject(brush);
         if (fieldBrush) DeleteObject(fieldBrush);
@@ -114,7 +186,7 @@ public:
         fieldBrush = CreateSolidBrush(field);
         BOOL dark = !highContrast && ((theme.background >> 16) & 255) < 128;
         DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
-        InvalidateRect(window, nullptr, TRUE);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
     }
 
     void refresh(const Text& message) {
@@ -124,10 +196,10 @@ public:
         if (const auto latest = readConfigDocument(configPath(), error)) {
             // Keep each edit's original value for conflict detection. Refresh the other fields.
             missingFile = !latest->exists;
-            if (latest->exists) source = *latest;
+            source = *latest;
         }
-        if (const auto* config = activeConfig()) {
-            theme = *config;
+        if (auto config = Window::settingsConfig(owner)) {
+            theme = std::move(*config);
             updateTheme();
         }
         rebuild();
@@ -163,16 +235,32 @@ public:
             PostMessageW(window, WM_APP + 1, 0, 0);
             break;
         case WM_APP + 1:
+            updateIcon();
+            SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
+            updateHeading();
             for (const auto& child : fixed) place(child);
             for (const auto& child : pageControls) place(child);
             break;
+        case WM_ERASEBKGND: {
+            const auto dc = reinterpret_cast<HDC>(wparam);
+            RECT client{}, divider{11, 281, 437, 281};
+            GetClientRect(window, &client);
+            FillRect(dc, &client, brush);
+            MapDialogRect(window, &divider);
+            divider.bottom = divider.top + 1;
+            const auto previous = SetDCBrushColor(dc, color(18, COLOR_WINDOWTEXT));
+            FillRect(dc, &divider, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            SetDCBrushColor(dc, previous);
+            return TRUE;
+        }
         case WM_CTLCOLORDLG:
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX: {
             if (highContrast) return FALSE;
             auto dc = reinterpret_cast<HDC>(wparam);
-            const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX;
+            const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX ||
+                                  isEdit(reinterpret_cast<HWND>(lparam));
             SetTextColor(dc, ink);
             SetBkColor(dc, editable ? field : paper);
             return reinterpret_cast<INT_PTR>(editable ? fieldBrush : brush);
@@ -180,6 +268,7 @@ public:
         case WM_DRAWITEM: {
             const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
             if (item.CtlID == Preview) drawPreview(item);
+            else if (item.CtlType == ODT_COMBOBOX || item.CtlID == Navigation) drawChoice(item);
             else if (item.CtlType == ODT_BUTTON) {
                 const bool disabled = (item.itemState & ODS_DISABLED) != 0;
                 const bool pressed = !disabled && (item.itemState & ODS_SELECTED) != 0;
@@ -199,9 +288,38 @@ public:
     }
 
 private:
+    int scale(int dip) const { return MulDiv(dip, GetDpiForWindow(window), 96); }
+
+    static bool isEdit(HWND control) {
+        wchar_t name[8]{};
+        return GetClassNameW(control, name, static_cast<int>(std::size(name))) && _wcsicmp(name, L"Edit") == 0;
+    }
+
+    void updateHeading() {
+        if (headingFont) DeleteObject(headingFont);
+        LOGFONTW font{};
+        const auto base = reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0));
+        GetObjectW(base, sizeof(font), &font);
+        font.lfHeight = -scale(22);
+        font.lfWeight = FW_SEMIBOLD;
+        headingFont = CreateFontIndirectW(&font);
+        if (heading) SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(headingFont), TRUE);
+    }
+
     void place(const Control& child) const {
         auto rectangle = child.position;
         MapDialogRect(window, &rectangle);
+        wchar_t klass[16]{};
+        GetClassNameW(child.window, klass, static_cast<int>(std::size(klass)));
+        if (_wcsicmp(klass, L"ComboBox") == 0) {
+            RECT fieldSize{0, 0, 0, FieldHeight};
+            MapDialogRect(window, &fieldSize);
+            SendMessageW(child.window, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
+                         std::max(1L, fieldSize.bottom - scale(6)));
+            SendMessageW(child.window, CB_SETITEMHEIGHT, 0, scale(28));
+        } else if (isEdit(child.window)) {
+            SendMessageW(child.window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(scale(8), scale(8)));
+        }
         SetWindowPos(child.window, nullptr, rectangle.left, rectangle.top, rectangle.right - rectangle.left,
                      rectangle.bottom - rectangle.top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -210,6 +328,8 @@ private:
         const auto child = CreateWindowExW(0, klass, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
+        if (_wcsicmp(klass, L"Edit") == 0 && !(style & ES_MULTILINE))
+            SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         auto& controls = dynamic ? pageControls : fixed;
         controls.push_back({child, {x, y, x + w, y + h}});
         place(controls.back());
@@ -217,9 +337,166 @@ private:
     }
 
     HWND button(const wchar_t* label, int id, int x, int y, int w) {
-        auto child = control(L"Button", label, id, WS_TABSTOP | BS_OWNERDRAW, x, y, w, 16);
+        auto child = control(L"Button", label, id, WS_TABSTOP | BS_OWNERDRAW, x, y, w, FieldHeight);
         styleChromeButton(child);
         return child;
+    }
+
+    HWND selector(int id, int x = FieldLeft, int y = 0, int width = FieldWidth) {
+        const auto child = control(L"ComboBox", L"", id,
+            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+            x, y, width, 132);
+        styleChromeButton(child);
+        SetWindowSubclass(child, selectorProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
+        return child;
+    }
+
+    static LRESULT CALLBACK selectorProcedure(HWND combo, UINT message, WPARAM wparam, LPARAM lparam,
+                                               UINT_PTR id, DWORD_PTR data) {
+        auto& settings = *reinterpret_cast<SettingsWindow*>(data);
+        if (message == WM_PAINT) {
+            PAINTSTRUCT paint{};
+            const auto dc = BeginPaint(combo, &paint);
+            if (dc) settings.drawSelector(combo, dc);
+            EndPaint(combo, &paint);
+            return 0;
+        }
+        if (message == WM_PRINTCLIENT) {
+            settings.drawSelector(combo, reinterpret_cast<HDC>(wparam));
+            return 0;
+        }
+        if (message == WM_NCDESTROY) RemoveWindowSubclass(combo, selectorProcedure, id);
+        const auto result = DefSubclassProc(combo, message, wparam, lparam);
+        if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE ||
+            message == CB_SHOWDROPDOWN || message == CB_SETCURSEL || message == WM_KEYDOWN ||
+            message == WM_LBUTTONUP || message == WM_LBUTTONDOWN)
+            InvalidateRect(combo, nullptr, FALSE);
+        return result;
+    }
+
+    static LRESULT CALLBACK editProcedure(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
+                                           UINT_PTR id, DWORD_PTR data) {
+        auto& settings = *reinterpret_cast<SettingsWindow*>(data);
+        if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, editProcedure, id);
+        const auto result = DefSubclassProc(edit, message, wparam, lparam);
+        if (message == WM_NCCALCSIZE) {
+            auto& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] :
+                                    *reinterpret_cast<RECT*>(lparam);
+            if (const auto dc = GetDC(edit)) {
+                const auto font = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
+                const auto previous = font ? SelectObject(dc, font) : nullptr;
+                TEXTMETRICW metrics{};
+                if (GetTextMetricsW(dc, &metrics)) {
+                    const auto inset = std::max(0L, (client.bottom - client.top - metrics.tmHeight - 2) / 2);
+                    client.top += inset;
+                    client.bottom -= inset;
+                }
+                if (previous) SelectObject(dc, previous);
+                ReleaseDC(edit, dc);
+            }
+        } else if (message == WM_NCPAINT) {
+            settings.drawEditFrame(edit);
+        } else if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE) {
+            RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
+        }
+        return result;
+    }
+
+    void drawEditFrame(HWND edit) const {
+        const auto dc = GetWindowDC(edit);
+        if (!dc) return;
+        RECT frame{}, client{};
+        GetWindowRect(edit, &frame);
+        GetClientRect(edit, &client);
+        MapWindowPoints(edit, HWND_DESKTOP, reinterpret_cast<POINT*>(&client), 2);
+        OffsetRect(&client, -frame.left, -frame.top);
+        OffsetRect(&frame, -frame.left, -frame.top);
+        ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
+        FillRect(dc, &frame, brush);
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, field);
+        const bool focused = GetFocus() == edit;
+        SetDCPenColor(dc, color(focused ? 78 : 25, focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT));
+        RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, scale(8), scale(8));
+        ReleaseDC(edit, dc);
+    }
+
+    static Text itemText(HWND control, int index, UINT length, UINT text) {
+        if (index < 0) return {};
+        const auto count = SendMessageW(control, length, index, 0);
+        if (count <= 0) return {};
+        Text value(static_cast<size_t>(count) + 1, L'\0');
+        SendMessageW(control, text, index, reinterpret_cast<LPARAM>(value.data()));
+        value.resize(static_cast<size_t>(count));
+        return value;
+    }
+
+    void drawSelector(HWND combo, HDC dc) const {
+        RECT rect{};
+        GetClientRect(combo, &rect);
+        const bool open = SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0;
+        const bool focused = GetFocus() == combo || open;
+        const bool enabled = IsWindowEnabled(combo) != FALSE;
+        const auto edge = color(focused ? 78 : 25, focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT);
+        const auto textColor = enabled ? ink : color(46, COLOR_GRAYTEXT);
+        const int saved = SaveDC(dc);
+        FillRect(dc, &rect, brush);
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, color(enabled && (focused || chromeButtonHovered(combo)) ? 13 : 7, COLOR_WINDOW));
+        SetDCPenColor(dc, edge);
+        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(8), scale(8));
+        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0)));
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, textColor);
+        auto label = rect;
+        label.left += scale(9);
+        label.right -= scale(28);
+        const auto index = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+        const auto value = index == CB_ERR ? getText(combo) : itemText(combo, index, CB_GETLBTEXTLEN, CB_GETLBTEXT);
+        DrawTextW(dc, value.c_str(), -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SetDCPenColor(dc, textColor);
+        const int x = rect.right - scale(14), y = (rect.bottom + rect.top) / 2;
+        const int offset = scale(4), bend = open ? -scale(2) : scale(2);
+        POINT arrow[]{{x - offset, y - bend}, {x, y + bend}, {x + offset, y - bend}};
+        Polyline(dc, arrow, static_cast<int>(std::size(arrow)));
+        RestoreDC(dc, saved);
+    }
+
+    void drawChoice(const DRAWITEMSTRUCT& item) const {
+        const bool navigationItem = item.CtlID == Navigation;
+        const bool selected = item.itemID != static_cast<UINT>(-1) && (item.itemState & ODS_SELECTED);
+        const bool focused = (item.itemState & ODS_FOCUS) != 0;
+        const auto dc = item.hDC;
+        auto rect = item.rcItem;
+        FillRect(dc, &rect, fieldBrush);
+        const int saved = SaveDC(dc);
+        if (selected) {
+            InflateRect(&rect, -scale(3), -scale(2));
+            SelectObject(dc, GetStockObject(DC_BRUSH));
+            SelectObject(dc, GetStockObject(NULL_PEN));
+            SetDCBrushColor(dc, color(19, COLOR_HIGHLIGHT));
+            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(8), scale(8));
+            if (navigationItem) {
+                SetDCBrushColor(dc, color(78, COLOR_HIGHLIGHTTEXT));
+                const RECT mark{rect.left + scale(3), rect.top + scale(5), rect.left + scale(5), rect.bottom - scale(5)};
+                FillRect(dc, &mark, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            }
+            if (focused) {
+                SetDCBrushColor(dc, color(60, COLOR_HIGHLIGHTTEXT));
+                FrameRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            }
+        }
+        rect = item.rcItem;
+        rect.left += scale(navigationItem ? 14 : 10);
+        rect.right -= scale(8);
+        const auto label = itemText(item.hwndItem, static_cast<int>(item.itemID),
+            navigationItem ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, navigationItem ? LB_GETTEXT : CB_GETLBTEXT);
+        SetTextColor(dc, selected ? color(100, COLOR_HIGHLIGHTTEXT) : ink);
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, label.c_str(), -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+        RestoreDC(dc, saved);
     }
 
     COLORREF color(unsigned amount, int system) const {
@@ -261,14 +538,18 @@ private:
     }
 
     std::vector<Text> profileNames() const {
-        auto sections = source.sections();
-        for (const auto& edit : edits)
-            if (std::ranges::none_of(sections, [&](const auto& name) { return same(name, edit.section); }))
-                sections.push_back(edit.section);
         std::vector<Text> names;
-        for (const auto& name : sections)
-            if (name.size() > 8 && _wcsnicmp(name.c_str(), L"profile:", 8) == 0 &&
-                draftValue(name, L"executable")) names.push_back(name.substr(8));
+        for (const auto& item : theme.profiles) {
+            const auto* edit = findEdit(L"profile:" + item.name, L"executable");
+            if (!edit || edit->after) names.push_back(item.name);
+        }
+        for (const auto& edit : edits) {
+            if (edit.section.size() <= 8 || _wcsnicmp(edit.section.c_str(), L"profile:", 8) != 0 ||
+                !same(edit.key, L"executable") || !edit.after) continue;
+            auto name = edit.section.substr(8);
+            if (std::ranges::none_of(names, [&](const auto& existing) { return same(name, existing); }))
+                names.push_back(std::move(name));
+        }
         return names;
     }
 
@@ -297,43 +578,45 @@ private:
         initial.clear();
         specs = {};
         dynamic = true;
+        heading = control(L"Static", pages[static_cast<size_t>(page)], -1, 0, ContentLeft, 13, 300, 23);
+        if (headingFont) SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(headingFont), TRUE);
+        else updateHeading();
         if (page == Page::Appearance) {
             specs = appearance;
-            buildFields(17);
-            control(L"Static", L"", Preview, SS_OWNERDRAW, 124, 158, 304, 71);
+            buildFields(43);
+            control(L"Static", L"Terminal preview", -1, 0, ContentLeft, 182, 300, 13);
+            control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 199, 302, 61);
         } else if (page == Page::Startup) {
             specs = startup;
-            buildFields(17);
-            button(L"&Browse…", Browse, 368, 59, 60);
-            button(L"Browse…", BrowseBash, 368, 80, 60);
-            control(L"Static", L"An empty profile uses the default shell. New sessions can inherit the active folder.",
-                    -1, 0, 124, 118, 302, 32);
+            buildFields(43);
+            button(L"&Browse…", Browse, 377, 85, 60);
+            button(L"Browse…", BrowseBash, 377, 106, 60);
+            control(L"Static", L"New tabs can inherit the active terminal’s folder.",
+                    -1, 0, ContentLeft, 141, 295, 24);
         } else if (page == Page::Terminal) {
             specs = terminal;
-            buildFields(17);
+            buildFields(43);
             control(L"Static", L"Scrollback, integration and image capability apply to new sessions.",
-                    -1, 0, 124, 180, 302, 28);
+                    -1, 0, ContentLeft, 202, 295, 25);
         } else if (page == Page::Profiles) {
             buildProfiles();
         } else if (page == Page::Shortcuts) {
             specs = shortcut;
-            control(L"Static", L"&Action", -1, 0, 124, 41, 108, 12);
-            auto list = control(L"ComboBox", L"", ShortcutList, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                                237, 38, 190, 115);
+            control(L"Static", L"&Action", -1, 0, ContentLeft, 67, LabelWidth, 13);
+            auto list = selector(ShortcutList, FieldLeft, 64);
             for (size_t i = 0; !shortcutName(i).empty(); ++i)
                 SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(shortcutName(i).data()));
             SendMessageW(list, CB_SETCURSEL, action, 0);
-            buildFields(17, 22);
-            button(L"&Record", Record, 237, 85, 72);
-            control(L"Static", L"Use the preset when empty. Enter “none” to disable an action.",
-                    -1, 0, 124, 111, 302, 27);
+            buildFields(43, 21);
+            button(L"&Record", Record, FieldLeft, 111, 72);
+            control(L"Static", L"Clear the binding to use the preset. Enter “none” to disable it.",
+                    -1, 0, ContentLeft, 139, 295, 25);
         } else {
-            control(L"Static", L"Configuration file", -1, 0, 124, 18, 300, 12);
             control(L"Edit", configPath().c_str(), -1, WS_TABSTOP | WS_BORDER | ES_READONLY | ES_AUTOHSCROLL,
-                    124, 35, 302, 16);
-            button(L"&Open in Notepad", OpenFile, 124, 60, 97);
-            button(L"&Reload now", ReloadFile, 229, 60, 84);
-            EnableWindow(button(L"&Create defaults", CreateDefaults, 321, 60, 105), missingFile);
+                    ContentLeft, 43, 302, FieldHeight);
+            button(L"&Open in Notepad", OpenFile, ContentLeft, 68, 97);
+            button(L"&Reload now", ReloadFile, 239, 68, 84);
+            EnableWindow(button(L"&Create defaults", CreateDefaults, 331, 68, 106), missingFile);
         }
         dynamic = false;
         auto after = navigation;
@@ -341,7 +624,7 @@ private:
             SetWindowPos(child.window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             after = child.window;
         }
-        EnableWindow(GetDlgItem(window, Reset), !fields.empty());
+        updateActions();
         loading = false;
     }
 
@@ -354,41 +637,118 @@ private:
         const auto names = availableProfiles();
         if (std::ranges::none_of(names, [&](const auto& name) { return same(name, selectedProfile); }))
             selectedProfile = names.empty() ? Text{} : names.front();
-        control(L"Static", L"&Profile", -1, 0, 124, 16, 55, 12);
-        const auto list = control(L"ComboBox", L"", ProfileList, WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
-                                  181, 12, 247, 115);
+        control(L"Static", L"&Profile", -1, 0, ContentLeft, 46, LabelWidth, 13);
+        const auto list = selector(ProfileList, FieldLeft, 43);
         for (size_t i = 0; i < names.size(); ++i) {
             SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(names[i].c_str()));
             if (same(names[i], selectedProfile)) SendMessageW(list, CB_SETCURSEL, i, 0);
         }
-        button(L"&New", NewProfile, 124, 33, 63);
-        EnableWindow(button(L"&Copy", CopyProfile, 194, 33, 63), !selectedProfile.empty());
-        const bool custom = draftValue(L"profile:" + selectedProfile, L"executable").has_value();
-        EnableWindow(button(L"&Delete", DeleteProfile, 264, 33, 63), custom);
+        if (names.empty()) {
+            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"No profiles"));
+            SendMessageW(list, CB_SETCURSEL, 0, 0);
+            EnableWindow(list, FALSE);
+        }
+        button(L"&New", NewProfile, ContentLeft, 65, 63);
+        EnableWindow(button(L"&Copy", CopyProfile, 205, 65, 63), !selectedProfile.empty());
+        const auto customNames = profileNames();
+        const bool custom = std::ranges::any_of(customNames, [&](const auto& name) { return same(name, selectedProfile); });
+        EnableWindow(button(L"&Delete", DeleteProfile, 275, 65, 63), custom);
         if (custom) {
             specs = profile;
-            buildFields(55);
+            buildFields(88);
         } else if (!selectedProfile.empty()) {
             control(L"Static", L"Detected on this computer. Copy this profile to customize it.",
-                    -1, 0, 124, 63, 302, 27);
+                    -1, 0, ContentLeft, 92, 300, 25);
         }
+    }
+
+    Settings effectiveEnvironment() const {
+        const auto* current = findLaunchProfile(theme, selectedProfile);
+        auto effective = current ? current->environment : Settings{};
+        const auto name = L"environment:" + selectedProfile;
+        for (const auto& edit : edits) {
+            if (!same(edit.section, name)) continue;
+            std::erase_if(effective, [&](const auto& pair) { return same(pair.first, edit.key); });
+            if (edit.after) effective.emplace_back(edit.key, *edit.after);
+        }
+        return effective;
     }
 
     Text fieldValue(size_t index) const {
         const auto& spec = specs[index];
         if (page == Page::Profiles) {
             if (index == 0) return selectedProfile;
+            const auto* current = findLaunchProfile(theme, selectedProfile);
             if (index == 7) {
                 Text variables;
-                for (const auto& [key, value] : draftSection(L"environment:" + selectedProfile))
+                for (const auto& [key, value] : effectiveEnvironment())
                     variables += key + L"=" + value + L"\r\n";
                 return variables;
             }
-            return draftValue(L"profile:" + selectedProfile, spec.key).value_or(spec.fallback);
+            if (const auto* edit = findEdit(L"profile:" + selectedProfile, spec.key))
+                return edit->after.value_or(spec.fallback);
+            if (!current) return spec.fallback;
+            if (index == 1) return current->executable;
+            if (index == 2) return current->arguments;
+            if (index == 3) return current->directory;
+            if (index == 4 && current->keyboardMode)
+                return *current->keyboardMode == KeyboardMode::Vt ? L"vt" : L"native";
+            if (index == 5 && current->shiftEnterAsCtrlJ) return L"ctrl-j";
+            if (index == 6) return current->clipboardWrite ? L"on" : L"off";
+            return spec.fallback;
         }
-        if (page == Page::Shortcuts && index == 1)
-            return draftValue(L"shortcuts", Text(shortcutName(action))).value_or(L"");
-        return draftValue(Text(TerminalSection), spec.key).value_or(spec.fallback);
+        if (page == Page::Shortcuts && index == 1) {
+            const auto name = Text(shortcutName(action));
+            if (const auto* edit = findEdit(L"shortcuts", name)) return edit->after.value_or(L"");
+            for (const auto& binding : readBindings(theme.shortcuts))
+                if (binding.action == static_cast<ShortcutAction>(action))
+                    return binding.key ? shortcutChord(binding.key, binding.mods) : L"none";
+            return {};
+        }
+        if (const auto* edit = findEdit(Text(TerminalSection), spec.key))
+            return edit->after.value_or(terminalValue(defaults, spec.key));
+        const auto value = terminalValue(theme, spec.key);
+        return value.empty() ? terminalValue(defaults, spec.key) : value;
+    }
+
+    Text fieldCue(size_t index) const {
+        if (page == Page::Startup) {
+            if (index == 1) return L"Use the default shell";
+            if (index == 3) {
+                const auto bash = shellPath(Shell::Bash, theme);
+                return bash.empty() ? L"Git Bash not detected" : bash;
+            }
+        }
+        if (page == Page::Profiles) {
+            if (index == 1) return L"Required";
+            if (index == 2) return L"No arguments";
+            if (index == 3) return L"Inherit the terminal’s starting folder";
+        }
+        if (page == Page::Shortcuts && index == 1) {
+            const auto preset = fields.empty() ? fieldValue(0) : readField(0);
+            const auto style = preset == L"windows" ? ShortcutStyle::Windows :
+                               preset == L"tui" ? ShortcutStyle::Tui : ShortcutStyle::Mac;
+            auto bindings = readBindings(theme.shortcuts);
+            std::erase_if(bindings, [&](const auto& binding) {
+                return binding.action == static_cast<ShortcutAction>(action) ||
+                       findEdit(L"shortcuts", Text(shortcutName(static_cast<size_t>(binding.action))));
+            });
+            for (const auto& edit : edits) {
+                if (!same(edit.section, L"shortcuts") || !edit.after ||
+                    same(edit.key, Text(shortcutName(action)))) continue;
+                const auto override = readBindings({{edit.key, *edit.after}});
+                bindings.insert(bindings.end(), override.begin(), override.end());
+            }
+            constexpr GhosttyMods mods[] = {GHOSTTY_MODS_CTRL, GHOSTTY_MODS_ALT, GHOSTTY_MODS_SHIFT,
+                GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_ALT | GHOSTTY_MODS_SHIFT,
+                GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT};
+            for (const auto chordMods : mods)
+                for (WPARAM key = 1; key <= 0xfe; ++key)
+                    if (shortcutFor(style, bindings, key, chordMods) == static_cast<ShortcutAction>(action))
+                        if (const auto chord = shortcutChord(key, chordMods); !chord.empty()) return chord + L" (preset)";
+            return L"No preset binding";
+        }
+        return {};
     }
 
     void buildFields(int y, int gap = 0) {
@@ -398,23 +758,28 @@ private:
             const auto value = fieldValue(index);
             initial.push_back(value);
             const int id = FirstField + static_cast<int>(index);
-            control(L"Static", spec.label, -1, 0, 124, y + 3, 110, 13);
+            control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, LabelWidth, 13);
             const bool multiline = page == Page::Profiles && index == 7;
             const bool browse = page == Page::Startup && index >= 2;
             HWND entry;
             if (spec.options) {
-                entry = control(L"ComboBox", L"", id, WS_TABSTOP | CBS_DROPDOWNLIST,
-                                237, y, 190, 110);
+                entry = selector(id, FieldLeft, y);
                 for (int option = 0; spec.options[option]; ++option) {
                     const auto* text = spec.options[option];
-                    SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text[0] ? text : L"(inherit)"));
+                    const auto* label = choiceLabel(text);
+                    if (page == Page::Profiles && !*text)
+                        label = index == 5 ? L"Send Enter" : theme.keyboardMode == KeyboardMode::Vt ?
+                                L"Inherit VT" : L"Inherit Native";
+                    SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
                     if (same(value, text)) SendMessageW(entry, CB_SETCURSEL, option, 0);
                 }
             } else {
                 entry = control(L"Edit", value.c_str(), id, WS_TABSTOP | WS_BORDER |
                     (multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL : ES_AUTOHSCROLL),
-                    237, y, browse ? 124 : 190, multiline ? 33 : 16);
+                    FieldLeft, y, browse ? 129 : FieldWidth, multiline ? 25 : FieldHeight);
                 SendMessageW(entry, EM_SETLIMITTEXT, multiline ? 32768 : 8192, 0);
+                const auto cue = fieldCue(index);
+                if (!cue.empty()) SendMessageW(entry, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
             fields.push_back(entry);
             y += 21;
@@ -427,6 +792,16 @@ private:
             return selected == CB_ERR ? initial[index] : Text(options[selected]);
         }
         return getText(fields[index]);
+    }
+
+    void updateActions() const {
+        bool dirty = !edits.empty();
+        for (size_t index = 0; !dirty && index < fields.size(); ++index)
+            dirty = readField(index) != initial[index];
+        EnableWindow(GetDlgItem(window, Apply), dirty);
+        EnableWindow(GetDlgItem(window, Reset),
+            lastField >= 0 && static_cast<size_t>(lastField) < fields.size() &&
+            (page != Page::Profiles || (lastField >= 2 && lastField < 7)));
     }
 
     bool capture() {
@@ -475,10 +850,14 @@ private:
             }
             if (environment != initial[7]) {
                 const auto environmentSection = L"environment:" + selectedProfile;
-                for (const auto& [key, value] : draftSection(environmentSection))
+                const auto previous = effectiveEnvironment();
+                for (const auto& [key, value] : previous)
                     if (std::ranges::none_of(variables, [&](const auto& pair) { return same(pair.first, key); }))
                         editValue(environmentSection, key, std::nullopt);
-                for (const auto& [key, value] : variables) editValue(environmentSection, key, value);
+                for (const auto& [key, value] : variables)
+                    if (std::ranges::none_of(previous, [&](const auto& pair) {
+                            return same(pair.first, key) && pair.second == value;
+                        })) editValue(environmentSection, key, value);
             }
         } else {
             for (size_t index = 0; index < fields.size(); ++index) {
@@ -486,6 +865,8 @@ private:
                 if (value == initial[index]) continue;
                 if (page == Page::Shortcuts && index == 1)
                     editValue(L"shortcuts", Text(shortcutName(action)), value.empty() ? std::nullopt : std::optional(value));
+                else if (same(specs[index].key, L"font") && value.empty())
+                    editValue(Text(TerminalSection), specs[index].key, std::nullopt);
                 else editValue(Text(TerminalSection), specs[index].key, std::move(value));
             }
         }
@@ -569,9 +950,10 @@ private:
         if (!config) { setStatus(error); return false; }
         error = shortcutConfigError(config->shortcuts);
         if (!error.empty()) { setStatus(error); return false; }
-        for (const auto& name : profileNames()) {
-            if (draftValue(L"profile:" + name, L"executable").value_or(L"").empty()) {
-                setStatus(L"Enter an executable for profile “" + name + L"”.");
+        for (const auto& edit : edits) {
+            if (_wcsnicmp(edit.section.c_str(), L"profile:", 8) == 0 && same(edit.key, L"executable") &&
+                edit.after && edit.after->empty()) {
+                setStatus(L"Enter an executable for profile “" + edit.section.substr(8) + L"”.");
                 return false;
             }
         }
@@ -611,8 +993,9 @@ private:
     }
 
     bool save() {
-        if (!capture() || !validate()) return false;
+        if (!capture()) return false;
         if (edits.empty()) return true;
+        if (!validate()) return false;
         auto changes = edits;
         const auto display = [](const std::optional<Text>& value) -> Text {
             if (!value) return L"(removed)";
@@ -642,7 +1025,7 @@ private:
         if (auto latest = readConfigDocument(configPath(), error)) source = std::move(*latest);
         missingFile = !source.exists;
         rebuild();
-        setStatus(L"Settings saved.");
+        setStatus(L"Settings saved. Applying…");
         requestConfigReload();
         return true;
     }
@@ -658,7 +1041,15 @@ private:
     void command(int id, int event) {
         if (loading) return;
         if (id >= FirstField && id < FirstField + static_cast<int>(fields.size())) {
-            if (event == EN_SETFOCUS || event == CBN_SETFOCUS) lastField = id - FirstField;
+            if (event == EN_SETFOCUS || event == CBN_SETFOCUS) {
+                lastField = id - FirstField;
+                updateActions();
+            }
+            if (event == EN_CHANGE || event == CBN_SELCHANGE) updateActions();
+            if (page == Page::Shortcuts && id == FirstField && event == CBN_SELCHANGE) {
+                const auto cue = fieldCue(1);
+                SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+            }
             if (page == Page::Appearance && (event == EN_CHANGE || event == CBN_SELCHANGE))
                 InvalidateRect(GetDlgItem(window, Preview), nullptr, TRUE);
             return;
@@ -746,7 +1137,9 @@ private:
         if (status) SetWindowTextW(status, message.c_str());
     }
 
+    HWND owner;
     Config theme;
+    Config defaults;
     ConfigDocument source;
     std::vector<ConfigEdit> edits;
     std::vector<LaunchProfile> detectedProfiles;
@@ -758,7 +1151,8 @@ private:
     Page page = Page::Appearance;
     size_t action = 0;
     int lastField = -1;
-    HWND navigation = nullptr, status = nullptr;
+    HWND navigation = nullptr, status = nullptr, heading = nullptr;
+    HFONT headingFont = nullptr;
     HBRUSH brush = nullptr, fieldBrush = nullptr;
     COLORREF paper{}, field{}, ink{};
     bool dynamic = false, loading = false, highContrast = false, profilesDetected = false, missingFile = false;
@@ -790,7 +1184,7 @@ HWND openSettings(HWND owner, const Config& config) {
         SetForegroundWindow(settings->window);
         return settings->window;
     }
-    settings = std::make_shared<SettingsWindow>(config);
+    settings = std::make_shared<SettingsWindow>(owner, config);
     const auto dialog = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_SETTINGS), owner, settingsProcedure, 0);
     if (dialog && settings) {
         if (!lastStatus.empty()) settings->refresh(lastStatus);
