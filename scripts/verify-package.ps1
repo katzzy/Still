@@ -1,4 +1,4 @@
-#Requires -Version 7.0
+#Requires -Version 5.1
 param(
     [Parameter(Mandatory)][string]$Directory,
     [switch]$RequireSigned,
@@ -10,16 +10,17 @@ $ErrorActionPreference = 'Stop'
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
 $manifest = @(Get-ChildItem -LiteralPath $Directory -Filter 'SHA256SUMS-*.txt' -File)
 if ($manifest.Count -ne 1) { throw 'Expected one package checksum manifest.' }
-if ($manifest[0].Name -cnotmatch '^SHA256SUMS-((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))\.txt$') {
+if ($manifest[0].Name -cnotmatch '^SHA256SUMS-(?<version>(?<numeric>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)\.txt$') {
     throw 'Invalid checksum manifest version.'
 }
-$version = $Matches[1]
+$version = $Matches['version']
+$numericVersion = $Matches['numeric']
 $baseName = "Still-Terminal-$version-win-x64"
 $expectedNames = @("$baseName.zip", "$baseName-setup.exe")
 $packages = @{}
 $portableHash = $null
 foreach ($line in Get-Content -LiteralPath $manifest[0].FullName) {
-    if ($line -notmatch '^([a-fA-F0-9]{64})  (Still-Terminal-[0-9.]+-win-x64(?:\.zip|-setup\.exe))$') {
+    if ($line -notmatch '^([a-fA-F0-9]{64})  (.+)$') {
         throw "Invalid checksum entry: $line"
     }
     $hash = $Matches[1]
@@ -37,7 +38,7 @@ if ($packages.Count -ne 2) { throw 'Both the ZIP and the installer are required.
 function Assert-ProductVersion([string]$File) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
     $actual = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart).$($info.ProductPrivatePart)"
-    if ($actual -cne "$version.0") { throw "PE version mismatch ($actual): $File" }
+    if ($actual -cne "$numericVersion.0") { throw "PE version mismatch ($actual): $File" }
 }
 
 Assert-ProductVersion $packages['.exe']
@@ -50,7 +51,14 @@ if ($installerInfo.ProductVersion.TrimEnd() -cne $portableDigest) {
 }
 
 function Invoke-Checked([string]$File, [string[]]$Arguments, [string]$WorkingDirectory = $Directory) {
-    $process = Start-Process -FilePath $File -ArgumentList $Arguments -WorkingDirectory $WorkingDirectory -WindowStyle Hidden -PassThru
+    $start = New-Object System.Diagnostics.ProcessStartInfo
+    $start.FileName = $File
+    $start.Arguments = $Arguments -join ' '
+    $start.WorkingDirectory = $WorkingDirectory
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    $process = [Diagnostics.Process]::Start($start)
     try {
         if (!$process.WaitForExit(60000)) {
             $process.Kill()
@@ -95,11 +103,15 @@ try {
         ($_ -split '\|', 2)[0]
     }
     $files = Get-ChildItem -LiteralPath $portable -Recurse -File -Force | ForEach-Object {
-        [IO.Path]::GetRelativePath($portable, $_.FullName).Replace('\', '/')
+        $_.FullName.Substring($portable.Length + 1).Replace('\', '/')
     }
     $unexpected = Compare-Object -ReferenceObject $payload -DifferenceObject @($files) -CaseSensitive
     if ($unexpected) { throw "Unexpected package contents: $($unexpected | Out-String)" }
     Assert-ProductVersion $app
+    $appInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
+    if ($appInfo.ProductVersion -cne $version -or $appInfo.IsPreRelease -ne ($version -cne $numericVersion)) {
+        throw "Application version text does not match $version."
+    }
     Invoke-Checked $app @('--check-dependencies')
     foreach ($file in @($app, $packages['.exe'])) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file

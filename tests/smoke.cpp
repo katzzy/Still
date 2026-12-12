@@ -1,6 +1,7 @@
 #include "terminal.h"
 #include "terminal_runtime.h"
 
+#include <wincrypt.h>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -34,6 +35,9 @@ struct TerminalTestAccess {
     }
     static void setClipboardReadFixture(Terminal& terminal, std::wstring text) {
         terminal.clipboardReadFixture_ = std::move(text);
+    }
+    static void recordOutput(Terminal& terminal, std::string& output) {
+        terminal.outputFixture_ = &output;
     }
     static void useDesktop(Terminal& terminal, std::wstring desktop) {
         terminal.smokeDesktop_ = std::move(desktop);
@@ -280,6 +284,289 @@ int runInputProbe() {
                << static_cast<unsigned>(key.uChar.UnicodeChar) << " 1 " << key.wRepeatCount << '\n';
     }
     return 6;
+}
+
+constexpr std::string_view GraphicsQueries =
+    "\x1b_Gi=125,a=q,t=d,f=24,s=1,v=1;/wAA\x1b\\"
+    "\x1b_Gi=126,a=q,e=T,U=1,C=1\x1b\\\x1b[c\x1b[?1;1;0S"
+    "\x1b]1337;Capabilities\x1b\\\x1b]1337;ReportCellSize\x1b\\";
+constexpr std::string_view GraphicsImages =
+    "\x1bP0;1q\"1;1;1;1#1;2;100;0;0@\x1b\\"
+    "\x1b]1337;File=inline=1;width=1;height=1:"
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbdwAAAABJRU5ErkJggg==\x07";
+
+int runGraphicsProbe() {
+    const auto input = GetStdHandle(STD_INPUT_HANDLE);
+    const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT) ||
+        !SetConsoleMode(output, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return 2;
+    const auto write = [&](std::string_view bytes) {
+        DWORD count = 0;
+        return WriteFile(output, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr) &&
+               count == bytes.size();
+    };
+    std::ofstream replies("graphics-replies.txt", std::ios::binary);
+    if (!replies || environment(L"TERM_FEATURES") != L"SxF" || !write(GraphicsQueries)) return 3;
+    std::string received;
+    bool ready = false;
+    size_t matched = 0;
+    DWORD count = 0;
+    for (INPUT_RECORD record{}; ReadConsoleInputW(input, &record, 1, &count);) {
+        if (!count || record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) continue;
+        const auto c = record.Event.KeyEvent.uChar.UnicodeChar;
+        if (!ready && c) {
+            received.push_back(static_cast<char>(c));
+            if (received.size() > 4096) return 4;
+            constexpr std::string_view cell = "\x1b]1337;ReportCellSize=";
+            const auto report = received.find(cell);
+            if (report == received.npos || received.find("\x1b\\", report + cell.size()) == received.npos) continue;
+            const auto kitty = received.find("\x1b_Gi=125;OK\x1b\\");
+            const auto sixel = received.find("\x1b[?62;4;22c");
+            if (kitty == received.npos || sixel == received.npos || kitty > sixel ||
+                received.find("\x1b[?1;0;256S") == received.npos ||
+                received.find("\x1b]1337;Capabilities=SxF\x1b\\") == received.npos) return 5;
+            if (!write(GraphicsImages)) return 6;
+            CONSOLE_SCREEN_BUFFER_INFO info{};
+            if (!GetConsoleScreenBufferInfo(output, &info)) return 7;
+            replies << info.dwCursorPosition.X << ',' << info.dwCursorPosition.Y << '\n' << received;
+            if (!write("STILL_GRAPHICS_READY")) return 8;
+            ready = true;
+            continue;
+        }
+        if (c == ProbeEnd[matched]) {
+            if (++matched == ProbeEnd.size()) return replies.good() ? 0 : 5;
+        } else if (c) {
+            matched = c == ProbeEnd.front() ? 1 : 0;
+        }
+        if (c) replies.put(static_cast<char>(c));
+    }
+    return 6;
+}
+
+void testGraphicsTransport(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    std::wstring module(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+    require(size && size < module.size(), "Resolve graphics probe executable");
+    module.resize(size);
+    LaunchProfile profile{L"Graphics probe", module, L"--graphics-probe", scratch.wstring()};
+    std::string output;
+    Terminal probe(window, 9, config, profile.directory, std::nullopt, &profile);
+    TerminalTestAccess::recordOutput(probe, output);
+    probe.start();
+    waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_GRAPHICS_READY") != std::wstring::npos; },
+              "Graphics probe emits queries and images");
+    require(!probe.finished(), "Graphics probe waits for terminal replies");
+    const auto images = probe.frame().images();
+    require(images.size() == 2 && images[0].pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255} &&
+            images[1].row == 1 && images[1].width == 8 && images[1].height == 8,
+            "ConPTY displays both protocols selected after capability queries");
+    require(probe.paste(ProbeEnd, false) == PasteResult::Queued, "Send graphics probe completion marker");
+    waitUntil([&] { return probe.finished(); }, "Graphics probe reads its replies");
+    require(probe.status() == L"Graphics probe exited (0).", "Graphics probe exits successfully");
+    std::ifstream file(scratch / L"graphics-replies.txt", std::ios::binary);
+    std::string cursor;
+    std::getline(file, cursor);
+    const std::string replies{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+    const auto printWire = [](std::string_view label, std::string_view bytes) {
+        std::cerr << label;
+        for (unsigned char c : bytes) {
+            if (c >= 32 && c < 127) std::cerr << c;
+            else std::cerr << '<' << static_cast<unsigned>(c) << '>';
+        }
+        std::cerr << '\n';
+    };
+    printWire("ConPTY output: ", output);
+    printWire("Child replies: ", replies);
+    std::cerr << "Child cursor after images: " << cursor << '\n';
+    require(replies.find("\x1b_Gi=126,e=T,C=1,U=1;OK\x1b\\") != replies.npos,
+            "Kitty features are reported through ConPTY");
+    require(cursor == "1,1", "ConPTY synchronizes its cursor after the Sixel and iTerm2 images");
+}
+
+void testInlineGraphics(HWND window, const Config& config) {
+    Terminal term(window, 10, config, L"");
+    require(TerminalTestAccess::resizeGrid(term, 20, 6), "Resize grid for inline graphics");
+    const auto write = [&](std::string_view bytes) { TerminalTestAccess::output(term, bytes); };
+    write("\x1b[2;2H\x90" "0;1q\"1;1;9;2#2;1;120;50;100!9@\x9c");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].column == 1 &&
+            term.frame().images()[0].pixels->bgra[2] == 255 && term.frame().images()[0].pixels->bgra[39] == 0,
+            "Sixel parses C1 strings, the HLS palette, repeat counts and transparency");
+    write("\x1b[2;2H\x1b[X");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].column == 2 &&
+            term.frame().images()[0].sourceX == 8,
+            "Erasing a Sixel cell leaves the part in the next cell");
+    write("\x1b[2;2H\x1b[@");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].column == 3 &&
+            term.frame().images()[0].sourceX == 8, "Inserting a character moves Sixel pixels without recropping");
+    write("\x1b[P");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].column == 2,
+            "Deleting a character shifts Sixel pixels back");
+    write("\x1b[?1049h");
+    require(term.frame().images().empty(), "The alternate screen starts without primary-screen Sixel images");
+    write("\x1b[?1049l");
+    require(term.frame().images().size() == 1, "Leaving the alternate screen restores primary-screen images");
+    write("\x1b[H\x1b[2J\x1b]1337;MultipartFile=inline=1;width=1;height=1;doNotMoveCursor=1\x07");
+    write("\x1b]1337;FilePart=R0lGODlhAQABAIAAAP8AAAAA/yH/C05FVFNDQVBFMi4wAwEAAAAh+QQEDwAAACwA\x1b\\");
+    require(term.frame().images().empty(), "No iTerm2 image is shown before the end of a multipart transfer");
+    write("\x1b]1337;FilePart=AAAAAQABAAACAkQBACH5BAQPAAAALAAAAAABAAEAAAICTAEAOw==\x07"
+          "\x1b]1337;FileEnd\x1b");
+    write("\\");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].pixels->bgra[2] == 255 &&
+            term.frameDelay() > 0, "iTerm2 joins multipart data and schedules animated GIF frames");
+    waitUntil([&] {
+        const auto images = term.frame().images();
+        return !images.empty() && images[0].pixels->bgra[0] == 255;
+    }, "The GIF advances without additional terminal output");
+    write("\x1b]1337;File=name=Li5cY2hlY2sudHh0:QQ==\x07");
+    const auto download = term.takeDownload();
+    require(download && download->name == L".._check.txt" && download->bytes == std::vector<uint8_t>{'A'},
+            "iTerm2 downloads preserve contents and strip path separators from the proposed name");
+    write("\x1b]1337;MultipartFile=inline=0\x07\x1b]1337;FilePart=QQ==\x07"
+          "\x1b]1337;FilePart=Qg==\x07\x1b]1337;FileEnd\x07");
+    const auto parts = term.takeDownload();
+    require(parts && parts->bytes == std::vector<uint8_t>{'A', 'B'},
+            "iTerm2 can join independently encoded FilePart chunks");
+    term.clearScreen();
+    require(term.frame().images().empty(), "The clear-screen command removes the inline image");
+    write("\x1bPtmux;\x1b\x1b]1337;File=inline=1;doNotMoveCursor=1:"
+          "R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07\x1b\\");
+    require(term.frame().images().size() == 1 && term.frame().images()[0].pixels->bgra[0] == 255,
+            "The OSC 1337 payload inside tmux DCS passthrough is decoded");
+    write("\x1b[H\x1b[2J\x1b]1337;File=inline=1:invalid\x18ok");
+    require(term.frame().images().empty() && screen(term).starts_with(L"ok"),
+            "Cancelling an OSC 1337 transfer leaves subsequent output intact");
+}
+
+std::string encodeImageFixture(std::string_view bytes) {
+    DWORD size = 0;
+    constexpr auto flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    const auto* data = reinterpret_cast<const BYTE*>(bytes.data());
+    require(CryptBinaryToStringA(data, static_cast<DWORD>(bytes.size()), flags, nullptr, &size) != FALSE,
+            "Measure encoded image fixture");
+    std::string result(size, '\0');
+    require(CryptBinaryToStringA(data, static_cast<DWORD>(bytes.size()), flags, result.data(), &size) != FALSE,
+            "Encode image fixture");
+    result.resize(size);
+    return result;
+}
+
+std::string makePdfFixture() {
+    std::string pdf = "%PDF-1.4\n";
+    const std::array<std::string_view, 4> objects{
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 32 32] /Resources << >> /Contents 4 0 R >>",
+        "<< /Length 24 >>\nstream\n1 0 0 rg\n0 0 32 32 re\nf\nendstream"};
+    std::string xref = "xref\n0 5\n0000000000 65535 f \n";
+    for (size_t i = 0; i < objects.size(); ++i) {
+        const auto offset = std::to_string(pdf.size());
+        xref += std::string(10 - offset.size(), '0') + offset + " 00000 n \n";
+        pdf += std::to_string(i + 1) + " 0 obj\n" + std::string(objects[i]) + "\nendobj\n";
+    }
+    return pdf + xref + "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n" +
+           std::to_string(pdf.size()) + "\n%%EOF\n";
+}
+
+void testInlineMedia(HWND window, const Config& config) {
+    Terminal session(window, 12, config, L"");
+    const auto show = [&](std::string_view encoded) {
+        TerminalTestAccess::output(session, "\x1b[H\x1b]1337;File=inline=1;doNotMoveCursor=1:" +
+                                           std::string(encoded) + "\x07");
+    };
+    show(encodeImageFixture(makePdfFixture()));
+    const auto pdf = session.frame().images();
+    require(!pdf.empty() && pdf[0].pixels->width >= 32 && pdf[0].pixels->bgra[2] == 255,
+            "iTerm2 rasterizes the first PDF page in the terminal");
+    session.clearScreen();
+    const auto reference = environment(L"STILL_TEST_INLINE_VIDEO");
+    if (reference.empty()) return;
+    std::ifstream input(std::filesystem::path(reference), std::ios::binary);
+    require(static_cast<bool>(input), "Open the reference video");
+    show(encodeImageFixture(std::string(std::istreambuf_iterator<char>(input), {})));
+    const auto video = session.frame().images();
+    require(!video.empty() && session.frameDelay() > 0, "The reference video produces timed inline frames");
+    const auto first = video[0].pixels;
+    waitUntil([&] {
+        const auto images = session.frame().images();
+        return !images.empty() && images[0].pixels != first;
+    }, "The inline video plays without additional terminal output");
+}
+
+void testKittyExtensions(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    Terminal term(window, 11, config, L"");
+    require(TerminalTestAccess::resizeGrid(term, 20, 6), "Resize grid for Kitty extensions");
+    const auto write = [&](std::string_view bytes) { TerminalTestAccess::output(term, bytes); };
+    const auto expectPixel = [&](const std::vector<uint8_t>& bgra, const char* message) {
+        const auto images = term.frame().images();
+        require(images.size() == 1 && images[0].pixels->bgra == bgra, message);
+    };
+    write("\x1b]4;1;#00ff00\x07\x1b_Ga=T,i=15,f=8,s=1,v=1,o=z,C=1,q=2,m=1;eAEBAQD+\x1b\\");
+    write("\x1b_Gm=0;/wEAAgAC\x1b\\");
+    expectPixel({0, 255, 0, 255}, "Kitty inflates and joins indexed image chunks");
+    write("\x1b]4;1;#ff0000\x07");
+    expectPixel({0, 0, 255, 255}, "Changing a terminal palette entry recolors Kitty pixels");
+    write("\x1b_Ga=d,d=I,i=15,q=2\x1b\\");
+    write("\x1b_Ga=T,I=16,f=16,s=1,v=1,C=1,q=2;AYA=\x1b\\");
+    expectPixel({0, 0, 128, 128}, "Kitty preserves alpha and an automatically allocated image ID");
+    write("\x1b_Ga=d,d=N,I=16,q=2\x1b\\");
+
+    const auto name = L"Local\\StillKittySmoke" + std::to_wstring(GetCurrentProcessId());
+    still::Win32Handle mapping;
+    mapping.value = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4, name.c_str());
+    require(mapping.value != nullptr, "Create Kitty named shared memory fixture");
+    auto* pixels = static_cast<uint8_t*>(MapViewOfFile(mapping.value, FILE_MAP_WRITE, 0, 0, 4));
+    require(pixels != nullptr, "Map Kitty named shared memory fixture");
+    pixels[0] = 9;
+    pixels[1] = 12;
+    pixels[2] = 34;
+    pixels[3] = 56;
+    UnmapViewOfFile(pixels);
+    write("\x1b_Ga=T,i=17,t=s,f=24,s=1,v=1,C=1,q=2,O=1,S=3;" +
+          encodeImageFixture(narrow(name)) + "\x1b\\");
+    expectPixel({56, 34, 12, 255}, "Kitty reads a Windows named mapping with the requested size and offset");
+    write("\x1b_Ga=d,d=I,i=17,q=2\x1b\\");
+    const auto path = scratch / L"kitty-image.dat";
+    {
+        std::ofstream file(path, std::ios::binary);
+        require(static_cast<bool>(file.write("\x09\x0c\x22\x38", 4)), "Write Kitty file transfer fixture");
+    }
+    write("\x1b_Ga=T,i=18,t=f,f=24,s=1,v=1,C=1,q=2,O=1,S=3;" +
+          encodeImageFixture(narrow(path.wstring())) + "\x1b\\");
+    expectPixel({56, 34, 12, 255}, "Kitty reads a local file without deleting it");
+    require(std::filesystem::exists(path), "Kitty leaves an ordinary file in place");
+    write("\x1b_Ga=d,d=I,i=18,q=2\x1b\\");
+    const auto formerTmp = environment(L"TMP");
+    struct RestoreTmp {
+        const std::wstring& value;
+        ~RestoreTmp() { SetEnvironmentVariableW(L"TMP", value.empty() ? nullptr : value.c_str()); }
+    } restore{formerTmp};
+    require(SetEnvironmentVariableW(L"TMP", scratch.c_str()) != FALSE, "Set the Kitty temporary-file test directory");
+    const auto temporary = scratch / L"tty-graphics-protocol-smoke.dat";
+    {
+        std::ofstream file(temporary, std::ios::binary);
+        require(static_cast<bool>(file.write("\x0c\x22\x38", 3)), "Write Kitty temporary file fixture");
+    }
+    write("\x1b_Ga=T,i=21,t=t,f=24,s=1,v=1,C=1,q=2;" + encodeImageFixture(narrow(temporary.wstring())) +
+          "\x1b\\");
+    expectPixel({56, 34, 12, 255}, "Kitty reads a file from the local temporary directory");
+    require(!std::filesystem::exists(temporary), "Kitty removes the completed temporary transfer");
+    write("\x1b_Ga=d,d=I,i=21,q=2\x1b\\");
+
+    write("\x1b[H\x1b_Ga=T,U=1,f=32,i=19,s=1,v=1,c=2,r=1,q=2;AP8A/w==\x1b\\"
+          "\x1b[38;5;19m\xf4\x8e\xbb\xae\xcc\x85\xcc\x85\xf4\x8e\xbb\xae\xcc\x85\xcc\x8d\x1b[39m");
+    expectPixel({0, 255, 0, 255}, "Kitty renders Unicode placeholder runs");
+    require(term.frame().rows[0][0].text.empty(), "Kitty placeholders do not draw a fallback glyph over the image");
+    write("\x1b[H  ");
+    require(term.frame().images().empty(), "Replacing placeholder cells removes their image");
+    write("\x1b[H\x1b_Ga=T,f=32,i=20,s=1,v=1,C=1,q=2;/wAA/w==\x1b\\"
+          "\x1b_Ga=f,i=20,s=1,v=1,z=150,q=2;AAD//w==\x1b\\"
+          "\x1b_Ga=a,i=20,r=1,z=150,s=3,q=2\x1b\\");
+    expectPixel({0, 0, 255, 255}, "Kitty animation starts with the root frame");
+    require(term.frameDelay() > 0, "A running Kitty animation schedules a paint");
+    waitUntil([&] {
+        const auto images = term.frame().images();
+        return !images.empty() && images[0].pixels->bgra[0] == 255;
+    }, "The Kitty animation advances without additional output");
 }
 
 void testCliProfiles(HWND window, const Config& config, const std::filesystem::path& scratch) {
@@ -968,6 +1255,7 @@ void testTerminalState(HWND window, const Config& config) {
 
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--input-probe") return runInputProbe();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--graphics-probe") return runGraphicsProbe();
     SmokeDeadline deadline;
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
     const auto invalidImage = scratch / L"invalid-bash.exe";
@@ -1052,6 +1340,16 @@ int wmain(int argc, wchar_t** argv) {
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         require(window != nullptr, "Win32 session message sink");
+        if (testMode == L"--graphics-transport") {
+            testKittyGraphics(window, config);
+            testKittyExtensions(window, config, scratch);
+            testInlineGraphics(window, config);
+            testInlineMedia(window, config);
+            testGraphicsTransport(window, config, scratch);
+            std::filesystem::remove_all(scratch);
+            DestroyWindow(window);
+            return 0;
+        }
         if (testMode == L"--cli-profiles") {
             testCliProfiles(window, config, scratch);
             checkInstalledCodex(window, config, scratch / L"codex-home");

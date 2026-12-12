@@ -13,6 +13,7 @@ enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class KeyboardMode { Native, Vt };
 inline constexpr wchar_t DefaultTerminalFont[] = L"JetBrains Mono";
+inline constexpr std::string_view TerminalGraphicsFeatures = "SxF";
 inline constexpr int MinFontPoints = 8, MaxFontPoints = 36;
 
 using Settings = std::vector<std::pair<std::wstring, std::wstring>>;

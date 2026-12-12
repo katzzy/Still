@@ -13,7 +13,7 @@ Keep a build running next to the shell you’re working in. Still brings PowerSh
 - **Quick to open and responsive as output scrolls.** Still starts shell sessions off the UI thread and uses GPU acceleration, cached glyphs, and incremental row redraws to keep rendering work down. It falls back to WARP software rendering if hardware initialization fails. [Startup and rendering performance report](docs/performance.md)
 - **Close a session and move on.** Still cleans up the session’s process tree in the background when you close its pane, tab, or window. If cleanup stalls after the last window closes, a timeout lets Still exit. [Session lifecycle](docs/user-guide.md#close-a-session)
 - **Find the command or output you need.** Keep tasks visible in independent panes, search one pane’s scrollback, and jump between prompts in supported shells. New sessions can pick up the current directory, and multiline paste gives you a chance to edit before sending. [User guide](docs/user-guide.md)
-- **Set up terminal apps once.** Launch profiles save the command, arguments, working directory, and environment. The `tui` preset leaves common shortcuts to the running app, and Kitty support adds extended keyboard input and inline static image previews. [Codex CLI and Claude Code examples](config.ini.example)
+- **Set up terminal apps once.** Launch profiles save the command, arguments, working directory, and environment. The `tui` preset leaves common shortcuts to the running app. Still supports Kitty keyboard input and displays graphics sent through Kitty, Sixel, and iTerm2. [Codex CLI and Claude Code examples](config.ini.example)
 
 ## Install
 

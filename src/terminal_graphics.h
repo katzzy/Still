@@ -1,0 +1,87 @@
+#pragma once
+
+#include "terminal.h"
+#include "sixel.h"
+#include <unordered_map>
+
+class TerminalGraphics {
+public:
+    void write(Terminal& session, std::string_view bytes);
+    void clearScreen(GhosttyTerminal terminal);
+    void capture(Terminal& session, std::vector<Frame::Image>& images);
+    uint64_t advance(GhosttyTerminal terminal, uint64_t now);
+    bool indexed(uint64_t generation) const { return indexed_.contains(generation); }
+    bool hasIndexedImages() const { return !indexed_.empty(); }
+
+private:
+    struct TrackedCell {
+        void operator()(std::remove_pointer_t<GhosttyTrackedGridRef>* pin) const {
+            ghostty_tracked_grid_ref_free(pin);
+        }
+    };
+    struct Strip {
+        struct Span {
+            int32_t left, right;
+            uint32_t source;
+        };
+        std::unique_ptr<std::remove_pointer_t<GhosttyTrackedGridRef>, TrackedCell> anchor;
+        uint32_t y, height;
+        std::vector<Span> shown;
+    };
+    struct Placement {
+        struct AnimationFrame {
+            std::shared_ptr<const still::RasterImage> pixels;
+            uint32_t delay;
+        };
+        uint64_t id;
+        GhosttyTerminalScreen screen;
+        uint32_t width, height;
+        uint32_t cellWidth, cellHeight;
+        bool sixel;
+        std::shared_ptr<const still::RasterImage> pixels;
+        std::vector<Strip> strips;
+        size_t bytes = 0;
+        std::vector<AnimationFrame> frames;
+        size_t current = 0;
+        uint32_t loops = 1;
+        uint64_t deadline = 0;
+    };
+    struct Transfer {
+        std::string options, payload;
+    };
+    struct IndexedImage {
+        uint32_t id;
+        GhosttyTerminalScreen screen;
+    };
+
+    enum class State { Text, Escape, Csi, ApcHeader, Kitty, DcsHeader, Dcs, OscHeader, Osc, Tmux, Delegate };
+    void handleKitty(Terminal& session, std::string_view sequence);
+    bool handleCsi(Terminal& session, std::string_view sequence);
+    void handleDcs(Terminal& session, std::string_view sequence);
+    void handleOsc(Terminal& session, std::string_view sequence);
+    void place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height, bool sixel,
+               bool keepCursor, still::AnimatedRaster animation = {});
+    void erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn);
+    void editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert);
+    void eraseDisplay(Terminal& session, unsigned mode);
+    void prune(GhosttyTerminal terminal);
+    bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes);
+    void inlineImage(Terminal& session, std::string_view args, std::string_view payload, bool multipart = false);
+
+    State state_ = State::Text;
+    std::string sequence_;
+    bool stringEscape_ = false, overflow_ = false;
+    unsigned nesting_ = 0;
+    bool displayMode_ = false, privatePalette_ = false, cursorRight_ = false;
+    unsigned colorCount_ = still::SixelColorCount;
+    unsigned topMargin_ = 0, bottomMargin_ = 0;
+    unsigned leftMargin_ = 0, rightMargin_ = 0;
+    still::SixelPalette palette_ = still::defaultSixelPalette();
+    std::optional<Transfer> transfer_;
+    std::optional<Transfer> indexedTransfer_;
+    std::unordered_map<uint64_t, IndexedImage> indexed_;
+    uint32_t nextKittyId_ = UINT32_MAX;
+    std::deque<Placement> placements_;
+    size_t placementBytes_ = 0;
+    uint64_t nextImage_ = 0;
+};
