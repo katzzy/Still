@@ -8,11 +8,14 @@
 
 #include <bitset>
 #include <memory>
+#include <shobjidl.h>
+#include <wrl/client.h>
 
 namespace still {
 inline constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, StartupTimer = 4;
 inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTimer = 7;
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
+inline constexpr UINT_PTR ScrollPageTimer = 10;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -32,6 +35,11 @@ struct Tab {
     Pane* focus = nullptr;
     UINT_PTR id = 0;
     bool attention = false;
+    TerminalProgress progress;
+};
+
+struct ScrollbarLayout {
+    RECT track{}, thumb{};
 };
 
 template <typename Visit>
@@ -57,6 +65,9 @@ struct WindowInputState {
     size_t tabDrag_ = SIZE_MAX;
     POINT dragStart_{}, hover_{-1, -1};
     Pane* dividerDrag_ = nullptr;
+    Pane* scrollbarPane_ = nullptr;
+    double scrollbarGrab_ = 0;
+    int scrollbarPage_ = 0;
     Pane* pointerPane_ = nullptr;
     std::wstring pressedLink_;
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
@@ -88,7 +99,7 @@ struct WindowInputState {
 enum class ShortcutAction {
     NextTab, PreviousTab, NextPane, PreviousPane, NewTab, NewWindow, Close, SplitRight, SplitDown,
     Search, Copy, Paste, OpenConfig, ShellMenu, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown, CopyDiagnostics,
-    PreviousPrompt, NextPrompt,
+    PreviousPrompt, NextPrompt, ScrollTop, ScrollBottom,
 };
 
 struct ShortcutBinding {
@@ -176,6 +187,12 @@ private:
     void focusPane(Pane* pane);
     void layout();
     void layoutPane(Pane& pane, RECT area);
+    RECT paneContent(const Pane& pane) const;
+    ScrollbarLayout scrollbarLayout(const Pane& pane) const;
+    bool startScrollbar(Pane& pane, POINT point, GhosttyMouseButton button);
+    void repeatScrollbarPage();
+    void updateTabProgress(size_t index);
+    void updateTaskbarProgress();
     void redraw();
     void queueAccessibility();
     void updateAccessibility();
@@ -188,6 +205,9 @@ private:
     void closeWindowSessions();
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    void paintScrollbar(const Pane& pane, const Frame& frame);
+    void paintTabProgress(RECT tab, TerminalProgress progress, uint32_t background, uint32_t foreground,
+                          ULONGLONG now);
     RECT recoveryButtonRect(const Pane& pane) const;
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
@@ -239,8 +259,12 @@ private:
     WindowInputState input_;
     HeaderLayout chrome_;
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();
+    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;
+    std::optional<TerminalProgress> taskbarProgress_;
+    UINT taskbarButtonCreated_ = 0;
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
     bool textBlink_ = true, hasBlinkingText_ = false;
+    bool highContrast_ = false, animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
     ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
     std::shared_ptr<ClipboardReadRequest> clipboardRead_;

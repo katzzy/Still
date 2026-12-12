@@ -60,7 +60,15 @@ struct Frame {
     uint32_t foreground = 0;
     uint32_t cursorColor = 0;
     GhosttyRenderStateCursor cursor{};
+    GhosttyTerminalScrollbar scrollbar{};
     bool hasBlinkingText = false;
+};
+
+struct TerminalProgress {
+    enum State : uint8_t { None, Normal, Error, Indeterminate, Paused };
+    State state = None;
+    uint8_t percent = 0;
+    bool operator==(const TerminalProgress&) const = default;
 };
 
 enum class PasteResult {
@@ -86,6 +94,7 @@ public:
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return bellPending_.exchange(false); }
+    TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
     void applyLiveConfig(const Config& config, bool colorsChanged);
     std::optional<std::wstring> takeClipboardWrite();
     struct Download {
@@ -116,6 +125,8 @@ public:
     bool mouseReporting();
     void focus(bool focused);
     void scroll(int direction, bool byPrompt = false);
+    void scrollPage(int direction);
+    void scrollTo(double fraction);
     std::wstring webLinkAt(int column, int row);
     void select(int column, int row, bool begin, bool word = false);
     void clearSearch();
@@ -175,6 +186,7 @@ private:
     std::optional<LaunchProfile> profile_;
     std::wstring status_;
     std::mutex terminalMutex_;
+    std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
     GhosttyTerminal terminal_{};
     GhosttyRenderState snapshot_{};

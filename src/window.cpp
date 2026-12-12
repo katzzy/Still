@@ -528,6 +528,10 @@ void Window::openTerminalMenu(POINT screenPoint) {
         auto point = screenPoint;
         if (!ScreenToClient(window_, &point)) return;
         pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+        if (pane) {
+            const auto bar = scrollbarLayout(*pane);
+            if (PtInRect(&bar.track, point)) return;
+        }
     }
     if (!pane || !pane->terminal) return;
     if (popup_ && popup_->window) popup_->close(false);
@@ -759,6 +763,18 @@ void Window::zoomFont(int delta) {
 }
 
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (taskbarButtonCreated_ && message == taskbarButtonCreated_) {
+        if (destroyed_) return 0;
+        taskbar_.Reset();
+        taskbarProgress_.reset();
+        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                       IID_PPV_ARGS(taskbar_.GetAddressOf()))) && SUCCEEDED(taskbar_->HrInit())) {
+            updateTaskbarProgress();
+        } else {
+            taskbar_.Reset();
+        }
+        return 0;
+    }
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
     switch (message) {
     case ShellChosen: {
@@ -797,9 +813,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             return accessibleWindowObject(accessibility_, wparam, lparam);
         }
         break;
+    case AccessibilityScroll:
     case AccessibilityInvoke:
         if (destroyed_ || sessions_.tabs_.empty()) return 0;
-        if (wparam == AccessibleItem::Tab) {
+        if (message == AccessibilityInvoke && wparam == AccessibleItem::Tab) {
             for (size_t index = 0; index < sessions_.tabs_.size(); ++index)
                 if (sessions_.tabs_[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
         } else {
@@ -807,6 +824,21 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
                 if (pane.terminal->id() == static_cast<UINT_PTR>(lparam)) selected = &pane;
             });
+            if (selected && message == AccessibilityScroll) {
+                auto& terminal = *selected->terminal;
+                switch (wparam) {
+                case AccessibilityLineUp: terminal.scroll(-1); break;
+                case AccessibilityLineDown: terminal.scroll(1); break;
+                case AccessibilityPageUp: terminal.scrollPage(-1); break;
+                case AccessibilityPageDown: terminal.scrollPage(1); break;
+                default:
+                    if (wparam <= AccessibilitySetScroll + AccessibilityScrollScale)
+                        terminal.scrollTo(double(wparam - AccessibilitySetScroll) / AccessibilityScrollScale);
+                    break;
+                }
+                redraw();
+                return 0;
+            }
             if (selected && wparam == AccessibleItem::Recovery) {
                 const auto button = recoveryButtonRect(*selected);
                 if (!IsWindowVisible(window_) || IsIconic(window_) || IsRectEmpty(&button)) return 0;
@@ -819,6 +851,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CREATE: {
+        taskbarButtonCreated_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
+        highContrast_ = highContrastEnabled();
+        BOOL animations = TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
+        animateProgress_ = animations != FALSE;
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
         BOOL dark = TRUE;
@@ -917,6 +954,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) {
+            if (input_.scrollbarPane_) cancelDrag();
             layout();
             queueAccessibility();
             KillTimer(window_, FrameTimer);
@@ -952,6 +990,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             auto* updated = acknowledge(acknowledge, *sessions_.tabs_[i].root);
             if (!updated) continue;
             updated->acknowledge();
+            updateTabProgress(i);
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             if (updated->takeBell() && !foreground) {
                 sessions_.tabs_[i].attention = true;
@@ -978,7 +1017,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == AccessibilityTimer) {
+        if (wparam == ScrollPageTimer) {
+            repeatScrollbarPage();
+        } else if (wparam == AccessibilityTimer) {
             updateAccessibility();
         } else if (wparam == ClipboardTimer) {
             completePaste();
@@ -1036,8 +1077,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         resetCursorBlink();
         [[fallthrough]];
     case WM_SYSCOLORCHANGE:
+    case WM_THEMECHANGED: {
+        highContrast_ = highContrastEnabled();
+        BOOL animations = TRUE;
+        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
+        animateProgress_ = animations != FALSE;
+        redraw();
         if (searchInput_) {
-            searchHighContrast_ = highContrastEnabled();
+            searchHighContrast_ = highContrast_;
             if (const auto brush = CreateSolidBrush(winColor(searchColor(0, COLOR_WINDOW)))) {
                 if (searchBrush_) DeleteObject(searchBrush_);
                 searchBrush_ = brush;
@@ -1045,6 +1092,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         }
         break;
+    }
     case WM_CTLCOLOREDIT:
         if (reinterpret_cast<HWND>(lparam) == searchInput_ && searchBrush_) {
             const auto dc = reinterpret_cast<HDC>(wparam);

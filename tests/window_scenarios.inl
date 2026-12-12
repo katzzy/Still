@@ -620,15 +620,16 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     LaunchOptions options;
     if (simulateTimeout || graphicsOnly || configReload) options.shell = Shell::Cmd;
-    if (configReload) options.directory = environment(L"SystemRoot");
-    const auto hwnd = createWindow(options, configReload ? Config{} : readConfig());
+    Config config;
+    config.directory = environment(L"SystemRoot");
+    const auto hwnd = createWindow(options, config);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
         return 1;
     }
     auto& window = *reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (simulateTimeout) {
-        const auto other = createWindow(options);
+        const auto other = createWindow(options, config);
         if (!other) return 2;
         auto& last = *reinterpret_cast<Window*>(GetWindowLongPtrW(other, GWLP_USERDATA));
         const auto start = GetTickCount64() + 3000;
@@ -673,6 +674,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     };
     const auto canceled = [&] {
         return window.input_.tabDrag_ == SIZE_MAX && !window.input_.draggingTab_ && !window.input_.dividerDrag_ &&
+               !window.input_.scrollbarPane_ &&
                !window.input_.pointerPane_ && !window.input_.selectionDrag_ && !window.input_.selectionStarted_ && window.input_.pointerButtons_.none() &&
                GetCapture() != hwnd;
     };
@@ -1034,12 +1036,16 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Late text and key-up do not become owned by the new pane")) return false;
         window.selectTab(1);
         TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\a");
+        TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\x1b]9;4;2;25\a");
         SendMessageW(hwnd, SessionUpdate, original, 0);
-        if (!require(window.sessions_.tabs_[0].attention && !window.sessions_.tabs_[1].attention,
-                     "A background bell marks its own tab")) return false;
+        if (!require(window.sessions_.tabs_[0].attention && !window.sessions_.tabs_[1].attention &&
+                     window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
+                     window.sessions_.tabs_[1].progress.state == TerminalProgress::None,
+                     "A background session updates only its own tab's attention and progress")) return false;
         AccessibilitySnapshot accessibility;
         window.readAccessibility(accessibility);
         if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&
+                     accessibility.items[1].status == L"Error at 25%" &&
                      accessibility.items[2].selected && accessibility.items[3].kind == AccessibleItem::Pane,
                      "Accessibility exposes tab selection and the visible pane")) return false;
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1059,6 +1065,89 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             std::wstring_view(contents, SysStringLen(contents)).find(L"UIA-中文") != std::wstring_view::npos;
         SysFreeString(contents);
         TerminalTestAccess::output(*window.terminal(), "\x1b[?1049l");
+        const auto testScrollbar = [&] {
+            auto& current = *window.terminal();
+            std::string history;
+            for (int i = 0; i < 200; ++i) history += "scrollbar row\r\n";
+            TerminalTestAccess::output(current, history);
+            current.frame();
+            auto bar = window.scrollbarLayout(*window.focus());
+            if (IsRectEmpty(&bar.thumb) || bar.thumb.bottom != bar.track.bottom) return false;
+            const auto testScrollbarColors = [&] {
+                constexpr uint32_t background = 0x15171b, foreground = 0xe2e4e9;
+                Frame colors;
+                colors.background = background;
+                colors.foreground = foreground;
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
+                const POINT thumb{(bar.thumb.left + bar.thumb.right) / 2, (bar.thumb.top + bar.thumb.bottom) / 2};
+                const POINT progress{tab.left + (tab.right - tab.left) / 4, tab.bottom - window.scale(3)};
+                const bool savedContrast = window.highContrast_, savedActive = window.activated_;
+                const POINT savedHover = window.input_.hover_;
+                const auto systemRgb = [](int index) {
+                    const auto color = GetSysColor(index);
+                    return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
+                };
+                auto draw = [&](bool contrast, bool hovered, bool withProgress,
+                                uint32_t thumbColor, uint32_t progressColor) {
+                    window.highContrast_ = contrast;
+                    window.activated_ = false;
+                    window.input_.hover_ = hovered ? thumb : POINT{-1, -1};
+                    if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.paintScrollbar(*window.focus(), colors);
+                    window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
+                                                               : TerminalProgress{}, background, foreground, 0);
+                    const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
+                    if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
+                    const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
+                    return rgb(thumb) == thumbColor && rgb(progress) == progressColor;
+                };
+                const bool ok = draw(false, false, false, blend(background, foreground, 39), background) &&
+                    draw(false, true, true, blend(background, foreground, 67), foreground) &&
+                    draw(true, true, true, systemRgb(COLOR_HIGHLIGHT), systemRgb(COLOR_HIGHLIGHT));
+                window.highContrast_ = savedContrast;
+                window.activated_ = savedActive;
+                window.input_.hover_ = savedHover;
+                return ok;
+            };
+            if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
+                return false;
+            mouse(WM_LBUTTONDOWN, bar.thumb);
+            if (window.input_.scrollbarPane_ != window.focus() || GetCapture() != hwnd) return false;
+            SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(bar.thumb.left + 1, bar.track.top));
+            mouse(WM_LBUTTONUP, bar.track);
+            if (!canceled() || current.frame().scrollbar.offset != 0) return false;
+            bar = window.scrollbarLayout(*window.focus());
+            mouse(WM_LBUTTONDOWN, {bar.track.left, bar.thumb.bottom, bar.track.right, bar.track.bottom});
+            mouse(WM_LBUTTONUP, bar.track);
+            const auto page = current.frame().scrollbar;
+            if (page.offset != page.len) return false;
+            window.updateAccessibility();
+            Microsoft::WRL::ComPtr<IUnknown> scrollPattern;
+            Microsoft::WRL::ComPtr<IScrollProvider> provider;
+            BOOL scrollable = FALSE;
+            double percent = 0;
+            if (!paneProvider || FAILED(paneProvider->GetPatternProvider(UIA_ScrollPatternId, scrollPattern.GetAddressOf())) ||
+                !scrollPattern || FAILED(scrollPattern.As(&provider)) ||
+                FAILED(provider->get_VerticallyScrollable(&scrollable)) || !scrollable ||
+                FAILED(provider->get_VerticalScrollPercent(&percent)) || percent <= 0 || percent >= 100 ||
+                FAILED(provider->SetScrollPercent(UIA_ScrollPatternNoScroll, 100.))) return false;
+            MSG scroll{};
+            if (!PeekMessageW(&scroll, hwnd, AccessibilityScroll, AccessibilityScroll, PM_REMOVE)) return false;
+            DispatchMessageW(&scroll);
+            const auto bottom = current.frame().scrollbar;
+            const bool keyboard = window.shortcut(VK_HOME, GHOSTTY_MODS_SHIFT) && current.frame().scrollbar.offset == 0 &&
+                window.shortcut(VK_END, GHOSTTY_MODS_SHIFT) && current.frame().scrollbar.offset == bottom.offset;
+            TerminalTestAccess::output(current, "\x1b[?1049h");
+            current.frame();
+            const auto alternate = window.scrollbarLayout(*window.focus());
+            TerminalTestAccess::output(current, "\x1b[?1049l");
+            current.clearScreen();
+            return keyboard && bottom.offset == bottom.total - bottom.len && IsRectEmpty(&alternate.track);
+        };
+        if (!require(testScrollbar(), "Scrollbar drag, page clicks, and UI Automation share the pane viewport"))
+            return false;
         ShowWindow(hwnd, SW_HIDE);
         window.updateAccessibility();
         if (!require(readable, "UI Automation TextPattern reads visible Unicode text through a published snapshot"))
@@ -1111,6 +1200,18 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         auto& root = *window.sessions_.tabs_[0].root;
         if (!require(root.second && !root.stacked && window.focus() == root.second.get(),
                      "Alt+D splits right and focuses the new pane")) return false;
+        TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;2;30\a");
+        TerminalTestAccess::output(*root.second->terminal, "\x1b]9;4;1;70\a");
+        SendMessageW(hwnd, SessionUpdate, root.first->terminal->id(), 0);
+        if (!require(window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 30},
+                     "A background pane's error takes precedence over the focused pane's progress")) return false;
+        TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;1;30\a");
+        SendMessageW(hwnd, SessionUpdate, root.first->terminal->id(), 0);
+        if (!require(window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Normal, 70},
+                     "The focused pane wins when two panes have the same progress state")) return false;
+        TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;0\a");
+        TerminalTestAccess::output(*root.second->terminal, "\x1b]9;4;0\a");
+        SendMessageW(hwnd, SessionUpdate, root.second->terminal->id(), 0);
         window.shortcut(VK_OEM_4, shortcut);
         if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
         window.shortcut(VK_OEM_6, shortcut);
