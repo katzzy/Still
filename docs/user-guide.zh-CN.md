@@ -77,7 +77,7 @@ Kitty 文件和共享内存传输读取本机 Windows 资源。SSH 或 WSL 中�
 
 ### 打开并编辑配置
 
-默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。使用 **Apply** 保存并继续编辑，或按 **OK** 保存并关闭。
+默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**Reset field** 会在保存时移除所选字段的覆盖值。
 
 在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。如果有无效值，Still 保留上一次有效设置，并在设置窗口显示错误。编辑中文路径或字体名时，使用 UTF-16 LE 或带 BOM 的 UTF-8 编码。
 

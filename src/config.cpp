@@ -127,7 +127,6 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                 valid = parsed >= 1 && parsed <= 128;
             } else if (same(key, L"foreground") || same(key, L"background")) valid = color(value, UINT32_MAX) != UINT32_MAX;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
-            else if (same(key, L"font")) valid = !value.empty();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"input-mode")) valid = same(value, L"native") || same(value, L"vt");
             else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
@@ -146,7 +145,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
     if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
-    config.font = setting(L"font", config.font.c_str());
+    if (auto font = setting(L"font"); !font.empty()) config.font = std::move(font);
     config.fontLigatures = _wcsicmp(setting(L"font-ligatures").c_str(), L"off") != 0;
     config.points = static_cast<float>(number(setting(L"font-size"), static_cast<long>(config.points),
                                               MinFontPoints, MaxFontPoints));
