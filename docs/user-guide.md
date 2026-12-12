@@ -77,7 +77,11 @@ For a trusted launch profile, use `clipboard-write=on` to let the focused pane r
 
 ### Edit settings
 
-Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. Still opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and creates it from the built-in defaults when needed. Keep its UTF-16 LE encoding for non-ASCII paths or font names. Save and restart Still to apply changes.
+Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Choose **Apply** to save changes and continue editing, or **OK** to save and close.
+
+The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If a value is invalid, the last valid configuration stays active and the settings window shows the error. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
+
+Appearance, shortcuts, bell, scroll-on-input and the global input mode update in open windows. An explicit profile input mode still takes precedence. Launch targets, working directories, profile environments, scrollback limits and shell integration settings apply when creating a session.
 
 The installer and portable ZIP share this file for the current Windows account. The repository includes examples for PowerShell 7, Codex CLI, and Claude Code. [Example configuration](../config.ini.example)
 

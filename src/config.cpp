@@ -27,7 +27,6 @@ bool directoryExists(const std::wstring& path) {
     return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-namespace {
 std::wstring configFilePath(const std::wstring& path) {
     if (path.size() < 220 || path.starts_with(L"\\\\?\\") || path.starts_with(L"\\\\.\\")) return path;
     const auto normalized = std::filesystem::path(path).lexically_normal().make_preferred().wstring();
@@ -37,6 +36,7 @@ std::wstring configFilePath(const std::wstring& path) {
     return normalized;
 }
 
+namespace {
 long number(const std::wstring& value, long fallback, long minimum, long maximum) {
     wchar_t* end = nullptr;
     errno = 0;
@@ -64,21 +64,6 @@ uint32_t color(std::wstring value, uint32_t fallback) {
     if (value.size() != 6 || value.find_first_not_of(L"0123456789abcdefABCDEF") != value.npos)
         return fallback;
     return static_cast<uint32_t>(std::wcstoul(value.c_str(), nullptr, 16));
-}
-
-Settings readSection(const std::wstring& path, const std::wstring& section) {
-    std::wstring buffer(32768, L'\0');
-    const auto size = GetPrivateProfileSectionW(section.c_str(), buffer.data(),
-                                               static_cast<DWORD>(buffer.size()), path.c_str());
-    Settings settings;
-    if (size == buffer.size() - 2) return settings;
-    for (auto* entry = buffer.c_str(); *entry; entry += std::wcslen(entry) + 1) {
-        const std::wstring_view line(entry);
-        const auto separator = line.find(L'=');
-        if (separator != line.npos && separator)
-            settings.emplace_back(line.substr(0, separator), line.substr(separator + 1));
-    }
-    return settings;
 }
 
 const wchar_t* shellKey(Shell shell) {
@@ -115,15 +100,45 @@ std::wstring configPath() {
     return base + L"\\Still Terminal\\config.ini";
 }
 
-Config readConfig() {
+std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict) {
+    error.clear();
     Config config;
-    const auto path = configFilePath(configPath());
-    std::wstring buffer(32768, L'\0');
+    const auto terminal = document.section(L"terminal");
+    const auto same = [](const std::wstring& a, const wchar_t* b) { return _wcsicmp(a.c_str(), b) == 0; };
     const auto setting = [&](const wchar_t* key, const wchar_t* fallback = L"") {
-        const auto size = GetPrivateProfileStringW(L"terminal", key, fallback, buffer.data(),
-                                                   static_cast<DWORD>(buffer.size()), path.c_str());
-        return size == buffer.size() - 1 ? std::wstring(fallback) : std::wstring(buffer.data(), size);
+        for (const auto& [name, value] : terminal)
+            if (same(name, key)) return value;
+        return std::wstring(fallback);
     };
+    if (strict) {
+        error = document.syntaxError();
+        if (!error.empty()) return std::nullopt;
+        for (const auto& [key, value] : terminal) {
+            bool valid = true;
+            if (same(key, L"font-size")) {
+                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
+                valid = parsed >= MinFontPoints && parsed <= MaxFontPoints;
+            }
+            else if (same(key, L"padding")) {
+                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
+                valid = parsed >= 0 && parsed <= 40;
+            } else if (same(key, L"scrollback-mib")) {
+                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
+                valid = parsed >= 1 && parsed <= 128;
+            } else if (same(key, L"foreground") || same(key, L"background")) valid = color(value, UINT32_MAX) != UINT32_MAX;
+            else if (same(key, L"shell")) valid = parseShell(value).has_value();
+            else if (same(key, L"font")) valid = !value.empty();
+            else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
+            else if (same(key, L"input-mode")) valid = same(value, L"native") || same(value, L"vt");
+            else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
+                     same(key, L"kitty-image-previews") || same(key, L"shell-integration") ||
+                     same(key, L"shell-integration-cursor")) valid = same(value, L"on") || same(value, L"off");
+            if (!valid) {
+                error = L"Invalid value for [terminal] " + key + L".";
+                return std::nullopt;
+            }
+        }
+    }
     constexpr size_t MiB = 1024 * 1024;
     config.shell = parseShell(setting(L"shell")).value_or(config.shell);
     if (_wcsicmp(setting(L"input-mode").c_str(), L"vt") == 0) config.keyboardMode = KeyboardMode::Vt;
@@ -144,53 +159,70 @@ Config readConfig() {
         config.shortcutStyle = ShortcutStyle::Windows;
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"tui") == 0)
         config.shortcutStyle = ShortcutStyle::Tui;
-    config.shortcuts = readSection(path, L"shortcuts");
+    config.shortcuts = document.section(L"shortcuts");
     config.defaultProfile = setting(L"default-profile");
-    config.bell = setting(L"bell") != L"off";
-    config.scrollOnInput = setting(L"scroll-on-input") != L"off";
+    config.bell = !same(setting(L"bell"), L"off");
+    config.scrollOnInput = !same(setting(L"scroll-on-input"), L"off");
     config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
     config.shellIntegration = _wcsicmp(setting(L"shell-integration").c_str(), L"off") != 0;
     config.shellIntegrationCursor = _wcsicmp(setting(L"shell-integration-cursor").c_str(), L"off") != 0;
 
-    const auto size = GetPrivateProfileSectionNamesW(buffer.data(), static_cast<DWORD>(buffer.size()), path.c_str());
-    if (size == buffer.size() - 2) return config;
     constexpr std::wstring_view prefix = L"profile:";
-    for (auto* entry = buffer.c_str(); *entry && config.profiles.size() < 32; entry += std::wcslen(entry) + 1) {
-        std::wstring section(entry);
-        if (section.size() <= prefix.size() || _wcsnicmp(entry, prefix.data(), prefix.size()) != 0) continue;
+    for (const auto& section : document.sections()) {
+        if (config.profiles.size() >= 32) break;
+        if (section.size() <= prefix.size() || _wcsnicmp(section.c_str(), prefix.data(), prefix.size()) != 0) continue;
         LaunchProfile profile;
         profile.name = section.substr(prefix.size());
-        for (const auto& [key, value] : readSection(path, section)) {
+        for (const auto& [key, value] : document.section(section)) {
             if (_wcsicmp(key.c_str(), L"executable") == 0) profile.executable = expand(value);
             else if (_wcsicmp(key.c_str(), L"arguments") == 0) profile.arguments = value;
             else if (_wcsicmp(key.c_str(), L"directory") == 0) profile.directory = expand(value);
-            else if (_wcsicmp(key.c_str(), L"clipboard-write") == 0) profile.clipboardWrite = value == L"on";
-            else if (_wcsicmp(key.c_str(), L"clipboard-read") == 0) profile.clipboardRead = value == L"on";
-            else if (_wcsicmp(key.c_str(), L"shift-enter") == 0) profile.shiftEnterAsCtrlJ = value == L"ctrl-j";
-            else if (_wcsicmp(key.c_str(), L"input-mode") == 0) {
-                if (_wcsicmp(value.c_str(), L"vt") == 0) profile.keyboardMode = KeyboardMode::Vt;
-                else if (_wcsicmp(value.c_str(), L"native") == 0) profile.keyboardMode = KeyboardMode::Native;
+            else if (same(key, L"clipboard-write") || same(key, L"clipboard-read") ||
+                     same(key, L"shift-enter") || same(key, L"input-mode")) {
+                const bool clipboard = same(key, L"clipboard-write") || same(key, L"clipboard-read");
+                const bool valid = clipboard ? same(value, L"on") || same(value, L"off") :
+                    same(key, L"shift-enter") ? same(value, L"ctrl-j") : same(value, L"vt") || same(value, L"native");
+                if (strict && !value.empty() && !valid) {
+                    error = L"Invalid value for [" + section + L"] " + key + L".";
+                    return std::nullopt;
+                }
+                if (same(key, L"clipboard-write")) profile.clipboardWrite = value == L"on";
+                else if (same(key, L"clipboard-read")) profile.clipboardRead = value == L"on";
+                else if (same(key, L"shift-enter")) profile.shiftEnterAsCtrlJ = value == L"ctrl-j";
+                else if (same(value, L"vt")) profile.keyboardMode = KeyboardMode::Vt;
+                else if (same(value, L"native")) profile.keyboardMode = KeyboardMode::Native;
             }
         }
         if (profile.executable.empty()) continue;
-        profile.environment = readSection(path, L"environment:" + profile.name);
+        profile.environment = document.section(L"environment:" + profile.name);
         config.profiles.push_back(std::move(profile));
     }
     return config;
 }
 
+Config readConfig() {
+    std::wstring error;
+    const auto document = readConfigDocument(configFilePath(configPath()), error);
+    return parseConfig(document.value_or(ConfigDocument{}), error, false).value_or(Config{});
+}
+
+std::optional<std::wstring> defaultConfigText() {
+    const auto resource = FindResourceW(nullptr, L"STILL_DEFAULT_CONFIG", RT_RCDATA);
+    if (!resource) return std::nullopt;
+    const auto loaded = LoadResource(nullptr, resource);
+    if (!loaded) return std::nullopt;
+    const auto bytes = static_cast<const char*>(LockResource(loaded));
+    const auto size = SizeofResource(nullptr, resource);
+    if (!bytes || !size) return std::nullopt;
+    return widen({bytes, size});
+}
+
 bool ensureConfigFile(const std::wstring& requestedPath) {
     const auto path = configFilePath(requestedPath);
     if (fileExists(path)) return true;
-
-    const auto resource = FindResourceW(nullptr, L"STILL_DEFAULT_CONFIG", RT_RCDATA);
-    if (!resource) return false;
-    const auto loaded = LoadResource(nullptr, resource);
-    if (!loaded) return false;
-    const auto bytes = static_cast<const char*>(LockResource(loaded));
-    const auto size = SizeofResource(nullptr, resource);
-    if (!bytes || !size) return false;
-    const auto contents = L"\uFEFF" + widen({bytes, size});
+    const auto defaults = defaultConfigText();
+    if (!defaults) return false;
+    const auto contents = L"\uFEFF" + *defaults;
 
     const auto folder = std::filesystem::path(path).parent_path();
     std::error_code error;
@@ -221,15 +253,14 @@ bool ensureConfigFile(const std::wstring& requestedPath) {
 }
 
 bool saveBashPath(const std::wstring& path) {
-    const auto file = configFilePath(configPath());
-    return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", L"bash", path.c_str(), file.c_str());
+    std::wstring error;
+    return saveConfigEdits({{L"terminal", L"bash", {}, path}}, error, ConfigSave::Legacy);
 }
 
 bool saveDefaultShell(Shell shell) {
-    const auto file = configFilePath(configPath());
-    return ensureConfigFile(file) &&
-           WritePrivateProfileStringW(L"terminal", L"shell", shellKey(shell), file.c_str()) &&
-           WritePrivateProfileStringW(L"terminal", L"default-profile", L"", file.c_str());
+    std::wstring error;
+    return saveConfigEdits({{L"terminal", L"shell", {}, shellKey(shell)},
+                            {L"terminal", L"default-profile", {}, L""}}, error, ConfigSave::Legacy);
 }
 
 bool saveInstallerPreference(std::wstring_view key, const std::wstring& value) {
@@ -243,9 +274,8 @@ bool saveInstallerPreference(std::wstring_view key, const std::wstring& value) {
     } else {
         return false;
     }
-    const auto file = configFilePath(configPath());
-    const std::wstring setting(key);
-    return ensureConfigFile(file) && WritePrivateProfileStringW(L"terminal", setting.c_str(), value.c_str(), file.c_str());
+    std::wstring error;
+    return saveConfigEdits({{L"terminal", std::wstring(key), {}, value}}, error, ConfigSave::Legacy);
 }
 
 bool isWindowsExecutable(const std::wstring& path) {

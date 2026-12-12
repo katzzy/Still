@@ -16,7 +16,8 @@ public:
     Graphics() = default;
     Graphics(const Graphics&) = delete;
     Graphics& operator=(const Graphics&) = delete;
-    bool initialize(HWND window, const Config& config);
+    bool initialize(HWND window, const Config& config, bool allowFontFallback = true);
+    void adoptFont(Graphics& prepared);
     bool setFont(float points, UINT dpi);
     bool begin(UINT width, UINT height, uint32_t background);
     bool end();
@@ -41,6 +42,7 @@ public:
                   bool textBlinkOn);
 
 private:
+    void clearFontCaches();
     friend struct GraphicsTestAccess;
     struct PaneSurface {
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;

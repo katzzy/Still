@@ -33,9 +33,9 @@ Windows PowerShell is the built-in default. Use the arrow next to **+** to choos
 | Open a tab | `Left Alt+T` |
 | Split right or down | `Left Alt+D` / `Left Alt+Shift+D` |
 | Search the active pane | `Left Alt+F` |
-| Open `config.ini` | `Left Alt+,` |
+| Open Settings | `Left Alt+,` |
 
-Use `config.ini` to set your default shell, font, colors, and launch profiles. Choose a Windows-style or TUI-friendly shortcut preset, or override individual bindings. Save and restart Still to apply changes. [Configuration guide](docs/user-guide.md#configuration-file)
+Open **Settings** to set your default shell, font, colors, launch profiles and shortcuts. You can also edit `config.ini`. Still reloads it when saved. [Configuration guide](docs/user-guide.md#configuration-file)
 
 ## Build and contribute
 
