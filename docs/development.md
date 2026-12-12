@@ -64,6 +64,8 @@ Set `STILL_TEST_BASH` to the full path of a Git for Windows `bin\bash.exe` to te
 
 With `STILL_TEST_CODEX` set, the smoke executable can check Win32 clipboard formats and Codex image attachment on a private Windows clipboard. The preview test requires a Codex release that sends Kitty image previews.
 
+The `graphics-transport` CTest checks capability replies through ConPTY, decoded pixels, image placement, and animation. Set `STILL_TEST_INLINE_VIDEO` to a local video file to exercise Media Foundation playback as part of this test. The `graphics-window` test checks layering and split clipping with Direct2D.
+
 ```powershell
 .\build\Release\still-smoke.exe --private-clipboard
 .\build\Release\still-smoke.exe --private-clipboard-preview
@@ -98,7 +100,9 @@ The default fuzz run mutates 20,000 inputs per parser using seed 127355. It chec
 | Clipboard and dialogs | `src/clipboard.cpp`, `src/window_dialogs.cpp` |
 | Shell startup, ConPTY I/O, and session workers | `src/terminal_session.cpp` |
 | Runtime verification and dependency loading | `src/terminal_runtime.cpp` |
-| Render snapshots and Kitty image pixels | `src/terminal_frame.cpp` |
+| Render snapshots and shared image composition | `src/terminal_frame.cpp`, `src/graphics.cpp` |
+| Graphics sequences and inline placements | `src/terminal_graphics.cpp`, `src/terminal_image_placement.cpp` |
+| Kitty Windows media and indexed color, Sixel decoding, and OSC 1337 media decoding | `src/kitty_protocol.cpp`, `src/kitty_image.cpp`, `src/sixel.cpp`, `src/png.cpp`, `src/inline_media.cpp` |
 | Ghostty VT state and terminal interaction | `src/terminal.cpp` |
 | Session keyboard encoding and runtime diagnostics | `src/keyboard.cpp`, `src/diagnostics.cpp` |
 | Direct3D 11, Direct2D, DirectWrite, and the glyph atlas | `src/graphics.cpp`, `src/text_atlas.cpp` |
@@ -112,6 +116,8 @@ For a pull request, describe the user-visible change and how you verified it. In
 ## Package a release
 
 Keep release ZIPs, installers, and checksum manifests under `dist\`. Use a fresh subdirectory for each version because the verifier expects one checksum manifest per directory. The package version comes from `CMakeLists.txt`. Edit `installer/payload.txt` to change the files shipped in the ZIP and installer. The package verifier reads the same manifest.
+
+Set `STILL_VERSION_SUFFIX` for a prerelease, for example `-alpha.1`. Use the full version in the Git tag and mark its GitHub release as a prerelease. Windows file and manifest version numbers use the numeric project version.
 
 ```powershell
 .\scripts\build.ps1 -Package -OutputDirectory dist\candidate

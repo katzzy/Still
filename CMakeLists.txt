@@ -1,5 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
-project(StillTerminal VERSION 0.4.7 LANGUAGES CXX RC)
+project(StillTerminal VERSION 0.4.8 LANGUAGES C CXX RC)
+set(STILL_VERSION_SUFFIX "-alpha.1")
+set(STILL_RELEASE_VERSION "${PROJECT_VERSION}${STILL_VERSION_SUFFIX}")
+set(STILL_FILE_FLAGS 0)
+if(STILL_VERSION_SUFFIX)
+  set(STILL_FILE_FLAGS VS_FF_PRERELEASE)
+endif()
 
 if(NOT MSVC OR NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR
    NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
@@ -86,7 +92,7 @@ option(STILL_FUZZ_ASAN "Build the configuration fuzz test with AddressSanitizer"
 function(configure_still_compiler target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${PROJECT_VERSION}")
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${STILL_RELEASE_VERSION}")
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:/W4>
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
@@ -101,13 +107,20 @@ function(configure_still_target target)
     CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}"
     CONPTY_EXPECTED_VERSION="${CONPTY_VERSION}")
   target_include_directories(${target} PRIVATE "${GHOSTTY_INCLUDE}" "${CMAKE_CURRENT_BINARY_DIR}")
-  target_sources(${target} PRIVATE src/clipboard.cpp src/png.cpp
-    src/terminal.cpp src/terminal_frame.cpp src/terminal_runtime.cpp src/terminal_session.cpp)
-  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs ole32)
-  target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll)
+  target_sources(${target} PRIVATE src/clipboard.cpp src/inline_media.cpp src/kitty_image.cpp
+    src/kitty_protocol.cpp src/png.cpp src/sixel.cpp
+    src/terminal.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
+    src/terminal_runtime.cpp src/terminal_session.cpp)
+  target_sources(${target} PRIVATE third_party/puff/puff.c)
+  target_include_directories(${target} PRIVATE third_party/puff)
+  target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
+    ole32 oleaut32 runtimeobject mfplat mfreadwrite mfuuid)
+  target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
   add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
     "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>" VERBATIM)
 endfunction()
+
+set_source_files_properties(third_party/puff/puff.c PROPERTIES COMPILE_OPTIONS "/wd4244;/wd4324")
 
 add_custom_target(still-shell-integration COMMAND "${CMAKE_COMMAND}" -E make_directory
   "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>" COMMAND "${CMAKE_COMMAND}" -E copy_if_different
@@ -117,7 +130,7 @@ configure_file(src/still.manifest.in still.manifest @ONLY)
 configure_file(config.ini.example still-default.ini @ONLY NEWLINE_STYLE CRLF)
 configure_file(src/still.rc.in still.rc @ONLY)
 configure_file(THIRD-PARTY-LICENSES.txt.in THIRD-PARTY-LICENSES.txt @ONLY)
-file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${PROJECT_VERSION}\n")
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${STILL_RELEASE_VERSION}\n")
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\n")
 
 function(add_still_window target)
@@ -175,6 +188,8 @@ if(BUILD_TESTING)
   target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32)
   add_test(NAME git-bash-integration COMMAND still-smoke)
+  add_test(NAME graphics-transport COMMAND still-smoke --graphics-transport)
+  set_tests_properties(graphics-transport PROPERTIES TIMEOUT 30)
   add_test(NAME cli-profiles COMMAND still-smoke --cli-profiles)
   add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
   add_test(NAME clipboard-paste COMMAND still-smoke --clipboard-paste)
@@ -203,6 +218,8 @@ if(BUILD_TESTING)
   set_target_properties(still-window-tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-tests")
   add_test(NAME window-regressions COMMAND still-window-tests)
+  add_test(NAME graphics-window COMMAND still-window-tests --graphics-window)
+  set_tests_properties(graphics-window PROPERTIES TIMEOUT 30)
   add_test(NAME shutdown-deadline COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:still-window-tests>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shutdown-deadline.cmake")
   set_tests_properties(git-bash-integration cli-profiles shell-integration clipboard-paste

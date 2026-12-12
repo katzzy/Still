@@ -193,6 +193,7 @@ function Sign-Binary([string]$Path) {
 }
 
 $AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -Raw).Trim()
+$NumericVersion = ($AppVersion -split '-', 2)[0]
 $BaseName = "Still-Terminal-$AppVersion-win-x64"
 $Dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $Project 'dist' }
 $Bundle = Join-Path $Dist "$BaseName.zip"
@@ -211,7 +212,8 @@ try {
     ))
     $InstallerScript = Join-Path $Project 'installer\still.iss'
     $PayloadFiles = Join-Path $Build 'installer-files.iss'
-    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
+    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DStillNumericVersion=$NumericVersion" `
+        "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
         "/DPortableSha256=$PortableDigest" "/O$Dist" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
     Sign-Binary $Installer

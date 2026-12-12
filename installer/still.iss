@@ -21,8 +21,8 @@ Compression=lzma2
 SolidCompression=yes
 RestartApplications=no
 ChangesAssociations=yes
-VersionInfoVersion={#StillVersion}.0
-VersionInfoProductVersion={#StillVersion}.0
+VersionInfoVersion={#StillNumericVersion}.0
+VersionInfoProductVersion={#StillNumericVersion}.0
 VersionInfoProductTextVersion={#PortableSha256}
 
 [Files]

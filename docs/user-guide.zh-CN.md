@@ -65,7 +65,9 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 1. 将截图复制到 Windows 剪贴板。
 2. 在 Windows 原生 Codex CLI 中按 **Ctrl+Alt+V**。如果剪贴板里只有图片，也可以按 Still 的粘贴快捷键，由 Still 把请求交给应用。`mac` 预设用 **左 Alt+V**，`windows` 和 `tui` 用 **Ctrl+Shift+V**。
 
-应用通过 Kitty 图像协议发送静态图片时，Still 可以在终端内显示预览。
+Still 可以显示通过 Kitty、Sixel 或 iTerm2 内联图像协议发送的图像。应用可在终端会话内主动探测。Windows 子进程也可以通过 `TERM_FEATURES` 识别 Sixel 和 iTerm2。开启 Kitty 预览时，依赖环境变量的本地应用可以读取 `KITTY_WINDOW_ID`。
+
+Kitty 文件和共享内存传输读取本机 Windows 资源。SSH 或 WSL 中的应用可以用直接传输，或提供其与 Still 共享的本机资源。内联视频在终端的图像大小和播放限制内静音播放，支持的格式取决于 Windows Media Foundation。
 
 ### 为启动配置启用剪贴板文本访问
 
@@ -166,7 +168,9 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
 | 文本布局 | 终端采用固定网格，支持单元格内的字素簇。跨单元格塑形和双向文本视觉重排暂不可用。 |
 | 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。启动配置授权后，焦点分屏可通过 OSC 52 写入 Unicode 文本。Kitty 剪贴板写入确认和粘贴事件暂不可用。 |
-| Kitty 图像 | 支持直接传输 PNG、RGB 和 RGBA，以及分块、放置、分层和删除。首版支持范围为直接传输的静态图像。 |
+| Kitty 图像 | 支持 PNG、RGB、RGBA、索引色，直接传输、本地文件和 Windows 命名共享内存，支持 Unicode 占位符、相对放置和动画，并响应协议和功能查询。 |
+| Sixel 图像 | 支持 DEC 位图序列、RGB/HLS 色表、透明背景和显示模式，并通过 DA1、XTSMGRAPHICS 和 `TERM_FEATURES` 发布能力。 |
+| iTerm2 图像 | 支持 OSC 1337 单条和分块传输、内联图片、动画 GIF、PDF 页面预览，以及 Windows Media Foundation 可解码的视频。收到非内联文件时，当前分屏打开保存对话框。支持能力和单元格尺寸查询。 |
 | 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作，也提供可见分屏的只读文字、光标和选区。滚动后可读取新进入视野的历史内容。搜索和多行粘贴编辑使用原生 Windows 控件。 |
 
 ## 排查问题

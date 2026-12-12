@@ -65,7 +65,9 @@ When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to t
 1. Copy the screenshot to the Windows clipboard.
 2. In native Windows Codex CLI, press **Ctrl+Alt+V**. If the clipboard contains only an image, Still's Paste shortcut also passes the request to the app. Use **Left Alt+V** in `mac` or **Ctrl+Shift+V** in `windows` and `tui`.
 
-Still can display inline static image previews when the app sends them through the Kitty graphics protocol.
+Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline-image protocol. Applications can discover these capabilities in the terminal session. The Windows child environment also includes `TERM_FEATURES` for Sixel and iTerm2 and, with Kitty previews enabled, `KITTY_WINDOW_ID` for compatible local apps.
+
+Kitty file and shared-memory transfers read resources on the local Windows host. Use direct transfers from SSH or WSL unless the sender and Still share the requested local resource. Inline video plays silently within the terminal's image size and playback limits. Available video formats depend on Windows Media Foundation.
 
 ### Share clipboard text with a profile
 
@@ -166,7 +168,9 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
 | Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
 | Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 writes Unicode text from the focused pane when enabled in its profile. Kitty clipboard acknowledgements and paste events are unavailable. |
-| Kitty graphics | Static images over direct PNG, RGB, and RGBA transfers, with chunking, placement, layering, and deletion. |
+| Kitty graphics | PNG, RGB, RGBA and indexed color, direct and local file or Windows named-memory transfers, Unicode placeholders, related placements and animation. Supports protocol and feature queries. |
+| Sixel graphics | DEC bitmap sequences, RGB/HLS color registers, transparency and display modes. Advertised through DA1, XTSMGRAPHICS and `TERM_FEATURES`. |
+| iTerm2 images | OSC 1337 single and multipart transfers, inline images, animated GIFs, PDF page previews, and video for containers and codecs supported by Windows Media Foundation. Non-inline files open a Save dialog when the receiving pane is active. Supports capability and cell-size queries. |
 | Accessibility | Windows UI Automation exposes tabs, panes, recovery actions, and read-only text, caret, and selection for visible panes. Scroll to bring retained history into view. Search and paste review use native Windows controls. |
 
 ## Troubleshooting

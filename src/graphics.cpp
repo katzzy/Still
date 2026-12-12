@@ -347,7 +347,7 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     context_->BeginDraw();
     context_->Clear(D2D1::ColorF(background));
     for (auto& [session, pane] : paneSurfaces_) pane.seen = false;
-    for (auto& [generation, image] : imageBitmaps_) image.seen = false;
+    for (auto& [pixels, image] : imageBitmaps_) image.seen = false;
     paintedRows_ = 0;
     return true;
 }
@@ -677,7 +677,7 @@ void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float lef
     for (const auto& image : frame.images()) {
         if (image.layer != layer || !image.pixels || !image.width || !image.height ||
             !image.sourceWidth || !image.sourceHeight) continue;
-        auto& entry = imageBitmaps_[image.generation];
+        auto& entry = imageBitmaps_[image.pixels];
         if (!entry.bitmap) {
             const auto& pixels = *image.pixels;
             const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
@@ -689,8 +689,8 @@ void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float lef
         const float x = left + static_cast<float>(image.column) * cellWidth_ + image.offsetX;
         const float y = top + static_cast<float>(image.row) * cellHeight_ + image.offsetY;
         const auto destination = D2D1::RectF(x, y, x + image.width, y + image.height);
-        const auto source = D2D1::RectF(static_cast<float>(image.sourceX), static_cast<float>(image.sourceY),
-            static_cast<float>(image.sourceX) + image.sourceWidth, static_cast<float>(image.sourceY) + image.sourceHeight);
+        const auto source = D2D1::RectF(image.sourceX, image.sourceY,
+                                      image.sourceX + image.sourceWidth, image.sourceY + image.sourceHeight);
         context_->DrawBitmap(entry.bitmap.Get(), destination, 1.f, D2D1_INTERPOLATION_MODE_LINEAR, source);
     }
 }
