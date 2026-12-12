@@ -206,6 +206,11 @@ const Frame& Terminal::frame() {
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
         std::vector<ImageDecode> decodes;
         std::shared_ptr<const Frame::ImageBatch> images;
+        auto scrollbar = frame_.scrollbar;
+        if (update) {
+            scrollbar = {};
+            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar);
+        }
         if (update) images = captureImages(graphics, storageGeneration, decodes);
         capture.unlock();
         convertImages(decodes);
@@ -310,6 +315,7 @@ const Frame& Terminal::frame() {
         frame_.foreground = rgb(colors.foreground);
         frame_.cursorColor = colors.cursor_has_value ? rgb(colors.cursor) : frame_.foreground;
         frame_.cursor = cursor;
+        frame_.scrollbar = scrollbar;
         frame_.hasBlinkingText = std::any_of(frame_.rowStates.begin(), frame_.rowStates.end(),
                                              [](const Frame::RowState& row) { return row.blinking; });
         if (frame_.imageBatch != snapshotImages_) frame_.imageBatch = snapshotImages_;

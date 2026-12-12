@@ -9,7 +9,7 @@
 namespace {
 class Provider final : public IRawElementProviderFragmentRoot, public IRawElementProviderFragment,
                        public IRawElementProviderSimple,
-                       public IInvokeProvider, public ITextProvider {
+                       public IInvokeProvider, public ITextProvider, public IScrollProvider {
 public:
     Provider(const AccessibleWindow& window, AccessibleItem::Kind kind, UINT_PTR id)
         : window_(window), kind_(kind), id_(id) {}
@@ -27,6 +27,8 @@ public:
             *output = static_cast<IInvokeProvider*>(this);
         else if (iid == __uuidof(ITextProvider) && kind_ == AccessibleItem::Pane)
             *output = static_cast<ITextProvider*>(this);
+        else if (iid == __uuidof(IScrollProvider) && kind_ == AccessibleItem::Pane)
+            *output = static_cast<IScrollProvider*>(this);
         if (!*output) return E_NOINTERFACE;
         AddRef();
         return S_OK;
@@ -52,6 +54,8 @@ public:
         *result = nullptr;
         if (pattern == UIA_TextPatternId && kind_ == AccessibleItem::Pane)
             return QueryInterface(__uuidof(ITextProvider), reinterpret_cast<void**>(result));
+        if (pattern == UIA_ScrollPatternId && kind_ == AccessibleItem::Pane)
+            return QueryInterface(__uuidof(IScrollProvider), reinterpret_cast<void**>(result));
         if (pattern == UIA_InvokePatternId && (kind_ == AccessibleItem::Tab || kind_ == AccessibleItem::Recovery))
             return QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast<void**>(result));
         return S_OK;
@@ -65,6 +69,11 @@ public:
         switch (property) {
         case UIA_NamePropertyId:
             result->bstrVal = SysAllocString(item->name.c_str());
+            if (!result->bstrVal) return E_OUTOFMEMORY;
+            result->vt = VT_BSTR;
+            break;
+        case UIA_ItemStatusPropertyId:
+            result->bstrVal = SysAllocString(item->status.c_str());
             if (!result->bstrVal) return E_OUTOFMEMORY;
             result->vt = VT_BSTR;
             break;
@@ -166,6 +175,53 @@ public:
     }
     HRESULT STDMETHODCALLTYPE Invoke() noexcept override { return action(); }
 
+    HRESULT STDMETHODCALLTYPE Scroll(ScrollAmount horizontal, ScrollAmount vertical) noexcept override {
+        if (horizontal != ScrollAmount_NoAmount) return UIA_E_INVALIDOPERATION;
+        switch (vertical) {
+        case ScrollAmount_NoAmount: return S_OK;
+        case ScrollAmount_LargeDecrement: return scrollAction(AccessibilityPageUp);
+        case ScrollAmount_SmallDecrement: return scrollAction(AccessibilityLineUp);
+        case ScrollAmount_LargeIncrement: return scrollAction(AccessibilityPageDown);
+        case ScrollAmount_SmallIncrement: return scrollAction(AccessibilityLineDown);
+        }
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE SetScrollPercent(double horizontal, double vertical) noexcept override {
+        if (horizontal != UIA_ScrollPatternNoScroll) return UIA_E_INVALIDOPERATION;
+        if (vertical == UIA_ScrollPatternNoScroll) return S_OK;
+        if (!std::isfinite(vertical) || vertical < 0 || vertical > 100) return E_INVALIDARG;
+        return scrollAction(AccessibilitySetScroll +
+                            static_cast<WPARAM>(std::lround(vertical * AccessibilityScrollScale / 100.)));
+    }
+    HRESULT STDMETHODCALLTYPE get_HorizontalScrollPercent(double* result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = UIA_ScrollPatternNoScroll;
+        return window_->window ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE get_HorizontalViewSize(double* result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = 100.;
+        return window_->window ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE get_HorizontallyScrollable(BOOL* result) noexcept override {
+        if (!result) return E_POINTER;
+        *result = FALSE;
+        return window_->window ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    HRESULT STDMETHODCALLTYPE get_VerticalScrollPercent(double* result) noexcept override {
+        return scrollProperty(&AccessibleItem::scrollPercent, result);
+    }
+    HRESULT STDMETHODCALLTYPE get_VerticalViewSize(double* result) noexcept override {
+        return scrollProperty(&AccessibleItem::scrollViewSize, result);
+    }
+    HRESULT STDMETHODCALLTYPE get_VerticallyScrollable(BOOL* result) noexcept override {
+        if (!result) return E_POINTER;
+        double percent = UIA_ScrollPatternNoScroll;
+        const auto status = get_VerticalScrollPercent(&percent);
+        *result = percent != UIA_ScrollPatternNoScroll;
+        return status;
+    }
+
     HRESULT STDMETHODCALLTYPE get_DocumentRange(ITextRangeProvider** result) noexcept override {
         if (!result) return E_POINTER;
         *result = nullptr;
@@ -259,6 +315,24 @@ private:
         auto window = window_->window.load();
         return window && PostMessageW(window, AccessibilityInvoke, kind_, id_) ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
     }
+    HRESULT scrollProperty(double AccessibleItem::*property, double* result) const noexcept {
+        if (!result) return E_POINTER;
+        *result = 0.;
+        const auto snapshot = currentSnapshot();
+        if (!snapshot) return UIA_E_ELEMENTNOTAVAILABLE;
+        const auto item = find(*snapshot);
+        if (item == snapshot->items.end()) return UIA_E_ELEMENTNOTAVAILABLE;
+        *result = (*item).*property;
+        return S_OK;
+    }
+    HRESULT scrollAction(WPARAM action) const noexcept {
+        double percent = UIA_ScrollPatternNoScroll;
+        const auto status = scrollProperty(&AccessibleItem::scrollPercent, &percent);
+        if (FAILED(status)) return status;
+        if (percent == UIA_ScrollPatternNoScroll) return UIA_E_INVALIDOPERATION;
+        const auto window = window_->window.load();
+        return window && PostMessageW(window, AccessibilityScroll, action, id_) ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+    }
     AccessibleWindow window_;
     AccessibleItem::Kind kind_;
     UINT_PTR id_;
@@ -302,13 +376,31 @@ void publishAccessibility(AccessibleWindow window, std::shared_ptr<Accessibility
         const bool focused = item.focused && (!old || !old->focused);
         if (listening && (changed || selection || focused)) changes.push_back({item.id, changed, selection, focused});
     }
-    window->snapshot = std::move(snapshot);
+    window->snapshot = snapshot;
     for (const auto& change : changes) {
         Microsoft::WRL::ComPtr<IRawElementProviderSimple> provider;
         if (FAILED(accessiblePaneProvider(window, change.id, provider.GetAddressOf()))) continue;
         if (change.focus) UiaRaiseAutomationEvent(provider.Get(), UIA_AutomationFocusChangedEventId);
         if (change.text) UiaRaiseAutomationEvent(provider.Get(), UIA_Text_TextChangedEventId);
         if (change.selection) UiaRaiseAutomationEvent(provider.Get(), UIA_Text_TextSelectionChangedEventId);
+    }
+    if (!listening || !previous) return;
+    for (const auto& item : snapshot->items) {
+        if (item.kind != AccessibleItem::Tab) continue;
+        const auto old = std::find_if(previous->items.begin(), previous->items.end(),
+            [&](const auto& candidate) { return candidate.kind == item.kind && candidate.id == item.id; });
+        if (old == previous->items.end() || old->status == item.status) continue;
+        Microsoft::WRL::ComPtr<IRawElementProviderSimple> provider;
+        provider.Attach(new (std::nothrow) Provider(window, item.kind, item.id));
+        if (!provider) continue;
+        VARIANT before{}, after{};
+        before.vt = after.vt = VT_BSTR;
+        before.bstrVal = SysAllocString(old->status.c_str());
+        after.bstrVal = SysAllocString(item.status.c_str());
+        if (before.bstrVal && after.bstrVal)
+            UiaRaiseAutomationPropertyChangedEvent(provider.Get(), UIA_ItemStatusPropertyId, before, after);
+        VariantClear(&before);
+        VariantClear(&after);
     }
 }
 

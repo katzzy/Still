@@ -37,8 +37,13 @@ Set `shell-integration=off` under `[terminal]` to disable automatic startup, or 
 
 Closing a pane, tab, or window stops its shell and the processes it started in that session. Still does the cleanup in the background so other sessions stay usable. If cleanup stalls when the last window closes, Still exits after a five-second grace period.
 
+### Command progress
+
+Programs can send `OSC 9;4` to display progress along the bottom of their tab. The Windows taskbar mirrors the current tab. For a split tab, errors and pauses take priority, followed by determinate and indeterminate progress. The focused pane wins ties. Progress clears when the program sends `OSC 9;4;0` or the terminal session exits.
+
 ## Search, copy, and paste
 
+- **Browse terminal history.** Each pane displays a scrollbar when it has history. Drag the thumb to browse, or click the track to move by one screen. The bottom of the track returns to live output.
 - **Find earlier output.** Open search in the active pane. Press **Enter** for the next match, **Shift+Enter** for the previous one, and **Esc** to close search.
 - **Select and copy output.** Drag over text and use the Copy shortcut. Still puts Unicode text and formatted HTML on the clipboard. If an app such as Vim has captured the mouse, hold **Shift** while dragging to select or while using the wheel to scroll terminal history.
 - **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
@@ -149,6 +154,7 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 | `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
 | `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
 | `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Mouse wheel |
+| `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | Drag the scrollbar |
 | `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
 | `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |

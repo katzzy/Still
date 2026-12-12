@@ -37,8 +37,13 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 关闭分屏、标签页或窗口时，对应的 Shell 及它在会话中启动的进程也会停止。Still 在后台清理这些进程，其他会话可以继续使用。如果最后一个窗口关闭时清理卡住，Still 会在等待五秒后退出。
 
+### 命令进度
+
+程序可以发送 `OSC 9;4`，在所属标签页下沿显示进度。Windows 任务栏同步当前标签页的进度。多个分屏同时上报时，按错误、暂停、确定进度、不确定进度的顺序显示，同级优先显示焦点分屏。收到 `OSC 9;4;0` 或终端会话退出时清除进度。
+
 ## 搜索、复制和粘贴
 
+- **浏览终端历史。** 有可滚动历史的分屏会显示滚动条。拖动滑块可定位到历史输出，点击轨道可翻一屏，拖到底部即可返回实时输出。
 - **找回之前的输出。** 在当前分屏打开搜索。按 **Enter** 跳到下一个结果，按 **Shift+Enter** 跳到上一个，按 **Esc** 关闭搜索。
 - **选择并复制输出。** 用鼠标拖选文字，再按复制快捷键。Still 会同时提供 Unicode 纯文本和 HTML 富文本。如果 Vim 等应用捕获了鼠标，按住 **Shift** 再拖动可选中文字，按住 **Shift** 滚轮可浏览终端历史。
 - **检查多行粘贴。** 粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
@@ -149,6 +154,7 @@ EDITOR=notepad.exe
 | 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
 | 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
 | 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
+| 跳到历史开头或实时输出 `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | 拖动滚动条 |
 | 上一处或下一处提示符 `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
 | 打开设置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |

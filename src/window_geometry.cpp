@@ -1,5 +1,7 @@
 #include "window.h"
 
+#include <cmath>
+
 namespace still {
 Pane* paneAt(Pane& pane, POINT point) {
     if (!PtInRect(&pane.area, point)) return nullptr;
@@ -11,9 +13,11 @@ Pane* paneAt(Pane& pane, POINT point) {
 void Window::layoutPane(Pane& pane, RECT area) {
     pane.area = area;
     if (pane.terminal) {
-        const int width = area.right - area.left, height = area.bottom - area.top;
+        const auto content = paneContent(pane);
+        const int width = content.right - content.left, height = content.bottom - content.top;
         if (sizingWindow_ || width <= 0 || height <= 0) return;
-        const auto columns = std::clamp((width - 2 * padding()) / graphics_.cellWidth(), 1, 1000);
+        const auto columns = std::clamp((width - padding() - std::max(0, padding() - scale(12))) /
+                                          graphics_.cellWidth(), 1, 1000);
         const auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
         pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
                               graphics_.cellWidth(), graphics_.cellHeight());
@@ -23,6 +27,31 @@ void Window::layoutPane(Pane& pane, RECT area) {
     pane.divider = split.divider;
     layoutPane(*pane.first, split.first);
     layoutPane(*pane.second, split.second);
+}
+
+RECT Window::paneContent(const Pane& pane) const {
+    auto area = pane.area;
+    area.right -= std::min<LONG>(scale(12), std::max(0L, (area.right - area.left) / 2));
+    return area;
+}
+
+ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
+    if (!pane.terminal) return {};
+    const auto& rows = pane.terminal->publishedFrame().scrollbar;
+    if (!rows.len || rows.total <= rows.len) return {};
+    const LONG inset = scale(2);
+    const LONG left = paneContent(pane).right;
+    const RECT track{left, pane.area.top + inset,
+                     pane.area.right, pane.area.bottom - inset};
+    const LONG height = track.bottom - track.top;
+    if (track.right - track.left <= 2 * inset || height < 2) return {};
+    const LONG minimum = std::min<LONG>(scale(20), height - 1);
+    const LONG length = std::clamp(std::lround(static_cast<double>(height) * rows.len / rows.total),
+                                   minimum, height - 1);
+    const auto last = rows.total - rows.len;
+    const LONG top = track.top + std::lround(static_cast<double>(height - length) *
+                                            std::min(rows.offset, last) / last);
+    return {track, {track.left, top, track.right, top + length}};
 }
 
 void Window::layout() {

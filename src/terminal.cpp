@@ -213,6 +213,30 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
+    GhosttyTerminalProgressReportFn progress = [](GhosttyTerminal, void* data,
+                                                  const GhosttyTerminalProgressReport* report) noexcept {
+        auto& self = *static_cast<Terminal*>(data);
+        const auto previous = self.progress_.load();
+        TerminalProgress next;
+        switch (report->state) {
+        case GHOSTTY_TERMINAL_PROGRESS_STATE_REMOVE: break;
+        case GHOSTTY_TERMINAL_PROGRESS_STATE_SET: next.state = TerminalProgress::Normal; break;
+        case GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR: next.state = TerminalProgress::Error; break;
+        case GHOSTTY_TERMINAL_PROGRESS_STATE_INDETERMINATE: next.state = TerminalProgress::Indeterminate; break;
+        case GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE: next.state = TerminalProgress::Paused; break;
+        default: return;
+        }
+        if (next.state != TerminalProgress::None) {
+            next.percent = previous.percent;
+            if (report->progress >= 0 && next.state != TerminalProgress::Indeterminate)
+                next.percent = static_cast<uint8_t>(std::min<int>(report->progress, 100));
+        }
+        if (previous != next) {
+            self.progress_ = next;
+            self.notify();
+        }
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT, reinterpret_cast<const void*>(progress));
     bellEnabled_ = config.bell;
     {
         GhosttyTerminalBellFn bell = [](GhosttyTerminal, void* data) noexcept {
@@ -683,6 +707,33 @@ void Terminal::scroll(int direction, bool byPrompt) {
     ghostty_terminal_scroll_viewport(terminal_, scroll);
 }
 
+void Terminal::scrollPage(int direction) {
+    if (!ready_) return;
+    std::lock_guard lock(terminalMutex_);
+    GhosttyTerminalScrollbar range{};
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &range) != GHOSTTY_SUCCESS ||
+        range.total <= range.len) return;
+    GhosttyTerminalScrollViewport scroll{};
+    scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
+    scroll.value.delta = static_cast<intptr_t>(range.len) * direction;
+    ghostty_terminal_scroll_viewport(terminal_, scroll);
+}
+
+void Terminal::scrollTo(double fraction) {
+    if (!ready_) return;
+    std::lock_guard lock(terminalMutex_);
+    GhosttyTerminalScrollbar range{};
+    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &range) != GHOSTTY_SUCCESS ||
+        range.total <= range.len) return;
+    GhosttyTerminalScrollViewport scroll{};
+    if (fraction >= 1) {
+        scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
+    } else {
+        scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
+        scroll.value.row = static_cast<uint64_t>(std::max(0., fraction) * (range.total - range.len) + .5);
+    }
+    ghostty_terminal_scroll_viewport(terminal_, scroll);
+}
 std::wstring Terminal::webLinkAt(int column, int row) {
     if (!ready_ || column < 0 || row < 0) return {};
     std::lock_guard lock(terminalMutex_);

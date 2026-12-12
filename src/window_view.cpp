@@ -4,6 +4,24 @@
 #include <utility>
 
 namespace still {
+namespace {
+uint32_t systemColor(int index) {
+    const auto color = GetSysColor(index);
+    return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
+}
+
+std::wstring progressStatus(TerminalProgress progress) {
+    switch (progress.state) {
+    case TerminalProgress::Normal: return std::to_wstring(progress.percent) + L"% complete";
+    case TerminalProgress::Paused: return L"Paused at " + std::to_wstring(progress.percent) + L"%";
+    case TerminalProgress::Error: return L"Error at " + std::to_wstring(progress.percent) + L"%";
+    case TerminalProgress::Indeterminate: return L"In progress";
+    case TerminalProgress::None: return {};
+    }
+    return {};
+}
+}
+
 void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame) {
     if (!pane.terminal) {
         paintPane(*pane.first, backgroundPane, backgroundFrame);
@@ -15,19 +33,21 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
     if (pane.terminal->valid()) {
         const auto& frame = &pane == backgroundPane ? *backgroundFrame : pane.terminal->frame();
         hasBlinkingText_ |= frame.hasBlinkingText;
-        graphics_.terminal(pane.terminal->id(), frame, pane.area, padding(), &pane == focus() &&
+        const auto content = paneContent(pane);
+        graphics_.terminal(pane.terminal->id(), frame, content, padding(), &pane == focus() &&
                            activated_ && GetFocus() == window_, blink_, textBlink_);
+        paintScrollbar(pane, frame);
         if (const auto delay = pane.terminal->frameDelay())
             frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;
     }
     if (const auto* warning = pane.terminal->warning(); warning && !pane.terminal->finished()) {
-        auto area = bounds(pane.area);
+        auto area = bounds(paneContent(pane));
         area.top = std::max(area.top, area.bottom - scale(28));
         graphics_.fill(area, config_.background);
         graphics_.label(warning, area, config_.foreground);
     }
     if (auto status = pane.terminal->status(); !status.empty()) {
-        auto area = bounds(pane.area);
+        auto area = bounds(paneContent(pane));
         float x = area.left + scale(19), y = area.top + scale(16);
         graphics_.label(status, {x, y, area.right - scale(12), y + scale(28)}, config_.foreground);
         const auto button = recoveryButtonRect(pane);
@@ -43,6 +63,71 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                 graphics_.label(recoveryLabel(pane.terminal->recovery()), label, config_.foreground);
         }
     }
+}
+
+void Window::paintScrollbar(const Pane& pane, const Frame& frame) {
+    const RECT gutter{paneContent(pane).right, pane.area.top, pane.area.right, pane.area.bottom};
+    const auto bar = scrollbarLayout(pane);
+    const bool shown = !IsRectEmpty(&bar.track);
+    const auto surface = shown && highContrast_ ? systemColor(COLOR_WINDOW) : frame.background;
+    graphics_.fill(bounds(gutter), surface);
+    if (!shown) return;
+    const bool hot = PtInRect(&bar.track, input_.hover_) || input_.scrollbarPane_ == &pane;
+    const bool pressed = input_.scrollbarPane_ == &pane && !input_.scrollbarPage_;
+    const bool focused = &pane == focus() && activated_ && GetFocus() == window_;
+    const auto track = highContrast_ ? systemColor(COLOR_WINDOWTEXT) :
+        blend(surface, frame.foreground, hot ? 19 : 10);
+    const auto ink = highContrast_ ? systemColor(hot || focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT) :
+        blend(surface, frame.foreground, pressed ? 86 : hot ? 67 : focused ? 49 : 39);
+    auto lane = bar.track, thumb = bar.thumb;
+    const auto inset = scale(2);
+    InflateRect(&lane, -inset, 0);
+    InflateRect(&thumb, -inset, 0);
+    if (highContrast_) graphics_.roundOutline(bounds(lane), static_cast<float>(inset), track);
+    else graphics_.round(bounds(lane), static_cast<float>(inset), track);
+    graphics_.round(bounds(thumb), static_cast<float>(inset), ink);
+}
+
+void Window::paintTabProgress(RECT tab, TerminalProgress progress, uint32_t background, uint32_t foreground,
+                              ULONGLONG now) {
+    if (progress.state == TerminalProgress::None) return;
+    auto bar = bounds(tab);
+    if (highContrast_) {
+        // The chrome may use a custom terminal theme even in high contrast.
+        auto backing = bar;
+        backing.top = backing.bottom - scale(6);
+        graphics_.fill(backing, systemColor(COLOR_WINDOW));
+    }
+    bar.left += scale(5);
+    bar.right -= scale(5);
+    bar.bottom -= scale(2);
+    bar.top = bar.bottom - scale(2);
+    const float width = bar.right - bar.left;
+    if (width <= 0) return;
+    const auto track = highContrast_ ? systemColor(COLOR_WINDOWTEXT) : blend(background, foreground, 21);
+    const auto brightness = [](uint32_t color) {
+        return 3 * ((color >> 16) & 255) + 6 * ((color >> 8) & 255) + (color & 255);
+    };
+    const bool light = brightness(background) > brightness(foreground);
+    const auto color = highContrast_ ? systemColor(COLOR_HIGHLIGHT) :
+        progress.state == TerminalProgress::Error ? (light ? 0xa02125 : 0xe88385) :
+        progress.state == TerminalProgress::Paused ? (light ? 0x734b06 : 0xe4b76f) : foreground;
+    graphics_.fill(bar, track);
+    if (progress.state == TerminalProgress::Indeterminate) {
+        float position = .5f;
+        if (animateProgress_) {
+            const float phase = static_cast<float>(now % 1600) / 800.f;
+            position = 1.f - std::abs(phase - 1.f);
+            frameDelay_ = frameDelay_ ? std::min(frameDelay_, 33u) : 33u;
+        }
+        bar.left += width * .7f * position;
+        bar.right = bar.left + width * .3f;
+    } else if (progress.percent) {
+        bar.right = bar.left + width * progress.percent / 100.f;
+    } else {
+        return;
+    }
+    graphics_.fill(bar, color);
 }
 
 void Window::scheduleFrameDeadline(UINT delay) {
@@ -106,6 +191,7 @@ void Window::paint(HDC dc) {
     }
     const auto chromeEdge = blend(background, foreground, 14);
     const float corner = static_cast<float>(scale(6));
+    const auto now = GetTickCount64();
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
         const auto& tab = sessions_.tabs_[i];
         const auto& geometry = chrome_.tabs[i];
@@ -125,11 +211,24 @@ void Window::paint(HDC dc) {
             const float x = std::floor(rect.left + 0.5f) + 0.5f;
             const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
             const auto ink = selected ? blend(background, foreground, 82) : muted;
-            graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
-                                   static_cast<float>(scale(2)), ink);
-            graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
-            graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
-            graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
+            const bool paused = tab.progress.state == TerminalProgress::Paused;
+            const bool error = tab.progress.state == TerminalProgress::Error;
+            if (highContrast_ && (paused || error))
+                graphics_.fill({x, y - scale(7), x + scale(12), y + scale(7)}, systemColor(COLOR_WINDOW));
+            const auto color = highContrast_ && (paused || error) ? systemColor(COLOR_WINDOWTEXT) : ink;
+            if (paused) {
+                graphics_.fill({x + scale(3), y - scale(4), x + scale(5), y + scale(4)}, color);
+                graphics_.fill({x + scale(7), y - scale(4), x + scale(9), y + scale(4)}, color);
+            } else if (error) {
+                graphics_.fill({x + scale(5), y - scale(5), x + scale(7), y + scale(1)}, color);
+                graphics_.fill({x + scale(5), y + scale(3), x + scale(7), y + scale(5)}, color);
+            } else {
+                graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
+                                       static_cast<float>(scale(2)), ink);
+                graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
+                graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
+                graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
+            }
             rect.left += scale(19);
         }
         if (tab.attention) {
@@ -139,6 +238,7 @@ void Window::paint(HDC dc) {
             rect.left += scale(10);
         }
         graphics_.label(tab.focus->terminal->title(), rect, selected ? foreground : muted);
+        paintTabProgress(geometry.hit, tab.progress, background, foreground, now);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             if (PtInRect(&geometry.close, input_.hover_))
                 graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
@@ -273,6 +373,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText
         item.kind = AccessibleItem::Tab;
         item.id = tab.id;
         item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.focus->terminal->title();
+        item.status = progressStatus(tab.progress);
         if (tab.attention) item.name += L", attention requested";
         item.selected = index == sessions_.active_;
         if (index < chrome_.tabs.size()) item.screen = screenRect(chrome_.tabs[index].hit);
@@ -286,10 +387,16 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText
         item.name = L"Terminal pane " + std::to_wstring(++number);
         item.screen = screenRect(pane.area);
         item.focused = &pane == focus() && activated_ && GetFocus() == window_;
+        const auto& frame = pane.terminal->publishedFrame();
+        const auto& scroll = frame.scrollbar;
+        if (scroll.len && scroll.total > scroll.len) {
+            const auto last = scroll.total - scroll.len;
+            item.scrollPercent = 100. * std::min(scroll.offset, last) / last;
+            item.scrollViewSize = 100. * scroll.len / scroll.total;
+        }
         if (includeText && !IsRectEmpty(&item.screen)) {
-            const auto& frame = pane.terminal->publishedFrame();
             auto text = std::make_shared<AccessibleText>();
-            text->viewport = item.screen;
+            text->viewport = screenRect(paneContent(pane));
             text->origin = {item.screen.left + padding(), item.screen.top + padding()};
             text->cellWidth = graphics_.cellWidth();
             text->cellHeight = graphics_.cellHeight();
@@ -301,7 +408,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText
                 output.start = text->value.size();
                 const auto& row = frame.rows[y];
                 for (size_t x = 0; x < row.size() && text->value.size() < TextLimit; ++x) {
-                    if (text->origin.x + static_cast<LONG>(x) * text->cellWidth >= item.screen.right) break;
+                    if (text->origin.x + static_cast<LONG>(x) * text->cellWidth >= text->viewport.right) break;
                     const auto& cell = row[x];
                     const auto start = text->value.size();
                     output.columns.push_back(start);

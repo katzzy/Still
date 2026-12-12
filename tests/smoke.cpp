@@ -1100,12 +1100,36 @@ void testTerminalState(HWND window, const Config& config) {
         require(screen(reflow).find(L"History A") != std::wstring::npos, "Growing the grid preserves scrollback");
     }
     {
+        Terminal progress(window, 7, config, config.directory);
+        const auto report = [&](std::string_view value, TerminalProgress expected, const char* message) {
+            TerminalTestAccess::output(progress, value);
+            require(progress.progress() == expected, message);
+        };
+        report("\x1b]9;4;1;", {}, "An unterminated OSC leaves progress alone");
+        report("45\a", {TerminalProgress::Normal, 45}, "OSC 9;4 accepts a report split across reads and terminated by BEL");
+        report("\x1b]9;4;4\x1b\\", {TerminalProgress::Paused, 45}, "A paused report without a value retains the percentage");
+        report("\x1b]9;4;3;99\a", {TerminalProgress::Indeterminate, 45}, "Indeterminate progress ignores the percentage");
+        report("\x1b]9;4;2;75\a", {TerminalProgress::Error, 75}, "OSC 9;4 can report an error and percentage");
+        report("\x1b]9;4;1;255\a", {TerminalProgress::Normal, 100}, "Progress above 100 is clamped");
+        report("\x1b]9;4;9;5\a", {TerminalProgress::Normal, 100}, "An unknown progress state is ignored");
+        report("\x1b]9;4;0\x1b\\", {}, "OSC 9;4 clears progress with ST");
+    }
+    {
         auto scrollConfig = config;
         scrollConfig.scrollOnInput = false;
         Terminal scroll(window, 7, scrollConfig, config.directory);
         std::string lines;
         for (int line = 0; line < 100; ++line) lines += "line " + std::to_string(line) + "\r\n";
         TerminalTestAccess::output(scroll, lines);
+        const auto live = scroll.frame().scrollbar;
+        require(live.total > live.len && live.offset == live.total - live.len, "Scrollbar starts at the live viewport");
+        scroll.scrollTo(0.);
+        require(scroll.frame().scrollbar.offset == 0 && screen(scroll).starts_with(L"line 0"),
+                "Scrollbar can navigate to the first history row");
+        scroll.scrollPage(1);
+        require(scroll.frame().scrollbar.offset == live.len, "Scrollbar page movements use the visible row count");
+        scroll.scrollTo(1.);
+        require(scroll.frame().scrollbar.offset == live.offset, "Scrollbar can restore live following");
         scroll.scroll(-30);
         const auto reading = screen(scroll);
         require(reading.find(L"line 99") == reading.npos, "Scrolled viewport is in history");
@@ -1114,6 +1138,9 @@ void testTerminalState(HWND window, const Config& config) {
         require(screen(scroll) == reading, "Streaming output and input preserve the reading position");
         TerminalTestAccess::output(scroll, "\x1b[?1049h\x1b[HALTERNATE");
         require(screen(scroll).starts_with(L"ALTERNATE"), "Fullscreen TUI can draw in an alternate screen");
+        const auto alternate = scroll.frame().scrollbar;
+        require(alternate.total == alternate.len && alternate.offset == 0,
+                "Alternate screen does not expose primary history for scrolling");
         TerminalTestAccess::output(scroll, "\x1b[?1049l");
         require(screen(scroll).find(L"ALTERNATE") == std::wstring::npos, "Exiting fullscreen restores the main grid");
         scroll.select(2, 0, true, true);
@@ -1483,6 +1510,12 @@ int wmain(int argc, wchar_t** argv) {
                     if (cell.text == L"中" && cell.width == 2 && cell.foreground == 0x010203) wideColor = true;
             require(wideColor, "Wide glyph and true color in render snapshot");
 
+            command(term, L"printf '\\033]9;4;1;61\\a'");
+            waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Normal, 61}; },
+                      "OSC 9;4 from Git Bash reaches the progress callback through ConPTY");
+            command(term, L"printf '\\033]9;4;0\\033\\\\'");
+            waitUntil([&] { return term.progress() == TerminalProgress{}; }, "OSC 9;4 clears progress through ConPTY");
+
             command(term, L"printf '\\033]7;file:///C:/Windows\\a'; "
                           L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 15000; printf '%s%s\\n' 'HISTORY_' 'DONE'");
             waitUntil([&] { return screen(term).find(L"HISTORY_DONE") != std::wstring::npos; }, "Scrollback output");
@@ -1494,6 +1527,8 @@ int wmain(int argc, wchar_t** argv) {
                 return match.has_value();
             }, "Incremental history search");
             require(match == L"1 / 1", "Find older content");
+            const auto found = term.frame().scrollbar;
+            require(found.offset < found.total - found.len, "Finding older output also updates the scrollbar");
             require(term.copy() == L"FIND_HISTORY", "Copy mapped search selection");
             require(term.find(L"", false) == L"" && term.copy().empty(), "Empty query clears search highlight");
             for (int y = 0; const auto& row : term.frame().rows) {
@@ -1599,7 +1634,7 @@ int wmain(int argc, wchar_t** argv) {
             term.key(GHOSTTY_KEY_Z, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Z");
             term.key(GHOSTTY_KEY_Q, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Q");
             waitUntil([&] { return screen(term).find(L"VIM_EXITED") != std::wstring::npos; }, "Return from Vim");
-            command(term, L"sleep 30 & printf 'CHILD_%s\\n' \"$!\"; wait");
+            command(term, L"printf '\\033]9;4;3\\a'; sleep 30 & printf 'CHILD_%s\\n' \"$!\"; wait");
             waitUntil([&] {
                 const auto text = screen(term);
                 auto marker = text.find(L"CHILD_");
@@ -1609,9 +1644,11 @@ int wmain(int argc, wchar_t** argv) {
                 }
                 return false;
             }, "Child process started before closing");
+            require(term.progress().state == TerminalProgress::Indeterminate, "Active work publishes indeterminate progress");
             const auto closing = GetTickCount64();
             term.stop();
             waitUntil([&] { return term.finished(); }, "Close ConPTY with an active child and delayed output EOF");
+            require(term.progress() == TerminalProgress{}, "Finished sessions clear progress left by the child");
             require(GetTickCount64() - closing < 5000, "Shutdown with delayed output EOF meets the five-second deadline");
         }
     } catch (const std::exception& error) {

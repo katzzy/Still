@@ -40,7 +40,49 @@ void Window::finishSessionSwitch() {
     if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
     resetCursorBlink();
     if (searching()) search(false);
+    if (!sessions_.tabs_.empty()) updateTabProgress(sessions_.active_);
+    updateTaskbarProgress();
     redraw();
+}
+
+void Window::updateTabProgress(size_t index) {
+    const auto priority = [](TerminalProgress::State state) {
+        switch (state) {
+        case TerminalProgress::Error: return 4;
+        case TerminalProgress::Paused: return 3;
+        case TerminalProgress::Normal: return 2;
+        case TerminalProgress::Indeterminate: return 1;
+        case TerminalProgress::None: return 0;
+        }
+        return 0;
+    };
+    auto& tab = sessions_.tabs_[index];
+    auto next = tab.focus->terminal->progress();
+    visitLeaves(*tab.root, [&](const Pane& pane) {
+        const auto candidate = pane.terminal->progress();
+        if (priority(candidate.state) > priority(next.state)) next = candidate;
+    });
+    if (tab.progress == next) return;
+    tab.progress = next;
+    if (index == sessions_.active_) updateTaskbarProgress();
+    redraw();
+}
+
+void Window::updateTaskbarProgress() {
+    if (!taskbar_) return;
+    const auto progress = sessions_.tabs_.empty() ? TerminalProgress{} : sessions_.tabs_[sessions_.active_].progress;
+    if (taskbarProgress_ == progress) return;
+    TBPFLAG state = TBPF_NOPROGRESS;
+    switch (progress.state) {
+    case TerminalProgress::None: break;
+    case TerminalProgress::Normal: state = TBPF_NORMAL; break;
+    case TerminalProgress::Error: state = TBPF_ERROR; break;
+    case TerminalProgress::Indeterminate: state = TBPF_INDETERMINATE; break;
+    case TerminalProgress::Paused: state = TBPF_PAUSED; break;
+    }
+    if (state != TBPF_NOPROGRESS && state != TBPF_INDETERMINATE &&
+        FAILED(taskbar_->SetProgressValue(window_, progress.percent, 100))) return;
+    if (SUCCEEDED(taskbar_->SetProgressState(window_, state))) taskbarProgress_ = progress;
 }
 
 void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,
@@ -184,6 +226,7 @@ void Window::closeWindowSessions() {
     ShowWindow(window_, SW_HIDE);
     for (auto& tab : sessions_.tabs_) retire(std::move(tab.root));
     sessions_.tabs_.clear();
+    updateTaskbarProgress();
     if (sessions_.retired_.empty()) DestroyWindow(window_);
 }
 
