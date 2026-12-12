@@ -180,7 +180,7 @@ private:
     std::vector<UINT16> nominal_;
 };
 
-bool Graphics::initialize(HWND window, const Config& config) {
+bool Graphics::initialize(HWND window, const Config& config, bool allowFontFallback) {
 #ifdef STILL_WINDOW_TESTS
     if (std::exchange(failInitialize_, false)) return false;
 #endif
@@ -215,6 +215,7 @@ bool Graphics::initialize(HWND window, const Config& config) {
     };
     const auto hr = selectFont(config.font.c_str());
     if (FAILED(hr)) {
+        if (!allowFontFallback) return false;
         const std::array<const wchar_t*, 3> fallbacks{DefaultTerminalFont, L"Consolas", L"Courier New"};
         if (std::ranges::none_of(fallbacks, [&](const auto* name) {
                 return _wcsicmp(config.font.c_str(), name) != 0 && SUCCEEDED(selectFont(name));
@@ -263,12 +264,30 @@ bool Graphics::setFont(float points, UINT dpi) {
     dpi_ = dpi;
     cellWidth_ = std::max(1, static_cast<int>(width));
     cellHeight_ = std::max(1, static_cast<int>(height));
+    clearFontCaches();
+    return true;
+}
+
+void Graphics::adoptFont(Graphics& prepared) {
+    font_ = std::move(prepared.font_);
+    fontAdvance_ = prepared.fontAdvance_;
+    dpi_ = prepared.dpi_;
+    cellWidth_ = prepared.cellWidth_;
+    cellHeight_ = prepared.cellHeight_;
+    write_ = std::move(prepared.write_);
+    terminalFonts_ = std::move(prepared.terminalFonts_);
+    ui_ = std::move(prepared.ui_);
+    ligatureTypography_ = std::move(prepared.ligatureTypography_);
+    mono_ = std::move(prepared.mono_);
+    clearFontCaches();
+}
+
+void Graphics::clearFontCaches() {
     glyphIndex_.clear();
     glyphs_.clear();
     shapingCache_.clear();
     paneSurfaces_.clear();
     textAtlas_.reset();
-    return true;
 }
 
 void Graphics::resetDevice() {

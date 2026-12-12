@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 
 struct GraphicsTestAccess {
     static const std::wstring& font(const Graphics& graphics) { return graphics.font_; }
@@ -96,6 +97,9 @@ enum class TerminalMenuAction : WPARAM { Paste, Copy, ClearScreen };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
 constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
+constexpr WPARAM ShowSettings = static_cast<WPARAM>(-4);
+static LPARAM configGeneration = 0;
+static std::wstring configWarning;
 HINSTANCE instance;
 int windows = 0;
 int closingWindows = 0;
@@ -477,9 +481,11 @@ void Window::openShellMenu() {
         popup_->close(true);
         if (shellMenu) return;
     }
-    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen);
+    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, configGeneration);
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), !shellPath(Shell::PowerShell7, config_).empty(),
                       detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value());
+    popup->append(L"Settings…", ShowSettings);
+    if (!configWarning.empty()) popup->append(L"Config.ini needs attention", ShowSettings - 1, false, false);
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
     if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) popup_ = std::move(popup);
@@ -633,11 +639,11 @@ void Window::showSearchResult(std::optional<std::wstring> result) {
     redraw();
 }
 
-void Window::openConfig() {
+void openConfigFile(HWND owner) {
     const auto file = configPath();
     if (!ensureConfigFile(file)) {
         const auto message = L"Could not create the configuration file:\n" + file;
-        MessageBoxW(window_, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+        MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -646,11 +652,84 @@ void Window::openConfig() {
     if (length && length < MAX_PATH) {
         const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
         const auto argument = L"\"" + file + L"\"";
-        if (reinterpret_cast<INT_PTR>(ShellExecuteW(window_, L"open", notepad.c_str(), argument.c_str(),
+        if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", notepad.c_str(), argument.c_str(),
                                                    nullptr, SW_SHOWNORMAL)) > 32) return;
     }
     const auto message = L"Could not open the configuration file in Notepad:\n" + file;
-    MessageBoxW(window_, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+    MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+}
+
+void Window::openConfig() {
+    openSettings(window_, config_);
+}
+
+void Window::showConfigStatus(const std::wstring& error) {
+    configWarning = error;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM) -> BOOL {
+        if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
+            SetWindowTextW(handle, configWarning.empty() ? L"Still Terminal" : L"Still Terminal — configuration needs attention");
+        return TRUE;
+    }, 0);
+}
+
+bool Window::applyConfig(const Config& config) {
+    struct Update {
+        Window* window;
+        Config config;
+        std::vector<ShortcutBinding> bindings;
+        std::unique_ptr<Graphics> font;
+        float points;
+    };
+    std::vector<Window*> windowsToUpdate;
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM context) -> BOOL {
+        if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
+            if (auto* window = reinterpret_cast<Window*>(GetWindowLongPtrW(handle, GWLP_USERDATA));
+                window && !window->destroyed_) reinterpret_cast<std::vector<Window*>*>(context)->push_back(window);
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&windowsToUpdate));
+    std::vector<Update> updates;
+    for (auto* window : windowsToUpdate) {
+        const auto& previous = window->config_;
+        const auto points = std::clamp(config.points + window->zoomOffset_,
+                                       static_cast<float>(MinFontPoints), static_cast<float>(MaxFontPoints));
+        Update update{window, config, readBindings(config.shortcuts), nullptr, points};
+        const bool fontChanged = config.font != previous.font;
+        if (fontChanged || config.fontLigatures != previous.fontLigatures || points != window->points_) {
+            update.font = std::make_unique<Graphics>();
+            auto fontConfig = config;
+            fontConfig.points = points;
+            if (!update.font->initialize(window->window_, fontConfig, !fontChanged)) return false;
+        }
+        updates.push_back(std::move(update));
+    }
+    ++configGeneration;
+    for (auto& update : updates) {
+        auto& window = *update.window;
+        const auto& previous = window.config_;
+        const bool colorsChanged = previous.foreground != config.foreground || previous.background != config.background;
+        const bool layoutChanged = update.font || previous.padding != config.padding;
+        if (previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts ||
+            previous.keyboardMode != config.keyboardMode) window.releaseKeys();
+        if (window.popup_ && window.popup_->window) window.popup_->close(false);
+        if (update.font) {
+            window.graphics_.adoptFont(*update.font);
+            window.points_ = update.points;
+        }
+        window.config_ = std::move(update.config);
+        window.bindings_ = std::move(update.bindings);
+        for (const auto& tab : window.sessions_.tabs_)
+            visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(config, colorsChanged); });
+        if (colorsChanged && window.searchInput_) {
+            if (const auto brush = CreateSolidBrush(winColor(window.searchColor(0, COLOR_WINDOW)))) {
+                if (window.searchBrush_) DeleteObject(window.searchBrush_);
+                window.searchBrush_ = brush;
+            }
+            InvalidateRect(window.searchInput_, nullptr, TRUE);
+        }
+        if (layoutChanged) window.layout();
+        window.redraw();
+    }
+    return true;
 }
 
 void Window::zoomFont(int delta) {
@@ -663,6 +742,7 @@ void Window::zoomFont(int delta) {
         return;
     }
     points_ = points;
+    zoomOffset_ = points - config_.points;
     layout();
     redraw();
 }
@@ -671,8 +751,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
     switch (message) {
     case ShellChosen: {
-        if (destroyed_) return 0;
-        if (wparam == AddGitBash) {
+        if (destroyed_ || lparam != configGeneration) return 0;
+        if (wparam == ShowSettings) openConfig();
+        else if (wparam == AddGitBash) {
             if (locateBash()) newTab({}, Shell::Bash);
         } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
             const auto* name = wparam == LaunchCodex ? CodexProfileName : ClaudeProfileName;
@@ -1097,7 +1178,8 @@ HWND createWindow(LaunchOptions options, Config config) {
     const int y = work.top + std::max(0L, (work.bottom - work.top - height) / 2);
     // An overlapped window implicitly receives WS_CAPTION. Use a resizable popup as the taskbar window.
     constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
-    return CreateWindowExW(WS_EX_APPWINDOW, ClassName, L"Still Terminal", style,
+    const auto title = configWarning.empty() ? L"Still Terminal" : L"Still Terminal — configuration needs attention";
+    return CreateWindowExW(WS_EX_APPWINDOW, ClassName, title, style,
                            x, y, width, height, nullptr, nullptr, instance, &state);
 }
 
@@ -1139,8 +1221,12 @@ bool registerWindowClass(HINSTANCE module) {
 }
 
 int runWindowApplication(LaunchOptions options, Config config) {
+    startConfigMonitor(config);
     openWindow(std::move(options), std::move(config));
-    if (!windows) return 1;
+    if (!windows) {
+        stopConfigMonitor();
+        return 1;
+    }
     MSG message{};
     BOOL status;
     ULONGLONG nextMaintenance = 0;
@@ -1159,12 +1245,14 @@ int runWindowApplication(LaunchOptions options, Config config) {
             status = GetMessageW(&message, nullptr, 0, 0);
         }
         if (status <= 0) break;
+        if (translateSettings(message)) continue;
         auto root = GetAncestor(message.hwnd, GA_ROOT);
         auto* state = root ? reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA)) : nullptr;
         if (state && state->pretranslate(message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    stopConfigMonitor();
     return status < 0 ? 1 : static_cast<int>(message.wParam);
 }
 }
