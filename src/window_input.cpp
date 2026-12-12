@@ -37,9 +37,9 @@ constexpr const wchar_t* shortcutNames[] = {
     L"next-tab", L"previous-tab", L"next-pane", L"previous-pane", L"new-tab", L"new-window", L"close",
     L"split-right", L"split-down", L"search", L"copy", L"paste", L"open-config", L"shell-menu",
     L"zoom-in", L"zoom-out", L"reset-zoom", L"scroll-up", L"scroll-down", L"copy-diagnostics",
-    L"previous-prompt", L"next-prompt",
+    L"previous-prompt", L"next-prompt", L"scroll-top", L"scroll-bottom",
 };
-static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::NextPrompt) + 1);
+static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::ScrollBottom) + 1);
 
 constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
     GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
@@ -134,6 +134,8 @@ std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, Ghost
     if (style != ShortcutStyle::Tui && mods == shift) {
         if (key == VK_PRIOR) return ShortcutAction::ScrollUp;
         if (key == VK_NEXT) return ShortcutAction::ScrollDown;
+        if (key == VK_HOME) return ShortcutAction::ScrollTop;
+        if (key == VK_END) return ShortcutAction::ScrollBottom;
     }
 
     const auto primary = style == ShortcutStyle::Mac ? alt : ctrl;
@@ -291,7 +293,46 @@ bool Window::pastDragThreshold(POINT point) const {
            std::abs(point.y - input_.dragStart_.y) >= std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_));
 }
 
+bool Window::startScrollbar(Pane& pane, POINT point, GhosttyMouseButton button) {
+    const auto bar = scrollbarLayout(pane);
+    if (!PtInRect(&bar.track, point)) return false;
+    if (button != GHOSTTY_MOUSE_BUTTON_LEFT) return true;
+    input_.scrollbarPane_ = &pane;
+    if (PtInRect(&bar.thumb, point)) {
+        input_.scrollbarGrab_ = double(point.y - bar.thumb.top) / (bar.thumb.bottom - bar.thumb.top);
+    } else {
+        input_.scrollbarPage_ = point.y < bar.thumb.top ? -1 : 1;
+        pane.terminal->scrollPage(input_.scrollbarPage_);
+        SetTimer(window_, ScrollPageTimer, GetDoubleClickTime(), nullptr);
+    }
+    SetCapture(window_);
+    if (GetCapture() != window_) cancelDrag();
+    redraw();
+    return true;
+}
+
+void Window::repeatScrollbarPage() {
+    if (!input_.scrollbarPane_ || !input_.scrollbarPage_) {
+        KillTimer(window_, ScrollPageTimer);
+        return;
+    }
+    SetTimer(window_, ScrollPageTimer, 60, nullptr);
+    auto& pane = *input_.scrollbarPane_;
+    const auto bar = scrollbarLayout(pane);
+    if (IsRectEmpty(&bar.track)) {
+        cancelDrag();
+        return;
+    }
+    const auto point = input_.hover_;
+    if (PtInRect(&bar.track, point) &&
+        (input_.scrollbarPage_ < 0 ? point.y < bar.thumb.top : point.y >= bar.thumb.bottom)) {
+        pane.terminal->scrollPage(input_.scrollbarPage_);
+        redraw();
+    }
+}
+
 void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
+    if (input_.scrollbarPane_) return;
     if (input_.pointerButtons_.any()) {
         const auto [x, y] = contentPoint(*input_.pointerPane_, point);
         if (!input_.pointerButtons_.test(button) &&
@@ -340,6 +381,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     }
     focusPane(selected);
     SetFocus(window_);
+    if (startScrollbar(*selected, point, button)) return;
     const auto [x, y] = contentPoint(*selected, point);
     const auto recoveryButton = recoveryButtonRect(*selected);
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&recoveryButton, point)) {
@@ -380,6 +422,20 @@ void Window::move(POINT point) {
     const auto previous = input_.hover_;
     const bool headerChanged = point.y < header() || (previous.y >= 0 && previous.y < header());
     input_.hover_ = point;
+    if (auto* pane = input_.scrollbarPane_) {
+        const auto bar = scrollbarLayout(*pane);
+        if (IsRectEmpty(&bar.track)) {
+            cancelDrag();
+            return;
+        }
+        if (!input_.scrollbarPage_) {
+            const LONG length = bar.thumb.bottom - bar.thumb.top;
+            const LONG travel = bar.track.bottom - bar.track.top - length;
+            pane->terminal->scrollTo((point.y - bar.track.top - input_.scrollbarGrab_ * length) / travel);
+        }
+        redraw();
+        return;
+    }
     if (!input_.pressedLink_.empty()) {
         if (pastDragThreshold(point)) cancelDrag();
         return;
@@ -406,7 +462,8 @@ void Window::move(POINT point) {
     }
     const bool appMouse = input_.pointerButtons_.any();
     auto* selected = input_.selectionDrag_ || appMouse ? input_.pointerPane_ : focus();
-    if (selected && (input_.selectionDrag_ || appMouse || PtInRect(&selected->area, point))) {
+    if (selected && (input_.selectionDrag_ || appMouse ||
+                     (PtInRect(&selected->area, point) && point.x < paneContent(*selected).right))) {
         const auto [x, y] = contentPoint(*selected, point);
         if (input_.selectionDrag_) {
             if (!input_.selectionStarted_ && !pastDragThreshold(point)) return;
@@ -425,18 +482,24 @@ void Window::move(POINT point) {
         redraw();
     } else if (!sessions_.tabs_.empty()) {
         auto& root = *sessions_.tabs_[sessions_.active_].root;
-        const auto overRecovery = [&](POINT position) {
+        const auto overControl = [&](POINT position) -> std::pair<Pane*, bool> {
             auto* pane = paneAt(root, position);
-            if (!pane) return pane;
+            if (!pane) return {};
+            const auto bar = scrollbarLayout(*pane);
+            if (PtInRect(&bar.track, position)) return {pane, true};
             const auto button = recoveryButtonRect(*pane);
-            return PtInRect(&button, position) ? pane : nullptr;
+            return {PtInRect(&button, position) ? pane : nullptr, false};
         };
-        if (overRecovery(previous) != overRecovery(point)) redraw();
+        if (overControl(previous) != overControl(point)) redraw();
     }
 }
 
 void Window::release(POINT point, GhosttyMouseButton button) {
     input_.hover_ = point;
+    if (input_.scrollbarPane_) {
+        if (button == GHOSTTY_MOUSE_BUTTON_LEFT) cancelDrag();
+        return;
+    }
     if (!input_.pressedLink_.empty()) {
         if (button != GHOSTTY_MOUSE_BUTTON_LEFT) return;
         const bool open = !pastDragThreshold(point) && webLinkAt(*input_.pointerPane_, point) == input_.pressedLink_;
@@ -465,6 +528,11 @@ void Window::releaseAppButton(POINT point, GhosttyMouseButton button) {
 }
 
 void Window::cancelDrag() {
+    if (std::exchange(input_.scrollbarPane_, nullptr)) {
+        input_.scrollbarPage_ = 0;
+        KillTimer(window_, ScrollPageTimer);
+        redraw();
+    }
     for (auto button : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
         if (input_.pointerButtons_.test(button)) releaseAppButton(input_.hover_, button);
     input_.dividerDrag_ = input_.pointerPane_ = nullptr;
@@ -483,6 +551,8 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
     auto mod = modifiers();
     auto* selected = input_.pointerButtons_.any() ? input_.pointerPane_ : paneAt(*sessions_.tabs_[sessions_.active_].root, point);
     const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
+    const auto bar = target ? scrollbarLayout(*selected) : ScrollbarLayout{};
+    const bool overScrollbar = !input_.pointerButtons_.any() && PtInRect(&bar.track, point);
     if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
         (config_.shortcutStyle != ShortcutStyle::Tui || !target ||
          (mod & GHOSTTY_MODS_SHIFT) || !selected->terminal->mouseReporting())) {
@@ -505,8 +575,12 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
     const auto [x, y] = contentPoint(*selected, point);
     while (steps) {
         bool up = steps > 0;
-        selected->terminal->wheel(up, mod, static_cast<float>(x), static_cast<float>(y), input_.pointerButtons_.any(),
-                                  horizontal);
+        if (overScrollbar) {
+            if (!horizontal) selected->terminal->scroll(up ? -3 : 3);
+        } else {
+            selected->terminal->wheel(up, mod, static_cast<float>(x), static_cast<float>(y),
+                                      input_.pointerButtons_.any(), horizontal);
+        }
         steps += up ? -1 : 1;
     }
     redraw();
@@ -633,7 +707,12 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     case ShortcutAction::ResetZoom: zoomFont(0); break;
     case ShortcutAction::ScrollUp:
     case ShortcutAction::ScrollDown:
-        if (auto* current = terminal()) current->scroll(*action == ShortcutAction::ScrollUp ? -12 : 12);
+        if (auto* current = terminal()) current->scrollPage(*action == ShortcutAction::ScrollUp ? -1 : 1);
+        redraw();
+        break;
+    case ShortcutAction::ScrollTop:
+    case ShortcutAction::ScrollBottom:
+        if (auto* current = terminal()) current->scrollTo(*action == ShortcutAction::ScrollBottom ? 1. : 0.);
         redraw();
         break;
     case ShortcutAction::PreviousPrompt:

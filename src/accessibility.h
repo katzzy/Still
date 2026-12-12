@@ -10,6 +10,11 @@
 #include <vector>
 
 inline constexpr UINT AccessibilityInvoke = WM_APP + 3;
+inline constexpr UINT AccessibilityScroll = WM_APP + 4;
+enum AccessibleScrollAction : WPARAM {
+    AccessibilityLineUp, AccessibilityLineDown, AccessibilityPageUp, AccessibilityPageDown, AccessibilitySetScroll,
+};
+inline constexpr WPARAM AccessibilityScrollScale = 1000000;
 
 struct AccessibleText {
     struct Row {
@@ -37,6 +42,8 @@ struct AccessibleItem {
     bool focused = false;
     bool selected = false;
     std::shared_ptr<const AccessibleText> text;
+    std::wstring status;
+    double scrollPercent = UIA_ScrollPatternNoScroll, scrollViewSize = 100.;
 };
 
 struct AccessibilitySnapshot {
