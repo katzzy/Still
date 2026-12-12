@@ -504,6 +504,30 @@ bool testProgrammingLigatures(HWND hwnd) {
     return true;
 }
 
+bool testSettingsSelector(HWND selector, const Config& config) {
+    RECT area{};
+    if (!selector || !GetClientRect(selector, &area)) return false;
+    const auto screen = GetDC(selector);
+    if (!screen) return false;
+    const auto dc = CreateCompatibleDC(screen);
+    const auto bitmap = CreateCompatibleBitmap(screen, area.right, area.bottom);
+    ReleaseDC(selector, screen);
+    bool themed = false;
+    if (dc && bitmap) {
+        const auto previous = SelectObject(dc, bitmap);
+        SendMessageW(selector, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
+        const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
+        themed = highContrastEnabled() ? sample == GetSysColor(COLOR_WINDOW) :
+            sample == winColor(blend(config.background, config.foreground, 7)) ||
+            sample == winColor(blend(config.background, config.foreground, 13));
+        SelectObject(dc, previous);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    return themed && (GetWindowLongPtrW(selector, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&
+           SendMessageW(selector, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(selector, CB_GETCURSEL, 0, 0) == 0;
+}
+
 bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
     const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
     const auto folder = root / L"Still Terminal";
@@ -529,7 +553,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     };
     const UINT_PTR session = terminal.id();
     TerminalTestAccess::output(terminal, "\x1b]11;#202122\x07");
-    const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont-size=15\r\npadding=7\r\nbackground=#102030\r\n[other]\r\nvalue=keep\r\n") &&
+    const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont=\r\nfont-size=15\r\npadding=7\r\nbackground=#102030\r\n[other]\r\nvalue=keep\r\n") &&
                          await([] { return activeConfig()->points == 15 && activeConfig()->padding == 7; });
     const auto oscColor = terminal.frame().background;
     const bool oscPreserved = oscColor == 0x202122;
@@ -543,6 +567,19 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     };
     const bool invalid = write(path, "[terminal]\r\nfont-size=broken\r\n") &&
                          await(warned) && activeConfig()->points == 15;
+    bool effectiveSettings = false;
+    if (const auto dialog = openSettings(window, *activeConfig())) {
+        wchar_t font[64]{}, points[8]{};
+        GetDlgItemTextW(dialog, 200, font, static_cast<int>(std::size(font)));
+        GetDlgItemTextW(dialog, 201, points, static_cast<int>(std::size(points)));
+        const auto selector = GetDlgItem(dialog, 202);
+        effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
+                            SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
+                            testSettingsSelector(selector, *activeConfig());
+        DestroyWindow(dialog);
+    }
+    if (!effectiveSettings)
+        std::fputs("Settings should show applied values and paint its selector and Still icon.\n", stderr);
     const bool replaced = write(replacement, "; preserve\r\n[terminal]\r\nfont-size=18\r\n[other]\r\nvalue=keep\r\n"
                                 "[profile:Example]\r\nexecutable=cmd.exe\r\narguments=\"C:\\Path With Spaces\\file.txt\"\r\n") &&
         MoveFileExW(replacement.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) &&
@@ -576,7 +613,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         std::fprintf(stderr, "Config checks (initial, invalid, replaced, conflict, saved, preserved, deleted, recreated, restored): "
                      "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
                      deleted, recreated, restored);
-    return initial && oscPreserved && palette && invalid && replaced && conflict && saved && preserved &&
+    return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            deleted && recreated && restored && terminal.id() == session;
 }
 

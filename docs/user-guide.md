@@ -77,7 +77,7 @@ For a trusted launch profile, use `clipboard-write=on` to let the focused pane r
 
 ### Edit settings
 
-Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Choose **Apply** to save changes and continue editing, or **OK** to save and close.
+Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
 
 The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If a value is invalid, the last valid configuration stays active and the settings window shows the error. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
 

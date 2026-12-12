@@ -660,7 +660,18 @@ void openConfigFile(HWND owner) {
 }
 
 void Window::openConfig() {
-    openSettings(window_, config_);
+    openSettings(window_, settingsConfig(window_).value_or(config_));
+}
+
+std::optional<Config> Window::settingsConfig(HWND owner) {
+    if (!owner || reinterpret_cast<WNDPROC>(GetClassLongPtrW(owner, GCLP_WNDPROC)) != procedure)
+        return std::nullopt;
+    const auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
+    if (!state || state->destroyed_) return std::nullopt;
+    auto config = state->config_;
+    if (state->graphicsReady_ && !state->graphics_.fontFamily().empty())
+        config.font = state->graphics_.fontFamily();
+    return config;
 }
 
 void Window::showConfigStatus(const std::wstring& error) {
@@ -1208,7 +1219,7 @@ Window::~Window() {
 
 bool registerWindowClass(HINSTANCE module) {
     instance = module;
-    auto icon = LoadIconW(instance, MAKEINTRESOURCEW(101));
+    auto icon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_STILL));
     WNDCLASSEXW window{};
     window.cbSize = sizeof(window);
     window.style = CS_DBLCLKS;

@@ -28,6 +28,7 @@ public:
     int cellWidth() const { return cellWidth_; }
     int cellHeight() const { return cellHeight_; }
     UINT fontDpi() const { return dpi_; }
+    const std::wstring& fontFamily() const { return font_; }
 
     void fill(D2D1_RECT_F rectangle, uint32_t color);
     void round(D2D1_RECT_F rectangle, float radius, uint32_t color);

@@ -1,5 +1,7 @@
 #pragma once
 
+#define IDI_STILL 101
+
 #define IDD_PASTE_REVIEW 201
 #define IDD_SETTINGS 202
 #define IDC_PASTE_TEXT 1001
