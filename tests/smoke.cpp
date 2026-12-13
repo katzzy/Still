@@ -130,11 +130,9 @@ void command(Terminal& term, std::wstring_view text) {
 }
 
 std::wstring testPowerShell7(const Config& config) {
-    wchar_t fixture[32768]{};
-    const auto length = GetEnvironmentVariableW(L"STILL_TEST_PWSH", fixture, std::size(fixture));
-    if (length) {
-        require(length < std::size(fixture) && isProfileExecutable(fixture), "STILL_TEST_PWSH must point to a PowerShell 7 executable or alias");
-        return {fixture, length};
+    if (auto fixture = environment(L"STILL_TEST_PWSH"); !fixture.empty()) {
+        require(isProfileExecutable(fixture), "STILL_TEST_PWSH must point to a PowerShell 7 executable or alias");
+        return fixture;
     }
     auto path = shellPath(Shell::PowerShell7, config);
     if (path.empty()) std::cerr << "Skipping optional PowerShell 7 path (set STILL_TEST_PWSH to exercise an alias)\n";
