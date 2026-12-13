@@ -80,6 +80,18 @@ OSC 52 writes Unicode text to the Windows clipboard by default. When a program i
 
 The Paste shortcut continues to offer multiline confirmation. Native Windows apps such as Codex CLI can use the Windows clipboard directly for image attachments. Terminal title reporting via CSI 21 t defaults to off and can be enabled with `title-report=on`.
 
+## Updates
+
+Still checks its GitHub releases in the background when the terminal is open. A dot beside **+** means an update is available. Open the launch menu and select **Update available** to view the release and choose the installer or portable ZIP.
+
+In **Settings → Startup**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
+
+- **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel=auto`).
+- **Stable only** checks for stable releases (`update-channel=stable`).
+- **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
+
+Checks run once a day, with a retry after four hours if GitHub is unreachable. Use **Check for updates…** in the launch menu to check immediately. To turn off automatic checks, set **Check for updates** to **Off**, or set `check-for-updates=off` under `[terminal]`.
+
 ## Configuration file
 
 ### Edit settings

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(StillTerminal VERSION 0.4.8 LANGUAGES C CXX RC)
-set(STILL_VERSION_SUFFIX "-beta.1")
+set(STILL_VERSION_SUFFIX "-beta.2")
 set(STILL_RELEASE_VERSION "${PROJECT_VERSION}${STILL_VERSION_SUFFIX}")
 set(STILL_FILE_FLAGS 0)
 if(STILL_VERSION_SUFFIX)
@@ -137,12 +137,12 @@ function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config.cpp src/config_document.cpp src/graphics.cpp src/text_atlas.cpp src/benchmark.cpp
     src/accessibility.cpp src/accessibility_text.cpp src/diagnostics.cpp src/keyboard.cpp src/window.cpp src/window_layout.cpp
     src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
-    src/window_config.cpp src/window_settings.cpp
+    src/window_config.cpp src/window_settings.cpp src/updates.cpp
     src/window_benchmark.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi
-    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore)
+    imm32 comctl32 comdlg32 shell32 advapi32 shlwapi user32 gdi32 ole32 oleaut32 uiautomationcore winhttp)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
 

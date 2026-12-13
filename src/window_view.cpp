@@ -1,4 +1,5 @@
 #include "window.h"
+#include "updates.h"
 
 #include <cmath>
 #include <utility>
@@ -276,6 +277,17 @@ void Window::paint(HDC dc) {
     const float arrow = static_cast<float>(scale(3));
     graphics_.line(sx - arrow, py - arrow / 2, sx, py + arrow / 2, menuHovered ? foreground : muted);
     graphics_.line(sx, py + arrow / 2, sx + arrow, py - arrow / 2, menuHovered ? foreground : muted);
+    if (!availableUpdate().empty()) {
+        const float x = static_cast<float>(chrome_.shellMenu.right - scale(6));
+        const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
+        const float dot = static_cast<float>(scale(2));
+        if (highContrast_) {
+            const float backing = dot + static_cast<float>(scale(1));
+            graphics_.round({x - backing, y - backing, x + backing, y + backing}, backing, systemColor(COLOR_WINDOW));
+        }
+        graphics_.round({x - dot, y - dot, x + dot, y + dot}, dot,
+                        highContrast_ ? systemColor(COLOR_WINDOWTEXT) : foreground);
+    }
     graphics_.label(L"‹", bounds(chrome_.previous), muted);
     graphics_.label(L"›", bounds(chrome_.next), muted);
     for (int i = 0; i < 3; ++i) {

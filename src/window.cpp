@@ -2,6 +2,7 @@
 #include "diagnostics.h"
 #include "terminal_runtime.h"
 #include "resource.h"
+#include "updates.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -100,6 +101,8 @@ constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
 constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
 constexpr WPARAM ShowSettings = static_cast<WPARAM>(-4);
+constexpr WPARAM CheckUpdates = static_cast<WPARAM>(-6);
+constexpr WPARAM OpenUpdate = static_cast<WPARAM>(-7);
 static LPARAM configGeneration = 0;
 static std::wstring configWarning;
 HINSTANCE instance;
@@ -508,6 +511,10 @@ void Window::openShellMenu() {
                       !powerShell7 && !powerShell7Alias().empty());
     popup->append(L"Settings…", ShowSettings);
     if (!configWarning.empty()) popup->append(L"Config.ini needs attention", ShowSettings - 1, false, false);
+    if (const auto version = availableUpdate(); !version.empty())
+        popup->append(L"Update available · " + std::wstring(version), OpenUpdate);
+    if (updateCheckInProgress()) popup->append(L"Checking for updates…", CheckUpdates, false, false);
+    else popup->append(L"Check for updates…", CheckUpdates);
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
     if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) popup_ = std::move(popup);
@@ -709,6 +716,14 @@ void Window::showConfigStatus(const std::wstring& error) {
     }, 0);
 }
 
+void Window::redrawUpdateStatus() {
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM) -> BOOL {
+        if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
+            InvalidateRect(handle, nullptr, FALSE);
+        return TRUE;
+    }, 0);
+}
+
 bool Window::applyConfig(const Config& config, Config* active, const std::vector<ShortcutBinding>* parsedBindings) {
     static_assert(std::is_nothrow_move_assignable_v<Config>);
     struct Update {
@@ -784,6 +799,7 @@ bool Window::applyConfig(const Config& config, Config* active, const std::vector
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(window.config_, update.colorsChanged); });
     }
     if (active) *active = std::move(*nextActive);
+    setUpdatePreferences(config.automaticUpdateChecks, config.updateChannel);
 
     for (const auto& update : updates) {
         if (!current(update)) continue;
@@ -838,6 +854,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case ShellChosen: {
         if (destroyed_ || closeReviewActive_ || lparam != configGeneration) return 0;
         if (wparam == ShowSettings) openConfig();
+        else if (wparam == CheckUpdates && !updateCheckInProgress()) checkForUpdates(window_);
+        else if (wparam == OpenUpdate) openUpdateRelease(window_);
         else if (wparam == AddGitBash) {
             if (locateBash()) newTab({}, Shell::Bash);
         } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
@@ -1346,11 +1364,14 @@ bool registerWindowClass(HINSTANCE module) {
 
 int runWindowApplication(LaunchOptions options, Config config) {
     startConfigMonitor(config);
+    const bool automaticUpdateChecks = config.automaticUpdateChecks;
+    const auto updateChannel = config.updateChannel;
     openWindow(std::move(options), std::move(config));
     if (!windows) {
         stopConfigMonitor();
         return 1;
     }
+    startUpdateChecks(automaticUpdateChecks, updateChannel);
     MSG message{};
     BOOL status;
     ULONGLONG nextMaintenance = 0;
@@ -1371,11 +1392,13 @@ int runWindowApplication(LaunchOptions options, Config config) {
         if (status <= 0) break;
         if (translateSettings(message)) continue;
         auto root = GetAncestor(message.hwnd, GA_ROOT);
-        auto* state = root ? reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA)) : nullptr;
+        auto* state = root && reinterpret_cast<WNDPROC>(GetClassLongPtrW(root, GCLP_WNDPROC)) == Window::procedure
+            ? reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA)) : nullptr;
         if (state && state->pretranslate(message)) continue;
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    stopUpdateChecks();
     stopConfigMonitor();
     return status < 0 ? 1 : static_cast<int>(message.wParam);
 }

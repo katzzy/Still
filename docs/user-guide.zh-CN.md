@@ -80,6 +80,18 @@ OSC 52 默认允许写入 Unicode 文本。焦点分屏中的程序请求读取�
 
 Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生应用仍可直接使用 Windows 剪贴板附加图片。CSI 21 t 的窗口标题回报默认关闭，可通过 `title-report=on` 开启。
 
+## 更新
+
+Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示圆点时，表示有新版本。打开菜单并选择 **Update available**，即可查看发布页并选择安装包或便携版 ZIP。
+
+在 **Settings → Startup** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
+
+- **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel=auto`）。
+- **Stable only** 只检查正式发布（`update-channel=stable`）。
+- **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
+
+自动检查每天运行一次，遇到网络故障时会在四小时后重试。也可以在启动菜单中选择 **Check for updates…** 立即检查。要关闭自动检查，请将 **Check for updates** 设为 **Off**，或在 `[terminal]` 下设置 `check-for-updates=off`。
+
 ## 配置文件
 
 ### 打开并编辑配置

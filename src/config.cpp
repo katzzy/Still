@@ -146,6 +146,11 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
         if (same(value, L"always")) return ConfirmCloseSurface::Always;
         return std::nullopt;
     };
+    const auto updateChannel = [&](const std::wstring& value) -> std::optional<UpdateChannel> {
+        for (const auto channel : {UpdateChannel::Automatic, UpdateChannel::Stable, UpdateChannel::Prerelease})
+            if (same(value, updateChannelKey(channel))) return channel;
+        return std::nullopt;
+    };
     if (strict) {
         for (const auto& [key, value] : terminal) {
             bool valid = true;
@@ -164,11 +169,13 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"input-mode")) valid = same(value, L"native") || same(value, L"vt");
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
+            else if (same(key, L"update-channel")) valid = updateChannel(value).has_value();
             else if (same(key, L"clipboard-read") || same(key, L"clipboard-write"))
                 valid = clipboardPolicy(value, same(key, L"clipboard-read")).has_value();
             else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
                      same(key, L"kitty-image-previews") || same(key, L"shell-integration") ||
-                     same(key, L"shell-integration-cursor") || same(key, L"title-report"))
+                     same(key, L"shell-integration-cursor") || same(key, L"title-report") ||
+                     same(key, L"check-for-updates"))
                 valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
                 error = L"Invalid value for [terminal] " + key + L".";
@@ -193,6 +200,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.shortcuts = std::move(sectionValues(L"shortcuts"));
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");
+    config.automaticUpdateChecks = !same(setting(L"check-for-updates"), L"off");
+    config.updateChannel = updateChannel(setting(L"update-channel")).value_or(config.updateChannel);
     config.confirmCloseSurface = confirmClose(setting(L"confirm-close-surface")).value_or(config.confirmCloseSurface);
     config.scrollOnInput = !same(setting(L"scroll-on-input"), L"off");
     config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
