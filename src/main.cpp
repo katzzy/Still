@@ -123,6 +123,13 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
                     L"Still Terminal", MB_OK | MB_ICONERROR);
         return 1;
     }
+    struct WindowApartment {
+        const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        ~WindowApartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+    } apartment;
+    if (FAILED(apartment.result))
+        diagnose(DiagnosticOperation::Startup, DiagnosticDomain::HResult, static_cast<uint32_t>(apartment.result), 0,
+                 L"Could not initialize COM on the window thread.");
     if (!registerWindowClass(module)) return 1;
 #ifdef STILL_WINDOW_TESTS
     return runWindowTests(simulateTimeout, graphicsOnly, configReload);

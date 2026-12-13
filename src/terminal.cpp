@@ -230,8 +230,13 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         }
         if (next.state != TerminalProgress::None) {
             next.percent = previous.percent;
-            if (report->progress >= 0 && next.state != TerminalProgress::Indeterminate)
+            const bool blocked = next.state == TerminalProgress::Error || next.state == TerminalProgress::Paused;
+            if ((blocked && report->progress > 0) || (next.state == TerminalProgress::Normal && report->progress >= 0)) {
                 next.percent = static_cast<uint8_t>(std::min<int>(report->progress, 100));
+            } else if (blocked && !next.percent) {
+                // Match Windows Terminal's visible minimum for an error or pause with no progress yet.
+                next.percent = 10;
+            }
         }
         if (previous != next) {
             self.progress_ = next;
