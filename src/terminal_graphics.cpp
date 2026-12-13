@@ -443,10 +443,11 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         still::AnimatedRaster animation;
         const auto signature = still::view({bytes.data(), bytes.size()});
         if (signature.starts_with("GIF")) animation = still::decodeAnimation(bytes);
+        if (cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
         auto raster = !animation.frames.empty() ? std::move(animation.frames.front().image) :
-            signature.starts_with("%PDF-") ? still::decodePdf(bytes) : still::decodeRaster(bytes);
+            signature.starts_with("%PDF-") ? still::decodePdf(bytes, cancelled) : still::decodeRaster(bytes);
         if (raster.bgra.empty() && !cancelled) {
-            animation = still::decodeVideo(bytes);
+            animation = still::decodeVideo(bytes, cancelled);
             if (!animation.frames.empty()) raster = std::move(animation.frames.front().image);
         }
         return std::pair{std::move(raster), std::move(animation)};

@@ -117,7 +117,6 @@ struct ShortcutBinding {
 struct PopupMenu;
 std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured);
 std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error = nullptr);
-std::wstring shortcutConfigError(const Config& config);
 std::wstring_view shortcutName(size_t index);
 std::wstring shortcutChord(WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods);
@@ -161,12 +160,15 @@ public:
     static void maintainWindows();
     static bool applyConfig(const Config& config, Config* active = nullptr,
                             const std::vector<ShortcutBinding>* bindings = nullptr);
+    static std::wstring configSaveError(const Config& config);
     static std::optional<Config> settingsConfig(HWND owner);
     static void showConfigStatus(const std::wstring& error);
     static void redrawUpdateStatus();
     bool pretranslate(const MSG& message);
 
 private:
+    static bool updateConfig(const Config& config, Config* active,
+                             const std::vector<ShortcutBinding>* parsedBindings, bool validateOnly);
 #ifdef STILL_WINDOW_TESTS
     friend int runWindowTests(bool, bool, bool);
 #endif
@@ -225,6 +227,7 @@ private:
     void closeWindowSessions();
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    void paintHeader(int width, uint32_t background, uint32_t foreground);
     void paintScrollbar(const Pane& pane, const Frame& frame);
     void paintTabProgress(RECT tab, TerminalProgress progress, uint32_t background, uint32_t foreground,
                           ULONGLONG now);

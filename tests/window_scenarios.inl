@@ -904,7 +904,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool replaced = write(replacement, "\xef\xbb\xbf; preserve\r\n[terminal]\r\nfont-size=18\r\n"
                                 "FONT-SIZE=25\r\n[other]\r\nvalue=keep\r\n"
                                 "[profile:Example]\r\nexecutable=unavailable.exe\r\nclipboard-write=allow\r\n"
-                                "input-mode=vt\r\n[environment:Example]\r\nProbe=first\n[PROFILE:example]\n"
+                                "input-mode=vt\r\nshift-enter=CTRL-J\r\n[environment:Example]\r\nProbe=first\n[PROFILE:example]\n"
                                 "EXECUTABLE=cmd.exe\nCLIPBOARD-WRITE=deny\ninput-mode=\n"
                                 "arguments=\"C:\\Path With Spaces\\file.txt\"\r\n"
                                 "[ENVIRONMENT:EXAMPLE]\r\nPROBE=last\r\n") &&
@@ -915,6 +915,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         activeConfig()->profiles.front().executable == L"cmd.exe" &&
         activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Deny &&
         activeConfig()->profiles.front().keyboardMode == KeyboardMode::Vt &&
+        activeConfig()->profiles.front().shiftEnterAsCtrlJ &&
         activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"last"}};
     std::wstring writeError;
     ConfigConflict conflictDetail;
@@ -943,7 +944,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         if (!write(path, content)) return false;
         ConfigConflict unexpected;
         const bool saved = saveConfigEdits({{L"terminal", L"padding", L"9", L"13"}}, writeError,
-                                           ConfigSave::CheckConflicts, &unexpected, shortcutConfigError);
+                                           ConfigSave::CheckConflicts, &unexpected, Window::configSaveError);
         const auto disk = readConfigDocument(configPath(), writeError);
         return !saved && disk && disk->bytes == content && await(warned) && activeConfig()->padding == 9;
     };
@@ -954,6 +955,13 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         shortcutFor(ShortcutStyle::Mac, readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
     if (!profileConflict || !invalidShortcut || !duplicateShortcut || !validShortcut)
         std::fputs("Effective profile conflict and merged shortcut validation must agree with hot reload.\n", stderr);
+    const std::string unavailableFont = "[terminal]\r\npadding=9\r\nfont=Still Test Uninstalled Font\r\n";
+    const bool rejectedFont = write(path, unavailableFont) &&
+        !saveConfigEdits({{L"terminal", L"padding", L"9", L"13"}}, writeError, ConfigSave::CheckConflicts,
+                         nullptr, Window::configSaveError) && writeError.find(L"monospaced") != std::wstring::npos &&
+        readConfigDocument(configPath(), writeError).value_or(ConfigDocument{}).bytes == unavailableFont &&
+        await(warned) && activeConfig()->padding == 9;
+    if (!rejectedFont) std::fputs("A settings save must preflight the externally changed font before writing.\n", stderr);
     const bool deleted = DeleteFileW(path.c_str()) && await(warned) && activeConfig()->padding == 9;
     const bool recreated = write(path, "[terminal]\r\npadding=11\r\n") &&
                            await([&] { return !warned() && activeConfig()->padding == 11; });
@@ -972,11 +980,15 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
                      deleted, recreated, restored);
     return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
-           profileConflict && invalidShortcut && duplicateShortcut && validShortcut &&
+           profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont &&
            deleted && recreated && restored && terminal.id() == session;
 }
 
 bool testUpdateReleaseSelection() {
+    if (!testUpdateRequestRecovery() || !testPartialUpdateFeed()) {
+        std::fputs("Update checks must recover lost completions and preserve releases from incomplete feeds.\n", stderr);
+        return false;
+    }
     constexpr auto previews = LR"([
         {"tag_name":"v0.5.0-beta.10","draft":false,"prerelease":true},
         {"tag_name":"v0.5.0-beta.9","draft":false,"prerelease":true},
@@ -1060,8 +1072,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         }
         if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.sessions_.retired_.empty() ||
             !window.sessions_.retired_.front()->shutdownOverdue() ||
+            diagnosticSummary().find(L"Closing ConPTY") == std::wstring::npos ||
             last.terminal()->paste(L"echo STILL-SHUTDOWN-ISOLATED", false) != PasteResult::Queued) {
             std::fputs("A stalled session should stay isolated while another window accepts input.\n", stderr);
+            return 3;
+        }
+        last.newTab();
+        if (last.sessions_.tabs_.size() != 2) {
+            std::fputs("Another window should still be able to open a session after a shutdown timeout.\n", stderr);
             return 3;
         }
         SendMessageW(other, WM_CLOSE, 0, 0);
@@ -1668,6 +1686,62 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return ok;
             };
             if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
+                return false;
+            const auto testHeaderColors = [&] {
+                constexpr uint32_t background = 0x15171b, foreground = 0xe2e4e9;
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
+                const auto offset = window.scale(5);
+                const POINT tabFill{(tab.left + tab.right) / 2, tab.top + window.scale(3)};
+                const POINT plus{window.chrome_.plus.left + offset, window.chrome_.plus.top + offset};
+                const POINT close{window.chrome_.caption[2].left + offset, offset};
+                const auto systemRgb = [](int index) {
+                    const auto color = GetSysColor(index);
+                    return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
+                };
+                const bool savedContrast = window.highContrast_;
+                const auto savedHover = window.input_.hover_;
+                const auto savedHot = window.input_.captionHot_, savedPressed = window.input_.captionPressed_;
+                const auto screenshots = environment(L"STILL_TEST_HEADER_SCREENSHOTS");
+                const auto draw = [&](bool contrast, bool pressed) {
+                    window.highContrast_ = contrast;
+                    window.input_.hover_ = plus;
+                    window.input_.captionHot_ = 2;
+                    window.input_.captionPressed_ = pressed ? 2 : -1;
+                    if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.paintHeader(client.right, background, foreground);
+                    const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
+                    if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
+                    if (!screenshots.empty() && !pressed) {
+                        const auto name = contrast ? L"header-high-contrast.bmp" : L"header-dark.bmp";
+                        const auto height = window.header();
+                        const auto bytes = static_cast<DWORD>(client.right * height * sizeof(uint32_t));
+                        constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+                        const BITMAPFILEHEADER fileHeader{0x4d42, offset + bytes, 0, 0, offset};
+                        const BITMAPINFOHEADER bitmapInfo{sizeof(BITMAPINFOHEADER), client.right, -height, 1, 32,
+                                                          BI_RGB, bytes, 0, 0, 0, 0};
+                        std::ofstream file(std::filesystem::path(screenshots) / name, std::ios::binary);
+                        file.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
+                        file.write(reinterpret_cast<const char*>(&bitmapInfo), sizeof(bitmapInfo));
+                        file.write(reinterpret_cast<const char*>(pixels.data()), bytes);
+                        if (!file) return false;
+                    }
+                    const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
+                    const auto highlight = systemRgb(COLOR_HIGHLIGHT);
+                    return rgb({2, 2}) == (contrast ? systemRgb(COLOR_WINDOW) : background) &&
+                           rgb(tabFill) == (contrast ? highlight : blend(background, foreground, 7)) &&
+                           rgb(plus) == (contrast ? highlight : blend(background, foreground, 9)) &&
+                           rgb(close) == (contrast ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
+                };
+                const bool ok = draw(false, false) && draw(true, false) && draw(true, true);
+                window.highContrast_ = savedContrast;
+                window.input_.hover_ = savedHover;
+                window.input_.captionHot_ = savedHot;
+                window.input_.captionPressed_ = savedPressed;
+                return ok;
+            };
+            if (!require(testHeaderColors(), "Title bar uses system colors for selected, hovered and pressed states"))
                 return false;
             mouse(WM_LBUTTONDOWN, bar.thumb);
             if (window.input_.scrollbarPane_ != window.focus() || GetCapture() != hwnd) return false;
