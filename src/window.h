@@ -180,6 +180,8 @@ private:
                            bool hasCodex = false, bool hasClaude = false) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
+    bool needsCloseConfirmation(Pane& root);
+    bool reviewClose(const wchar_t* heading);
     void split(bool stacked);
     void closePane();
     void retire(std::unique_ptr<Pane> pane);
@@ -281,6 +283,7 @@ private:
     std::shared_ptr<ClipboardReadRequest> clipboardRead_;
     std::optional<ClipboardPolicy> clipboardProtocolRead_;
     bool clipboardReviewActive_ = false;
+    bool closeReviewActive_ = false;
     ULONGLONG clipboardDeadline_ = 0;
     UINT_PTR clipboardSession_ = 0;
     bool clipboardTimerFallback_ = false;

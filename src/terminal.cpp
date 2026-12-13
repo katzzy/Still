@@ -397,6 +397,16 @@ std::optional<Terminal::Download> Terminal::takeDownload() {
     return std::exchange(download_, std::nullopt);
 }
 
+bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
+    if (mode == ConfirmCloseSurface::Never || finished()) return false;
+    if (mode == ConfirmCloseSurface::Always) return true;
+    std::lock_guard lock(terminalMutex_);
+    bool atPrompt = false;
+    return !terminal_ ||
+           ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) != GHOSTTY_SUCCESS ||
+           !atPrompt;
+}
+
 void Terminal::finish(std::wstring status, RecoveryAction recovery) {
     {
         std::lock_guard lock(terminalMutex_);

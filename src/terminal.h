@@ -89,6 +89,7 @@ public:
     void start();
     void stop();
     bool finished() const { return done_; }
+    bool needsCloseConfirmation(ConfirmCloseSurface mode);
     bool shutdownOverdue() const;
     UINT_PTR id() const { return id_; }
     Shell shell() const { return shell_; }

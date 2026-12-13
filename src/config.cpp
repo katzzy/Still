@@ -116,6 +116,12 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
         if (same(value, L"deny") || same(value, L"off")) return ClipboardPolicy::Deny;
         return std::nullopt;
     };
+    const auto confirmClose = [&](const std::wstring& value) -> std::optional<ConfirmCloseSurface> {
+        if (same(value, L"true")) return ConfirmCloseSurface::Running;
+        if (same(value, L"false")) return ConfirmCloseSurface::Never;
+        if (same(value, L"always")) return ConfirmCloseSurface::Always;
+        return std::nullopt;
+    };
     if (strict) {
         error = document.syntaxError();
         if (!error.empty()) return std::nullopt;
@@ -135,6 +141,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"input-mode")) valid = same(value, L"native") || same(value, L"vt");
+            else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
             else if (same(key, L"clipboard-read") || same(key, L"clipboard-write"))
                 valid = clipboardPolicy(value, same(key, L"clipboard-read")).has_value();
             else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
@@ -170,6 +177,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.shortcuts = document.section(L"shortcuts");
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");
+    config.confirmCloseSurface = confirmClose(setting(L"confirm-close-surface")).value_or(config.confirmCloseSurface);
     config.scrollOnInput = !same(setting(L"scroll-on-input"), L"off");
     config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
     config.shellIntegration = _wcsicmp(setting(L"shell-integration").c_str(), L"off") != 0;
