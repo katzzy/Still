@@ -36,7 +36,10 @@ void Window::beginSessionSwitch() {
 }
 
 void Window::finishSessionSwitch() {
-    if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+    if (auto* current = terminal()) {
+        current->focus(activated_ && GetFocus() == window_);
+        if (activated_) current->notifyPendingDownload();
+    }
     if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
     resetCursorBlink();
     if (searching()) search(false);

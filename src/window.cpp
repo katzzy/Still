@@ -438,6 +438,47 @@ std::wstring chooseFolder(HWND owner) {
     return folder;
 }
 
+HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8_t> bytes,
+                               const std::function<bool()>& confirmOverwrite) {
+    const auto separator = target.find_last_of(L"\\/");
+    if (separator == target.npos) return E_INVALIDARG;
+    GUID id{};
+    if (const auto result = CoCreateGuid(&id); FAILED(result)) return result;
+    wchar_t suffix[40]{};
+    if (!StringFromGUID2(id, suffix, std::size(suffix))) return E_UNEXPECTED;
+    const auto path = target.substr(0, separator + 1) + L".still-download-" + suffix + L".tmp";
+    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+    struct StagedFile {
+        HANDLE file;
+        const std::wstring& path;
+        bool committed = false;
+        ~StagedFile() {
+            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+            if (!committed) DeleteFileW(path.c_str());
+        }
+    } staged{file, path};
+    while (!bytes.empty()) {
+        DWORD written = 0;
+        if (!WriteFile(file, bytes.data(), static_cast<DWORD>(std::min<size_t>(bytes.size(), 1024 * 1024)),
+                       &written, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+        if (!written) return STG_E_WRITEFAULT;
+        bytes = bytes.subspan(written);
+    }
+    if (!FlushFileBuffers(file)) return HRESULT_FROM_WIN32(GetLastError());
+    if (!CloseHandle(file)) return HRESULT_FROM_WIN32(GetLastError());
+    staged.file = INVALID_HANDLE_VALUE;
+    if (!MoveFileExW(path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const auto error = GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return HRESULT_FROM_WIN32(error);
+        if (!confirmOverwrite()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (!MoveFileExW(path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING))
+            return HRESULT_FROM_WIN32(GetLastError());
+    }
+    staged.committed = true;
+    return S_OK;
+}
+
 void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
     const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     struct Apartment {
@@ -451,7 +492,7 @@ void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
                                        IID_PPV_ARGS(&dialog));
         if (FAILED(result)) return result;
         if (FAILED(result = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
-                                               FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN))) return result;
+                                               FOS_NOREADONLYRETURN))) return result;
         if (FAILED(result = dialog->SetTitle(L"Save terminal download"))) return result;
         if (FAILED(result = dialog->SetFileName(download.name.c_str()))) return result;
         if (FAILED(result = dialog->Show(owner))) return result;
@@ -460,16 +501,11 @@ void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
         PWSTR path = nullptr;
         if (FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return result;
         const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(path, CoTaskMemFree);
-        const auto file = CreateFileW(selected.get(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                                      FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
-        DWORD written = 0;
-        const auto size = static_cast<DWORD>(download.bytes.size());
-        const auto ok = WriteFile(file, download.bytes.data(), size, &written, nullptr);
-        const auto error = ok ? ERROR_SUCCESS : GetLastError();
-        CloseHandle(file);
-        if (!ok) return HRESULT_FROM_WIN32(error);
-        return written == size ? S_OK : STG_E_WRITEFAULT;
+        return commitTerminalDownload(selected.get(), download.bytes, [&] {
+            const auto message = L"Replace the existing file?\n\n" + std::wstring(selected.get());
+            return MessageBoxW(owner, message.c_str(), L"Save terminal download",
+                               MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+        });
     };
     const auto result = save();
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
@@ -483,7 +519,8 @@ void Window::openShellMenu() {
         if (shellMenu) return;
     }
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, configGeneration);
-    populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), !shellPath(Shell::PowerShell7, config_).empty(),
+    const bool powerShell7 = !shellPath(Shell::PowerShell7, config_).empty() || !powerShell7Alias().empty();
+    populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), powerShell7,
                       detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value());
     popup->append(L"Settings…", ShowSettings);
     if (!configWarning.empty()) popup->append(L"Config.ini needs attention", ShowSettings - 1, false, false);
@@ -688,29 +725,50 @@ void Window::showConfigStatus(const std::wstring& error) {
     }, 0);
 }
 
-bool Window::applyConfig(const Config& config) {
+bool Window::applyConfig(const Config& config, Config* active) {
+    static_assert(std::is_nothrow_move_assignable_v<Config>);
     struct Update {
         Window* window;
         Config config;
         std::vector<ShortcutBinding> bindings;
         std::unique_ptr<Graphics> font;
         float points;
+        bool colorsChanged, layoutChanged, keysChanged;
+        HWND handle;
     };
-    std::vector<Window*> windowsToUpdate;
+    struct Enumeration {
+        std::vector<Window*> windows;
+        std::exception_ptr failed;
+    } enumeration;
     EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM context) -> BOOL {
-        if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
-            if (auto* window = reinterpret_cast<Window*>(GetWindowLongPtrW(handle, GWLP_USERDATA));
-                window && !window->destroyed_) reinterpret_cast<std::vector<Window*>*>(context)->push_back(window);
-        return TRUE;
-    }, reinterpret_cast<LPARAM>(&windowsToUpdate));
+        auto& result = *reinterpret_cast<Enumeration*>(context);
+        try {
+            if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
+                if (auto* window = reinterpret_cast<Window*>(GetWindowLongPtrW(handle, GWLP_USERDATA));
+                    window && !window->destroyed_) result.windows.push_back(window);
+            return TRUE;
+        } catch (...) {
+            result.failed = std::current_exception();
+            return FALSE;
+        }
+    }, reinterpret_cast<LPARAM>(&enumeration));
+    if (enumeration.failed) std::rethrow_exception(enumeration.failed);
+    auto nextActive = active ? std::optional(config) : std::nullopt;
     std::vector<Update> updates;
-    for (auto* window : windowsToUpdate) {
+    updates.reserve(enumeration.windows.size());
+    for (auto* window : enumeration.windows) {
         const auto& previous = window->config_;
         const auto points = std::clamp(config.points + window->zoomOffset_,
                                        static_cast<float>(MinFontPoints), static_cast<float>(MaxFontPoints));
-        Update update{window, config, readBindings(config.shortcuts), nullptr, points};
+        Update update{window, config, readBindings(config.shortcuts), nullptr, points,
+                      previous.foreground != config.foreground || previous.background != config.background,
+                      previous.padding != config.padding,
+                      previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts ||
+                          previous.keyboardMode != config.keyboardMode,
+                      window->window_};
         const bool fontChanged = config.font != previous.font;
         if (fontChanged || config.fontLigatures != previous.fontLigatures || points != window->points_) {
+            update.layoutChanged = true;
             update.font = std::make_unique<Graphics>();
             auto fontConfig = config;
             fontConfig.points = points;
@@ -718,15 +776,18 @@ bool Window::applyConfig(const Config& config) {
         }
         updates.push_back(std::move(update));
     }
+    const auto current = [](const Update& update) {
+        return reinterpret_cast<Window*>(GetWindowLongPtrW(update.handle, GWLP_USERDATA)) == update.window &&
+               !update.window->destroyed_;
+    };
+    // Release keys using the old encoder before committing the new settings.
+    for (const auto& update : updates)
+        if (update.keysChanged && current(update)) update.window->releaseKeys();
+
     ++configGeneration;
     for (auto& update : updates) {
+        if (!current(update)) continue;
         auto& window = *update.window;
-        const auto& previous = window.config_;
-        const bool colorsChanged = previous.foreground != config.foreground || previous.background != config.background;
-        const bool layoutChanged = update.font || previous.padding != config.padding;
-        if (previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts ||
-            previous.keyboardMode != config.keyboardMode) window.releaseKeys();
-        if (window.popup_ && window.popup_->window) window.popup_->close(false);
         if (update.font) {
             window.graphics_.adoptFont(*update.font);
             window.points_ = update.points;
@@ -734,16 +795,32 @@ bool Window::applyConfig(const Config& config) {
         window.config_ = std::move(update.config);
         window.bindings_ = std::move(update.bindings);
         for (const auto& tab : window.sessions_.tabs_)
-            visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(config, colorsChanged); });
-        if (colorsChanged && window.searchInput_) {
-            if (const auto brush = CreateSolidBrush(winColor(window.searchColor(0, COLOR_WINDOW)))) {
-                if (window.searchBrush_) DeleteObject(window.searchBrush_);
-                window.searchBrush_ = brush;
+            visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(window.config_, update.colorsChanged); });
+    }
+    if (active) *active = std::move(*nextActive);
+
+    for (const auto& update : updates) {
+        if (!current(update)) continue;
+        try {
+            auto& window = *update.window;
+            if (window.popup_ && window.popup_->window) window.popup_->close(false);
+            if (!current(update)) continue;
+            if (update.colorsChanged && window.searchInput_) {
+                if (const auto brush = CreateSolidBrush(winColor(window.searchColor(0, COLOR_WINDOW)))) {
+                    if (window.searchBrush_) DeleteObject(window.searchBrush_);
+                    window.searchBrush_ = brush;
+                }
+                InvalidateRect(window.searchInput_, nullptr, TRUE);
             }
-            InvalidateRect(window.searchInput_, nullptr, TRUE);
+            if (update.layoutChanged) window.layout();
+            window.redraw();
+        } catch (...) {
+            diagnoseException(DiagnosticOperation::WindowMessage);
+            if (current(update)) {
+                SetTimer(update.handle, StartupTimer, 100, nullptr);
+                InvalidateRect(update.handle, nullptr, FALSE);
+            }
         }
-        if (layoutChanged) window.layout();
-        window.redraw();
     }
     return true;
 }
@@ -788,8 +865,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (const auto profile = resolveLaunchProfile(config_, name)) newTab({}, std::nullopt, &*profile);
             else MessageBoxW(window_, (std::wstring(name) + L" is no longer available.").c_str(),
                              L"Still Terminal", MB_OK | MB_ICONERROR);
-        } else if (wparam < std::size(BuiltinShells)) newTab({}, BuiltinShells[wparam]);
-        else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
+        } else if (wparam < std::size(BuiltinShells)) {
+            const auto shell = BuiltinShells[wparam];
+            if (shell == Shell::PowerShell7) {
+                auto executable = shellPath(shell, config_);
+                if (executable.empty()) executable = powerShell7Alias();
+                newTab({}, shell, nullptr, std::move(executable));
+            } else newTab({}, shell);
+        } else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
             newTab({}, std::nullopt, &config_.profiles[index]);
         return 0;
     }
@@ -992,6 +1075,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (!updated) continue;
             updated->acknowledge();
             updateTabProgress(i);
+            if (updated->takeTitleChange() && sessions_.tabs_[i].focus->terminal.get() == updated) {
+                if (i < chrome_.tabs.size()) InvalidateRect(window_, &chrome_.tabs[i].hit, FALSE);
+                queueAccessibility();
+            }
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             if (updated->takeBell() && !foreground) {
                 sessions_.tabs_[i].attention = true;
@@ -1006,10 +1093,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 }
             }
             const auto owner = window_;
-            auto download = foreground ? updated->takeDownload() : std::nullopt;
             handleClipboardRequests(*updated, foreground);
-            if (download && reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == this)
-                saveTerminalDownload(owner, *download);
+            if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == this &&
+                !destroyed_ && GetForegroundWindow() == owner) {
+                if (auto* current = terminal(); current && current->id() == wparam)
+                    if (auto download = current->takeDownload()) saveTerminalDownload(owner, *download);
+            }
             break;
         }
         return 0;
@@ -1059,7 +1148,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             releaseKeys();
         }
         if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
-        if (terminal()) terminal()->focus(activated_ && GetFocus() == window_);
+        if (auto* current = terminal()) {
+            current->focus(activated_ && GetFocus() == window_);
+            if (activated_) current->notifyPendingDownload();
+        }
         resetCursorBlink();
         redraw();
         break;

@@ -70,7 +70,62 @@ void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32
     placements_.push_back(std::move(placement));
 }
 
-void TerminalGraphics::erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn) {
+void TerminalGraphics::writeText(Terminal& session, std::string_view text) {
+    const auto terminal = session.terminal_;
+    while (!text.empty()) {
+        const auto byte = static_cast<uint8_t>(text.front());
+        if (byte < 32 || byte == 127) {
+            feed(terminal, text.substr(0, 1));
+            text.remove_prefix(1);
+            continue;
+        }
+        const auto row = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+        const auto column = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
+        const auto pending = data<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
+        const bool inMargin = rightMargin_ && column >= leftMargin_ && column < rightMargin_;
+        const auto left = inMargin ? leftMargin_ : 0;
+        const auto right = inMargin ? std::min<unsigned>(rightMargin_, session.appliedSize_.columns)
+                                    : session.appliedSize_.columns;
+        const bool ascii = byte < 127 && data<bool>(terminal, GHOSTTY_TERMINAL_DATA_VT_GROUND);
+        size_t length = 1;
+        if (ascii && !pending && column + 1u < right) {
+            const auto limit = std::min<size_t>(text.size(), right - column - 1);
+            while (length < limit && text[length] >= 32 && text[length] < 127) ++length;
+        }
+        // A wide glyph at the right edge can leave a spacer behind in a row
+        // that is about to scroll. Keep a reference to that row through the write.
+        decltype(Strip::anchor) oldRow;
+        if (!ascii && column + 1u == right) {
+            GhosttyPoint position{};
+            position.tag = GHOSTTY_POINT_TAG_ACTIVE;
+            position.value.coordinate = {column, row};
+            GhosttyTrackedGridRef anchor{};
+            if (ghostty_terminal_grid_ref_track(terminal, position, &anchor) == GHOSTTY_SUCCESS)
+                oldRow.reset(anchor);
+        }
+        feed(terminal, text.substr(0, length));
+        text.remove_prefix(length);
+        if (!data<bool>(terminal, GHOSTTY_TERMINAL_DATA_VT_GROUND)) continue;
+        const auto nextRow = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
+        const auto nextColumn = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
+        const auto nextPending = data<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
+        GhosttyPointCoordinate oldActive{};
+        const bool scrolled = oldRow && (!point(oldRow.get(), GHOSTTY_POINT_TAG_ACTIVE, oldActive) || oldActive.y != row);
+        const bool wrapped = scrolled || nextRow != row || nextColumn < column ||
+            (pending && (ascii || !nextPending));
+        if (wrapped) {
+            GhosttyPointCoordinate old{};
+            if (!pending && oldRow && point(oldRow.get(), GHOSTTY_POINT_TAG_SCREEN, old))
+                erase(session, old.y, old.x, old.x + 1u, GHOSTTY_POINT_TAG_SCREEN);
+            erase(session, nextRow, left, nextColumn + (nextPending || (ascii && nextColumn == left)));
+        } else if (nextColumn != column || ascii || (!pending && nextPending)) {
+            erase(session, row, column, nextColumn + (nextPending || (ascii && nextColumn == column)));
+        }
+    }
+}
+
+void TerminalGraphics::erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn,
+                             GhosttyPointTag tag) {
     if (firstColumn >= endColumn || placements_.empty()) return;
     const auto terminal = session.terminal_;
     const auto active = screen(terminal);
@@ -78,7 +133,7 @@ void TerminalGraphics::erase(Terminal& session, unsigned row, uint32_t firstColu
         if (placement.screen != active) continue;
         for (auto& strip : placement.strips) {
             GhosttyPointCoordinate position{};
-            if (!point(strip.anchor.get(), GHOSTTY_POINT_TAG_ACTIVE, position) || position.y != row) continue;
+            if (!point(strip.anchor.get(), tag, position) || position.y != row) continue;
             const auto cell = static_cast<int32_t>(placement.cellWidth);
             const auto first = (static_cast<int32_t>(firstColumn) - position.x) * cell;
             const auto end = (static_cast<int32_t>(endColumn) - position.x) * cell;

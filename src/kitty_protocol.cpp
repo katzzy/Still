@@ -67,7 +67,7 @@ bool supportedKittyValue(char action, char key, std::string_view value) {
 
 }
 
-void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence) {
+void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock) {
     auto payload = sequence;
     auto control = part(payload, ';');
     auto keys = kittyKeys(control);
@@ -165,9 +165,11 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence)
         return;
     }
     if (file) {
-        const auto name = base64(payload);
-        bytes = still::readKittyImage(still::view({name.data(), name.size()}),
-                                      number(keys['O']), number(keys['S']), medium == "t");
+        bytes = runImageJob(session, lock,
+            [name = base64(payload), offset = number(keys['O']), size = number(keys['S']), temporary = medium == "t"]
+            (const std::atomic_bool& cancelled) {
+                return still::readKittyImage(still::view({name.data(), name.size()}), offset, size, temporary, cancelled);
+            });
     } else if (medium.empty() || medium == "d") bytes = base64(payload);
     if (bytes.empty()) {
         reply(kittyId(keys), medium.empty() || medium == "d"

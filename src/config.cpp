@@ -396,13 +396,15 @@ std::wstring findPowerShell7() {
         auto path = (folder / L"pwsh.exe").wstring();
         if (isPowerShell7(path)) return path;
     }
-    const auto local = environment(L"LOCALAPPDATA");
-    if (!local.empty()) {
-        auto alias = local + L"\\Microsoft\\WindowsApps\\pwsh.exe";
-        if (isAppExecutionAlias(alias)) return alias;
-    }
     return {};
 }
+}
+
+std::wstring powerShell7Alias() {
+    const auto local = environment(L"LOCALAPPDATA");
+    if (local.empty()) return {};
+    auto alias = local + L"\\Microsoft\\WindowsApps\\pwsh.exe";
+    return isAppExecutionAlias(alias) ? std::move(alias) : std::wstring{};
 }
 
 std::optional<Shell> parseShell(std::wstring_view value) {

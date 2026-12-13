@@ -1,12 +1,17 @@
 #pragma once
 
 #include "terminal.h"
+#include "diagnostics.h"
 #include "sixel.h"
 #include <unordered_map>
+#include <chrono>
+#include <future>
 
 class TerminalGraphics {
 public:
-    void write(Terminal& session, std::string_view bytes);
+    void write(Terminal& session, std::string_view bytes, std::unique_lock<std::mutex>& lock);
+    void requestClear(Terminal& session);
+    void endOutput(Terminal& session);
     void clearScreen(GhosttyTerminal terminal);
     void capture(Terminal& session, std::vector<Frame::Image>& images);
     uint64_t advance(GhosttyTerminal terminal, uint64_t now);
@@ -14,6 +19,7 @@ public:
     bool hasIndexedImages() const { return !indexed_.empty(); }
 
 private:
+    friend struct TerminalTestAccess;
     struct TrackedCell {
         void operator()(std::remove_pointer_t<GhosttyTrackedGridRef>* pin) const {
             ghostty_tracked_grid_ref_free(pin);
@@ -55,20 +61,79 @@ private:
     };
 
     enum class State { Text, Escape, Csi, ApcHeader, Kitty, DcsHeader, Dcs, OscHeader, Osc, Tmux, Delegate };
-    void handleKitty(Terminal& session, std::string_view sequence);
+    void handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock);
     bool handleCsi(Terminal& session, std::string_view sequence);
     void handleDcs(Terminal& session, std::string_view sequence);
-    void handleOsc(Terminal& session, std::string_view sequence);
+    void handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock);
     void place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height, bool sixel,
                bool keepCursor, still::AnimatedRaster animation = {});
-    void erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn);
+    void writeText(Terminal& session, std::string_view text);
+    void erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn,
+               GhosttyPointTag tag = GHOSTTY_POINT_TAG_ACTIVE);
+    void clearAtBoundary(Terminal& session);
     void editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert);
     void eraseDisplay(Terminal& session, unsigned mode);
     void prune(GhosttyTerminal terminal);
     bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes);
-    void inlineImage(Terminal& session, std::string_view args, std::string_view payload, bool multipart = false);
+    void inlineImage(Terminal& session, std::string_view args, std::string_view payload,
+                     bool multipart, std::unique_lock<std::mutex>& lock);
+    template<class Work>
+    static auto runImageJob(Terminal& session, std::unique_lock<std::mutex>& lock, Work work)
+        -> std::invoke_result_t<Work, const std::atomic_bool&> {
+        using Result = std::invoke_result_t<Work, const std::atomic_bool&>;
+        const auto abandoned = [&] { return session.stopping_ || session.abortOutput_; };
+        if (abandoned()) return {};
+        if (imageJobs_.fetch_add(1) >= MaxImageJobs) {
+            --imageJobs_;
+            return {};
+        }
+        std::thread worker;
+        std::future<Result> result;
+        std::shared_ptr<std::atomic_bool> cancelled;
+        try {
+            cancelled = std::make_shared<std::atomic_bool>(false);
+            std::packaged_task<Result()> task([cancelled, work = std::move(work)] { return work(*cancelled); });
+            result = task.get_future();
+            worker = std::thread([task = std::move(task)]() mutable {
+                task();
+                --imageJobs_;
+            });
+        } catch (...) {
+            --imageJobs_;
+            diagnoseException(DiagnosticOperation::ReadOutput, session.id_);
+            return {};
+        }
+        const auto generation = session.gridGeneration_;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        // The output reader retains its place in the stream while the window
+        // and resize worker can use the terminal independently.
+        lock.unlock();
+        bool completed = false;
+        while (!abandoned() && std::chrono::steady_clock::now() < deadline) {
+            if (result.wait_for(std::chrono::milliseconds(20)) == std::future_status::ready) {
+                completed = true;
+                break;
+            }
+        }
+        if (completed) worker.join();
+        else {
+            *cancelled = true;
+            CancelSynchronousIo(worker.native_handle());
+            worker.detach();
+        }
+        lock.lock();
+        if (!completed || abandoned() || generation != session.gridGeneration_) return {};
+        try { return result.get(); }
+        catch (...) {
+            diagnoseException(DiagnosticOperation::ReadOutput, session.id_);
+            return {};
+        }
+    }
+    static constexpr unsigned MaxImageJobs = 2;
+    inline static std::atomic_uint imageJobs_{0};
 
     State state_ = State::Text;
+    bool clearRequested_ = false, outputEnded_ = false;
     std::string sequence_;
     bool stringEscape_ = false, overflow_ = false;
     unsigned nesting_ = 0;
