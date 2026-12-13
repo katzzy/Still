@@ -608,11 +608,17 @@ bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto
         wchar_t heading[64]{};
         GetWindowTextW(dialog, heading, static_cast<int>(std::size(heading)));
         const auto cancel = GetDlgItem(dialog, IDCANCEL);
+        RECT area{}, bounds{};
+        GetClientRect(owner, &area);
+        MapWindowPoints(owner, nullptr, reinterpret_cast<POINT*>(&area), 2);
+        GetWindowRect(dialog, &bounds);
+        const bool centered = std::abs(area.left + area.right - bounds.left - bounds.right) <= 1 &&
+                              std::abs(area.top + area.bottom - bounds.top - bounds.bottom) <= 1;
         scenario.valid = std::wstring_view(heading) == scenario.heading &&
-            !IsWindowEnabled(owner) && GetFocus() == cancel;
+            !IsWindowEnabled(owner) && GetFocus() == cancel && centered;
         if (!scenario.valid)
-            std::fprintf(stderr, "Close review title '%ls' expected '%ls', owner disabled=%d, Cancel focused=%d\n",
-                heading, scenario.heading, !IsWindowEnabled(owner), GetFocus() == cancel);
+            std::fprintf(stderr, "Close review title '%ls' expected '%ls', owner disabled=%d, Cancel focused=%d, centered=%d\n",
+                heading, scenario.heading, !IsWindowEnabled(owner), GetFocus() == cancel, centered);
         SendMessageW(owner, WM_CLOSE, 0, 0);
         const auto button = GetDlgItem(dialog, scenario.accept ? IDC_REVIEW_ACCEPT : IDCANCEL);
         if (scenario.accept) SetFocus(button);
@@ -1119,6 +1125,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!owner) return false;
             auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
             ShowWindow(owner, SW_SHOWNORMAL);
+            MONITORINFO monitor{sizeof(monitor)};
+            if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor)) {
+                const auto& work = monitor.rcWork;
+                SetWindowPos(owner, nullptr, work.left, work.top, (work.right - work.left) * 2 / 3,
+                             (work.bottom - work.top) * 2 / 3, SWP_NOACTIVATE | SWP_NOZORDER);
+            }
             state.config_.confirmCloseSurface = ConfirmCloseSurface::Always;
             state.split(false);
             const auto pane = state.terminal()->id();
@@ -1135,7 +1147,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 testCloseReview(owner, L"Close this tab?", true, [&] { state.closeTab(0); }) &&
                 state.sessions_.tabs_.size() == 1 && state.terminal()->id() == active;
             const auto close = [&] { SendMessageW(owner, WM_CLOSE, 0, 0); };
-            const bool closed = testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_ &&
+            const bool windowed = testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
+            ShowWindow(owner, SW_MAXIMIZE);
+            const bool maximized = IsZoomed(owner) &&
+                testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
+            const bool closed = windowed && maximized &&
                 testCloseReview(owner, L"Close this window?", true, [&] { state.closeTab(0); });
             if (IsWindow(owner) && !state.destroyed_) {
                 state.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
@@ -1341,8 +1357,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             PopupMenu aliasOnly(96, window.config_, ShellChosen), binary(96, window.config_, ShellChosen);
             window.populateShellMenu(aliasOnly, true, false, false, false, true);
             window.populateShellMenu(binary, true, true);
-            if (!require(aliasOnly.items[3].command == 3 && aliasOnly.defaultIndex == 2 && binary.defaultIndex == 3,
-                         "A PowerShell 7 alias is selectable and only a real binary is the automatic default")) return false;
+            if (!require(aliasOnly.items[3].command == 3 && aliasOnly.defaultIndex == 3 && binary.defaultIndex == 3,
+                         "A configured PowerShell 7 default can use the installed app execution alias")) return false;
+            if (shellPath(window.config_.shell, window.config_).empty() && !powerShell7Alias().empty() &&
+                !require(window.newTerminal(config.directory, window.config_.shell, nullptr)->shell() == Shell::PowerShell7,
+                         "A Store-only PowerShell 7 installation is used for the configured default session")) return false;
             window.config_.shell = Shell::Bash;
             PopupMenu codex(96, window.config_, ShellChosen), claude(96, window.config_, ShellChosen);
             window.populateShellMenu(codex, true, true, true, false);
