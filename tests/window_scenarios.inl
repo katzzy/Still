@@ -819,10 +819,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const UINT_PTR session = terminal.id();
     TerminalTestAccess::output(terminal, "\x1b]11;#202122\x07");
     const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont=\r\nfont-size=15\r\npadding=7\r\n"
-                                    "background=#102030\r\nconfirm-close-surface=always\r\n[other]\r\nvalue=keep\r\n") &&
+                                    "background=#102030\r\nconfirm-close-surface=always\r\n"
+                                    "update-channel=stable\r\n[other]\r\nvalue=keep\r\n") &&
         await([] {
             return activeConfig()->points == 15 && activeConfig()->padding == 7 &&
-                   activeConfig()->confirmCloseSurface == ConfirmCloseSurface::Always;
+                   activeConfig()->confirmCloseSurface == ConfirmCloseSurface::Always &&
+                   activeConfig()->updateChannel == UpdateChannel::Stable;
         });
     const auto oscColor = terminal.frame().background;
     const bool oscPreserved = oscColor == 0x202122;
@@ -845,6 +847,14 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
                             testSettingsSelector(selector, *activeConfig()) && testSettingsPreview(dialog, *activeConfig());
+        const auto navigation = GetDlgItem(dialog, 100);
+        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        const auto channel = GetDlgItem(dialog, 205);
+        const bool channelShown = channel && (GetWindowLongPtrW(channel, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&
+            SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
+        if (!channelShown) std::fputs("Startup settings should show the selected update channel.\n", stderr);
+        effectiveSettings &= channelShown;
         DestroyWindow(dialog);
     }
     if (!effectiveSettings)
@@ -872,9 +882,11 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool profileConflict = !saveConfigEdits({{L"PROFILE:example", L"clipboard-write", L"allow", L"ask"}},
         writeError, ConfigSave::CheckConflicts, &conflictDetail) && conflictDetail.onDisk == L"deny";
     const bool saved = saveConfigEdits({{L"terminal", L"padding", {}, L"9"},
+        {L"terminal", L"update-channel", {}, L"prerelease"},
         {L"profile:Example", L"clipboard-write", L"deny", L"ask"},
         {L"environment:example", L"probe", L"last", L"updated"}}, writeError) &&
         await([] { return activeConfig()->padding == 9 && activeConfig()->profiles.size() == 1 &&
+            activeConfig()->updateChannel == UpdateChannel::Prerelease &&
             activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Ask &&
             activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"updated"}}; });
     const auto document = readConfigDocument(configPath(), writeError);
@@ -922,6 +934,49 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
            deleted && recreated && restored && terminal.id() == session;
 }
 
+bool testUpdateReleaseSelection() {
+    constexpr auto previews = LR"([
+        {"tag_name":"v0.5.0-beta.10","draft":false,"prerelease":true},
+        {"tag_name":"v0.5.0-beta.9","draft":false,"prerelease":true},
+        {"tag_name":"v0.6.0-alpha.1","draft":false,"prerelease":true},
+        {"tag_name":"v0.6.0-rc.1","draft":true,"prerelease":true},
+        {"tag_name":"v0.6.0","draft":false,"prerelease":true},
+        {"tag_name":"v0.5.0-rc.01","draft":false,"prerelease":true},
+        {"tag_name":"v0.6.0/path","draft":false,"prerelease":false},
+        {"tag_name":"v0.4.10","draft":false,"prerelease":false}
+    ])";
+    constexpr auto finalAndRc = LR"([
+        {"tag_name":"v0.5.0","draft":false,"prerelease":false},
+        {"tag_name":"v0.5.0-rc.9","draft":false,"prerelease":true}
+    ])";
+    if (selectLatestRelease(previews, L"0.5.0-beta.1") != L"0.5.0-beta.10" ||
+        selectLatestRelease(previews, L"0.5.0-alpha.1") != L"0.6.0-alpha.1" ||
+        selectLatestRelease(finalAndRc, L"0.5.0-rc.1") != L"0.5.0" ||
+        selectLatestRelease(previews, L"0.4.8") != L"0.4.10" ||
+        selectLatestRelease(previews, L"0.4.8-beta.1", UpdateChannel::Stable) != L"0.4.10" ||
+        selectLatestRelease(previews, L"0.4.8", UpdateChannel::Prerelease) != L"0.6.0-alpha.1" ||
+        selectLatestRelease(finalAndRc, L"0.4.8", UpdateChannel::Prerelease) != L"0.5.0" ||
+        selectLatestRelease(L"[]", L"0.4.8-beta.1") != L"" ||
+        selectLatestRelease(L"[", L"0.4.8-beta.1") ||
+        selectLatestRelease(LR"([{"tag_name":"v0.5.0-beta.1","draft":false,"prerelease":true}])", L"0.4.8") != L"") {
+        std::fputs("Update checks must sort numeric versions, honor release channels, and reject invalid feeds.\n", stderr);
+        return false;
+    }
+    std::wstring error;
+    ConfigDocument document;
+    const auto on = parseConfig(document, error);
+    document.text = L"[terminal]\ncheck-for-updates=off\nupdate-channel=PRERELEASE\n";
+    const auto off = parseConfig(document, error);
+    document.text = L"[terminal]\nupdate-channel=unknown\n";
+    if (!on || !on->automaticUpdateChecks || on->updateChannel != UpdateChannel::Automatic ||
+        !off || off->automaticUpdateChecks || off->updateChannel != UpdateChannel::Prerelease ||
+        parseConfig(document, error) || error.find(L"update-channel") == std::wstring::npos) {
+        std::fputs("Update settings should honor opt-out and channel preferences, and reject unknown channels.\n", stderr);
+        return false;
+    }
+    return true;
+}
+
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     APTTYPE apartment{};
     APTTYPEQUALIFIER qualifier{};
@@ -929,6 +984,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         std::fputs("The window thread must initialize an STA before creating windows.\n", stderr);
         return 1;
     }
+    if (!simulateTimeout && !graphicsOnly && !configReload && !testUpdateReleaseSelection()) return 1;
     LaunchOptions options;
     if (simulateTimeout || graphicsOnly || configReload) options.shell = Shell::Cmd;
     Config config;

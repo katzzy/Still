@@ -18,6 +18,8 @@ constexpr int Navigation = 100, Apply = 101, Reset = 102, Status = 103, Browse =
 enum class Page { Appearance, Startup, Profiles, Shortcuts, Terminal, File };
 constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Shortcuts", L"Terminal", L"Config file"};
 constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
+constexpr const wchar_t* updateChannels[] = {updateChannelKey(UpdateChannel::Automatic),
+    updateChannelKey(UpdateChannel::Stable), updateChannelKey(UpdateChannel::Prerelease), nullptr};
 constexpr const wchar_t* keyboard[] = {L"native", L"vt", nullptr};
 constexpr const wchar_t* profileKeyboard[] = {L"", L"native", L"vt", nullptr};
 const wchar_t* const shells[] = {shellKey(Shell::PowerShell), shellKey(Shell::PowerShell7),
@@ -46,6 +48,8 @@ constexpr Field appearance[] = {
 constexpr Field startup[] = {
     {L"shell", L"Default &shell", L"powershell", shells}, {L"default-profile", L"Default &profile"},
     {L"directory", L"Starting &folder", L"%USERPROFILE%"}, {L"bash", L"Git &Bash executable"},
+    {L"check-for-updates", L"Check for &updates", L"on", toggle},
+    {L"update-channel", L"Update &channel", updateChannels[0], updateChannels},
 };
 constexpr Field terminal[] = {
     {L"input-mode", L"&Input mode", L"native", keyboard}, {L"bell", L"&Bell", L"on", toggle},
@@ -90,6 +94,8 @@ Text terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"default-profile") return config.defaultProfile;
     if (key == L"directory") return config.directory;
     if (key == L"bash") return config.bash;
+    if (key == L"check-for-updates") return toggleValue(config.automaticUpdateChecks);
+    if (key == L"update-channel") return updateChannelKey(config.updateChannel);
     if (key == L"shortcut-style") {
         if (config.shortcutStyle == ShortcutStyle::Windows) return L"windows";
         return config.shortcutStyle == ShortcutStyle::Tui ? L"tui" : L"mac";
@@ -117,6 +123,9 @@ const wchar_t* choiceLabel(std::wstring_view value) {
     if (value.empty()) return L"Inherit";
     if (value == L"on") return L"On";
     if (value == L"off") return L"Off";
+    if (value == L"auto") return L"Automatic (match installed version)";
+    if (value == L"stable") return L"Stable only";
+    if (value == L"prerelease") return L"Stable and prerelease";
     if (value == L"ask") return L"Ask";
     if (value == L"allow") return L"Allow";
     if (value == L"deny") return L"Deny";
@@ -608,8 +617,10 @@ private:
             buildFields(43);
             button(L"&Browse…", Browse, 377, 85, 60);
             button(L"Browse…", BrowseBash, 377, 106, 60);
+            control(L"Static", L"Check GitHub for new releases in the background.",
+                    -1, 0, ContentLeft, 172, 302, 13);
             control(L"Static", L"New tabs can inherit the active terminal’s folder.",
-                    -1, 0, ContentLeft, 141, 295, 24);
+                    -1, 0, ContentLeft, 196, 295, 24);
         } else if (page == Page::Terminal) {
             specs = terminal;
             buildFields(43);
