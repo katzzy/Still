@@ -52,7 +52,7 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
     const std::wstring_view command(arguments);
     if (command == L"--installer-detect-shells") {
-        const auto config = readConfig();
+        const auto config = readLegacyConfig();
         // The installer uses the low bits for BuiltinShells and 0x100 to recognize a valid result.
         int result = 0x100;
         for (size_t i = 0; i < std::size(BuiltinShells); ++i)
@@ -62,7 +62,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     constexpr std::wstring_view setDefault = L"--installer-default-shell ";
     if (command.starts_with(setDefault)) {
         const auto shell = parseShell(command.substr(setDefault.size()));
-        return shell && availableShellPath(*shell, readConfig()) && saveDefaultShell(*shell) ? 0 : 1;
+        return shell && availableShellPath(*shell, readLegacyConfig()) && saveDefaultShell(*shell) ? 0 : 1;
     }
     constexpr std::wstring_view setPreference = L"--installer-preference ";
     if (command.starts_with(setPreference)) {
@@ -99,9 +99,11 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         return 0;
     }
     if (benchmarkEnabled()) benchmarkEvent(L"entry");
-    auto config = readConfig();
+    std::wstring configError;
+    auto config = readStartupConfig(configError);
     error = resolveLaunchTarget(*options, config);
     if (!error.empty()) {
+        if (!configError.empty()) error += L"\r\n\r\n" + configError;
         showCommandLineMessage(error, true);
         return 2;
     }
@@ -128,7 +130,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
 #ifdef STILL_WINDOW_TESTS
     return runWindowTests(simulateTimeout, graphicsOnly, configReload);
 #else
-    return runWindowApplication(std::move(*options), std::move(config));
+    return runWindowApplication(std::move(*options), std::move(config), configError);
 #endif
 } catch (...) {
     diagnoseException(DiagnosticOperation::Startup);

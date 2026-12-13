@@ -98,6 +98,7 @@ public:
     void set(const ConfigEdit& edit);
 };
 
+std::optional<ConfigDocument> decodeConfigDocument(std::string bytes, std::wstring& error);
 std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error);
 std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict = true);
 struct ConfigConflict {
@@ -127,7 +128,7 @@ std::wstring configPath();
 std::wstring configFilePath(const std::wstring& path);
 bool ensureConfigFile(const std::wstring& path);
 std::optional<std::wstring> defaultConfigText();
-Config readConfig();
+Config readLegacyConfig();
 bool saveBashPath(const std::wstring& path);
 bool saveDefaultShell(Shell shell);
 bool saveInstallerPreference(std::wstring_view key, const std::wstring& value);

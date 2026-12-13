@@ -1,5 +1,5 @@
 #include "config.h"
-#include "terminal_runtime.h"
+#include "win32_resource.h"
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -152,10 +152,22 @@ std::string encode(const ConfigDocument& document) {
     return bytes;
 }
 
+bool fileExists(const std::wstring& path) {
+    const auto attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::optional<std::wstring> temporaryConfigPath(const std::wstring& path) {
+    ULONGLONG nonce{};
+    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
+                        BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return std::nullopt;
+    return path + L"." + std::to_wstring(nonce) + L".tmp";
+}
+
 struct ConfigMutex {
-    HANDLE handle = nullptr;
+    still::Win32Handle handle{CreateMutexW(nullptr, FALSE, L"Local\\StillTerminal.ConfigWrite")};
     bool owned = false;
-    ~ConfigMutex() { if (owned) ReleaseMutex(handle); if (handle) CloseHandle(handle); }
+    ~ConfigMutex() { if (owned) ReleaseMutex(handle.get()); }
 };
 }
 
@@ -235,28 +247,39 @@ void ConfigDocument::set(const ConfigEdit& edit) {
 
 std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error) {
     error.clear();
-    ConfigDocument document;
-    still::Win32Handle file;
-    file.value = CreateFileW(configFilePath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
-                                  OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file.value == INVALID_HANDLE_VALUE) {
+    std::string contents;
+    still::Win32Handle file(CreateFileW(configFilePath(path).c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING,
+                                      FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+    if (!file) {
         const auto code = GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return document;
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return ConfigDocument{};
         error = L"Could not read config.ini (Windows error " + std::to_wstring(code) + L").";
         return std::nullopt;
     }
     LARGE_INTEGER size{};
     DWORD count = 0;
-    const bool sized = GetFileSizeEx(file.value, &size) && size.QuadPart >= 0 && size.QuadPart <= MaxConfigBytes;
-    if (sized) document.bytes.resize(static_cast<size_t>(size.QuadPart));
-    const bool read = sized && ReadFile(file.value, document.bytes.data(), static_cast<DWORD>(document.bytes.size()),
-                                        &count, nullptr) && count == document.bytes.size();
+    const bool sized = GetFileSizeEx(file.get(), &size) && size.QuadPart >= 0 && size.QuadPart <= MaxConfigBytes;
+    if (sized) contents.resize(static_cast<size_t>(size.QuadPart));
+    const bool read = sized && ReadFile(file.get(), contents.data(), static_cast<DWORD>(contents.size()),
+                                        &count, nullptr) && count == contents.size();
     file.reset();
     if (!read) {
         error = L"Could not read a complete configuration file (limit 1 MiB).";
         return std::nullopt;
     }
+    return decodeConfigDocument(std::move(contents), error);
+}
+
+std::optional<ConfigDocument> decodeConfigDocument(std::string contents, std::wstring& error) {
+    error.clear();
+    if (contents.size() > MaxConfigBytes) {
+        error = L"Could not read a complete configuration file (limit 1 MiB).";
+        return std::nullopt;
+    }
+    ConfigDocument document;
     document.exists = true;
+    document.bytes = std::move(contents);
     std::string_view bytes = document.bytes;
     if (bytes.starts_with("\xff\xfe")) {
         bytes.remove_prefix(2);
@@ -288,14 +311,40 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
     return document;
 }
 
+bool ensureConfigFile(const std::wstring& requestedPath) {
+    const auto path = configFilePath(requestedPath);
+    if (fileExists(path)) return true;
+    const auto defaults = defaultConfigText();
+    if (!defaults) return false;
+    const auto contents = L"\uFEFF" + *defaults;
+
+    std::error_code error;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
+    if (error) return false;
+
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const auto temporary = temporaryConfigPath(path);
+        if (!temporary) return false;
+        still::StagedFile staged(*temporary);
+        const auto result = staged.write(std::as_bytes(std::span(contents)));
+        if (result == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS)) continue;
+        // Publish the complete file without replacing a config created by another process.
+        if (SUCCEEDED(result) && MoveFileW(temporary->c_str(), path.c_str())) {
+            staged.committed();
+            return true;
+        }
+        break;
+    }
+    return fileExists(path);
+}
+
 bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, ConfigSave mode,
                      ConfigConflict* conflict, std::wstring (*validate)(const Config&)) {
     error.clear();
     if (edits.empty()) return true;
     const auto path = configFilePath(configPath());
     ConfigMutex lock;
-    lock.handle = CreateMutexW(nullptr, FALSE, L"Local\\StillTerminal.ConfigWrite");
-    const auto result = lock.handle ? WaitForSingleObject(lock.handle, 1000) : WAIT_FAILED;
+    const auto result = lock.handle ? WaitForSingleObject(lock.handle.get(), 1000) : WAIT_FAILED;
     lock.owned = result == WAIT_OBJECT_0 || result == WAIT_ABANDONED;
     if (!lock.owned) {
         error = L"Another instance is saving settings. Try again.";
@@ -342,13 +391,12 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
         return false;
     }
     if (bytes == original->bytes) return true;
-    ULONGLONG nonce{};
-    if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce), BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) {
+    const auto temporary = temporaryConfigPath(path);
+    if (!temporary) {
         error = L"Could not prepare a temporary configuration file.";
         return false;
     }
-    const auto temporary = path + L"." + std::to_wstring(nonce) + L".tmp";
-    still::StagedFile staged(temporary);
+    still::StagedFile staged(*temporary);
     const bool ready = SUCCEEDED(staged.write(std::as_bytes(std::span(bytes))));
     if (!staged.created()) {
         error = L"Could not open a temporary configuration file.";
@@ -356,8 +404,8 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
     }
     const auto latest = ready ? readConfigDocument(path, error) : std::nullopt;
     const bool current = latest && latest->exists == original->exists && latest->bytes == original->bytes;
-    if (current && (original->exists ? ReplaceFileW(path.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr) :
-                                      MoveFileW(temporary.c_str(), path.c_str()))) {
+    if (current && (original->exists ? ReplaceFileW(path.c_str(), temporary->c_str(), nullptr, 0, nullptr, nullptr) :
+                                      MoveFileW(temporary->c_str(), path.c_str()))) {
         staged.committed();
         return true;
     }
