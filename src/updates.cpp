@@ -3,6 +3,7 @@
 
 #include <shellapi.h>
 #include <winhttp.h>
+#include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Foundation.Collections.h>
 
@@ -96,28 +97,41 @@ struct CloseInternet {
 };
 using Internet = std::unique_ptr<void, CloseInternet>;
 
-std::optional<std::wstring> releaseFeed() {
+std::optional<std::wstring> releaseFeed(const wchar_t* server, const wchar_t* path,
+                                        const wchar_t* headers, bool* rateLimited = nullptr) {
     const Internet session(WinHttpOpen(L"Still Terminal Update Checker", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session || !WinHttpSetTimeouts(session.get(), 4000, 4000, 4000, 4000)) return {};
-    const Internet host(WinHttpConnect(session.get(), L"api.github.com", INTERNET_DEFAULT_HTTPS_PORT, 0));
+    const Internet host(WinHttpConnect(session.get(), server, INTERNET_DEFAULT_HTTPS_PORT, 0));
     if (!host) return {};
-    constexpr auto path = L"/repos/katzzy/Still/releases?per_page=100";
     const Internet request(WinHttpOpenRequest(host.get(), L"GET", path, nullptr,
                                               WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE));
     DWORD disabled = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION;
     DWORD responseTimeout = 8000;
-    constexpr wchar_t headers[] = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
     if (!request || !WinHttpSetOption(request.get(), WINHTTP_OPTION_DISABLE_FEATURE, &disabled, sizeof(disabled)) ||
         !WinHttpSetOption(request.get(), WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &responseTimeout, sizeof(responseTimeout)) ||
-        !WinHttpSendRequest(request.get(), headers, static_cast<DWORD>(std::size(headers) - 1),
+        !WinHttpSendRequest(request.get(), headers, headers ? static_cast<DWORD>(-1) : 0,
                             WINHTTP_NO_REQUEST_DATA, 0, 0, 0) ||
         !WinHttpReceiveResponse(request.get(), nullptr)) return {};
 
     DWORD status = 0, size = sizeof(status);
     if (!WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
-                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
-        status != HTTP_STATUS_OK) return {};
+                             WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX)) return {};
+    if (status != HTTP_STATUS_OK) {
+        if (rateLimited && (status == HTTP_STATUS_FORBIDDEN || status == 429)) {
+            wchar_t remaining[16]{};
+            size = sizeof(remaining);
+            const bool exhausted = WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CUSTOM, L"X-RateLimit-Remaining",
+                                                        remaining, &size, WINHTTP_NO_HEADER_INDEX) &&
+                                   std::wstring_view(remaining) == L"0";
+            DWORD retryAfter = 0;
+            size = sizeof(retryAfter);
+            const bool retry = WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_RETRY_AFTER | WINHTTP_QUERY_FLAG_NUMBER,
+                                                   WINHTTP_HEADER_NAME_BY_INDEX, &retryAfter, &size, WINHTTP_NO_HEADER_INDEX);
+            *rateLimited = status == 429 || exhausted || retry;
+        }
+        return {};
+    }
     constexpr size_t maxBytes = 8 * 1024 * 1024;
     constexpr DWORD readChunkBytes = 16 * 1024;
     const auto deadline = GetTickCount64() + 10000;
@@ -183,6 +197,36 @@ std::optional<std::wstring> selectRelease(std::wstring_view json, Channel minimu
             considerRelease(release.GetObject(), minimum, best, selected);
     return selected;
 }
+
+std::optional<std::wstring> selectRecentRelease(std::wstring_view xml, const Version& installed, Channel minimum) {
+    using namespace winrt::Windows::Data::Xml::Dom;
+    XmlLoadSettings settings;
+    settings.ProhibitDtd(true);
+    settings.ResolveExternals(false);
+    XmlDocument feed;
+    feed.LoadXml(winrt::hstring(xml), settings);
+    const auto entries = feed.SelectNodesNS(L"/a:feed/a:entry/a:link/@href",
+                                          winrt::box_value(L"xmlns:a='http://www.w3.org/2005/Atom'"));
+    constexpr std::wstring_view prefix = L"https://github.com/katzzy/Still/releases/tag/v";
+    bool foundInstalled = false;
+    auto best = installed;
+    std::wstring selected;
+    for (const auto& entry : entries) {
+        const auto href = entry.InnerText();
+        std::wstring_view url(href);
+        if (!url.starts_with(prefix)) continue;
+        url.remove_prefix(prefix.size());
+        const auto version = parseVersion(url);
+        if (!version) continue;
+        foundInstalled |= *version == installed;
+        if (version->channel >= minimum && *version > best) {
+            best = *version;
+            selected = url;
+        }
+    }
+    if (selected.empty() && !foundInstalled) return {};
+    return selected;
+}
 }
 
 std::optional<std::wstring> selectLatestRelease(std::wstring_view json, std::wstring_view current,
@@ -204,6 +248,8 @@ struct Result {
     std::wstring available;
     bool failed = false;
     bool busy = false;
+    bool rateLimited = false;
+    bool recentOnly = false;
 };
 
 Result fetch(bool manual, Channel channel) {
@@ -231,18 +277,28 @@ Result fetch(bool manual, Channel channel) {
     saveState(channel, state);
     result.failed = true;
     try {
-        const auto feed = releaseFeed();
-        if (!feed) return result;
         winrt::init_apartment();
         struct Apartment {
             ~Apartment() { winrt::uninit_apartment(); }
         } apartment;
-        const auto latest = selectRelease(*feed, channel);
+        constexpr wchar_t headers[] = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
+        const auto feed = releaseFeed(L"api.github.com", L"/repos/katzzy/Still/releases?per_page=100",
+                                      headers, &result.rateLimited);
+        std::optional<std::wstring> latest;
+        if (feed) {
+            latest = selectRelease(*feed, channel);
+        } else if (result.rateLimited) {
+            const auto recent = releaseFeed(L"github.com", L"/katzzy/Still/releases.atom", nullptr);
+            if (recent) latest = selectRecentRelease(*recent, *installed, channel);
+            result.recentOnly = latest.has_value();
+        }
         if (!latest || latest->size() >= state.release.size()) return result;
+        if (result.recentOnly && !result.available.empty() && parseVersion(result.available) > parseVersion(*latest))
+            return result;
         result.available = newerRelease(*latest, *installed, channel);
         state.release.fill(L'\0');
         latest->copy(state.release.data(), latest->size());
-        state.nextCheck = now + CheckInterval;
+        state.nextCheck = now + (result.recentOnly ? RetryInterval : CheckInterval);
         saveState(channel, state);
         result.failed = false;
     } catch (...) {
@@ -411,14 +467,21 @@ private:
             showNotice(owner, L"Update check in progress",
                        L"Another Still Terminal instance is checking for updates. Try again shortly.");
         } else if (result.failed) {
-            showNotice(owner, L"Could not check for updates", L"Still could not get release information from GitHub. Try again later.");
+            if (result.rateLimited)
+                showNotice(owner, L"GitHub update check limited",
+                           L"GitHub limited release requests. Try again later to check for updates.");
+            else
+                showNotice(owner, L"Could not check for updates",
+                           L"Still could not get release information from GitHub. Try again later.");
         } else if (!result.available.empty()) {
             const auto message = L"Still Terminal " + result.available + L" is available on GitHub.";
             if (showNotice(owner, L"Update available", message.c_str(), L"&View release"))
                 openReleasePage(owner, result.available);
         } else {
             showNotice(owner, L"No updates available",
-                       L"No newer release is available for your update channel.\r\nInstalled version: " STILL_VERSION);
+                       result.recentOnly
+                           ? L"GitHub's recent releases show no update for your channel.\r\nInstalled version: " STILL_VERSION
+                           : L"No newer release is available for your update channel.\r\nInstalled version: " STILL_VERSION);
         }
     }
 

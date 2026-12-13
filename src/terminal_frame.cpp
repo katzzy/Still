@@ -284,6 +284,15 @@ const Frame& Terminal::frame() {
                 if (ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_RAW, &raw)
                         != GHOSTTY_SUCCESS ||
                     ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide) != GHOSTTY_SUCCESS) return retry();
+                // Older PSReadLine versions use the console's black background for draft text and erasing.
+                // Use the terminal background for those cells in semantic shell input.
+                if (powerShellPrompt && cell.flags == 0 && style.bg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE &&
+                    style.bg_color.value.palette == 0 && !cell.selected) {
+                    GhosttyCellSemanticContent content{};
+                    if (ghostty_cell_get(raw, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &content) == GHOSTTY_SUCCESS &&
+                        content == GHOSTTY_CELL_SEMANTIC_INPUT)
+                        cell.background = rgb(colors.background);
+                }
                 cell.width = wide == GHOSTTY_CELL_WIDE_NARROW ? 1 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 0;
                 if (!cell.width || (cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) continue;
                 std::array<uint8_t, 32> shortText{};
@@ -298,15 +307,6 @@ const Frame& Terminal::frame() {
                     cell.text = widen(view({text.ptr, text.len}));
                 }
                 if (result != GHOSTTY_SUCCESS) return retry();
-                // Older PSReadLine versions erase the draft with spaces on ANSI black.
-                // Use the terminal background for those blanks only in semantic shell input.
-                if (powerShellPrompt && cell.flags == 0 && style.bg_color.tag == GHOSTTY_STYLE_COLOR_PALETTE &&
-                    style.bg_color.value.palette == 0 && !cell.selected && cell.text == L" ") {
-                    GhosttyCellSemanticContent content{};
-                    if (ghostty_cell_get(raw, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &content) == GHOSTTY_SUCCESS &&
-                        content == GHOSTTY_CELL_SEMANTIC_INPUT)
-                        cell.background = rgb(colors.background);
-                }
                 if (cell.text.starts_with(L"\U0010EEEE")) cell.text.clear();
                 change.blinking |= (cell.flags & GHOSTTY_STYLE_FLAG_BLINK) &&
                             (!cell.text.empty() || cell.underline || (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH));

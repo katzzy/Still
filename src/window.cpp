@@ -530,7 +530,8 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
     const auto* defaultProfile = findLaunchProfile(config_, config_.defaultProfile);
     const bool hasDefaultProfile = defaultProfile || defaultIsDetectedCodex || defaultIsDetectedClaude;
     auto defaultShell = config_.shell;
-    if ((defaultShell == Shell::Bash && !hasBash) || (defaultShell == Shell::PowerShell7 && !hasPowerShell7))
+    if ((defaultShell == Shell::Bash && !hasBash) ||
+        (defaultShell == Shell::PowerShell7 && !hasPowerShell7 && !hasPowerShell7Alias))
         defaultShell = Shell::PowerShell;
     for (size_t i = 0; i < std::size(BuiltinShells); ++i) {
         const auto shell = BuiltinShells[i];
