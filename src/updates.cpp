@@ -255,6 +255,14 @@ constexpr UINT Completed = WM_APP + 1;
 constexpr wchar_t OwnerProperty[] = L"StillTerminal.UpdateCheck.Owner";
 constexpr UINT_PTR Schedule = 1;
 
+void openReleasePage(HWND owner, std::wstring_view version) {
+    if (version.empty()) return;
+    const auto url = L"https://github.com/katzzy/Still/releases/tag/v" + std::wstring(version);
+    if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
+        showNotice(owner, L"Could not open release page",
+                   L"Still could not open the GitHub release page in your browser.");
+}
+
 struct Request {
     Request(HWND window, bool manual, Channel channel, WPARAM id)
         : target(window), manual(manual), channel(channel), id(id) {}
@@ -399,20 +407,18 @@ private:
     }
 
     static void showResult(HWND owner, const Result& result) {
-        constexpr auto title = L"Still Terminal Updates";
         if (result.busy) {
-            MessageBoxW(owner, L"Another Still Terminal instance is checking for updates. Try again shortly.",
-                        title, MB_OK | MB_ICONINFORMATION);
+            showNotice(owner, L"Update check in progress",
+                       L"Another Still Terminal instance is checking for updates. Try again shortly.");
         } else if (result.failed) {
-            MessageBoxW(owner, L"Could not check GitHub for updates. Try again later.",
-                        title, MB_OK | MB_ICONWARNING);
+            showNotice(owner, L"Could not check for updates", L"Still could not get release information from GitHub. Try again later.");
         } else if (!result.available.empty()) {
-            const auto message = L"Still Terminal " + result.available + L" is available. Open its release page on GitHub?";
-            if (MessageBoxW(owner, message.c_str(), title, MB_YESNO | MB_DEFBUTTON2 | MB_ICONINFORMATION) == IDYES)
-                openUpdateRelease(owner);
+            const auto message = L"Still Terminal " + result.available + L" is available on GitHub.";
+            if (showNotice(owner, L"Update available", message.c_str(), L"&View release"))
+                openReleasePage(owner, result.available);
         } else {
-            MessageBoxW(owner, L"No newer release is available for your update channel.\n\nInstalled version: " STILL_VERSION,
-                        title, MB_OK | MB_ICONINFORMATION);
+            showNotice(owner, L"No updates available",
+                       L"No newer release is available for your update channel.\r\nInstalled version: " STILL_VERSION);
         }
     }
 
@@ -434,11 +440,5 @@ void checkForUpdates(HWND owner) { if (checks) checks->check(owner); }
 bool updateCheckInProgress() { return checks && checks->inProgress(); }
 std::wstring_view availableUpdate() { return checks ? checks->available() : std::wstring_view{}; }
 
-void openUpdateRelease(HWND owner) {
-    const auto version = availableUpdate();
-    if (version.empty()) return;
-    const auto url = L"https://github.com/katzzy/Still/releases/tag/v" + std::wstring(version);
-    if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) <= 32)
-        MessageBoxW(owner, L"Could not open the release page in your browser.", L"Still Terminal Updates", MB_OK | MB_ICONWARNING);
-}
+void openUpdateRelease(HWND owner) { openReleasePage(owner, availableUpdate()); }
 }

@@ -135,6 +135,7 @@ bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
 const wchar_t* recoveryLabel(RecoveryAction action);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
+bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action = nullptr);
 std::wstring chooseFolder(HWND owner);
 HWND openSettings(HWND owner, const Config& config);
 bool translateSettings(MSG& message);
