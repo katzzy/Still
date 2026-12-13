@@ -726,6 +726,19 @@ void Window::redrawUpdateStatus() {
 }
 
 bool Window::applyConfig(const Config& config, Config* active, const std::vector<ShortcutBinding>* parsedBindings) {
+    return updateConfig(config, active, parsedBindings, false);
+}
+
+std::wstring Window::configSaveError(const Config& config) {
+    std::wstring error;
+    const auto bindings = readBindings(config.shortcuts, &error);
+    if (error.empty() && !updateConfig(config, nullptr, &bindings, true))
+        error = L"Choose an installed monospaced terminal font before saving.";
+    return error;
+}
+
+bool Window::updateConfig(const Config& config, Config* active, const std::vector<ShortcutBinding>* parsedBindings,
+                          bool validateOnly) {
     static_assert(std::is_nothrow_move_assignable_v<Config>);
     struct Update {
         Window* window;
@@ -762,22 +775,25 @@ bool Window::applyConfig(const Config& config, Config* active, const std::vector
         const auto& previous = window->config_;
         const auto points = std::clamp(config.points + window->zoomOffset_,
                                        static_cast<float>(MinFontPoints), static_cast<float>(MaxFontPoints));
-        Update update{window, config, candidateBindings, nullptr, points,
+        std::unique_ptr<Graphics> font;
+        const bool fontChanged = config.font != previous.font;
+        if (fontChanged || config.fontLigatures != previous.fontLigatures || points != window->points_) {
+            font = std::make_unique<Graphics>();
+            auto fontConfig = config;
+            fontConfig.points = points;
+            if (!font->prepareFont(fontConfig, GetDpiForWindow(window->window_), !fontChanged)) return false;
+        }
+        if (validateOnly) continue;
+        Update update{window, config, candidateBindings, std::move(font), points,
                       previous.foreground != config.foreground || previous.background != config.background,
                       previous.padding != config.padding,
                       previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts ||
                           previous.keyboardMode != config.keyboardMode,
                       window->window_};
-        const bool fontChanged = config.font != previous.font;
-        if (fontChanged || config.fontLigatures != previous.fontLigatures || points != window->points_) {
-            update.layoutChanged = true;
-            update.font = std::make_unique<Graphics>();
-            auto fontConfig = config;
-            fontConfig.points = points;
-            if (!update.font->prepareFont(fontConfig, GetDpiForWindow(window->window_), !fontChanged)) return false;
-        }
+        update.layoutChanged |= static_cast<bool>(update.font);
         updates.push_back(std::move(update));
     }
+    if (validateOnly) return true;
     const auto current = [](const Update& update) {
         return reinterpret_cast<Window*>(GetWindowLongPtrW(update.handle, GWLP_USERDATA)) == update.window &&
                !update.window->destroyed_;
@@ -1289,7 +1305,7 @@ BOOL CALLBACK Window::reportShutdownTimeouts(HWND window, LPARAM timedOut) {
     for (const auto& session : state->sessions_.retired_) {
         if (session->finished()) continue;
         *reinterpret_cast<bool*>(timedOut) = true;
-        diagnose(DiagnosticOperation::WaitForChild, DiagnosticDomain::Win32, ERROR_TIMEOUT, session->id());
+        session->reportOverdueShutdown();
         wchar_t message[96]{};
         swprintf_s(message, L"Still Terminal: shutdown timed out for session %llu.\n",
                    static_cast<unsigned long long>(session->id()));

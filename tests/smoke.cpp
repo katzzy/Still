@@ -22,6 +22,7 @@ struct TerminalTestAccess {
         std::unique_lock lock(terminal.terminalMutex_);
         return TerminalGraphics::runImageJob(terminal, lock, std::move(work));
     }
+    static unsigned activeImageJobs() { return TerminalGraphics::imageJobs_.load(); }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
         terminal.failResizeAttempts_ = attempts;
@@ -479,10 +480,14 @@ void testSlowImageJobs(HWND window, const Config& config) {
             std::atomic_bool entered{false}, released{false}, finished{false};
         };
         auto fixture = std::make_shared<Fixture>();
-        auto job = std::async(std::launch::async, [&term, fixture] {
-            return TerminalTestAccess::imageJob(term, [fixture](const std::atomic_bool& cancelled) {
+        struct ReleaseFixture {
+            Fixture& fixture;
+            ~ReleaseFixture() { fixture.released = true; }
+        } releaseFixture{*fixture};
+        auto job = std::async(std::launch::async, [&term, fixture, end] {
+            return TerminalTestAccess::imageJob(term, [fixture, end](const std::atomic_bool& cancelled) {
                 fixture->entered = true;
-                while (!fixture->released && !cancelled) Sleep(1);
+                while (!fixture->released && (end == End::Timeout || !cancelled)) Sleep(1);
                 fixture->finished = true;
                 return std::vector<uint8_t>{42};
             });
@@ -500,7 +505,16 @@ void testSlowImageJobs(HWND window, const Config& config) {
         const auto wait = std::chrono::seconds(end == End::Timeout ? 5 : 1);
         require(job.wait_for(wait) == std::future_status::ready && job.get().empty(),
                 "Image jobs cannot commit after resize, timeout or session stop");
-        waitUntil([&] { return fixture->finished.load(); }, "The worker observes cancellation or finishes normally");
+        if (end == End::Timeout) {
+            require(!fixture->finished && TerminalTestAccess::activeImageJobs() == 1,
+                    "A noncooperative decoder keeps its slot until the native call returns");
+            TerminalTestAccess::output(term, "STILL_MEDIA_TIMEOUT");
+            require(screen(term).find(L"STILL_MEDIA_TIMEOUT") != std::wstring::npos,
+                    "Text output resumes while a timed-out decoder is still running");
+            fixture->released = true;
+        }
+        waitUntil([] { return TerminalTestAccess::activeImageJobs() == 0; },
+                  "A decoder slot becomes available once the worker exits");
     }
 }
 

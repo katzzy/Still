@@ -266,15 +266,10 @@ void Window::closeWindowSessions() {
 
 void Window::reapSessions() {
     std::erase_if(sessions_.retired_, [](const auto& session) { return session->finished(); });
-    const bool delayed = std::any_of(sessions_.retired_.begin(), sessions_.retired_.end(),
-                                     [](const auto& session) { return session->shutdownOverdue(); });
+    bool delayed = false;
+    for (const auto& session : sessions_.retired_) delayed |= session->reportOverdueShutdown();
     const bool wasDelayed = std::exchange(sessions_.shutdownWarning_, delayed);
-    if (delayed && !wasDelayed) {
-        diagnose(DiagnosticOperation::WaitForChild, DiagnosticDomain::Win32, ERROR_TIMEOUT);
-        if (!destroyed_) {
-            MessageBeep(MB_ICONWARNING);
-        }
-    }
+    if (delayed && !wasDelayed && !destroyed_) MessageBeep(MB_ICONWARNING);
     if (delayed != wasDelayed && !destroyed_) redraw();
     if (sessions_.retired_.empty()) {
         sessions_.reapFallback_ = sessions_.shutdownWarning_ = false;

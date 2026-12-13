@@ -331,6 +331,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
 }
 
 
+bool Terminal::hasCapacity() {
+    constexpr unsigned sessionLimit = 32;
+    if (instances_ < sessionLimit) return true;
+    diagnose(DiagnosticOperation::SessionCapacity, DiagnosticDomain::Win32, ERROR_TOO_MANY_SESS, 0,
+             L"Process session limit reached. Sessions still closing retain their slots.");
+    return false;
+}
+
 Terminal::~Terminal() {
     stop();
     if (worker_.joinable()) worker_.join();
