@@ -36,7 +36,7 @@ struct GraphicsTestAccess {
     static size_t surfaces(const Graphics& graphics) { return graphics.paneSurfaces_.size(); }
     static bool retained(const Graphics& graphics, UINT_PTR session) {
         const auto pane = graphics.paneSurfaces_.find(session);
-        return pane != graphics.paneSurfaces_.end() && pane->second.bitmap;
+        return pane != graphics.paneSurfaces_.end() && pane->second.valid;
     }
     static bool lru(Graphics& graphics) {
         Cell hot{L"A"}, cold{L"B"};
@@ -1004,6 +1004,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
                 framePending_ = true;
+                if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                 if (!SetTimer(window_, FrameTimer, 10, nullptr)) {
                     framePending_ = false;
                     redraw();
@@ -1027,6 +1028,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             KillTimer(window_, wparam);
             if (!IsIconic(window_)) redraw();
         } else if (wparam == FrameTimer || wparam == StartupTimer) {
+            if (wparam == FrameTimer && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
             KillTimer(window_, wparam);
             framePending_ = false;
             if (wparam == StartupTimer) layout();

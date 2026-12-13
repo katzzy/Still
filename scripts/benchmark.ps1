@@ -3,8 +3,9 @@ param(
     [string]$Executable = '',
     [ValidateRange(1, 50)][int]$Count = 10,
     [ValidateRange(10, 500)][int]$Updates = 60,
-    [ValidateSet('Startup', 'Sparse', 'Full', 'Scroll')][string[]]$Scenario = @('Startup', 'Sparse', 'Full', 'Scroll'),
+    [ValidateSet('Startup', 'Sparse', 'Full', 'Scroll', 'SmallScroll')][string[]]$Scenario = @('Startup', 'Sparse', 'Full', 'Scroll'),
     [ValidateSet('Both', 'Hardware', 'Warp')][string]$Backend = 'Both',
+    [switch]$TraceStages,
     [string]$OutputFile = ''
 )
 
@@ -69,6 +70,8 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
     $Launch.WorkingDirectory = Split-Path -Parent $Executable
     $Launch.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppData
     $Launch.EnvironmentVariables['STILL_BENCH_LOG'] = $Log
+    $Launch.EnvironmentVariables.Remove('STILL_BENCH_STAGES')
+    if ($TraceStages -and $Mode -ne 'Startup') { $Launch.EnvironmentVariables['STILL_BENCH_STAGES'] = '1' }
     $Launch.EnvironmentVariables['STILL_BENCH_SCENARIO'] = $Mode
     $Launch.EnvironmentVariables['STILL_BENCH_GATE'] = $Gate
     $Launch.EnvironmentVariables['STILL_BENCH_REQUESTS'] = $RequestFile
@@ -156,6 +159,46 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
     $Sample.PresentIntervalsMs = @(for ($Update = 2; $Update -le $Updates; $Update++) {
         Convert-Ms ($Presented[$Update].Tick - $Presented[$Update - 1].Tick)
     })
+    if ($TraceStages) {
+        $OutputStages = @{}
+        $UiStages = @{}
+        $TimerEvents = @(foreach ($Event in $Events) {
+            if ($Event.Name -match '^workload-output-(\d+)-(\d+)-(\d+)$') {
+                $OutputStages[[int]$Matches[1]] = [long]$Matches[2], [long]$Matches[3]
+            } elseif ($Event.Name -match '^workload-ui-(\d+)-(\d+)-(\d+)-(\d+)-(\d+)-(\d+)$') {
+                $UiStages[[int]$Matches[1]] = 2..6 | ForEach-Object { [long]$Matches[$_] }
+            } elseif ($Event.Name -in 'workload-timer-armed', 'workload-timer-fired') { $Event }
+        })
+        $Sample.Stages = @(for ($Update = 1; $Update -le $Updates; $Update++) {
+            if (!$OutputStages.ContainsKey($Update) -or !$UiStages.ContainsKey($Update)) {
+                throw "Launch $Run did not trace the output and presentation of update $Update."
+            }
+            $Received, $Parsed = $OutputStages[$Update]
+            $Snapshot, $Draw, $EndDraw, $Present, $PresentedAt = $UiStages[$Update]
+            if ($Received -lt $Requests[$Update] -or $Parsed -lt $Received -or
+                $Snapshot -lt $Requests[$Update] -or $Draw -lt $Snapshot -or $EndDraw -lt $Draw -or
+                $Present -lt $EndDraw -or $PresentedAt -lt $Present) {
+                throw "Launch $Run recorded out-of-order stages for update $Update."
+            }
+            $Armed = 0L
+            $TimerWait = $null
+            foreach ($Timer in $TimerEvents) {
+                if ($Timer.Tick -lt $Requests[$Update] -or $Timer.Tick -gt $Snapshot) { continue }
+                if ($Timer.Name -eq 'workload-timer-armed') { $Armed = $Timer.Tick }
+                elseif ($Armed) { $TimerWait = Convert-Ms ($Timer.Tick - $Armed); $Armed = 0L }
+            }
+            [pscustomobject]@{
+                WriteToMarkerReadMs = Convert-Ms ($Received - $Requests[$Update])
+                MarkerReadToBatchParsedMs = Convert-Ms ($Parsed - $Received)
+                BatchParsedToSnapshotMs = Convert-Ms ($Snapshot - $Parsed)
+                FrameTimerMs = $TimerWait
+                SnapshotToDrawMs = Convert-Ms ($Draw - $Snapshot)
+                DrawMs = Convert-Ms ($EndDraw - $Draw)
+                EndDrawMs = Convert-Ms ($Present - $EndDraw)
+                PresentCallMs = Convert-Ms ($PresentedAt - $Present)
+            }
+        })
+    }
     if (!$Presented[0].CpuCycles -or $Presented[-1].CpuCycles -le $Presented[0].CpuCycles) {
         throw "Launch $Run did not record valid process CPU cycle counts."
     }
@@ -183,8 +226,9 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
     $Sample.PaintedRows = [int]($ContentPaints.PaintedRows | Measure-Object -Sum).Sum
     $Sample.PaneRows = [int]($ContentPaints.PaneRows | Measure-Object -Sum).Sum
     $Sample.Grid = "${Columns}x${Rows}"
-    if ($Mode -eq 'Scroll') {
-        $Sample.ScrollLinesPerSecond = [math]::Round(120.0 * $Updates * $Frequency / ($LastPresent - $FirstRequest), 2)
+    if ($Mode -in 'Scroll', 'SmallScroll') {
+        $LinesPerUpdate = if ($Mode -eq 'Scroll') { 120 } else { 3 }
+        $Sample.ScrollLinesPerSecond = [math]::Round($LinesPerUpdate * $Updates * $Frequency / ($LastPresent - $FirstRequest), 2)
     }
     $Sample.FailedPresents = @($Events | Where-Object {
         $_.Name -eq 'present-failed' -and $_.Tick -ge $FirstRequest -and $_.Tick -le $LastPresent
@@ -233,7 +277,20 @@ $Summary = @(foreach ($Group in ($Samples | Group-Object Scenario,Backend)) {
         $Result.RowsPaintedPercent = [math]::Round(100.0 * ($Runs.PaintedRows | Measure-Object -Sum).Sum /
             ($Runs.PaneRows | Measure-Object -Sum).Sum, 2)
         $Result.FailedPresents = ($Runs.FailedPresents | Measure-Object -Sum).Sum
-        if ($Runs[0].Scenario -eq 'Scroll') {
+        if ($TraceStages) {
+            $Stages = @($Runs | ForEach-Object Stages)
+            $Result.Stages = foreach ($Name in $Stages[0].PSObject.Properties.Name) {
+                $Values = @($Stages | ForEach-Object { $_.$Name } | Where-Object { $null -ne $_ })
+                [pscustomobject]@{
+                    Stage = $Name
+                    Samples = $Values.Count
+                    MedianMs = Get-Percentile $Values 0.5
+                    P95Ms = Get-Percentile $Values 0.95
+                    P99Ms = Get-Percentile $Values 0.99
+                }
+            }
+        }
+        if ($Runs[0].Scenario -in 'Scroll', 'SmallScroll') {
             $Result.ScrollLinesPerSecondMedian = Get-Percentile $Runs.ScrollLinesPerSecond 0.5
         }
     }

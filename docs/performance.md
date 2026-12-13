@@ -2,7 +2,7 @@
 
 [简体中文](performance.zh-CN.md)
 
-Measured on December 7, 2026, with the Still Terminal 0.4.2 x64 Release working tree based on `d9bdfe7`, using MSVC 19.44.35230, Ghostty VT 1.0.2, and ConPTY 1.25.261109001.
+The rendering and startup baseline was measured on December 7, 2026, with the Still Terminal 0.4.2 x64 Release working tree based on `d9bdfe7`. The December 12 follow-up used Still Terminal 0.4.8-alpha.4 (`d2d4ae8`). Both builds used MSVC 19.44.35230, Ghostty VT 1.0.2, and ConPTY 1.25.261109001.
 
 | Environment | Configuration |
 | --- | --- |
@@ -45,27 +45,69 @@ Present intervals measure the time between successive confirmed updates. CPU cyc
 
 ## Alacritty comparison
 
-Still hardware, Still WARP, and Alacritty 0.17.0 ran the same Windows PowerShell workload. Each configuration ran 10 times per scroll mode with rotating launch order. Each maximized window used Consolas at 12 pt. PowerShell sent 12,000 lines, 96 columns wide, followed by a unique background color. The observer polled the center pixel of the visible desktop window. Stream time and throughput include the fixed shell pacing and desktop observation. Completion latency runs from the last marker write to the first desktop observation of its color. CPU cycles and working set cover only the terminal process. The displayed grid dimensions vary with each application's font and window layout.
+The December 12, 2026 comparison used Still Terminal 0.4.8-alpha.4 (`d2d4ae8`) and Alacritty 0.17.0. Still hardware, Still WARP, and Alacritty each ran 10 times per workload with rotating launch order. All three used 12 pt Consolas and a measured **210 × 49** character grid on the same monitor. The script configures Alacritty from the maximized Still grid and verifies each terminal's actual grid before sampling. PowerShell sent 12,000 lines, 96 columns wide. By default it called `Start-Sleep -Milliseconds 8` after each batch of 120 lines and cleared the screen with a distinct background color at the end. The observer polled the center pixel of the visible desktop window. Throughput includes shell pacing and desktop observation. Final marker latency starts just before the last write. CPU cycles and working set cover the terminal process.
 
 ### Fixed 40-row scroll region
 
 | Terminal | Grid | PowerShell ready, median | Lines/s, median | Final marker latency P95 | Median million CPU cycles | Median working set |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Still hardware | 210 × 51 | 218.83 ms | 7,546.92 | 30.86 ms | 969.37 | 58.8 MiB |
-| Still WARP | 210 × 51 | 211.21 ms | 7,495.27 | 34.75 ms | 6,405.15 | 67.8 MiB |
-| Alacritty | 240 × 56 | 361.67 ms | 1,101.55 | 16.25 ms | 13,184.10 | 114.4 MiB |
+| Still hardware | 210 × 49 | 205.72 ms | 7,513.23 | 33.75 ms | 913.14 | 59.0 MiB |
+| Still WARP | 210 × 49 | 202.94 ms | 7,524.30 | 35.63 ms | 6,261.17 | 67.4 MiB |
+| Alacritty | 210 × 49 | 341.01 ms | 1,282.25 | 23.01 ms | 10,565.05 | 116.7 MiB |
 
-The median time spent in the shell's write loop was about 1.58 seconds for either Still backend and 10.89 seconds for Alacritty. The loop includes the fixed pacing, console writes, and any backpressure from the terminal stack.
+With the matched grid, Still hardware delivered about 5.9 times Alacritty's throughput. This measurement includes console writes and backpressure from the terminal stack.
 
 ### Full viewport scroll
 
 | Terminal | Grid | PowerShell ready, median | Lines/s, median | Final marker latency P95 | Median million CPU cycles | Median working set |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Still hardware | 210 × 51 | 217.94 ms | 7,486.10 | 32.36 ms | 959.98 | 59.9 MiB |
-| Still WARP | 210 × 51 | 212.30 ms | 7,493.16 | 36.59 ms | 6,435.36 | 69.3 MiB |
-| Alacritty | 240 × 56 | 364.03 ms | 7,443.66 | 23.19 ms | 3,638.95 | 167.5 MiB |
+| Still hardware | 210 × 49 | 205.52 ms | 7,553.39 | 34.54 ms | 931.47 | 59.3 MiB |
+| Still WARP | 210 × 49 | 204.25 ms | 7,512.18 | 35.85 ms | 6,105.41 | 68.2 MiB |
+| Alacritty | 210 × 49 | 337.73 ms | 7,483.76 | 21.83 ms | 3,477.19 | 158.3 MiB |
 
-All three configurations sustained about 7,400–7,500 lines per second through the full viewport. At that rate, Still hardware used 74% fewer terminal-process CPU cycles than Alacritty. Alacritty had the lowest final-marker P95 in both scroll modes. The large throughput difference appeared with the fixed scroll region.
+With pacing, all three configurations sustained around 7,500 lines per second. Still hardware used about 73% fewer terminal-process CPU cycles than Alacritty. When the final marker changed the background of five central rows, its P95 was 36.48 ms for Still hardware, 37.27 ms for WARP, and 29.83 ms for Alacritty.
+
+With no batch sleeps and the same local marker, Still hardware, WARP, and Alacritty delivered about **68,536, 61,507, and 17,420 lines/s**, respectively. Final marker P95 was **31.71, 36.53, and 22.52 ms**. Throughput measures the batch from the start of writing through the first desktop observation of its final marker.
+
+## Frame scheduling experiment
+
+An instrumented build of 0.4.8-alpha.4 ran 10 launches per backend and scenario, with 60 acknowledged updates per launch and a 189 × 42 grid. With the default scheduler, the median time from arming the frame timer to its callback was 16.5–17.0 ms across the six groups. `Present` and frame cleanup took a median of 0.07–0.30 ms. The alternative requests a redraw as soon as the UI thread receives an output notification.
+
+| Scenario | Backend | Write to `Present` return P95, default → immediate | Million CPU cycles/update, default → immediate |
+| --- | --- | ---: | ---: |
+| Single row | Hardware | 21.22 → 7.14 ms | 3.58 → 3.53 |
+| Single row | WARP | 21.04 → 6.71 ms | 28.92 → 28.92 |
+| Full grid | Hardware | 21.50 → 14.00 ms | 16.13 → 14.74 |
+| Full grid | WARP | 21.56 → 19.42 ms | 173.12 → 273.44 |
+| Scrolling | Hardware | 21.18 → 14.08 ms | 11.36 → 14.33 |
+| Scrolling | WARP | 20.99 → 13.78 ms | 101.34 → 179.09 |
+
+In the matched-grid paced stream with the local marker, immediate redraw reduced desktop-observed marker P95 from 36.48 to 29.17 ms on hardware and from 37.27 to 28.03 ms on WARP. Terminal CPU cycles increased by 62% and 224%, respectively. With no batch sleeps, hardware marker P95 rose from 31.71 to 46.30 ms and WARP throughput fell from about 61,507 to 53,872 lines/s. The immediate-redraw path and benchmark switch were removed after the experiment.
+
+A separate PresentMon capture matched 180 default and 130 immediate-redraw hardware scrolling updates to displayed frames. In that subset, write-to-display P95 rose from 34.27 to 41.20 ms even though the `Present` call returned sooner in the application trace. The capture matched only part of the A/B run and is reported separately from the complete application timings.
+
+## Hardware rendering paths
+
+The hardware backend keeps a pane bitmap for incremental drawing. When at least 90% of rows need repainting, it draws directly into the swap chain and repopulates the retained bitmap when later updates can reuse it. Short scrolls compare moved rows with their previous contents, then remap the retained bitmap and paint exposed or modified rows. Both optimizations are enabled by default, and the swap chain presents full frames.
+
+After removing dirty presentation, both backends completed the single-row, full-grid, 120-line scroll, and 3-line scroll scenarios with zero failed presents at 189 × 42. Each scenario and backend ran three times with 60 updates per run. The 3-line scroll redrew 13.37% of text rows on hardware and 97.62% on WARP.
+
+The optimization follows Ghostty's separation of terminal state from reusable drawing data. Ghostty uses Metal buffers on macOS, while Still uses a Direct2D bitmap to reuse rendered rows. [Ghostty renderer](https://github.com/ghostty-org/ghostty/blob/main/src/renderer/generic.zig) · [Ghostty Metal backend](https://github.com/ghostty-org/ghostty/blob/main/src/renderer/Metal.zig)
+
+### Historical comparison
+
+This 0.4.8-alpha.4 experiment tested direct drawing, short-scroll reuse, and the subsequently removed DXGI dirty presentation together. The results reflect all three changes combined. The grid was 189 × 42. Each group ran five times with 90 updates per launch. PresentMon matched all 450 updates per group to frames. GPU active time is PresentMon's `msGPUActive`.
+
+| Scenario | GPU active time, median, legacy → updated | GPU active time P95, legacy → updated | Write to display P95, legacy → updated |
+| --- | ---: | ---: | ---: |
+| Single row | 0.567 → 0.304 ms | 1.550 → 1.283 ms | 34.56 → 34.73 ms |
+| Full grid | 0.764 → 0.727 ms | 1.305 → 1.327 ms | 34.53 → 34.66 ms |
+| Scroll 120 lines per update | 0.705 → 0.483 ms | 1.380 → 1.108 ms | 34.49 → 34.37 ms |
+| Scroll 3 lines per update | 0.684 → 0.456 ms | 1.169 → 1.074 ms | 34.68 → 34.55 ms |
+
+Short scrolling reduced the proportion of text rows redrawn from about 98% to 12.69% and reduced median terminal CPU cycles per update by about 13%. Write-to-display P95 moved by less than 0.2 ms in each scenario. [PresentMon metric reference](https://github.com/GameTechDev/PresentMon/blob/main/README-ConsoleApplication.md)
+
+The matched-grid, full-viewport burst was repeated five times per terminal at 210 × 49. Still hardware, WARP, and Alacritty delivered about 68,451, 61,617, and 17,261 lines/s. Final marker P95 was 31.77, 33.06, and 27.17 ms, respectively.
 
 ## Startup
 
@@ -75,6 +117,8 @@ Ten launches per backend used the default window size. Both milestones are measu
 | --- | ---: | ---: |
 | Hardware | 87.33 / 92.87 ms | 203.80 / 218.22 ms |
 | WARP | 43.11 / 49.49 ms | 206.52 / 213.49 ms |
+
+The 0.4.8-alpha.4 follow-up also ran 10 startup launches per backend. Median hardware and WARP first-frame times were 82.66 and 38.38 ms. Median PowerShell readiness times were 209.38 and 204.55 ms.
 
 ## Reproduce
 

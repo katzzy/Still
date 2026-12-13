@@ -229,6 +229,7 @@ const Frame& Terminal::frame() {
         struct RowUpdate {
             uint16_t index;
             bool blinking = false;
+            uint64_t revision = 0;
             std::vector<Cell> cells;
         };
         std::vector<RowUpdate> updates;
@@ -300,16 +301,48 @@ const Frame& Terminal::frame() {
                             (!cell.text.empty() || cell.underline || (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH));
             }
         }
+        // A scroll region can move cell contents between existing row identities. Find a short shift
+        // from a few sample rows, then confirm each reused row against the previous frame in full.
+        const auto matchingRevision = [&](const RowUpdate& change, int from) -> uint64_t {
+            if (from < 0 || static_cast<size_t>(from) >= frame_.rows.size() || frame_.rows[from] != change.cells)
+                return 0;
+            return frame_.rowStates[from].revision;
+        };
+        size_t changed = 0;
+        for (auto& change : updates) {
+            change.revision = matchingRevision(change, change.index);
+            changed += !change.revision;
+        }
+        int shift = 0;
+        if (frame_.rows.size() == lines && changed > lines / 2 && updates.size() >= 3) {
+            constexpr int maxShift = 5;
+            constexpr size_t probes = 4;
+            size_t best = 1;
+            for (int delta = -maxShift; delta <= maxShift; ++delta) {
+                if (!delta) continue;
+                size_t matches = 0;
+                for (size_t i = 1; i <= probes; ++i) {
+                    const auto& row = updates[updates.size() * i / (probes + 1)];
+                    matches += !row.revision && matchingRevision(row, row.index + delta) != 0;
+                }
+                if (matches > best) {
+                    best = matches;
+                    shift = delta;
+                }
+            }
+        }
+        for (auto& change : updates) {
+            if (!change.revision && shift) change.revision = matchingRevision(change, change.index + shift);
+            if (!change.revision) change.revision = ++rowRevision_;
+        }
         frame_.rows.reserve(lines);
         frame_.rowStates.reserve(lines);
         frame_.rows.resize(lines);
         frame_.rowStates.resize(lines);
-        if (!updates.empty()) ++rowRevision_;
         for (auto& change : updates) {
-            // Ghostty can invalidate more rows than visually changed, for example after a grid resize.
-            if (frame_.rows[change.index] == change.cells) continue;
-            frame_.rows[change.index] = std::move(change.cells);
-            frame_.rowStates[change.index] = {rowRevision_, change.blinking};
+            auto& state = frame_.rowStates[change.index];
+            if (state.revision != change.revision) frame_.rows[change.index] = std::move(change.cells);
+            state = {change.revision, change.blinking};
         }
         frame_.background = rgb(colors.background);
         frame_.foreground = rgb(colors.foreground);

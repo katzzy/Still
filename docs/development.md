@@ -154,13 +154,16 @@ See the published baseline in the performance report ([English](performance.md) 
 .\scripts\benchmark.ps1 -Count 10 -Updates 60 -OutputFile build\performance.json
 ```
 
-Each scenario alternates hardware and WARP launches. Startup measures the first successful DXGI present and the PowerShell readiness marker received over ConPTY. The rendering scenarios maximize Still and send numbered screen updates. `Sparse` rewrites one row, `Full` replaces the text and colors throughout the grid, and `Scroll` appends 120 colored lines per update. Each update waits for its first successful present before the shell writes the next one. The rendering results include update latency through P99, present intervals, process CPU cycles per update, and the fraction of text rows drawn.
+Each scenario alternates hardware and WARP launches. Startup measures the first successful DXGI present and the PowerShell readiness marker received over ConPTY. The rendering scenarios maximize Still and send numbered screen updates. `Sparse` rewrites one row, `Full` replaces the text and colors throughout the grid, and `Scroll` appends 120 colored lines per update. Select `SmallScroll` to add three colored lines per update while preserving the first row for the frame marker. Each update waits for its first successful present before the shell writes the next one. The rendering results include update latency through P99, present intervals, process CPU cycles per update, and the fraction of text rows drawn.
 
 Use `-Scenario` to run selected scenarios, `-Backend Hardware` or `-Backend Warp` to run one backend, and `-Executable` to select another instrumented build. For comparable rendering results, keep the window on the same monitor and leave its size unchanged during the run. The JSON includes the grid dimensions, individual update latencies, paint-and-present timings, row counts, and the location of the event logs.
 
-Install Alacritty and run the comparison in an interactive session with the benchmark windows unobstructed. Each terminal streams the same Windows PowerShell output at a fixed text width. The observer samples the desktop for the final color marker and records the terminal process's CPU cycles and working set. Use `-Still` and `-Alacritty` to select other executables.
+Use `-TraceStages` to measure the output marker's arrival, parsing of its ConPTY read, the frame timer, frame capture, drawing, `EndDraw`, and `Present`. The timer may start while the shell is still writing a large update. The stage trace reaches the return from `Present`.
+
+Install Alacritty and run the comparison in an interactive session with the benchmark windows unobstructed. Each terminal streams the same Windows PowerShell output at a fixed text width on the same monitor, with Consolas at 12 pt and the same character grid. The script sizes Alacritty to match the measured grid in maximized Still and requires each terminal to report matching dimensions before it starts the workload. The observer samples the desktop for the final color marker and records the terminal process's CPU cycles and working set. Use `-Still` and `-Alacritty` to select other executables. Use `-Marker Row` to update five central rows at the end, and `-BatchDelayMs 0` to measure streaming without fixed batch sleeps.
 
 ```powershell
 .\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -OutputFile build\alacritty-comparison.json
 .\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -OutputFile build\alacritty-full-viewport.json
+.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -BatchDelayMs 0 -Marker Row -OutputFile build\alacritty-full-viewport-burst.json
 ```

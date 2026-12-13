@@ -154,7 +154,7 @@ private:
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     void stopWriter();
-    void reportReady(std::string_view bytes);
+    std::optional<unsigned> reportReady(std::string_view bytes, bool trace);
     void consumeOutput(const uint8_t* bytes, size_t size);
     struct ImageDecode {
         std::shared_ptr<Frame::Image::Pixels> pixels;
@@ -256,4 +256,6 @@ private:
 };
 
 bool benchmarkEnabled() noexcept;
+bool benchmarkStagesEnabled() noexcept;
+LONGLONG benchmarkTick() noexcept;
 void benchmarkEvent(const wchar_t* name) noexcept;

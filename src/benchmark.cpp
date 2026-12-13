@@ -106,6 +106,19 @@ bool benchmarkEnabled() noexcept {
     catch (...) { return false; }
 }
 
+bool benchmarkStagesEnabled() noexcept {
+    try {
+        static const bool enabled = benchmarkEnabled() && environment(L"STILL_BENCH_STAGES") == L"1";
+        return enabled;
+    } catch (...) { return false; }
+}
+
+LONGLONG benchmarkTick() noexcept {
+    LARGE_INTEGER time{};
+    QueryPerformanceCounter(&time);
+    return time.QuadPart;
+}
+
 void benchmarkEvent(const wchar_t* name) noexcept {
     try {
         static auto log = []() -> std::unique_ptr<BenchmarkLog> {

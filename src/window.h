@@ -200,7 +200,14 @@ private:
     void paint(HDC dc);
     void graphicsFailure();
     void scheduleFrameDeadline(UINT delay);
-    void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, LONGLONG paintStart);
+    struct BenchmarkPaint {
+        LONGLONG snapshotStart = 0;
+        LONGLONG drawStart = 0;
+        LONGLONG drawEnd = 0;
+        LONGLONG presentStart = 0;
+        LONGLONG presentEnd = 0;
+    };
+    void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, const BenchmarkPaint& timing);
     void reapSessions();
     void closeWindowSessions();
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
