@@ -72,11 +72,13 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 Still 可以显示通过 Kitty、Sixel 或 iTerm2 内联图像协议发送的图像。应用可在终端会话内主动探测。Windows 子进程也可以通过 `TERM_FEATURES` 识别 Sixel 和 iTerm2。开启 Kitty 预览时，依赖环境变量的本地应用可以读取 `KITTY_WINDOW_ID`。
 
-Kitty 文件和共享内存传输读取本机 Windows 资源。SSH 或 WSL 中的应用可以用直接传输，或提供其与 Still 共享的本机资源。内联视频在终端的图像大小和播放限制内静音播放，支持的格式取决于 Windows Media Foundation。
+Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时文件传输可以删除 Windows 临时目录中符合条件的文件。SSH 或 WSL 中的应用可使用直接传输。Windows 不支持 Kitty 共享内存传输。内联视频在终端的图像大小和播放限制内静音播放，支持的格式取决于 Windows Media Foundation。
 
-### 为启动配置启用剪贴板文本访问
+### 终端程序的剪贴板权限
 
-对于受信任的启动配置，可设置 `clipboard-write=on`，允许焦点分屏通过 OSC 52 请求写入文本。该权限默认关闭。通过 OSC 52 等终端转义序列请求读取剪贴板的功能暂时停用，包括已有配置中的 `clipboard-read=on`。Still 的粘贴快捷键仍会读取文本并提示确认多行内容。Codex CLI 等 Windows 原生应用仍可直接访问 Windows 剪贴板来附加图片。
+OSC 52 默认允许写入 Unicode 文本。焦点分屏中的程序请求读取时，Still 会预览文本，并在用户确认后将内容发送给该分屏。可在 `[terminal]` 中将 `clipboard-read` 和 `clipboard-write` 设为 `ask`、`allow` 或 `deny`，也可在启动配置中覆盖。显式设为 `allow` 的操作也适用于后台分屏。剪贴板权限修改对新会话生效。旧值 `clipboard-write=on` 等同于 `allow`，`clipboard-read=on` 等同于 `ask`，两项的 `off` 都等同于 `deny`。
+
+Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生应用仍可直接使用 Windows 剪贴板附加图片。CSI 21 t 的窗口标题回报默认关闭，可通过 `title-report=on` 开启。
 
 ## 配置文件
 
@@ -177,8 +179,8 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 输出 | 支持备用屏幕、滚动历史和同步输出。如果应用未结束同步更新，Still 会在约一秒后显示待提交的输出。 |
 | 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
 | 文本布局 | 终端采用固定网格，支持单元格内的字素簇。跨单元格塑形和双向文本视觉重排暂不可用。 |
-| 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。启动配置授权后，焦点分屏可通过 OSC 52 写入 Unicode 文本。Kitty 剪贴板写入确认和粘贴事件暂不可用。 |
-| Kitty 图像 | 支持 PNG、RGB、RGBA、索引色，直接传输、本地文件和 Windows 命名共享内存，支持 Unicode 占位符、相对放置和动画，并响应协议和功能查询。 |
+| 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。OSC 52 默认允许写入文本，焦点分屏读取前会询问。Kitty 剪贴板传输和粘贴事件暂不可用。 |
+| Kitty 图像 | 支持 PNG、RGB、RGBA、索引色，直接传输和本地文件，支持 Unicode 占位符、相对放置和动画，并响应协议和功能查询。 |
 | Sixel 图像 | 支持 DEC 位图序列、RGB/HLS 色表、透明背景和显示模式，并通过 DA1、XTSMGRAPHICS 和 `TERM_FEATURES` 发布能力。 |
 | iTerm2 图像 | 支持 OSC 1337 单条和分块传输、内联图片、动画 GIF、PDF 页面预览，以及 Windows Media Foundation 可解码的视频。收到非内联文件时，当前分屏打开保存对话框。支持能力和单元格尺寸查询。 |
 | 辅助功能 | Windows UI Automation 提供标签页导航、分屏结构和会话恢复操作，也提供可见分屏的只读文字、光标和选区。滚动后可读取新进入视野的历史内容。搜索和多行粘贴编辑使用原生 Windows 控件。 |

@@ -55,4 +55,15 @@ inline std::vector<uint8_t> base64(std::string_view encoded) {
     return output;
 }
 
+inline std::string encodeBase64(std::span<const uint8_t> bytes) {
+    if (bytes.empty()) return {};
+    DWORD length = 0;
+    constexpr auto flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    if (!CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()), flags, nullptr, &length)) return {};
+    std::string result(length, '\0');
+    if (!CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()), flags, result.data(), &length)) return {};
+    result.resize(length);
+    return result;
+}
+
 }

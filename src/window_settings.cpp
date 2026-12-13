@@ -23,6 +23,9 @@ constexpr const wchar_t* profileKeyboard[] = {L"", L"native", L"vt", nullptr};
 constexpr const wchar_t* shells[] = {L"powershell", L"pwsh", L"cmd", L"bash", nullptr};
 constexpr const wchar_t* presets[] = {L"mac", L"windows", L"tui", nullptr};
 constexpr const wchar_t* shiftEnter[] = {L"", L"ctrl-j", nullptr};
+constexpr const wchar_t* clipboardPolicies[] = {L"ask", L"allow", L"deny", nullptr};
+constexpr const wchar_t* profileClipboardPolicies[] = {L"", L"ask", L"allow", L"deny", nullptr};
+constexpr size_t ProfileEnvironment = 8;
 constexpr std::wstring_view TerminalSection = L"terminal";
 constexpr int ContentLeft = 135, LabelWidth = 104, FieldLeft = 240, FieldWidth = 197, FieldHeight = 17;
 
@@ -48,11 +51,15 @@ constexpr Field terminal[] = {
     {L"shell-integration", L"Shell inte&gration", L"on", toggle},
     {L"shell-integration-cursor", L"Integration &cursor", L"on", toggle},
     {L"kitty-image-previews", L"&Kitty image previews", L"on", toggle},
+    {L"clipboard-read", L"Clipboard &read", L"ask", clipboardPolicies},
+    {L"clipboard-write", L"Clipboard &write", L"allow", clipboardPolicies},
 };
 constexpr Field profile[] = {
     {L"", L"&Name"}, {L"executable", L"&Executable"}, {L"arguments", L"&Arguments"}, {L"directory", L"&Folder"},
     {L"input-mode", L"&Input mode (optional)", L"", profileKeyboard},
-    {L"shift-enter", L"Shift+Enter", L"", shiftEnter}, {L"clipboard-write", L"&Write clipboard", L"off", toggle},
+    {L"shift-enter", L"Shift+Enter", L"", shiftEnter},
+    {L"clipboard-write", L"Clipboard &write", L"", profileClipboardPolicies},
+    {L"clipboard-read", L"Clipboard &read", L"", profileClipboardPolicies},
     {L"", L"En&vironment (KEY=value)"},
 };
 constexpr Field shortcut[] = {{L"shortcut-style", L"&Preset", L"mac", presets}, {L"", L"&Binding (optional)"}};
@@ -98,6 +105,8 @@ Text terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"shell-integration") return toggleValue(config.shellIntegration);
     if (key == L"shell-integration-cursor") return toggleValue(config.shellIntegrationCursor);
     if (key == L"kitty-image-previews") return toggleValue(config.kittyImagePreviews);
+    if (key == L"clipboard-read") return clipboardPolicyName(config.clipboardRead);
+    if (key == L"clipboard-write") return clipboardPolicyName(config.clipboardWrite);
     return {};
 }
 
@@ -105,6 +114,9 @@ const wchar_t* choiceLabel(std::wstring_view value) {
     if (value.empty()) return L"Inherit";
     if (value == L"on") return L"On";
     if (value == L"off") return L"Off";
+    if (value == L"ask") return L"Ask";
+    if (value == L"allow") return L"Allow";
+    if (value == L"deny") return L"Deny";
     if (value == L"native") return L"Native";
     if (value == L"vt") return L"VT";
     if (value == L"mac") return L"Still";
@@ -596,8 +608,8 @@ private:
         } else if (page == Page::Terminal) {
             specs = terminal;
             buildFields(43);
-            control(L"Static", L"Scrollback, integration and image capability apply to new sessions.",
-                    -1, 0, ContentLeft, 202, 295, 25);
+            control(L"Static", L"Scrollback, integration, image capability and clipboard permissions apply to new sessions.",
+                    -1, 0, ContentLeft, 244, 295, 25);
         } else if (page == Page::Profiles) {
             buildProfiles();
         } else if (page == Page::Shortcuts) {
@@ -679,7 +691,7 @@ private:
         if (page == Page::Profiles) {
             if (index == 0) return selectedProfile;
             const auto* current = findLaunchProfile(theme, selectedProfile);
-            if (index == 7) {
+            if (index == ProfileEnvironment) {
                 Text variables;
                 for (const auto& [key, value] : effectiveEnvironment())
                     variables += key + L"=" + value + L"\r\n";
@@ -694,7 +706,8 @@ private:
             if (index == 4 && current->keyboardMode)
                 return *current->keyboardMode == KeyboardMode::Vt ? L"vt" : L"native";
             if (index == 5 && current->shiftEnterAsCtrlJ) return L"ctrl-j";
-            if (index == 6) return current->clipboardWrite ? L"on" : L"off";
+            if (index == 6 && current->clipboardWrite) return clipboardPolicyName(*current->clipboardWrite);
+            if (index == 7 && current->clipboardRead) return clipboardPolicyName(*current->clipboardRead);
             return spec.fallback;
         }
         if (page == Page::Shortcuts && index == 1) {
@@ -759,7 +772,7 @@ private:
             initial.push_back(value);
             const int id = FirstField + static_cast<int>(index);
             control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, LabelWidth, 13);
-            const bool multiline = page == Page::Profiles && index == 7;
+            const bool multiline = page == Page::Profiles && index == ProfileEnvironment;
             const bool browse = page == Page::Startup && index >= 2;
             HWND entry;
             if (spec.options) {
@@ -767,7 +780,7 @@ private:
                 for (int option = 0; spec.options[option]; ++option) {
                     const auto* text = spec.options[option];
                     const auto* label = choiceLabel(text);
-                    if (page == Page::Profiles && !*text)
+                    if (page == Page::Profiles && !*text && (index == 4 || index == 5))
                         label = index == 5 ? L"Send Enter" : theme.keyboardMode == KeyboardMode::Vt ?
                                 L"Inherit VT" : L"Inherit Native";
                     SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
@@ -782,7 +795,7 @@ private:
                 if (!cue.empty()) SendMessageW(entry, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
             fields.push_back(entry);
-            y += 21;
+            y += page == Page::Profiles ? 19 : 21;
         }
     }
 
@@ -801,7 +814,7 @@ private:
         EnableWindow(GetDlgItem(window, Apply), dirty);
         EnableWindow(GetDlgItem(window, Reset),
             lastField >= 0 && static_cast<size_t>(lastField) < fields.size() &&
-            (page != Page::Profiles || (lastField >= 2 && lastField < 7)));
+            (page != Page::Profiles || (lastField >= 2 && static_cast<size_t>(lastField) < ProfileEnvironment)));
     }
 
     bool capture() {
@@ -813,9 +826,9 @@ private:
                 setStatus(L"Enter a unique profile name without brackets.");
                 return false;
             }
-            const auto environment = readField(7);
+            const auto environment = readField(ProfileEnvironment);
             Settings variables;
-            if (environment != initial[7]) {
+            if (environment != initial[ProfileEnvironment]) {
                 for (size_t offset = 0; offset < environment.size();) {
                     const auto end = environment.find(L'\n', offset);
                     auto line = environment.substr(offset, end == Text::npos ? Text::npos : end - offset);
@@ -844,11 +857,11 @@ private:
                     selection && same(*selection, old)) editValue(Text(TerminalSection), L"default-profile", name);
                 selectedProfile = name;
             }
-            for (size_t index = 1; index < 7; ++index) {
+            for (size_t index = 1; index < ProfileEnvironment; ++index) {
                 auto value = readField(index);
                 if (value != initial[index]) editValue(L"profile:" + selectedProfile, specs[index].key, std::move(value));
             }
-            if (environment != initial[7]) {
+            if (environment != initial[ProfileEnvironment]) {
                 const auto environmentSection = L"environment:" + selectedProfile;
                 const auto previous = effectiveEnvironment();
                 for (const auto& [key, value] : previous)
@@ -902,7 +915,10 @@ private:
             if (detected != detectedProfiles.end()) {
                 if (!detected->arguments.empty()) editValue(section, L"arguments", detected->arguments);
                 if (!detected->directory.empty()) editValue(section, L"directory", detected->directory);
-                if (detected->clipboardWrite) editValue(section, L"clipboard-write", L"on");
+                if (detected->clipboardWrite)
+                    editValue(section, L"clipboard-write", clipboardPolicyName(*detected->clipboardWrite));
+                if (detected->clipboardRead)
+                    editValue(section, L"clipboard-read", clipboardPolicyName(*detected->clipboardRead));
                 if (detected->shiftEnterAsCtrlJ) editValue(section, L"shift-enter", L"ctrl-j");
                 if (detected->keyboardMode)
                     editValue(section, L"input-mode", *detected->keyboardMode == KeyboardMode::Vt ? L"vt" : L"native");
@@ -932,7 +948,7 @@ private:
         }
         const auto index = static_cast<size_t>(lastField);
         if (page == Page::Profiles) {
-            if (!index || index == 7 || index == 1) return;
+            if (index < 2 || index == ProfileEnvironment) return;
             editValue(L"profile:" + selectedProfile, specs[index].key, std::nullopt);
         } else if (page == Page::Shortcuts && index == 1) {
             editValue(L"shortcuts", Text(shortcutName(action)), std::nullopt);

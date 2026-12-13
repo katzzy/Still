@@ -96,7 +96,15 @@ public:
     bool takeBell() { return bellPending_.exchange(false); }
     TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
     void applyLiveConfig(const Config& config, bool colorsChanged);
-    std::optional<std::wstring> takeClipboardWrite();
+    struct ClipboardWrite {
+        std::wstring text;
+        ClipboardPolicy policy;
+    };
+    std::optional<ClipboardWrite> takeClipboardWrite();
+    std::optional<ClipboardPolicy> takeClipboardRead();
+    ClipboardPolicy clipboardReadPolicy() const;
+    ClipboardPolicy clipboardWritePolicy() const;
+    void replyClipboardRead(std::wstring_view text = {});
     struct Download {
         std::wstring name;
         std::vector<uint8_t> bytes;
@@ -164,9 +172,8 @@ private:
     std::shared_ptr<const Frame::ImageBatch> captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
                                                          std::vector<ImageDecode>& decodes);
     static void convertImages(const std::vector<ImageDecode>& decodes);
-#ifdef STILL_SMOKE_TESTS
-    still::ClipboardRead readClipboardFixture(std::wstring& text, size_t limit) const;
-#endif
+    void requestClipboardRead();
+    void sendClipboardRead(std::wstring_view text);
     void clearSearchSelectionLocked();
     struct Size {
         uint16_t columns = 80, rows = 24;
@@ -234,7 +241,10 @@ private:
     std::atomic_bool bellPending_{false};
     bool bellEnabled_ = true;
     std::mutex clipboardMutex_;
-    std::optional<std::wstring> clipboardWrite_;
+    std::optional<ClipboardWrite> clipboardWrite_;
+    std::optional<ClipboardPolicy> clipboardReadRequested_;
+    bool clipboardReadInFlight_ = false;
+    bool osc52Write_ = false;
 #ifdef STILL_SMOKE_TESTS
     std::optional<std::wstring> clipboardReadFixture_;
     std::string* outputFixture_ = nullptr;

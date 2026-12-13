@@ -12,6 +12,15 @@ enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class KeyboardMode { Native, Vt };
+enum class ClipboardPolicy { Ask, Allow, Deny };
+constexpr const wchar_t* clipboardPolicyName(ClipboardPolicy policy) {
+    switch (policy) {
+    case ClipboardPolicy::Ask: return L"ask";
+    case ClipboardPolicy::Allow: return L"allow";
+    case ClipboardPolicy::Deny: return L"deny";
+    }
+    return L"deny";
+}
 inline constexpr wchar_t DefaultTerminalFont[] = L"JetBrains Mono";
 inline constexpr std::string_view TerminalGraphicsFeatures = "SxF";
 inline constexpr int MinFontPoints = 8, MaxFontPoints = 36;
@@ -24,10 +33,10 @@ struct LaunchProfile {
     std::wstring arguments;
     std::wstring directory;
     Settings environment;
-    bool clipboardWrite = false;
+    std::optional<ClipboardPolicy> clipboardWrite;
     bool shiftEnterAsCtrlJ = false;
     std::optional<KeyboardMode> keyboardMode;
-    bool clipboardRead = false;
+    std::optional<ClipboardPolicy> clipboardRead;
 };
 
 struct SessionConfig {
@@ -39,6 +48,9 @@ struct SessionConfig {
     bool kittyImagePreviews = true;
     bool shellIntegration = true;
     bool shellIntegrationCursor = true;
+    ClipboardPolicy clipboardRead = ClipboardPolicy::Ask;
+    ClipboardPolicy clipboardWrite = ClipboardPolicy::Allow;
+    bool titleReport = false;
 };
 
 struct Config : SessionConfig {
