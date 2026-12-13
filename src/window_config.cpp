@@ -16,6 +16,7 @@ struct Reload {
     std::optional<Config> config;
     std::wstring status;
     bool warning = false;
+    std::vector<ShortcutBinding> bindings;
 };
 
 class ConfigMonitor {
@@ -62,7 +63,7 @@ private:
             }
             if (result) {
                 if (result->config) {
-                    if (!Window::applyConfig(*result->config, &monitor.active)) {
+                    if (!Window::applyConfig(*result->config, &monitor.active, &result->bindings)) {
                         result->status = L"Settings could not be applied. Check that the terminal font is installed and monospaced.";
                         result->warning = true;
                     }
@@ -121,13 +122,14 @@ private:
                         if (force || !bytes || *bytes != document->bytes || !lastError.empty()) {
                             bytes = document->bytes;
                             auto config = parseConfig(*document, error);
+                            std::vector<ShortcutBinding> bindings;
                             if (config) {
-                                error = shortcutConfigError(config->shortcuts);
+                                bindings = readBindings(config->shortcuts, &error);
                                 if (!error.empty()) config.reset();
                             }
                             const bool valid = config.has_value();
                             if (valid || error != lastError || force)
-                                queue({std::move(config), valid ? L"Configuration loaded." : error, !valid});
+                                queue({std::move(config), valid ? L"Configuration loaded." : error, !valid, std::move(bindings)});
                             lastError = error;
                         }
                     } else if (!document || hadFile || !lastError.empty()) {

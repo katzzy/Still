@@ -6,6 +6,7 @@
 #include <windowsx.h>
 #include <cmath>
 #include <cwctype>
+#include <map>
 #include <utility>
 
 namespace still {
@@ -77,50 +78,68 @@ bool linkModifiers(ShortcutStyle style, GhosttyMods mods) {
     return (mods & ShortcutModifiers) == required;
 }
 
-std::vector<ShortcutBinding> readBindings(const Settings& settings) {
+std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured) {
+    const auto action = std::find_if(std::begin(shortcutNames), std::end(shortcutNames),
+        [&](const wchar_t* option) { return _wcsicmp(name.c_str(), option) == 0; });
+    if (action == std::end(shortcutNames)) return std::nullopt;
+    ShortcutBinding binding{static_cast<ShortcutAction>(action - std::begin(shortcutNames))};
+    if (_wcsicmp(configured.c_str(), L"none") == 0) return binding;
+    auto uppercase = configured;
+    std::transform(uppercase.begin(), uppercase.end(), uppercase.begin(), [](wchar_t c) { return std::towupper(c); });
+    std::wstring_view chord = uppercase;
+    for (auto plus = chord.find(L'+'); plus != chord.npos; plus = chord.find(L'+')) {
+        const auto modifier = chord.substr(0, plus);
+        if (modifier == L"CTRL") binding.mods |= GHOSTTY_MODS_CTRL;
+        else if (modifier == L"SHIFT") binding.mods |= GHOSTTY_MODS_SHIFT;
+        else if (modifier == L"ALT") binding.mods |= GHOSTTY_MODS_ALT;
+        else return std::nullopt;
+        chord.remove_prefix(plus + 1);
+    }
+    if (chord.size() == 1 && ((chord[0] >= L'A' && chord[0] <= L'Z') ||
+                             (chord[0] >= L'0' && chord[0] <= L'9'))) binding.key = chord[0];
+    for (const auto& [label, key] : namedShortcutKeys)
+        if (_wcsicmp(chord.data(), label) == 0) binding.key = key;
+    if (chord.size() >= 2 && chord.size() <= 3 && chord.front() == L'F' &&
+        chord.find_first_not_of(L"0123456789", 1) == chord.npos) {
+        const auto function = std::wcstol(chord.data() + 1, nullptr, 10);
+        if (function >= 1 && function <= 24) binding.key = VK_F1 + function - 1;
+    }
+    if (!binding.key || (!binding.mods && (binding.key < VK_F1 || binding.key > VK_F24))) return std::nullopt;
+    return binding;
+}
+
+std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error) {
     std::vector<ShortcutBinding> bindings;
-    for (const auto& [name, configured] : settings) {
-        const auto action = std::find_if(std::begin(shortcutNames), std::end(shortcutNames),
-            [&](const wchar_t* option) { return _wcsicmp(name.c_str(), option) == 0; });
-        if (action == std::end(shortcutNames)) continue;
-        ShortcutBinding binding{static_cast<ShortcutAction>(action - std::begin(shortcutNames))};
-        if (_wcsicmp(configured.c_str(), L"none") == 0) {
-            bindings.push_back(binding);
+    std::map<std::pair<WPARAM, GhosttyMods>, ShortcutAction> chords;
+    for (const auto& [name, chord] : settings) {
+        const auto binding = readBinding(name, chord);
+        if (!binding) {
+            if (error && std::ranges::any_of(shortcutNames, [&](const auto* known) {
+                    return _wcsicmp(name.c_str(), known) == 0;
+                })) {
+                *error = L"Invalid shortcut for [shortcuts] " + name + L".";
+                return {};
+            }
             continue;
         }
-        auto chord = configured;
-        std::transform(chord.begin(), chord.end(), chord.begin(), [](wchar_t c) { return std::towupper(c); });
-        bool valid = true;
-        for (auto plus = chord.find(L'+'); plus != chord.npos; plus = chord.find(L'+')) {
-            const auto modifier = chord.substr(0, plus);
-            if (modifier == L"CTRL") binding.mods |= GHOSTTY_MODS_CTRL;
-            else if (modifier == L"SHIFT") binding.mods |= GHOSTTY_MODS_SHIFT;
-            else if (modifier == L"ALT") binding.mods |= GHOSTTY_MODS_ALT;
-            else { valid = false; break; }
-            chord.erase(0, plus + 1);
+        // Explicit chords may override built-in presets. Two explicit actions
+        // cannot claim the same chord when saving or reloading.
+        if (error && binding->key) {
+            const auto [it, inserted] = chords.try_emplace({binding->key, binding->mods}, binding->action);
+            if (!inserted && it->second != binding->action) {
+                *error = L"The shortcut for " + name + L" is already assigned.";
+                return {};
+            }
         }
-        if (!valid) continue;
-        if (chord.size() == 1 && ((chord[0] >= L'A' && chord[0] <= L'Z') ||
-                                 (chord[0] >= L'0' && chord[0] <= L'9'))) binding.key = chord[0];
-        for (const auto& [label, key] : namedShortcutKeys)
-            if (_wcsicmp(chord.c_str(), label) == 0) binding.key = key;
-        if (chord.size() >= 2 && chord.size() <= 3 && chord.front() == L'F' &&
-            chord.find_first_not_of(L"0123456789", 1) == chord.npos) {
-            const auto function = std::wcstol(chord.c_str() + 1, nullptr, 10);
-            if (function >= 1 && function <= 24) binding.key = VK_F1 + function - 1;
-        }
-        if (binding.key && (binding.mods || (binding.key >= VK_F1 && binding.key <= VK_F24)))
-            bindings.push_back(binding);
+        bindings.push_back(*binding);
     }
     return bindings;
 }
 
-std::wstring shortcutConfigError(const Settings& settings) {
-    for (const auto& [name, chord] : settings) {
-        if (std::ranges::any_of(shortcutNames, [&](const auto* known) { return _wcsicmp(name.c_str(), known) == 0; }) &&
-            readBindings({{name, chord}}).empty()) return L"Invalid shortcut for [shortcuts] " + name + L".";
-    }
-    return {};
+std::wstring shortcutConfigError(const Config& config) {
+    std::wstring error;
+    readBindings(config.shortcuts, &error);
+    return error;
 }
 
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {

@@ -1,5 +1,6 @@
 #include "terminal.h"
 #include "terminal_graphics.h"
+#include "terminal_graphics_util.h"
 #include "terminal_runtime.h"
 
 #include <wincrypt.h>
@@ -455,6 +456,17 @@ void testSlowImageJobs(HWND window, const Config& config) {
                 "Image jobs cannot commit after resize, timeout or session stop");
         waitUntil([&] { return fixture->finished.load(); }, "The worker observes cancellation or finishes normally");
     }
+}
+
+void testLargeDownload(HWND window, const Config& config) {
+    Terminal term(window, 10, config, L"");
+    const std::vector<uint8_t> bytes(still::ImageBytesPerSession, 0x5A);
+    const auto encoded = still::graphics_protocol::encodeBase64(bytes);
+    TerminalTestAccess::output(term, "\x1b]1337;File=:" + encoded + "\x07");
+    TerminalTestAccess::output(term, "\x1b]1337;File=:QQ==\x07");
+    auto download = term.takeDownload();
+    require(download && download->bytes == bytes && !term.takeDownload(),
+            "A full-size iTerm2 download survives a second request while its slot is occupied");
 }
 
 void testInlineGraphics(HWND window, const Config& config) {
@@ -1591,6 +1603,7 @@ int wmain(int argc, wchar_t** argv) {
             testInlineGraphics(window, config);
             testInlineMedia(window, config);
             testSlowImageJobs(window, config);
+            testLargeDownload(window, config);
             testFinishedDownload(window, config);
             testGraphicsTransport(window, config, scratch);
             std::filesystem::remove_all(scratch);

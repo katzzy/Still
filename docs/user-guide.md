@@ -162,7 +162,7 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 | `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
-Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it.
+Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it. An explicit binding takes precedence over the preset. Two explicit actions must use different chords.
 
 ```ini
 [shortcuts]

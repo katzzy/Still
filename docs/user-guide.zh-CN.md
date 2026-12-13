@@ -162,7 +162,7 @@ EDITOR=notepad.exe
 | 打开设置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
 
-在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。
+在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。显式绑定优先于预设。不同操作的显式绑定须使用不同组合键。
 
 ```ini
 [shortcuts]

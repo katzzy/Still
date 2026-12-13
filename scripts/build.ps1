@@ -95,15 +95,23 @@ function Get-PackageSource([string]$PublishStage) {
                       Changes = $Changes; Untracked = $Contents }
 }
 
-if ($Package) {
-    $Dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $Project 'dist' }
-    $Dist = $Dist.TrimEnd('\', '/')
+function Assert-PackageDestination([string]$Dist) {
     if ($Dist -match '^[a-zA-Z]:$' -or (Test-Path -LiteralPath $Dist)) {
         throw "Package output already exists or is invalid. Use a fresh -OutputDirectory: $Dist"
     }
     $Parent = [IO.Directory]::GetParent($Dist)
     if (!$Parent) { throw "Package output must have a parent directory: $Dist" }
+}
+
+if ($Package) {
     $RunId = [Guid]::NewGuid().ToString('N')
+    if ($OutputDirectory) {
+        $Dist = [IO.Path]::GetFullPath($OutputDirectory).TrimEnd('\', '/')
+        Assert-PackageDestination $Dist
+        $Parent = [IO.Directory]::GetParent($Dist)
+    } else {
+        $Parent = [IO.DirectoryInfo](Join-Path $Project 'dist')
+    }
     $PublishStage = Join-Path $Parent.FullName ".still-package-$RunId"
     $Source = Get-PackageSource $PublishStage
 }
@@ -204,6 +212,11 @@ Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DGHOSTTY_ARCHIVE=$Archive", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
     "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode",
     "-DSTILL_ENABLE_ANALYSIS=$AnalysisMode", "-DSTILL_FUZZ_ASAN=$FuzzAsanMode")
+if ($Package) {
+    $AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -Raw).Trim()
+    if (!$OutputDirectory) { $Dist = Join-Path $Parent.FullName $AppVersion }
+    Assert-PackageDestination $Dist
+}
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 if (!$SkipTests) {
     if ($env:STILL_TEST_BASH) {
@@ -250,7 +263,6 @@ function Sign-Binary([string]$Path) {
     if ($LASTEXITCODE -ne 0) { throw "Signature verification failed ($LASTEXITCODE) for $Path." }
 }
 
-$AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -Raw).Trim()
 $NumericVersion = ($AppVersion -split '-', 2)[0]
 $BaseName = "Still-Terminal-$AppVersion-win-x64"
 [void][IO.Directory]::CreateDirectory($Parent.FullName)

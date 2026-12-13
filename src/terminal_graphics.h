@@ -71,12 +71,13 @@ private:
     void erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn,
                GhosttyPointTag tag = GHOSTTY_POINT_TAG_ACTIVE);
     void clearAtBoundary(Terminal& session);
+    std::pair<unsigned, unsigned> horizontalBounds(unsigned column, unsigned columns) const;
     void editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert);
     void eraseDisplay(Terminal& session, unsigned mode);
     void prune(GhosttyTerminal terminal);
     bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes);
     void inlineImage(Terminal& session, std::string_view args, std::string_view payload,
-                     bool multipart, std::unique_lock<std::mutex>& lock);
+                     std::string& storage, bool multipart, std::unique_lock<std::mutex>& lock);
     template<class Work>
     static auto runImageJob(Terminal& session, std::unique_lock<std::mutex>& lock, Work work)
         -> std::invoke_result_t<Work, const std::atomic_bool&> {
