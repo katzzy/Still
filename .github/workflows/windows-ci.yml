@@ -31,7 +31,28 @@ permissions:
   contents: read
 
 jobs:
+  release-plan:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'katzzy/Still'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect a release version bump
+        id: version
+        shell: pwsh
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: ./scripts/release.ps1 -Before $env:BEFORE_SHA -Commit $env:GITHUB_SHA
+
   build-and-test:
+    needs: release-plan
+    if: ${{ !cancelled() }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,3 +114,49 @@ jobs:
         run: |
           $Version = (Get-Content -LiteralPath build/still-version.txt -Raw).Trim()
           .\scripts\verify-package.ps1 -Directory (Join-Path dist $Version) -InstallLifecycle
+      - name: Save verified release packages
+        if: matrix.runner == 'windows-2025' && needs.release-plan.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: still-release-${{ needs.release-plan.outputs.version }}
+          path: dist/${{ needs.release-plan.outputs.version }}/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+
+  publish-release:
+    needs: [release-plan, build-and-test]
+    if: needs.release-plan.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: still-github-releases
+      queue: max
+    environment: ${{ needs.release-plan.outputs.prerelease == 'true' && 'release-preview' || 'release-stable' }}
+    steps:
+      - name: Check stable release configuration
+        if: needs.release-plan.outputs.prerelease == 'false'
+        shell: pwsh
+        env:
+          STABLE_RELEASE_ENABLED: ${{ vars.STILL_STABLE_RELEASE_ENABLED }}
+        run: |
+          if ($env:STABLE_RELEASE_ENABLED -cne 'true') {
+            throw 'Configure required reviewers and STILL_STABLE_RELEASE_ENABLED on the release-stable environment.'
+          }
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: still-release-${{ needs.release-plan.outputs.version }}
+          path: release-artifact
+      - name: Tag and publish verified release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
+        run: |
+          ./scripts/release.ps1 -ReleaseVersion $env:RELEASE_VERSION -Commit $env:GITHUB_SHA `
+            -Directory release-artifact -Repository $env:GITHUB_REPOSITORY
