@@ -1079,16 +1079,16 @@ private:
             const auto path = chooseFolder(window);
             if (!path.empty() && IsWindow(window) && page == Page::Startup) SetWindowTextW(fields[2], path.c_str());
         } else if (id == BrowseBash) {
-            wchar_t path[32768]{};
+            std::wstring path(32768, L'\0');
             OPENFILENAMEW picker{sizeof(picker)};
             picker.hwndOwner = window;
-            picker.lpstrFile = path;
-            picker.nMaxFile = static_cast<DWORD>(std::size(path));
+            picker.lpstrFile = path.data();
+            picker.nMaxFile = static_cast<DWORD>(path.size());
             picker.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
             picker.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0\0";
             picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
             if (GetOpenFileNameW(&picker) && IsWindow(window) && page == Page::Startup)
-                SetWindowTextW(fields[3], path);
+                SetWindowTextW(fields[3], path.c_str());
         } else if (id == NewProfile) createProfile(false);
         else if (id == CopyProfile) createProfile(true);
         else if (id == DeleteProfile) removeProfile();

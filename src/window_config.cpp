@@ -77,7 +77,7 @@ private:
 
     void watch() {
         const auto directory = std::filesystem::path(path).parent_path().wstring();
-        HANDLE handles[] = {stop, reload, INVALID_HANDLE_VALUE};
+        HANDLE handles[] = {stop, reload, nullptr};
         std::optional<std::string> bytes;
         std::wstring lastError;
         bool hadFile = false;
@@ -86,9 +86,11 @@ private:
         ULONGLONG nextPoll = 0;
 
         for (;;) {
-            if (handles[2] == INVALID_HANDLE_VALUE)
-                handles[2] = FindFirstChangeNotificationW(configFilePath(directory).c_str(), FALSE,
+            if (!handles[2]) {
+                const auto notification = FindFirstChangeNotificationW(configFilePath(directory).c_str(), FALSE,
                     FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+                if (notification != INVALID_HANDLE_VALUE) handles[2] = notification;
+            }
             if (read) {
                 std::wstring error;
                 auto document = readConfigDocument(path, error);
@@ -124,21 +126,20 @@ private:
 
             const auto now = GetTickCount64();
             const auto delay = static_cast<DWORD>(nextPoll > now ? nextPoll - now : 0);
-            const auto result = WaitForMultipleObjects(handles[2] == INVALID_HANDLE_VALUE ? 2 : 3,
-                                                       handles, FALSE, delay);
+            const auto result = WaitForMultipleObjects(handles[2] ? 3 : 2, handles, FALSE, delay);
             if (result == WAIT_OBJECT_0 || result == WAIT_FAILED) break;
             force = result == WAIT_OBJECT_0 + 1;
-            if (result == WAIT_OBJECT_0 + 2) {
+            if (result == WAIT_OBJECT_0 + 2 && handles[2]) {
                 if (!FindNextChangeNotification(handles[2])) {
                     FindCloseChangeNotification(handles[2]);
-                    handles[2] = INVALID_HANDLE_VALUE;
+                    handles[2] = nullptr;
                 }
                 // Editors often truncate, write and rename within the same save.
                 if (WaitForSingleObject(stop, 175) == WAIT_OBJECT_0) break;
             }
             read = true;
         }
-        if (handles[2] != INVALID_HANDLE_VALUE) FindCloseChangeNotification(handles[2]);
+        if (handles[2]) FindCloseChangeNotification(handles[2]);
     }
 
     std::wstring path;

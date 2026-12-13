@@ -513,9 +513,9 @@ void testKittyExtensions(HWND window, const Config& config, const std::filesyste
     const auto name = L"Local\\StillKittySmoke" + std::to_wstring(GetCurrentProcessId());
     still::Win32Handle mapping;
     mapping.value = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4, name.c_str());
-    require(mapping.value != nullptr, "Create Kitty named shared memory fixture");
+    if (!mapping.value) throw std::runtime_error("Create Kitty named shared memory fixture");
     auto* pixels = static_cast<uint8_t*>(MapViewOfFile(mapping.value, FILE_MAP_WRITE, 0, 0, 4));
-    require(pixels != nullptr, "Map Kitty named shared memory fixture");
+    if (!pixels) throw std::runtime_error("Map Kitty named shared memory fixture");
     pixels[0] = 9;
     pixels[1] = 12;
     pixels[2] = 34;
@@ -1185,6 +1185,9 @@ void testTerminalState(HWND window, const Config& config) {
         links.scroll(-20);
         require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
     }
+}
+
+void testTerminalProtocols(HWND window, const Config& config) {
     {
         LaunchProfile profile;
         profile.name = L"Clipboard probe";
@@ -1438,6 +1441,7 @@ int wmain(int argc, wchar_t** argv) {
         testUnicodeSelection(window, config);
         testInputProbes(window, config, scratch);
         testTerminalState(window, config);
+        testTerminalProtocols(window, config);
         {
             Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
             missingFolder.start();
