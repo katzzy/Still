@@ -118,6 +118,9 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
         return TerminalTestAccess::atPrompt(term) && term.frame().cursor.visual_style == style;
     };
     waitUntil(atPrompt, "The interactive shell publishes a semantic prompt and respects the prompt cursor setting");
+    require(!term.needsCloseConfirmation(ConfirmCloseSurface::Running) &&
+             term.needsCloseConfirmation(ConfirmCloseSurface::Always),
+            "An idle shell skips the default close confirmation and honors always");
     command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
             L"Set-Location -LiteralPath '" + dir.wstring() + L"'");
     waitUntil([&] { return atPrompt() && _wcsicmp(term.directory().c_str(), dir.c_str()) == 0; },
@@ -126,7 +129,9 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
             L"[Console]::WriteLine('running'); Start-Sleep -Seconds 1; 1..28; Write-Error 'probe' -ErrorAction Ignore");
     try {
         waitUntil([&] {
-            return !TerminalTestAccess::atPrompt(term) && term.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK;
+            return term.needsCloseConfirmation(ConfirmCloseSurface::Running) &&
+                !term.needsCloseConfirmation(ConfirmCloseSurface::Never) &&
+                term.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK;
         }, "The shell marks command execution and restores the default block cursor");
     } catch (...) {
         term.scroll(-18);
@@ -1047,6 +1052,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
     stopped.stop();
     waitUntil([&] { return stopped.finished(); }, "The cancelled shell finishes");
     require(stopped.status().ends_with(L" session stopped."), "Cancellation has an explicit status");
+    require(!stopped.needsCloseConfirmation(ConfirmCloseSurface::Always), "A finished session can close immediately");
 }
 
 void testTerminalState(HWND window, const Config& config) {

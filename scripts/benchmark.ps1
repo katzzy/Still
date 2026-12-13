@@ -35,6 +35,9 @@ $LocalAppData = Join-Path $Work 'localappdata'
 $Config = Join-Path $LocalAppData 'Still Terminal'
 New-Item -ItemType Directory -Path $Config -Force | Out-Null
 @"
+[terminal]
+confirm-close-surface=false
+
 [profile:Benchmark]
 executable=$Shell
 arguments=-NoLogo -NoProfile -NoExit -ExecutionPolicy RemoteSigned -File "$Workload"

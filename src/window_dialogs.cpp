@@ -20,10 +20,10 @@ void Window::copy() {
     }
 }
 
-enum class ReviewAction { Paste, ClipboardRead, ClipboardWrite };
+enum class ReviewAction { Paste, ClipboardRead, ClipboardWrite, Close };
 
-struct PasteReview {
-    PasteReview(const Config& config, float fontPoints)
+struct ReviewDialog {
+    ReviewDialog(const Config& config, float fontPoints)
         : font(config.font), points(fontPoints), background(config.background), foreground(config.foreground) {
         highContrast = highContrastEnabled();
         surface = CreateSolidBrush(color(4, COLOR_WINDOW));
@@ -31,7 +31,7 @@ struct PasteReview {
         border = CreateSolidBrush(color(23, COLOR_WINDOWTEXT));
     }
 
-    ~PasteReview() {
+    ~ReviewDialog() {
         const HGDIOBJ objects[]{surface, field, border, headingFont, editorFont};
         for (auto object : objects) if (object) DeleteObject(object);
     }
@@ -46,24 +46,26 @@ struct PasteReview {
         description.lfWeight = FW_SEMIBOLD;
         wcscpy_s(description.lfFaceName, L"Segoe UI");
         auto title = CreateFontIndirectW(&description);
-        description.lfHeight = -static_cast<LONG>(std::lround(points * dpi / 72.f));
-        description.lfWeight = FW_NORMAL;
-        wcsncpy_s(description.lfFaceName, font.c_str(), _TRUNCATE);
-        auto editor = CreateFontIndirectW(&description);
         if (title) {
-            SendDlgItemMessageW(dialog, IDC_PASTE_HEADING, WM_SETFONT, reinterpret_cast<WPARAM>(title), TRUE);
+            SendDlgItemMessageW(dialog, IDC_REVIEW_HEADING, WM_SETFONT, reinterpret_cast<WPARAM>(title), TRUE);
             if (headingFont) DeleteObject(headingFont);
             headingFont = title;
         }
-        if (editor) {
-            SendDlgItemMessageW(dialog, IDC_PASTE_TEXT, WM_SETFONT, reinterpret_cast<WPARAM>(editor), TRUE);
-            if (editorFont) DeleteObject(editorFont);
-            editorFont = editor;
+        if (const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT)) {
+            description.lfHeight = -static_cast<LONG>(std::lround(points * dpi / 72.f));
+            description.lfWeight = FW_NORMAL;
+            wcsncpy_s(description.lfFaceName, font.c_str(), _TRUNCATE);
+            if (const auto editor = CreateFontIndirectW(&description)) {
+                SendMessageW(edit, WM_SETFONT, reinterpret_cast<WPARAM>(editor), TRUE);
+                if (editorFont) DeleteObject(editorFont);
+                editorFont = editor;
+            }
         }
     }
 
     std::wstring text, font;
     ReviewAction action = ReviewAction::Paste;
+    const wchar_t* heading = nullptr;
     float points;
     uint32_t background, foreground;
     bool highContrast = false;
@@ -77,7 +79,7 @@ LRESULT CALLBACK pasteReviewEdit(HWND edit, UINT message, WPARAM wparam, LPARAM 
     if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, pasteReviewEdit, id);
     if (message != WM_MOUSEWHEEL) return DefSubclassProc(edit, message, wparam, lparam);
 
-    auto& review = *reinterpret_cast<PasteReview*>(data);
+    auto& review = *reinterpret_cast<ReviewDialog*>(data);
     const int delta = review.wheelRemainder + GET_WHEEL_DELTA_WPARAM(wparam);
     const int steps = delta / WHEEL_DELTA;
     review.wheelRemainder = delta % WHEEL_DELTA;
@@ -108,6 +110,20 @@ LRESULT CALLBACK chromeButtonProcedure(HWND button, UINT message, WPARAM wparam,
     } else if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(button, chromeButtonProcedure, id);
     }
+    return DefSubclassProc(button, message, wparam, lparam);
+}
+
+LRESULT CALLBACK closeReviewButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
+                                          UINT_PTR id, DWORD_PTR) {
+    if (message == WM_GETDLGCODE && lparam) {
+        const auto& key = *reinterpret_cast<const MSG*>(lparam);
+        if (key.message == WM_KEYDOWN && key.wParam == VK_RETURN) return DLGC_WANTMESSAGE;
+    }
+    if (message == WM_KEYDOWN && wparam == VK_RETURN) {
+        SendMessageW(button, BM_CLICK, 0, 0);
+        return 0;
+    }
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(button, closeReviewButtonProcedure, id);
     return DefSubclassProc(button, message, wparam, lparam);
 }
 }
@@ -147,8 +163,8 @@ void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF f
     RestoreDC(dc, saved);
 }
 
-void drawPasteButton(const PasteReview& review, const DRAWITEMSTRUCT& button) {
-    const bool primary = button.CtlID == IDC_PASTE_SEND;
+void drawReviewButton(const ReviewDialog& review, const DRAWITEMSTRUCT& button) {
+    const bool primary = button.CtlID == IDC_REVIEW_ACCEPT;
     const bool pressed = (button.itemState & ODS_SELECTED) != 0;
     const bool hot = pressed || chromeButtonHovered(button.hwndItem);
     const bool focused = (button.itemState & ODS_FOCUS) != 0;
@@ -158,26 +174,35 @@ void drawPasteButton(const PasteReview& review, const DRAWITEMSTRUCT& button) {
         review.color(100, hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
 }
 
-INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) try {
+INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) try {
     if (message == WM_INITDIALOG) {
-        auto& review = *reinterpret_cast<PasteReview*>(lparam);
+        auto& review = *reinterpret_cast<ReviewDialog*>(lparam);
         SetWindowLongPtrW(dialog, DWLP_USER, lparam);
-        if (review.action != ReviewAction::Paste) {
+        if (review.action == ReviewAction::Close) {
+            SetDlgItemTextW(dialog, IDC_REVIEW_HEADING, review.heading);
+        } else if (review.action != ReviewAction::Paste) {
             const bool reading = review.action == ReviewAction::ClipboardRead;
-            SetDlgItemTextW(dialog, IDC_PASTE_HEADING, reading ? L"Allow clipboard read?" : L"Allow clipboard write?");
-            SetDlgItemTextW(dialog, IDC_PASTE_NOTE, reading
+            SetDlgItemTextW(dialog, IDC_REVIEW_HEADING, reading ? L"Allow clipboard read?" : L"Allow clipboard write?");
+            SetDlgItemTextW(dialog, IDC_REVIEW_NOTE, reading
                 ? L"The program in this pane will receive this clipboard text."
                 : L"The program in this pane will replace the Windows clipboard.");
-            SetDlgItemTextW(dialog, IDC_PASTE_SEND, L"&Allow once");
+            SetDlgItemTextW(dialog, IDC_REVIEW_ACCEPT, L"&Allow once");
             SetDlgItemTextW(dialog, IDCANCEL, L"&Deny");
         }
         wchar_t title[64]{};
-        GetDlgItemTextW(dialog, IDC_PASTE_HEADING, title, 64);
+        GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, title, 64);
         SetWindowTextW(dialog, title);
         review.setFonts(dialog, GetDpiForWindow(dialog));
         styleChromeButton(GetDlgItem(dialog, IDCANCEL));
-        styleChromeButton(GetDlgItem(dialog, IDC_PASTE_SEND));
+        styleChromeButton(GetDlgItem(dialog, IDC_REVIEW_ACCEPT));
         const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+        if (!edit) {
+            SendMessageW(dialog, DM_SETDEFID, IDCANCEL, 0);
+            SetWindowSubclass(GetDlgItem(dialog, IDCANCEL), closeReviewButtonProcedure, 1, 0);
+            SetWindowSubclass(GetDlgItem(dialog, IDC_REVIEW_ACCEPT), closeReviewButtonProcedure, 1, 0);
+            SetFocus(GetDlgItem(dialog, IDCANCEL));
+            return FALSE;
+        }
         if (review.action != ReviewAction::Paste) SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
         if (review.highContrast || !SetWindowSubclass(edit, pasteReviewEdit, 1, reinterpret_cast<DWORD_PTR>(&review)))
             ShowScrollBar(edit, SB_VERT, TRUE);
@@ -191,7 +216,7 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
         SetFocus(review.action == ReviewAction::Paste ? edit : GetDlgItem(dialog, IDCANCEL));
         return FALSE;
     }
-    auto* review = reinterpret_cast<PasteReview*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    auto* review = reinterpret_cast<ReviewDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!review) return FALSE;
 
     const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
@@ -202,6 +227,7 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
         GetClientRect(dialog, &rect);
         FillRect(dc, &rect, review->surface);
         FrameRect(dc, &rect, review->border);
+        if (!edit) return TRUE;
         GetWindowRect(edit, &rect);
         MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
         const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
@@ -214,14 +240,14 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wparam);
         const bool editing = reinterpret_cast<HWND>(lparam) == edit;
-        const bool note = GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_PASTE_NOTE;
+        const bool note = GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_REVIEW_NOTE;
         SetTextColor(dc, review->color(note ? 77 : 100, COLOR_WINDOWTEXT));
         SetBkMode(dc, editing ? OPAQUE : TRANSPARENT);
         if (editing) SetBkColor(dc, review->color(0, COLOR_WINDOW));
         return reinterpret_cast<INT_PTR>(editing ? review->field : review->surface);
     }
     case WM_DRAWITEM:
-        drawPasteButton(*review, *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        drawReviewButton(*review, *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
         return TRUE;
     case WM_DPICHANGED:
         review->setFonts(dialog, HIWORD(wparam));
@@ -229,7 +255,8 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
     case WM_NCHITTEST: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(dialog, &point);
-        if (point.y >= 0 && point.y < MulDiv(42, GetDpiForWindow(dialog), 96)) {
+        const int dragHeight = review->action == ReviewAction::Close ? 36 : 42;
+        if (point.y >= 0 && point.y < MulDiv(dragHeight, GetDpiForWindow(dialog), 96)) {
             SetWindowLongPtrW(dialog, DWLP_MSGRESULT, HTCAPTION);
             return TRUE;
         }
@@ -240,7 +267,7 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
         EndDialog(dialog, IDCANCEL);
         return TRUE;
     }
-    if (message != WM_COMMAND || LOWORD(wparam) != IDC_PASTE_SEND) return FALSE;
+    if (message != WM_COMMAND || LOWORD(wparam) != IDC_REVIEW_ACCEPT) return FALSE;
     if (review->action != ReviewAction::Paste) {
         EndDialog(dialog, IDOK);
         return TRUE;
@@ -262,7 +289,7 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
 }
 
 static bool showReview(HWND owner, std::wstring& text, const Config& config, float points, ReviewAction action) {
-    PasteReview review(config, points);
+    ReviewDialog review(config, points);
     review.action = action;
     auto& draft = review.text;
     draft.reserve(text.size());
@@ -274,7 +301,7 @@ static bool showReview(HWND owner, std::wstring& text, const Config& config, flo
             draft += text[i];
         }
     }
-    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_PASTE_REVIEW), owner, pasteReviewDialog,
+    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_PASTE_REVIEW), owner, reviewDialog,
                                         reinterpret_cast<LPARAM>(&review));
     if (result == -1 && action == ReviewAction::Paste) {
         MessageBoxW(owner, L"Could not open the paste editor.", L"Paste failed", MB_OK | MB_ICONWARNING);
@@ -287,6 +314,19 @@ static bool showReview(HWND owner, std::wstring& text, const Config& config, flo
 
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points) {
     return showReview(owner, text, config, points, ReviewAction::Paste);
+}
+
+bool Window::reviewClose(const wchar_t* heading) {
+    const auto owner = window_;
+    ReviewDialog review(config_, points_);
+    review.action = ReviewAction::Close;
+    review.heading = heading;
+    closeReviewActive_ = true;
+    const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_CLOSE_REVIEW), owner, reviewDialog,
+                                        reinterpret_cast<LPARAM>(&review));
+    if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return false;
+    closeReviewActive_ = false;
+    return result == IDOK;
 }
 
 bool Window::reviewClipboard(std::wstring_view text, bool reading) {
