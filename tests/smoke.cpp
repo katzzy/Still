@@ -199,9 +199,22 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
         waitUntil(atPrompt, "The next prompt restores the blinking bar after a foreground application");
     }
     key(term, GHOSTTY_KEY_ENTER);
-    require(term.paste(L"STILL_DRAFT", false) == PasteResult::Queued, "Queue an unsubmitted draft");
+    constexpr std::wstring_view draft = L"STILL_DRAFT";
+    require(term.paste(draft, false) == PasteResult::Queued, "Queue an unsubmitted draft");
     waitUntil([&] { return screen(term).find(L"STILL_DRAFT") != std::wstring::npos; },
               "The integrated shell accepts input after empty Enter");
+    if (shell != Shell::Bash) {
+        const auto end = term.frame().cursor.viewport_x;
+        for (size_t i = 0; i < draft.size(); ++i) key(term, GHOSTTY_KEY_BACKSPACE);
+        waitUntil([&] { return term.frame().cursor.viewport_x + draft.size() == end; }, "Erase the draft with Backspace");
+        const auto& frame = term.frame();
+        const auto cursor = frame.cursor;
+        const auto& row = frame.rows.at(cursor.viewport_y);
+        for (size_t i = cursor.viewport_x; i < std::min(row.size(), size_t{end}); ++i)
+            require(row[i].background == frame.background, "Erased PowerShell input matches the terminal background");
+        require(term.paste(draft, false) == PasteResult::Queued, "Queue the draft again");
+        waitUntil([&] { return term.frame().cursor.viewport_x == end; }, "Re-enter the draft after erasing it");
+    }
     const auto draftedColumn = term.frame().cursor.viewport_x;
     key(term, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
     waitUntil([&] { return atPrompt() && term.frame().cursor.viewport_x < draftedColumn; },

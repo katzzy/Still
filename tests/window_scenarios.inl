@@ -628,6 +628,42 @@ bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto
     return scenario.valid;
 }
 
+bool testUpdateNotice(HWND owner, bool hasAction) {
+    struct Scenario {
+        bool hasAction;
+        bool valid = false;
+    } scenario{hasAction};
+    static constexpr wchar_t property[] = L"Still.Test.UpdateNotice";
+    if (!SetPropW(owner, property, &scenario)) return false;
+    const auto timer = SetTimer(owner, 0x4244, USER_TIMER_MINIMUM, [](HWND owner, UINT, UINT_PTR id, DWORD) {
+        const auto dialog = GetWindow(owner, GW_ENABLEDPOPUP);
+        if (!dialog || dialog == owner || !GetDlgItem(dialog, IDC_REVIEW_ACCEPT)) return;
+        KillTimer(owner, id);
+        auto& scenario = *static_cast<Scenario*>(GetPropW(owner, property));
+        const auto accept = GetDlgItem(dialog, IDC_REVIEW_ACCEPT);
+        const auto cancel = GetDlgItem(dialog, IDCANCEL);
+        const auto focused = scenario.hasAction ? cancel : accept;
+        wchar_t note[64]{};
+        GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note, static_cast<int>(std::size(note)));
+        scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused &&
+            (IsWindowVisible(cancel) != FALSE) == scenario.hasAction &&
+            (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
+            !(GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CAPTION) &&
+            std::wstring_view(note) == L"Update status details";
+        MSG key{focused, WM_KEYDOWN, static_cast<WPARAM>(scenario.hasAction ? VK_ESCAPE : VK_RETURN), 1};
+        if (!IsDialogMessageW(dialog, &key)) DispatchMessageW(&key);
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    bool result = false;
+    if (timer) {
+        result = showNotice(owner, L"Still Terminal Updates", L"Update status details",
+                            hasAction ? L"&View release" : nullptr);
+        KillTimer(owner, timer);
+    }
+    RemovePropW(owner, property);
+    return scenario.valid && result == !hasAction;
+}
+
 bool testTerminalFonts(HWND hwnd) {
     Config config;
     config.font = L"Courier New";
@@ -1186,6 +1222,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(compactHeader(), "A single tab and both new-tab controls share the left side of the header"))
             return false;
         if (!require(testPasteReview(hwnd), "The frameless paste review supports editing, scrolling, and cancellation")) return false;
+        if (!require(testUpdateNotice(hwnd, false) && testUpdateNotice(hwnd, true),
+                     "Update and release notices use themed controls, default focus, and keyboard dismissal")) return false;
         if (!require(testClipboardReview(hwnd, [&](const auto& text) { return window.reviewClipboard(text, true); }),
                      "Clipboard consent displays the entire multiline payload and denies the transfer")) return false;
         if (!require(testDownloadCommit(), "Download commit preserves the old file on denial and replacement failure")) return false;
