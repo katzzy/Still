@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 #include <algorithm>
 #include <filesystem>
+#include <map>
 
 namespace {
 constexpr DWORD MaxConfigBytes = 1024 * 1024;
@@ -18,6 +19,37 @@ bool equals(std::wstring_view a, std::wstring_view b) {
     return a.size() == b.size() && (a.empty() || CompareStringOrdinal(a.data(), static_cast<int>(a.size()),
                b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL);
 }
+
+bool profileSection(std::wstring_view section) {
+    return equals(section.substr(0, 8), L"profile:");
+}
+
+bool environmentSection(std::wstring_view section) {
+    return equals(section.substr(0, 12), L"environment:");
+}
+
+bool lastWins(std::wstring_view section) {
+    return profileSection(section) || environmentSection(section);
+}
+
+bool keyMatches(std::wstring_view a, std::wstring_view b, bool environment) {
+    if (!environment) return equals(a, b);
+    return a.size() == b.size() && (a.empty() || _wcsnicmp(a.data(), b.data(), a.size()) == 0);
+}
+
+struct ConfigNameLess {
+    bool environment = false;
+
+    bool operator()(std::wstring_view a, std::wstring_view b) const {
+        if (a.empty() || b.empty()) return a.size() < b.size();
+        if (environment) {
+            const auto comparison = _wcsnicmp(a.data(), b.data(), std::min(a.size(), b.size()));
+            return comparison ? comparison < 0 : a.size() < b.size();
+        }
+        return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()),
+                                    TRUE) == CSTR_LESS_THAN;
+    }
+};
 
 struct Line {
     size_t start, end, valueStart = 0, valueEnd = 0;
@@ -62,6 +94,46 @@ std::vector<Line> lines(std::wstring_view text) {
     return result;
 }
 
+int inputModePriority(std::wstring_view value, bool strict) {
+    // In existing profiles an empty override has always left the previous mode in effect.
+    if (value.empty()) return 0;
+    return strict || equals(value, L"native") || equals(value, L"vt") ? 2 : 1;
+}
+
+const Line* effectiveLine(const std::vector<Line>& entries, std::wstring_view section, std::wstring_view key) {
+    const bool last = lastWins(section);
+    const bool inputMode = profileSection(section) && equals(key, L"input-mode");
+    const bool environment = environmentSection(section);
+    const Line* match = nullptr;
+    for (const auto& line : entries) {
+        if (line.key.empty() || !equals(line.section, section) || !keyMatches(line.key, key, environment)) continue;
+        if (!last) return &line;
+        if (!inputMode || !match || inputModePriority(line.value, true) >= inputModePriority(match->value, true))
+            match = &line;
+    }
+    return match;
+}
+
+void keepEffective(Settings& values, std::wstring_view section, bool strict) {
+    const bool profile = profileSection(section);
+    const bool environment = environmentSection(section);
+    const bool last = profile || environment;
+    std::map<std::wstring_view, size_t, ConfigNameLess> positions{ConfigNameLess{environment}};
+    std::vector<bool> keep(values.size(), true);
+    for (size_t i = 0; i < values.size(); ++i) {
+        const auto [it, inserted] = positions.try_emplace(values[i].first, i);
+        if (inserted) continue;
+        // Tolerant startup also keeps the previous valid mode over a malformed override.
+        const bool inputMode = profile && equals(values[i].first, L"input-mode");
+        const bool replace = last && (!inputMode ||
+            inputModePriority(values[i].second, strict) >= inputModePriority(values[it->second].second, strict));
+        keep[replace ? it->second : i] = false;
+        if (replace) it->second = i;
+    }
+    size_t i = 0;
+    std::erase_if(values, [&](const auto&) { return !keep[i++]; });
+}
+
 std::string encode(const ConfigDocument& document) {
     if (!document.exists || document.bytes.starts_with("\xff\xfe")) {
         std::string bytes = "\xff\xfe";
@@ -91,29 +163,35 @@ Settings ConfigDocument::section(std::wstring_view name) const {
     Settings values;
     for (const auto& line : lines(text))
         if (!line.key.empty() && equals(line.section, name)) values.emplace_back(line.key, line.value);
+    if (lastWins(name)) keepEffective(values, name, true);
     return values;
 }
 
-std::wstring ConfigDocument::syntaxError() const {
+std::vector<std::pair<std::wstring, Settings>> ConfigDocument::readSections(std::wstring& error, bool strict) const {
+    std::vector<std::pair<std::wstring, Settings>> sections;
+    std::map<std::wstring_view, size_t, ConfigNameLess> positions;
     size_t number = 0;
     for (const auto& line : lines(text)) {
         ++number;
-        if (line.malformed) return L"Malformed setting in config.ini at line " + std::to_wstring(number) + L".";
+        if (strict && line.malformed) {
+            error = L"Malformed setting in config.ini at line " + std::to_wstring(number) + L".";
+            return {};
+        }
+        if (line.section.empty() || (!line.header && line.key.empty())) continue;
+        const auto [it, inserted] = positions.try_emplace(line.section, sections.size());
+        if (inserted) sections.emplace_back(line.section, Settings{});
+        if (!line.key.empty()) sections[it->second].second.emplace_back(line.key, line.value);
     }
-    return {};
-}
-
-std::vector<std::wstring> ConfigDocument::sections() const {
-    std::vector<std::wstring> names;
-    for (const auto& line : lines(text))
-        if (line.header && std::ranges::none_of(names, [&](const auto& name) { return equals(name, line.section); }))
-            names.emplace_back(line.section);
-    return names;
+    for (auto& [name, values] : sections) {
+        if (lastWins(name) || equals(name, L"terminal"))
+            keepEffective(values, name, strict);
+    }
+    return sections;
 }
 
 std::optional<std::wstring> ConfigDocument::value(std::wstring_view name, std::wstring_view key) const {
-    for (const auto& line : lines(text))
-        if (equals(line.section, name) && equals(line.key, key)) return std::wstring(line.value);
+    const auto entries = lines(text);
+    if (const auto* line = effectiveLine(entries, name, key)) return std::wstring(line->value);
     return std::nullopt;
 }
 
@@ -129,18 +207,18 @@ void ConfigDocument::set(const ConfigEdit& edit) {
              (replacement.front() == L'"' || replacement.front() == L'\''))))
             replacement = L'"' + replacement + L'"';
     }
-    // Edit the effective occurrence and remove duplicates when resetting a key.
-    std::vector<std::pair<size_t, size_t>> removals;
-    for (const auto& line : entries) {
-        if (!equals(line.section, edit.section) || !equals(line.key, edit.key)) continue;
-        if (edit.after) {
-            text.replace(line.valueStart, line.valueEnd - line.valueStart, replacement);
-            return;
-        }
-        removals.emplace_back(line.start, line.end - line.start);
+    const auto* effective = edit.after ? effectiveLine(entries, edit.section, edit.key) : nullptr;
+    const bool environment = environmentSection(edit.section);
+    std::vector<const Line*> matches;
+    for (const auto& line : entries)
+        if (!line.key.empty() && equals(line.section, edit.section) && keyMatches(line.key, edit.key, environment))
+            matches.push_back(&line);
+    for (auto it = matches.rbegin(); it != matches.rend(); ++it) {
+        const auto& line = **it;
+        if (&line == effective) text.replace(line.valueStart, line.valueEnd - line.valueStart, replacement);
+        else text.erase(line.start, line.end - line.start);
     }
-    for (auto it = removals.rbegin(); it != removals.rend(); ++it) text.erase(it->first, it->second);
-    if (!edit.after) return;
+    if (effective || !edit.after) return;
     auto insertAt = text.size();
     bool inSection = false;
     for (const auto& line : entries) {
@@ -211,7 +289,7 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
 }
 
 bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, ConfigSave mode,
-                     ConfigConflict* conflict) {
+                     ConfigConflict* conflict, std::wstring (*validate)(const Config&)) {
     error.clear();
     if (edits.empty()) return true;
     const auto path = configFilePath(configPath());
@@ -235,6 +313,7 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             return false;
         }
     }
+    const auto originalLines = mode == ConfigSave::CheckConflicts ? lines(original->text) : std::vector<Line>{};
     for (size_t index = 0; index < edits.size(); ++index) {
         const auto& edit = edits[index];
         if (edit.section.empty() || edit.key.empty() || edit.section.find_first_of(L"\r\n[]") != edit.section.npos ||
@@ -243,7 +322,8 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             error = L"Invalid setting name or value.";
             return false;
         }
-        const auto current = original->value(edit.section, edit.key);
+        const auto* line = effectiveLine(originalLines, edit.section, edit.key);
+        const auto current = line ? std::optional(std::wstring(line->value)) : std::nullopt;
         if (mode == ConfigSave::CheckConflicts && current != edit.before && current != edit.after) {
             error = L"Config conflict in [" + edit.section + L"] " + edit.key + L".";
             if (conflict) *conflict = {index, current};
@@ -251,7 +331,11 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
         }
         document.set(edit);
     }
-    if (mode != ConfigSave::Legacy && !parseConfig(document, error)) return false;
+    if (mode != ConfigSave::Legacy) {
+        const auto config = parseConfig(document, error);
+        if (!config) return false;
+        if (validate && !(error = validate(*config)).empty()) return false;
+    }
     const auto bytes = encode(document);
     if (bytes.empty() || bytes.size() > MaxConfigBytes) {
         error = L"Could not encode the new configuration. Use UTF-16 LE or UTF-8 with a BOM for Unicode settings.";
@@ -264,20 +348,19 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
         return false;
     }
     const auto temporary = path + L"." + std::to_wstring(nonce) + L".tmp";
-    const auto file = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
+    still::StagedFile staged(temporary);
+    const bool ready = SUCCEEDED(staged.write(std::as_bytes(std::span(bytes))));
+    if (!staged.created()) {
         error = L"Could not open a temporary configuration file.";
         return false;
     }
-    DWORD written = 0;
-    const bool ready = WriteFile(file, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) &&
-                       written == bytes.size() && FlushFileBuffers(file);
-    CloseHandle(file);
     const auto latest = ready ? readConfigDocument(path, error) : std::nullopt;
     const bool current = latest && latest->exists == original->exists && latest->bytes == original->bytes;
     if (current && (original->exists ? ReplaceFileW(path.c_str(), temporary.c_str(), nullptr, 0, nullptr, nullptr) :
-                                      MoveFileW(temporary.c_str(), path.c_str()))) return true;
-    DeleteFileW(temporary.c_str());
+                                      MoveFileW(temporary.c_str(), path.c_str()))) {
+        staged.committed();
+        return true;
+    }
     if (error.empty()) error = ready && !current ? L"Config.ini changed during save. Try again." :
                                                    L"Could not replace config.ini.";
     return false;

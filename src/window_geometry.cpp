@@ -54,6 +54,15 @@ ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
     return {track, {track.left, top, track.right, top + length}};
 }
 
+void Window::layoutChrome(int width) {
+    int labelWidth = 0;
+    if (sessions_.tabs_.size() == 1) {
+        const auto title = terminal()->title();
+        labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
+    }
+    chrome_ = layoutHeader(width, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);
+}
+
 void Window::layout() {
     RECT client{};
     if (IsIconic(window_) || !GetClientRect(window_, &client) || IsRectEmpty(&client)) {
@@ -62,12 +71,7 @@ void Window::layout() {
         chrome_.offset = offset;
         return;
     }
-    int labelWidth = 0;
-    if (sessions_.tabs_.size() == 1) {
-        const auto title = terminal()->title();
-        labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
-    }
-    chrome_ = layoutHeader(client.right, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);
+    layoutChrome(client.right);
     for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
         visitLeaves(*sessions_.tabs_[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == sessions_.active_); });
     }

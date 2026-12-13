@@ -20,7 +20,8 @@ constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Sh
 constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
 constexpr const wchar_t* keyboard[] = {L"native", L"vt", nullptr};
 constexpr const wchar_t* profileKeyboard[] = {L"", L"native", L"vt", nullptr};
-constexpr const wchar_t* shells[] = {L"powershell", L"pwsh", L"cmd", L"bash", nullptr};
+const wchar_t* const shells[] = {shellKey(Shell::PowerShell), shellKey(Shell::PowerShell7),
+                                 shellKey(Shell::Cmd), shellKey(Shell::Bash), nullptr};
 constexpr const wchar_t* presets[] = {L"mac", L"windows", L"tui", nullptr};
 constexpr const wchar_t* shiftEnter[] = {L"", L"ctrl-j", nullptr};
 constexpr const wchar_t* clipboardPolicies[] = {L"ask", L"allow", L"deny", nullptr};
@@ -85,14 +86,7 @@ Text terminalValue(const Config& config, std::wstring_view key) {
         swprintf_s(hex, L"#%06x", key == L"foreground" ? config.foreground : config.background);
         return hex;
     }
-    if (key == L"shell") {
-        switch (config.shell) {
-        case Shell::Bash: return L"bash";
-        case Shell::Cmd: return L"cmd";
-        case Shell::PowerShell7: return L"pwsh";
-        default: return L"powershell";
-        }
-    }
+    if (key == L"shell") return shellKey(config.shell);
     if (key == L"default-profile") return config.defaultProfile;
     if (key == L"directory") return config.directory;
     if (key == L"bash") return config.bash;
@@ -134,10 +128,7 @@ const wchar_t* choiceLabel(std::wstring_view value) {
     if (value == L"mac") return L"Still";
     if (value == L"windows") return L"Windows";
     if (value == L"tui") return L"Terminal apps first";
-    if (value == L"powershell") return L"Windows PowerShell";
-    if (value == L"pwsh") return L"PowerShell 7";
-    if (value == L"cmd") return L"Command Prompt";
-    if (value == L"bash") return L"Git Bash";
+    if (const auto shell = parseShell(value)) return shellName(*shell);
     if (value == L"ctrl-j") return L"Send Ctrl+J";
     return value.data();
 }
@@ -264,6 +255,7 @@ public:
             updateHeading();
             for (const auto& child : fixed) place(child);
             for (const auto& child : pageControls) place(child);
+            updatePreview();
             break;
         case WM_ERASEBKGND: {
             const auto dc = reinterpret_cast<HDC>(wparam);
@@ -610,6 +602,7 @@ private:
             buildFields(43);
             control(L"Static", L"Terminal preview", -1, 0, ContentLeft, 182, 300, 13);
             control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 199, 302, 61);
+            updatePreview();
         } else if (page == Page::Startup) {
             specs = startup;
             buildFields(43);
@@ -687,15 +680,7 @@ private:
     }
 
     Settings effectiveEnvironment() const {
-        const auto* current = findLaunchProfile(theme, selectedProfile);
-        auto effective = current ? current->environment : Settings{};
-        const auto name = L"environment:" + selectedProfile;
-        for (const auto& edit : edits) {
-            if (!same(edit.section, name)) continue;
-            std::erase_if(effective, [&](const auto& pair) { return same(pair.first, edit.key); });
-            if (edit.after) effective.emplace_back(edit.key, *edit.after);
-        }
-        return effective;
+        return draftSection(L"environment:" + selectedProfile);
     }
 
     Text fieldValue(size_t index) const {
@@ -761,8 +746,7 @@ private:
             for (const auto& edit : edits) {
                 if (!same(edit.section, L"shortcuts") || !edit.after ||
                     same(edit.key, Text(shortcutName(action)))) continue;
-                const auto override = readBindings({{edit.key, *edit.after}});
-                bindings.insert(bindings.end(), override.begin(), override.end());
+                if (const auto binding = readBinding(edit.key, *edit.after)) bindings.push_back(*binding);
             }
             constexpr GhosttyMods mods[] = {GHOSTTY_MODS_CTRL, GHOSTTY_MODS_ALT, GHOSTTY_MODS_SHIFT,
                 GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_ALT | GHOSTTY_MODS_SHIFT,
@@ -976,7 +960,7 @@ private:
         Text error;
         const auto config = parseConfig(candidate, error);
         if (!config) { setStatus(error); return false; }
-        error = shortcutConfigError(config->shortcuts);
+        error = shortcutConfigError(*config);
         if (!error.empty()) { setStatus(error); return false; }
         for (const auto& edit : edits) {
             if (_wcsnicmp(edit.section.c_str(), L"profile:", 8) == 0 && same(edit.key, L"executable") &&
@@ -987,34 +971,9 @@ private:
         }
         if (findEdit(Text(TerminalSection), L"font")) {
             Graphics preview;
-            if (!preview.initialize(window, *config, false)) {
+            if (!preview.prepareFont(*config, GetDpiForWindow(window), false)) {
                 setStatus(L"Choose an installed monospaced terminal font.");
                 return false;
-            }
-        }
-        const auto bindings = readBindings(config->shortcuts);
-        for (const auto& edit : edits) {
-            if (!same(edit.section, L"shortcuts") || !edit.after) continue;
-            const auto changed = readBindings({{edit.key, *edit.after}});
-            if (changed.empty()) {
-                setStatus(L"Invalid shortcut for " + edit.key + L".");
-                return false;
-            }
-            const auto binding = changed.front();
-            if (binding.key && std::ranges::any_of(bindings, [&](const auto& other) {
-                    return other.action != binding.action && other.key == binding.key && other.mods == binding.mods;
-                })) {
-                setStatus(L"The shortcut for " + edit.key + L" is already assigned.");
-                return false;
-            }
-            if (binding.key) {
-                const auto inherited = shortcutFor(config->shortcutStyle, binding.key, binding.mods);
-                if (inherited && *inherited != binding.action &&
-                    std::ranges::none_of(bindings, [&](const auto& other) { return other.action == *inherited; })) {
-                    setStatus(L"This chord overrides the preset binding for " +
-                              Text(shortcutName(static_cast<size_t>(*inherited))) + L".");
-                    return false;
-                }
             }
         }
         return true;
@@ -1033,7 +992,7 @@ private:
         Text error;
         for (;;) {
             ConfigConflict conflict{changes.size()};
-            if (saveConfigEdits(changes, error, ConfigSave::CheckConflicts, &conflict)) break;
+            if (saveConfigEdits(changes, error, ConfigSave::CheckConflicts, &conflict, shortcutConfigError)) break;
             if (conflict.index >= changes.size()) {
                 setStatus(error);
                 return false;
@@ -1079,7 +1038,7 @@ private:
                 SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
             if (page == Page::Appearance && (event == EN_CHANGE || event == CBN_SELCHANGE))
-                InvalidateRect(GetDlgItem(window, Preview), nullptr, TRUE);
+                updatePreview();
             return;
         }
         if (id == Navigation && event == LBN_SELCHANGE) {
@@ -1135,30 +1094,38 @@ private:
         else if (id == IDCANCEL) close();
     }
 
-    void drawPreview(const DRAWITEMSTRUCT& item) {
-        if (fields.size() != std::size(appearance)) return;
-        ConfigDocument document;
+    void updatePreview() {
+        if (page != Page::Appearance || fields.size() != std::size(appearance)) return;
+        Settings values;
         for (size_t index = 0; index < fields.size(); ++index)
-            document.set({Text(TerminalSection), specs[index].key, {}, readField(index)});
-        Text error;
-        const auto config = parseConfig(document, error, false).value_or(theme);
-        const auto background = highContrast ? GetSysColor(COLOR_WINDOW) : winColor(config.background);
-        const auto foreground = highContrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(config.foreground);
-        const auto fill = CreateSolidBrush(background);
-        FillRect(item.hDC, &item.rcItem, fill);
-        DeleteObject(fill);
-        auto area = item.rcItem;
-        const int inset = MulDiv(config.padding, GetDpiForWindow(window), 96);
-        InflateRect(&area, -inset, -inset);
-        const auto font = CreateFontW(-MulDiv(static_cast<int>(config.points), GetDpiForWindow(window), 72),
-            0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-            CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, config.font.c_str());
-        const auto old = font ? SelectObject(item.hDC, font) : nullptr;
-        SetTextColor(item.hDC, foreground);
-        SetBkMode(item.hDC, TRANSPARENT);
-        DrawTextW(item.hDC, L"PS> Get-Location\r\nC:\\Projects\\Still\r\nPS> _", -1, &area, DT_NOPREFIX);
-        if (old) SelectObject(item.hDC, old);
-        if (font) DeleteObject(font);
+            values.emplace_back(appearance[index].key, readField(index));
+        Config draft;
+        applyAppearance(draft, values);
+        const auto dpi = GetDpiForWindow(window);
+        if (!previewText || previewDpi != dpi || previewStyle.font != draft.font ||
+            previewStyle.points != draft.points || previewStyle.fontLigatures != draft.fontLigatures) {
+            Graphics prepared;
+            bool ready = prepared.prepareFont(draft, dpi, false);
+            if (!ready) {
+                auto fallback = draft;
+                fallback.font = DefaultTerminalFont;
+                ready = prepared.prepareFont(fallback, dpi, false);
+            }
+            if (ready) previewText = prepared.previewLayout(L"PS>  x => y   x != y\nC:\\Projects\\Still");
+        }
+        previewStyle = std::move(draft);
+        previewDpi = dpi;
+        InvalidateRect(GetDlgItem(window, Preview), nullptr, FALSE);
+    }
+
+    void drawPreview(const DRAWITEMSTRUCT& item) {
+        const auto systemColor = [](int id) {
+            const auto color = GetSysColor(id);
+            return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
+        };
+        previewGraphics.drawPreview(item.hDC, item.rcItem, MulDiv(previewStyle.padding, previewDpi, 96),
+            highContrast ? systemColor(COLOR_WINDOW) : previewStyle.background,
+            highContrast ? systemColor(COLOR_WINDOWTEXT) : previewStyle.foreground, previewText.Get());
     }
 
     void setStatus(const Text& message) {
@@ -1168,6 +1135,10 @@ private:
     HWND owner;
     Config theme;
     Config defaults;
+    Config previewStyle;
+    UINT previewDpi = 96;
+    Graphics previewGraphics;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> previewText;
     ConfigDocument source;
     std::vector<ConfigEdit> edits;
     std::vector<LaunchProfile> detectedProfiles;

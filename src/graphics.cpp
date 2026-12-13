@@ -181,27 +181,34 @@ private:
 };
 
 bool Graphics::initialize(HWND window, const Config& config, bool allowFontFallback) {
+    window_ = window;
+    forceSoftware_ |= GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
+    return prepareFont(config, GetDpiForWindow(window), allowFontFallback) &&
+           SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf()));
+}
+
+bool Graphics::createTypography(IDWriteTypography** typography, bool ligatures) {
+    if (FAILED(write_->CreateTypography(typography))) return false;
+    const UINT32 enabled = ligatures ? 1 : 0;
+    for (const DWRITE_FONT_FEATURE feature : {
+             DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, enabled},
+             DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, enabled},
+             DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, enabled},
+             DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_KERNING, 0},
+             DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES, 0}}) {
+        if (FAILED((*typography)->AddFontFeature(feature))) return false;
+    }
+    return true;
+}
+
+bool Graphics::prepareFont(const Config& config, UINT dpi, bool allowFontFallback) {
 #ifdef STILL_WINDOW_TESTS
     if (std::exchange(failInitialize_, false)) return false;
 #endif
-    window_ = window;
-    forceSoftware_ |= GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
     if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                    reinterpret_cast<IUnknown**>(write_.ReleaseAndGetAddressOf()))) ||
-        FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf())))
-        return false;
+                                    reinterpret_cast<IUnknown**>(write_.ReleaseAndGetAddressOf())))) return false;
     ligatureTypography_.Reset();
-    if (config.fontLigatures) {
-        if (FAILED(write_->CreateTypography(&ligatureTypography_))) return false;
-        for (const DWRITE_FONT_FEATURE feature : {
-                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_ALTERNATES, 1},
-                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_STANDARD_LIGATURES, 1},
-                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_CONTEXTUAL_LIGATURES, 1},
-                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_KERNING, 0},
-                 DWRITE_FONT_FEATURE{DWRITE_FONT_FEATURE_TAG_DISCRETIONARY_LIGATURES, 0}}) {
-            if (FAILED(ligatureTypography_->AddFontFeature(feature))) return false;
-        }
-    }
+    if (config.fontLigatures && !createTypography(&ligatureTypography_, true)) return false;
     ComPtr<IDWriteFontCollection> systemFonts;
     if (FAILED(write_->GetSystemFontCollection(&systemFonts))) return false;
     const auto selectFont = [&](const wchar_t* name) {
@@ -227,7 +234,7 @@ bool Graphics::initialize(HWND window, const Config& config, bool allowFontFallb
         diagnose(DiagnosticOperation::TerminalFont, DiagnosticDomain::HResult, static_cast<uint32_t>(hr), 0,
                  L"\"" + config.font.substr(0, 72) + L"\"" + reason + L". Using " + font_ + L".");
     }
-    return setFont(config.points, GetDpiForWindow(window));
+    return setFont(config.points, dpi);
 }
 
 bool Graphics::setFont(float points, UINT dpi) {
@@ -280,6 +287,42 @@ void Graphics::adoptFont(Graphics& prepared) noexcept {
     ligatureTypography_ = std::move(prepared.ligatureTypography_);
     mono_ = std::move(prepared.mono_);
     clearFontCaches();
+}
+
+ComPtr<IDWriteTextLayout> Graphics::previewLayout(std::wstring_view text) {
+    ComPtr<IDWriteTextLayout> layout;
+    ComPtr<IDWriteTypography> typography = ligatureTypography_;
+    const auto length = static_cast<UINT32>(text.size());
+    if ((!typography && !createTypography(&typography, false)) ||
+        FAILED(write_->CreateTextLayout(text.data(), length, mono_[0].Get(), 65536.f, 65536.f, &layout)) ||
+        FAILED(layout->SetTypography(typography.Get(), {0, length}))) return {};
+    return layout;
+}
+
+void Graphics::drawPreview(HDC dc, RECT area, int inset, uint32_t background, uint32_t foreground,
+                           IDWriteTextLayout* layout) {
+    const auto previous = SetDCBrushColor(dc, RGB((background >> 16) & 255, (background >> 8) & 255, background & 255));
+    FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    SetDCBrushColor(dc, previous);
+    const auto width = area.right - area.left, height = area.bottom - area.top;
+    if (!layout || width <= 2 * inset || height <= 2 * inset) return;
+    if (!previewTarget_) {
+        if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf()))) return;
+        const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96.f, 96.f);
+        if (FAILED(factory_->CreateDCRenderTarget(&props, &previewTarget_))) return;
+    }
+    if (FAILED(previewTarget_->BindDC(dc, &area))) return;
+    ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(previewTarget_->CreateSolidColorBrush(D2D1::ColorF(foreground), &brush))) return;
+    previewTarget_->BeginDraw();
+    previewTarget_->Clear(D2D1::ColorF(background));
+    const float margin = static_cast<float>(inset);
+    previewTarget_->PushAxisAlignedClip(D2D1::RectF(margin, margin, static_cast<float>(width) - margin,
+                                                    static_cast<float>(height) - margin), D2D1_ANTIALIAS_MODE_ALIASED);
+    previewTarget_->DrawTextLayout(D2D1::Point2F(margin, margin), layout, brush.Get());
+    previewTarget_->PopAxisAlignedClip();
+    if (FAILED(previewTarget_->EndDraw())) previewTarget_.Reset();
 }
 
 void Graphics::clearFontCaches() noexcept {

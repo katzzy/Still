@@ -752,6 +752,47 @@ bool testSettingsSelector(HWND selector, const Config& config) {
            SendMessageW(selector, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(selector, CB_GETCURSEL, 0, 0) == 0;
 }
 
+bool testSettingsPreview(HWND dialog, const Config& config) {
+    constexpr int Width = 360, Height = 110, Ligatures = 202, PreviewControl = 113;
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = Width;
+    info.bmiHeader.biHeight = -Height;
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    void* pixels = nullptr;
+    const auto dc = CreateCompatibleDC(nullptr);
+    const auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    bool passed = false;
+    if (dc && bitmap && pixels) {
+        const auto previous = SelectObject(dc, bitmap);
+        const auto combo = GetDlgItem(dialog, Ligatures);
+        const DRAWITEMSTRUCT item{ODT_STATIC, PreviewControl, 0, ODA_DRAWENTIRE, 0,
+                                  GetDlgItem(dialog, PreviewControl), dc, {0, 0, Width, Height}, 0};
+        const auto draw = [&](int enabled) {
+            SendMessageW(combo, CB_SETCURSEL, enabled, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(Ligatures, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+            SendMessageW(dialog, WM_DRAWITEM, PreviewControl, reinterpret_cast<LPARAM>(&item));
+            GdiFlush();
+        };
+        const auto* sample = static_cast<const uint32_t*>(pixels);
+        draw(0);
+        const std::vector<uint32_t> ligatures(sample, sample + Width * Height);
+        draw(1);
+        const auto background = highContrastEnabled() ? GetSysColor(COLOR_WINDOW) : winColor(config.background);
+        const uint32_t expected = (uint32_t{GetRValue(background)} << 16) |
+                                  (uint32_t{GetGValue(background)} << 8) | GetBValue(background);
+        passed = (sample[0] & 0xffffff) == expected &&
+                 !std::equal(ligatures.begin(), ligatures.end(), sample, [](auto a, auto b) {
+                     return (a & 0xffffff) == (b & 0xffffff);
+                 });
+        SelectObject(dc, previous);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (dc) DeleteDC(dc);
+    return passed;
+}
+
 bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
     const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
     const auto folder = root / L"Still Terminal";
@@ -803,27 +844,62 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         const auto selector = GetDlgItem(dialog, 202);
         effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
-                            testSettingsSelector(selector, *activeConfig());
+                            testSettingsSelector(selector, *activeConfig()) && testSettingsPreview(dialog, *activeConfig());
         DestroyWindow(dialog);
     }
     if (!effectiveSettings)
-        std::fputs("Settings should show applied values and paint its selector and Still icon.\n", stderr);
-    const bool replaced = write(replacement, "; preserve\r\n[terminal]\r\nfont-size=18\r\n[other]\r\nvalue=keep\r\n"
-                                "[profile:Example]\r\nexecutable=cmd.exe\r\narguments=\"C:\\Path With Spaces\\file.txt\"\r\n") &&
+        std::fputs("Settings should show applied values, paint its selector and icon, and preview ligature changes.\n", stderr);
+    const bool replaced = write(replacement, "\xef\xbb\xbf; preserve\r\n[terminal]\r\nfont-size=18\r\n"
+                                "FONT-SIZE=25\r\n[other]\r\nvalue=keep\r\n"
+                                "[profile:Example]\r\nexecutable=unavailable.exe\r\nclipboard-write=allow\r\n"
+                                "input-mode=vt\r\n[environment:Example]\r\nProbe=first\n[PROFILE:example]\n"
+                                "EXECUTABLE=cmd.exe\nCLIPBOARD-WRITE=deny\ninput-mode=\n"
+                                "arguments=\"C:\\Path With Spaces\\file.txt\"\r\n"
+                                "[ENVIRONMENT:EXAMPLE]\r\nPROBE=last\r\n") &&
         MoveFileExW(replacement.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) &&
         await([] { return activeConfig()->points == 18; }) &&
         activeConfig()->profiles.size() == 1 &&
-        activeConfig()->profiles.front().arguments == L"\"C:\\Path With Spaces\\file.txt\"";
+        activeConfig()->profiles.front().arguments == L"\"C:\\Path With Spaces\\file.txt\"" &&
+        activeConfig()->profiles.front().executable == L"cmd.exe" &&
+        activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Deny &&
+        activeConfig()->profiles.front().keyboardMode == KeyboardMode::Vt &&
+        activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"last"}};
     std::wstring writeError;
     ConfigConflict conflictDetail;
     const bool conflict = !saveConfigEdits({{L"terminal", L"font-size", L"15", L"19"}}, writeError,
                                            ConfigSave::CheckConflicts, &conflictDetail) &&
                           writeError.starts_with(L"Config conflict") && conflictDetail.onDisk == L"18";
-    const bool saved = saveConfigEdits({{L"terminal", L"padding", {}, L"9"}}, writeError) &&
-                       await([] { return activeConfig()->padding == 9; });
+    const bool profileConflict = !saveConfigEdits({{L"PROFILE:example", L"clipboard-write", L"allow", L"ask"}},
+        writeError, ConfigSave::CheckConflicts, &conflictDetail) && conflictDetail.onDisk == L"deny";
+    const bool saved = saveConfigEdits({{L"terminal", L"padding", {}, L"9"},
+        {L"profile:Example", L"clipboard-write", L"deny", L"ask"},
+        {L"environment:example", L"probe", L"last", L"updated"}}, writeError) &&
+        await([] { return activeConfig()->padding == 9 && activeConfig()->profiles.size() == 1 &&
+            activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Ask &&
+            activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"updated"}}; });
     const auto document = readConfigDocument(configPath(), writeError);
     const bool preserved = document && document->text.starts_with(L"; preserve") &&
-                           document->value(L"other", L"value") == L"keep";
+                           document->bytes.starts_with("\xef\xbb\xbf") &&
+                           document->value(L"other", L"value") == L"keep" &&
+                           document->text.find(L"clipboard-write=allow") == std::wstring::npos &&
+                           document->text.find(L"Probe=first") == std::wstring::npos;
+    const std::string shortcutBase = "[terminal]\r\npadding=9\r\n[shortcuts]\r\n";
+    const auto rejected = [&](std::string_view invalidChord) {
+        const auto content = shortcutBase + std::string(invalidChord);
+        if (!write(path, content)) return false;
+        ConfigConflict unexpected;
+        const bool saved = saveConfigEdits({{L"terminal", L"padding", L"9", L"13"}}, writeError,
+                                           ConfigSave::CheckConflicts, &unexpected, shortcutConfigError);
+        const auto disk = readConfigDocument(configPath(), writeError);
+        return !saved && disk && disk->bytes == content && await(warned) && activeConfig()->padding == 9;
+    };
+    const bool invalidShortcut = rejected("copy=Broken\r\n");
+    const bool duplicateShortcut = rejected("copy=Ctrl+Shift+C\r\npaste=ctrl+shift+c\r\n");
+    const bool validShortcut = write(path, shortcutBase + "copy=Alt+V\r\npaste=none\r\nunknown=ignored\r\n") &&
+        await([&] { return !warned() && activeConfig()->shortcuts.size() == 3; }) &&
+        shortcutFor(ShortcutStyle::Mac, readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
+    if (!profileConflict || !invalidShortcut || !duplicateShortcut || !validShortcut)
+        std::fputs("Effective profile conflict and merged shortcut validation must agree with hot reload.\n", stderr);
     const bool deleted = DeleteFileW(path.c_str()) && await(warned) && activeConfig()->padding == 9;
     const bool recreated = write(path, "[terminal]\r\npadding=11\r\n") &&
                            await([&] { return !warned() && activeConfig()->padding == 11; });
@@ -842,6 +918,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
                      deleted, recreated, restored);
     return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
+           profileConflict && invalidShortcut && duplicateShortcut && validShortcut &&
            deleted && recreated && restored && terminal.id() == session;
 }
 
@@ -1166,6 +1243,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             PopupMenu missing(96, window.config_, ShellChosen), installed(96, window.config_, ShellChosen);
             window.populateShellMenu(missing, false, false);
             window.populateShellMenu(installed, true, true);
+            window.config_.shell = Shell::PowerShell7;
+            PopupMenu aliasOnly(96, window.config_, ShellChosen), binary(96, window.config_, ShellChosen);
+            window.populateShellMenu(aliasOnly, true, false, false, false, true);
+            window.populateShellMenu(binary, true, true);
+            if (!require(aliasOnly.items[3].command == 3 && aliasOnly.defaultIndex == 2 && binary.defaultIndex == 3,
+                         "A PowerShell 7 alias is selectable and only a real binary is the automatic default")) return false;
+            window.config_.shell = Shell::Bash;
             PopupMenu codex(96, window.config_, ShellChosen), claude(96, window.config_, ShellChosen);
             window.populateShellMenu(codex, true, true, true, false);
             window.populateShellMenu(claude, true, true, false, true);
@@ -1194,7 +1278,30 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         }
 
         const auto originalSession = window.terminal()->id();
+        TerminalTestAccess::output(*window.terminal(), "\x1b]2;short\x07");
+        SendMessageW(hwnd, SessionUpdate, originalSession, 0);
+        const auto shortTabEnd = window.chrome_.tabs.front().hit.right;
+        const auto paneBeforeTitle = window.focus()->area;
+        TerminalTestAccess::output(*window.terminal(), "\x1b]2;A substantially longer single tab title for layout\x07");
+        SendMessageW(hwnd, SessionUpdate, originalSession, 0);
+        if (!require(window.chrome_.tabs.front().hit.right > shortTabEnd &&
+                     EqualRect(&paneBeforeTitle, &window.focus()->area),
+                     "A single tab responds to its title without changing the pane bounds")) return false;
+        auto clipboardFixture = std::make_shared<ClipboardReadRequest>();
+        window.clipboardRead_.emplace(Window::PendingClipboardRead{
+            clipboardFixture, ClipboardPolicy::Ask, originalSession, GetTickCount64() + 1000, true});
         window.newTab((configFolder / L"missing").wstring());
+        if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
+                     "Switching tabs cancels a pending Ask clipboard read and its timer fallback")) return false;
+        window.clipboardRead_.emplace(Window::PendingClipboardRead{
+            clipboardFixture, ClipboardPolicy::Allow, originalSession, GetTickCount64() + 1000, true});
+        window.completePaste();
+        if (!require(window.clipboardRead_ && window.clipboardTimerFallback(),
+                     "An Allow read can wait in the background until it completes")) return false;
+        clipboardFixture->completedAt = GetTickCount64();
+        window.completePaste();
+        if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
+                     "A background read completion takes and clears its entire request")) return false;
         const auto finishBy = GetTickCount64() + 2000;
         while (!window.terminal()->finished() && GetTickCount64() < finishBy) Sleep(10);
         if (!require(window.terminal()->finished(), "Missing startup directory provides a recovery action")) return false;
@@ -1678,7 +1785,26 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         RECT edit{};
         GetWindowRect(window.searchInput_, &edit);
         MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
-        if (!require(window.searching() && window.searchFont_ && window.searchBrush_ &&
+        const auto searchColors = [&] {
+            const auto savedContrast = window.highContrast_;
+            const auto dc = CreateCompatibleDC(nullptr);
+            if (!dc) return false;
+            bool matches = true;
+            for (bool contrast : {false, true}) {
+                window.highContrast_ = contrast;
+                const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
+                                                reinterpret_cast<LPARAM>(window.searchInput_));
+                const auto background = contrast ? GetSysColor(COLOR_WINDOW) : winColor(window.config_.background);
+                const auto foreground = contrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(window.config_.foreground);
+                matches &= brush == reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH)) &&
+                           GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&
+                           GetTextColor(dc) == foreground;
+            }
+            window.highContrast_ = savedContrast;
+            DeleteDC(dc);
+            return matches;
+        };
+        if (!require(window.searching() && window.searchFont_ && searchColors() &&
                      !(GetWindowLongPtrW(window.searchInput_, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) &&
                      edit.left > window.searchField_.left && edit.top > window.searchField_.top &&
                      edit.right < window.searchField_.right && edit.bottom < window.searchField_.bottom &&

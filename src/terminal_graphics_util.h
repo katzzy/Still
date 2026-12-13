@@ -41,17 +41,26 @@ inline std::string_view part(std::string_view& text, char delimiter) {
     return result;
 }
 
-inline std::vector<uint8_t> base64(std::string_view encoded) {
-    if (encoded.empty() || encoded.size() > EncodedLimit) return {};
+inline bool appendBase64(std::vector<uint8_t>& output, std::string_view encoded) {
+    if (encoded.empty() || encoded.size() > EncodedLimit) return false;
+    constexpr auto flags = CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT;
     DWORD size = 0;
-    if (!CryptStringToBinaryA(encoded.data(), static_cast<DWORD>(encoded.size()),
-                             CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT, nullptr, &size, nullptr, nullptr) ||
-        size > still::ImageBytesPerSession) return {};
-    std::vector<uint8_t> output(size);
-    if (!CryptStringToBinaryA(encoded.data(), static_cast<DWORD>(encoded.size()),
-                             CRYPT_STRING_BASE64 | CRYPT_STRING_STRICT, output.data(), &size, nullptr, nullptr))
-        return {};
-    output.resize(size);
+    if (!CryptStringToBinaryA(encoded.data(), static_cast<DWORD>(encoded.size()), flags, nullptr, &size, nullptr, nullptr) ||
+        !size || size > still::ImageBytesPerSession - output.size()) return false;
+    const auto offset = output.size();
+    output.resize(offset + size);
+    if (!CryptStringToBinaryA(encoded.data(), static_cast<DWORD>(encoded.size()), flags,
+                             output.data() + offset, &size, nullptr, nullptr)) {
+        output.resize(offset);
+        return false;
+    }
+    output.resize(offset + size);
+    return true;
+}
+
+inline std::vector<uint8_t> base64(std::string_view encoded) {
+    std::vector<uint8_t> output;
+    appendBase64(output, encoded);
     return output;
 }
 

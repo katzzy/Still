@@ -1,5 +1,6 @@
 #include "window.h"
 #include "diagnostics.h"
+#include "terminal_runtime.h"
 #include "resource.h"
 
 #include <commctrl.h>
@@ -409,11 +410,25 @@ const wchar_t* recoveryLabel(RecoveryAction action) {
     return L"Restart Shell";
 }
 
+namespace {
+struct DialogApartment {
+    const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    ~DialogApartment() { if (SUCCEEDED(result)) CoUninitialize(); }
+};
+
+HRESULT dialogPath(IFileDialog* dialog, std::wstring& path) {
+    Microsoft::WRL::ComPtr<IShellItem> item;
+    if (const auto result = dialog->GetResult(&item); FAILED(result)) return result;
+    PWSTR raw = nullptr;
+    const auto result = item->GetDisplayName(SIGDN_FILESYSPATH, &raw);
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(raw, CoTaskMemFree);
+    if (SUCCEEDED(result)) path = selected.get();
+    return result;
+}
+}
+
 std::wstring chooseFolder(HWND owner) {
-    struct Apartment {
-        const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
-    } apartment;
+    DialogApartment apartment;
     const auto pick = [&](std::wstring& folder) -> HRESULT {
         if (FAILED(apartment.result)) return apartment.result;
         Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
@@ -423,13 +438,7 @@ std::wstring chooseFolder(HWND owner) {
                                                FOS_NOCHANGEDIR))) return result;
         if (FAILED(result = dialog->SetTitle(L"Choose a starting folder"))) return result;
         if (FAILED(result = dialog->Show(owner))) return result;
-        Microsoft::WRL::ComPtr<IShellItem> item;
-        if (FAILED(result = dialog->GetResult(&item))) return result;
-        PWSTR path = nullptr;
-        if (FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return result;
-        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(path, CoTaskMemFree);
-        folder = selected.get();
-        return S_OK;
+        return dialogPath(dialog.Get(), folder);
     };
     std::wstring folder;
     const auto result = pick(folder);
@@ -447,27 +456,8 @@ HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8
     wchar_t suffix[40]{};
     if (!StringFromGUID2(id, suffix, std::size(suffix))) return E_UNEXPECTED;
     const auto path = target.substr(0, separator + 1) + L".still-download-" + suffix + L".tmp";
-    HANDLE file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
-    struct StagedFile {
-        HANDLE file;
-        const std::wstring& path;
-        bool committed = false;
-        ~StagedFile() {
-            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
-            if (!committed) DeleteFileW(path.c_str());
-        }
-    } staged{file, path};
-    while (!bytes.empty()) {
-        DWORD written = 0;
-        if (!WriteFile(file, bytes.data(), static_cast<DWORD>(std::min<size_t>(bytes.size(), 1024 * 1024)),
-                       &written, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
-        if (!written) return STG_E_WRITEFAULT;
-        bytes = bytes.subspan(written);
-    }
-    if (!FlushFileBuffers(file)) return HRESULT_FROM_WIN32(GetLastError());
-    if (!CloseHandle(file)) return HRESULT_FROM_WIN32(GetLastError());
-    staged.file = INVALID_HANDLE_VALUE;
+    StagedFile staged(path);
+    if (const auto result = staged.write(std::as_bytes(bytes)); FAILED(result)) return result;
     if (!MoveFileExW(path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) {
         const auto error = GetLastError();
         if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return HRESULT_FROM_WIN32(error);
@@ -475,18 +465,14 @@ HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8
         if (!MoveFileExW(path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING))
             return HRESULT_FROM_WIN32(GetLastError());
     }
-    staged.committed = true;
+    staged.committed();
     return S_OK;
 }
 
 void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
-    const auto apartment = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-    struct Apartment {
-        HRESULT result;
-        ~Apartment() { if (SUCCEEDED(result)) CoUninitialize(); }
-    } cleanup{apartment};
+    DialogApartment apartment;
     const auto save = [&]() -> HRESULT {
-        if (FAILED(apartment)) return apartment;
+        if (FAILED(apartment.result)) return apartment.result;
         Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
         auto result = CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER,
                                        IID_PPV_ARGS(&dialog));
@@ -496,13 +482,10 @@ void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
         if (FAILED(result = dialog->SetTitle(L"Save terminal download"))) return result;
         if (FAILED(result = dialog->SetFileName(download.name.c_str()))) return result;
         if (FAILED(result = dialog->Show(owner))) return result;
-        Microsoft::WRL::ComPtr<IShellItem> item;
-        if (FAILED(result = dialog->GetResult(&item))) return result;
-        PWSTR path = nullptr;
-        if (FAILED(result = item->GetDisplayName(SIGDN_FILESYSPATH, &path))) return result;
-        const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> selected(path, CoTaskMemFree);
-        return commitTerminalDownload(selected.get(), download.bytes, [&] {
-            const auto message = L"Replace the existing file?\n\n" + std::wstring(selected.get());
+        std::wstring path;
+        if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
+        return commitTerminalDownload(path, download.bytes, [&] {
+            const auto message = L"Replace the existing file?\n\n" + path;
             return MessageBoxW(owner, message.c_str(), L"Save terminal download",
                                MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
         });
@@ -519,9 +502,10 @@ void Window::openShellMenu() {
         if (shellMenu) return;
     }
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, configGeneration);
-    const bool powerShell7 = !shellPath(Shell::PowerShell7, config_).empty() || !powerShell7Alias().empty();
+    const bool powerShell7 = !shellPath(Shell::PowerShell7, config_).empty();
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), powerShell7,
-                      detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value());
+                      detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value(),
+                      !powerShell7 && !powerShell7Alias().empty());
     popup->append(L"Settings…", ShowSettings);
     if (!configWarning.empty()) popup->append(L"Config.ini needs attention", ShowSettings - 1, false, false);
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
@@ -529,7 +513,8 @@ void Window::openShellMenu() {
     if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) popup_ = std::move(popup);
 }
 
-void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7, bool hasCodex, bool hasClaude) const {
+void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7, bool hasCodex,
+                               bool hasClaude, bool hasPowerShell7Alias) const {
     hasCodex = hasCodex && !findLaunchProfile(config_, CodexProfileName);
     hasClaude = hasClaude && !findLaunchProfile(config_, ClaudeProfileName);
     const bool defaultIsDetectedCodex = hasCodex && (_wcsicmp(config_.defaultProfile.c_str(), CodexProfileName) == 0 ||
@@ -542,7 +527,8 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
         defaultShell = Shell::PowerShell;
     for (size_t i = 0; i < std::size(BuiltinShells); ++i) {
         const auto shell = BuiltinShells[i];
-        if ((shell == Shell::Bash && !hasBash) || (shell == Shell::PowerShell7 && !hasPowerShell7)) continue;
+        if ((shell == Shell::Bash && !hasBash) || (shell == Shell::PowerShell7 && !hasPowerShell7 && !hasPowerShell7Alias))
+            continue;
         popup.append(shellName(shell), i, !hasDefaultProfile && shell == defaultShell);
     }
     popup.dividerIndex = popup.items.size();
@@ -603,7 +589,7 @@ void Window::recover() {
 }
 
 uint32_t Window::searchColor(unsigned amount, int systemColor) const {
-    if (!searchHighContrast_) return blend(config_.background, config_.foreground, amount);
+    if (!highContrast_) return blend(config_.background, config_.foreground, amount);
     const auto color = GetSysColor(systemColor);
     return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
 }
@@ -635,8 +621,6 @@ void Window::toggleSearch(bool show) {
                 if (*child) DestroyWindow(std::exchange(*child, nullptr));
             return;
         }
-        searchHighContrast_ = highContrastEnabled();
-        searchBrush_ = CreateSolidBrush(winColor(searchColor(0, COLOR_WINDOW)));
         setSearchFont();
         styleChromeButton(searchNext_);
         styleChromeButton(searchClose_);
@@ -725,7 +709,7 @@ void Window::showConfigStatus(const std::wstring& error) {
     }, 0);
 }
 
-bool Window::applyConfig(const Config& config, Config* active) {
+bool Window::applyConfig(const Config& config, Config* active, const std::vector<ShortcutBinding>* parsedBindings) {
     static_assert(std::is_nothrow_move_assignable_v<Config>);
     struct Update {
         Window* window;
@@ -756,11 +740,13 @@ bool Window::applyConfig(const Config& config, Config* active) {
     auto nextActive = active ? std::optional(config) : std::nullopt;
     std::vector<Update> updates;
     updates.reserve(enumeration.windows.size());
+    const auto bindings = parsedBindings ? std::vector<ShortcutBinding>{} : readBindings(config.shortcuts);
+    const auto& candidateBindings = parsedBindings ? *parsedBindings : bindings;
     for (auto* window : enumeration.windows) {
         const auto& previous = window->config_;
         const auto points = std::clamp(config.points + window->zoomOffset_,
                                        static_cast<float>(MinFontPoints), static_cast<float>(MaxFontPoints));
-        Update update{window, config, readBindings(config.shortcuts), nullptr, points,
+        Update update{window, config, candidateBindings, nullptr, points,
                       previous.foreground != config.foreground || previous.background != config.background,
                       previous.padding != config.padding,
                       previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts ||
@@ -772,7 +758,7 @@ bool Window::applyConfig(const Config& config, Config* active) {
             update.font = std::make_unique<Graphics>();
             auto fontConfig = config;
             fontConfig.points = points;
-            if (!update.font->initialize(window->window_, fontConfig, !fontChanged)) return false;
+            if (!update.font->prepareFont(fontConfig, GetDpiForWindow(window->window_), !fontChanged)) return false;
         }
         updates.push_back(std::move(update));
     }
@@ -805,13 +791,7 @@ bool Window::applyConfig(const Config& config, Config* active) {
             auto& window = *update.window;
             if (window.popup_ && window.popup_->window) window.popup_->close(false);
             if (!current(update)) continue;
-            if (update.colorsChanged && window.searchInput_) {
-                if (const auto brush = CreateSolidBrush(winColor(window.searchColor(0, COLOR_WINDOW)))) {
-                    if (window.searchBrush_) DeleteObject(window.searchBrush_);
-                    window.searchBrush_ = brush;
-                }
-                InvalidateRect(window.searchInput_, nullptr, TRUE);
-            }
+            if (update.colorsChanged && window.searchInput_) InvalidateRect(window.searchInput_, nullptr, TRUE);
             if (update.layoutChanged) window.layout();
             window.redraw();
         } catch (...) {
@@ -867,11 +847,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                              L"Still Terminal", MB_OK | MB_ICONERROR);
         } else if (wparam < std::size(BuiltinShells)) {
             const auto shell = BuiltinShells[wparam];
-            if (shell == Shell::PowerShell7) {
-                auto executable = shellPath(shell, config_);
-                if (executable.empty()) executable = powerShell7Alias();
-                newTab({}, shell, nullptr, std::move(executable));
-            } else newTab({}, shell);
+            // Resolve the selected shell again. An empty explicit path gives
+            // the session its normal recovery action if the shell disappeared.
+            newTab({}, shell, nullptr, availableShellPath(shell, config_, true).value_or(std::wstring{}));
         } else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
             newTab({}, std::nullopt, &config_.profiles[index]);
         return 0;
@@ -1063,20 +1041,22 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case SessionUpdate: {
-        auto acknowledge = [&](auto&& visit, Pane& pane) -> Terminal* {
-            if (pane.terminal) {
-                return pane.terminal->id() == wparam ? pane.terminal.get() : nullptr;
-            }
-            if (auto* first = visit(visit, *pane.first)) return first;
-            return visit(visit, *pane.second);
-        };
         for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-            auto* updated = acknowledge(acknowledge, *sessions_.tabs_[i].root);
+            auto* updated = findSession(*sessions_.tabs_[i].root, wparam);
             if (!updated) continue;
             updated->acknowledge();
             updateTabProgress(i);
             if (updated->takeTitleChange() && sessions_.tabs_[i].focus->terminal.get() == updated) {
-                if (i < chrome_.tabs.size()) InvalidateRect(window_, &chrome_.tabs[i].hit, FALSE);
+                if (sessions_.tabs_.size() == 1 && !IsIconic(window_)) {
+                    RECT client{};
+                    if (GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
+                        layoutChrome(client.right);
+                        client.bottom = header();
+                        InvalidateRect(window_, &client, FALSE);
+                    }
+                } else if (i < chrome_.tabs.size()) {
+                    InvalidateRect(window_, &chrome_.tabs[i].hit, FALSE);
+                }
                 queueAccessibility();
             }
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
@@ -1094,8 +1074,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             const auto owner = window_;
             handleClipboardRequests(*updated, foreground);
-            if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == this &&
-                !destroyed_ && GetForegroundWindow() == owner) {
+            if (ownsWindow(owner, this) && GetForegroundWindow() == owner) {
                 if (auto* current = terminal(); current && current->id() == wparam)
                     if (auto download = current->takeDownload()) saveTerminalDownload(owner, *download);
             }
@@ -1174,22 +1153,17 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
         animateProgress_ = animations != FALSE;
         redraw();
-        if (searchInput_) {
-            searchHighContrast_ = highContrast_;
-            if (const auto brush = CreateSolidBrush(winColor(searchColor(0, COLOR_WINDOW)))) {
-                if (searchBrush_) DeleteObject(searchBrush_);
-                searchBrush_ = brush;
-            }
-            RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-        }
+        if (searchInput_) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         break;
     }
     case WM_CTLCOLOREDIT:
-        if (reinterpret_cast<HWND>(lparam) == searchInput_ && searchBrush_) {
+        if (searchInput_ && reinterpret_cast<HWND>(lparam) == searchInput_) {
             const auto dc = reinterpret_cast<HDC>(wparam);
             SetTextColor(dc, winColor(searchColor(100, COLOR_WINDOWTEXT)));
-            SetBkColor(dc, winColor(searchColor(0, COLOR_WINDOW)));
-            return reinterpret_cast<LRESULT>(searchBrush_);
+            const auto background = winColor(searchColor(0, COLOR_WINDOW));
+            SetBkColor(dc, background);
+            SetDCBrushColor(dc, background);
+            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
         }
         break;
     case WM_DRAWITEM: {
@@ -1274,13 +1248,13 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
         state->frameFallbackAt_ = 0;
         SendMessageW(window, WM_TIMER, FrameDeadlineTimer, 0);
     }
-    if (state->clipboardTimerFallback_) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
+    if (state->clipboardTimerFallback()) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state) return TRUE;
     if (state->sessions_.reapFallback_ || (state->destroyed_ && !state->sessions_.retired_.empty()))
         SendMessageW(window, WM_TIMER, ReapTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback_))
+    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback()))
         *reinterpret_cast<bool*>(fallback) = true;
     return TRUE;
 }
@@ -1354,7 +1328,6 @@ Window::Window(LaunchOptions options, Config config) : config_(std::move(config)
 
 Window::~Window() {
     if (searchFont_) DeleteObject(searchFont_);
-    if (searchBrush_) DeleteObject(searchBrush_);
 }
 
 bool registerWindowClass(HINSTANCE module) {

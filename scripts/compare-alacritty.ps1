@@ -16,7 +16,6 @@ $Still = (Resolve-Path -LiteralPath $Still).Path
 $Alacritty = (Resolve-Path -LiteralPath $Alacritty).Path
 $Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
 $Workload = Join-Path $PSScriptRoot 'benchmark-workload.ps1'
-$Frequency = [Diagnostics.Stopwatch]::Frequency
 $Work = Join-Path $Project ('build\compare-' + [Guid]::NewGuid().ToString('N'))
 $LocalAppData = Join-Path $Work 'localappdata'
 $StillConfig = Join-Path $LocalAppData 'Still Terminal'
@@ -109,15 +108,7 @@ public static class TerminalBenchmarkDisplay {
 '@
 }
 
-function Convert-Ms([long]$Ticks) { [math]::Round($Ticks * 1000.0 / $Frequency, 3) }
-
-function Get-Percentile($Values, [double]$P) {
-    $Sorted = @($Values | Sort-Object)
-    if ($P -eq 0.5 -and $Sorted.Count % 2 -eq 0) {
-        return [math]::Round(($Sorted[$Sorted.Count / 2 - 1] + $Sorted[$Sorted.Count / 2]) / 2, 3)
-    }
-    return $Sorted[[int][math]::Ceiling($P * $Sorted.Count) - 1]
-}
+. (Join-Path $PSScriptRoot 'benchmark-statistics.ps1')
 
 function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
     $Run = Join-Path $Work "$App-$Index-$Attempt"

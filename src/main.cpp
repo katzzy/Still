@@ -7,12 +7,6 @@
 using namespace still;
 
 namespace {
-std::optional<std::wstring> availableShellPath(Shell shell, const Config& config) {
-    auto path = shellPath(shell, config);
-    if (!isWindowsExecutable(path)) return std::nullopt;
-    return path;
-}
-
 constexpr wchar_t Usage[] =
     L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>]\r\n"
     L"Still.exe --help\r\n\r\n"
@@ -38,9 +32,7 @@ void showCommandLineMessage(const std::wstring& message, bool error) {
 
 std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
     if (options.shell) {
-        options.executable = availableShellPath(*options.shell, config);
-        if (!options.executable && *options.shell == Shell::PowerShell7)
-            if (auto alias = powerShell7Alias(); !alias.empty()) options.executable = std::move(alias);
+        options.executable = availableShellPath(*options.shell, config, true);
         if (!options.executable) return std::wstring(L"Shell is unavailable: ") + shellName(*options.shell);
     }
     if (options.profile.empty()) return {};

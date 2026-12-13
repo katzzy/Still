@@ -15,6 +15,13 @@ bool point(GhosttyTrackedGridRef anchor, GhosttyPointTag tag, GhosttyPointCoordi
 
 }
 
+std::pair<unsigned, unsigned> TerminalGraphics::horizontalBounds(unsigned column, unsigned columns) const {
+    // The mirrored DEC margins are reset by the protocol handler and clipped to the current grid.
+    if (rightMargin_ && column >= leftMargin_ && column < rightMargin_)
+        return {leftMargin_, std::min(rightMargin_, columns)};
+    return {0, columns};
+}
+
 void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height,
                              bool sixel, bool keepCursor, still::AnimatedRaster animation) {
     const auto& size = session.appliedSize_;
@@ -23,8 +30,7 @@ void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32
     const auto x = sixel && displayMode_ ? 0u : data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
     const auto y = sixel && displayMode_ ? 0u : data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
     if (x >= size.columns || y >= size.rows) return;
-    const auto right = rightMargin_ && x >= leftMargin_ && x < rightMargin_
-        ? std::min<unsigned>(rightMargin_, size.columns) : size.columns;
+    const auto right = horizontalBounds(x, size.columns).second;
     const auto widthClipped = std::min(width, (right - x) * size.width);
     prune(terminal);
     auto space = image.bgra.size();
@@ -82,10 +88,7 @@ void TerminalGraphics::writeText(Terminal& session, std::string_view text) {
         const auto row = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
         const auto column = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
         const auto pending = data<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
-        const bool inMargin = rightMargin_ && column >= leftMargin_ && column < rightMargin_;
-        const auto left = inMargin ? leftMargin_ : 0;
-        const auto right = inMargin ? std::min<unsigned>(rightMargin_, session.appliedSize_.columns)
-                                    : session.appliedSize_.columns;
+        const auto [left, right] = horizontalBounds(column, session.appliedSize_.columns);
         const bool ascii = byte < 127 && data<bool>(terminal, GHOSTTY_TERMINAL_DATA_VT_GROUND);
         size_t length = 1;
         if (ascii && !pending && column + 1u < right) {
@@ -158,8 +161,7 @@ void TerminalGraphics::erase(Terminal& session, unsigned row, uint32_t firstColu
 
 void TerminalGraphics::editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert) {
     const auto columns = session.appliedSize_.columns;
-    const auto rightMargin = rightMargin_ && column >= leftMargin_ && column < rightMargin_
-        ? std::min<unsigned>(rightMargin_, columns) : columns;
+    const auto rightMargin = horizontalBounds(column, columns).second;
     if (column >= rightMargin) return;
     count = std::min(count, rightMargin - column);
     if (!insert) erase(session, row, column, column + count);

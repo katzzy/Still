@@ -70,6 +70,8 @@ struct Config : SessionConfig {
     bool bell = true;
 };
 
+void applyAppearance(Config& config, const Settings& values);
+
 struct ConfigEdit {
     std::wstring section, key;
     std::optional<std::wstring> before, after;
@@ -81,9 +83,8 @@ public:
     std::string bytes;
     std::wstring text;
     std::optional<std::wstring> value(std::wstring_view section, std::wstring_view key) const;
-    std::wstring syntaxError() const;
     Settings section(std::wstring_view name) const;
-    std::vector<std::wstring> sections() const;
+    std::vector<std::pair<std::wstring, Settings>> readSections(std::wstring& error, bool strict) const;
     void set(const ConfigEdit& edit);
 };
 
@@ -96,7 +97,8 @@ struct ConfigConflict {
 
 enum class ConfigSave { CheckConflicts, Legacy };
 bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
-                     ConfigSave mode = ConfigSave::CheckConflicts, ConfigConflict* conflict = nullptr);
+                     ConfigSave mode = ConfigSave::CheckConflicts, ConfigConflict* conflict = nullptr,
+                     std::wstring (*validate)(const Config&) = nullptr);
 
 struct LaunchOptions {
     std::wstring directory;
@@ -122,10 +124,12 @@ bool saveInstallerPreference(std::wstring_view key, const std::wstring& value);
 bool isWindowsExecutable(const std::wstring& path);
 bool isAppExecutionAlias(const std::wstring& path);
 std::optional<Shell> parseShell(std::wstring_view value);
+const wchar_t* shellKey(Shell shell);
 const wchar_t* shellName(Shell shell);
 const wchar_t* shellExecutableName(Shell shell);
 std::wstring shellPath(Shell shell, const SessionConfig& config);
 std::wstring powerShell7Alias();
+std::optional<std::wstring> availableShellPath(Shell shell, const SessionConfig& config, bool allowAlias = false);
 std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);
