@@ -98,7 +98,9 @@ Checks run once a day, with a retry after four hours if GitHub is unreachable. U
 
 Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
 
-The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If a value is invalid, the last valid configuration stays active and the settings window shows the error. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
+The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
+
+Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still.
 
 Appearance, shortcuts, bell, scroll-on-input and the global input mode update in open windows. An explicit profile input mode still takes precedence. Launch targets, working directories, profile environments, scrollback limits and shell integration settings apply when creating a session.
 
