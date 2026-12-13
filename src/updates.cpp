@@ -98,7 +98,8 @@ struct CloseInternet {
 using Internet = std::unique_ptr<void, CloseInternet>;
 
 std::optional<std::wstring> releaseFeed(const wchar_t* server, const wchar_t* path,
-                                        const wchar_t* headers, bool* rateLimited = nullptr) {
+                                        const wchar_t* headers, bool* rateLimited = nullptr,
+                                        bool* recentOnly = nullptr) {
     const Internet session(WinHttpOpen(L"Still Terminal Update Checker", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                                        WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (!session || !WinHttpSetTimeouts(session.get(), 4000, 4000, 4000, 4000)) return {};
@@ -131,6 +132,12 @@ std::optional<std::wstring> releaseFeed(const wchar_t* server, const wchar_t* pa
             *rateLimited = status == 429 || exhausted || retry;
         }
         return {};
+    }
+    if (recentOnly) {
+        // This request reads only the first page. GitHub omits Link when that page contains the entire list.
+        size = 0;
+        *recentOnly = WinHttpQueryHeaders(request.get(), WINHTTP_QUERY_CUSTOM, L"Link", nullptr, &size,
+                                          WINHTTP_NO_HEADER_INDEX) || GetLastError() != ERROR_WINHTTP_HEADER_NOT_FOUND;
     }
     constexpr size_t maxBytes = 8 * 1024 * 1024;
     constexpr DWORD readChunkBytes = 16 * 1024;
@@ -252,6 +259,20 @@ struct Result {
     bool recentOnly = false;
 };
 
+void applyReleaseResult(Result& result, CheckState& state, const std::wstring& latest,
+                        const Version& installed, Channel channel, uint64_t now) {
+    if (result.recentOnly && parseVersion(result.available) > parseVersion(latest)) {
+        // An incomplete feed cannot invalidate a newer release seen in an earlier check.
+        state.nextCheck = now + RetryInterval;
+    } else {
+        result.available = newerRelease(latest, installed, channel);
+        state.release.fill(L'\0');
+        latest.copy(state.release.data(), latest.size());
+        state.nextCheck = now + (result.recentOnly ? RetryInterval : CheckInterval);
+    }
+    result.failed = false;
+}
+
 Result fetch(bool manual, Channel channel) {
     const auto installed = parseVersion(Current);
     if (!installed) return {{}, true};
@@ -283,7 +304,7 @@ Result fetch(bool manual, Channel channel) {
         } apartment;
         constexpr wchar_t headers[] = L"Accept: application/vnd.github+json\r\nX-GitHub-Api-Version: 2022-11-28\r\n";
         const auto feed = releaseFeed(L"api.github.com", L"/repos/katzzy/Still/releases?per_page=100",
-                                      headers, &result.rateLimited);
+                                      headers, &result.rateLimited, &result.recentOnly);
         std::optional<std::wstring> latest;
         if (feed) {
             latest = selectRelease(*feed, channel);
@@ -293,14 +314,8 @@ Result fetch(bool manual, Channel channel) {
             result.recentOnly = latest.has_value();
         }
         if (!latest || latest->size() >= state.release.size()) return result;
-        if (result.recentOnly && !result.available.empty() && parseVersion(result.available) > parseVersion(*latest))
-            return result;
-        result.available = newerRelease(*latest, *installed, channel);
-        state.release.fill(L'\0');
-        latest->copy(state.release.data(), latest->size());
-        state.nextCheck = now + (result.recentOnly ? RetryInterval : CheckInterval);
+        applyReleaseResult(result, state, *latest, *installed, channel, now);
         saveState(channel, state);
-        result.failed = false;
     } catch (...) {
         // Keep the last known release and the retry time when parsing or networking fails.
     }
@@ -310,6 +325,7 @@ Result fetch(bool manual, Channel channel) {
 constexpr UINT Completed = WM_APP + 1;
 constexpr wchar_t OwnerProperty[] = L"StillTerminal.UpdateCheck.Owner";
 constexpr UINT_PTR Schedule = 1;
+constexpr UINT_PTR CompletionPoll = 2;
 
 void openReleasePage(HWND owner, std::wstring_view version) {
     if (version.empty()) return;
@@ -327,7 +343,7 @@ struct Request {
     const bool manual;
     const Channel channel;
     const WPARAM id;
-    Result result;
+    std::optional<Result> result;
 };
 
 class UpdateChecks {
@@ -381,8 +397,12 @@ public:
         }
         if (owner && !owner_ && SetPropW(owner, OwnerProperty, this)) owner_ = owner;
         if (request_) return;
-        request_ = std::make_shared<Request>(window_, owner != nullptr, channel_, ++requestId_);
-        auto context = std::make_unique<std::shared_ptr<Request>>(request_);
+        auto request = std::make_shared<Request>(window_, owner != nullptr, channel_, ++requestId_);
+        auto context = std::make_unique<std::shared_ptr<Request>>(request);
+        if (!armRequest(std::move(request))) {
+            finish(Result{{}, true});
+            return;
+        }
         if (!TrySubmitThreadpoolCallback(work, context.get(), nullptr)) {
             finish(Result{{}, true});
             return;
@@ -394,7 +414,17 @@ public:
     std::wstring_view available() const { return available_; }
 
 private:
+#ifdef STILL_WINDOW_TESTS
+    friend bool testRequestRecovery(UpdateChecks&);
+#endif
+    bool armRequest(std::shared_ptr<Request> request) {
+        if (!SetTimer(window_, CompletionPoll, 500, nullptr)) return false;
+        request_ = std::move(request);
+        return true;
+    }
+
     void disconnectRequest() {
+        if (window_) KillTimer(window_, CompletionPoll);
         if (const auto previous = std::exchange(request_, nullptr)) {
             std::lock_guard lock(previous->mutex);
             previous->target = nullptr;
@@ -411,8 +441,19 @@ private:
             result.failed = true;
         }
         std::lock_guard lock(request.mutex);
-        request.result = std::move(result);
+        request.result.emplace(std::move(result));
+        // The message wakes the UI promptly. The timer also consumes the stored result if posting fails.
         if (request.target) PostMessageW(request.target, Completed, request.id, 0);
+    }
+
+    void collectResult() {
+        if (!request_) return;
+        std::optional<Result> result;
+        {
+            std::lock_guard lock(request_->mutex);
+            result = std::exchange(request_->result, std::nullopt);
+        }
+        if (result) finish(std::move(*result));
     }
 
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) try {
@@ -428,13 +469,12 @@ private:
             }
             return 0;
         }
-        if (checks && message == Completed && checks->request_ && checks->request_->id == wparam) {
-            Result result;
-            {
-                std::lock_guard lock(checks->request_->mutex);
-                result = std::move(checks->request_->result);
-            }
-            checks->finish(std::move(result));
+        if (checks && message == WM_TIMER && wparam == CompletionPoll) {
+            checks->collectResult();
+            return 0;
+        }
+        if (checks && message == Completed) {
+            if (checks->request_ && checks->request_->id == wparam) checks->collectResult();
             return 0;
         }
         return DefWindowProcW(window, message, wparam, lparam);
@@ -454,7 +494,7 @@ private:
     }
 
     void finish(Result result) {
-        request_.reset();
+        disconnectRequest();
         const auto owner = clearOwner();
         if (owner && !result.failed && !result.busy) shownManually_ = !result.available.empty();
         if ((automatic_ || owner) && (!result.available.empty() || (!result.failed && !result.busy)))
@@ -478,7 +518,7 @@ private:
             if (showNotice(owner, L"Update available", message.c_str(), L"&View release"))
                 openReleasePage(owner, result.available);
         } else {
-            showNotice(owner, L"No updates available",
+            showNotice(owner, result.recentOnly ? L"No update found in recent releases" : L"No updates available",
                        result.recentOnly
                            ? L"GitHub's recent releases show no update for your channel.\r\nInstalled version: " STILL_VERSION
                            : L"No newer release is available for your update channel.\r\nInstalled version: " STILL_VERSION);
@@ -493,8 +533,59 @@ private:
     std::wstring available_;
 };
 
+#ifdef STILL_WINDOW_TESTS
+bool testRequestRecovery(UpdateChecks& subject) {
+    // Model a completion whose wake-up message was lost, with auto-checks disabled.
+    if (!subject.window_ || subject.automatic_) return false;
+    const auto enqueue = [&] {
+        auto request = std::make_shared<Request>(subject.window_, true, subject.channel_, ++subject.requestId_);
+        request->result.emplace();
+        return subject.armRequest(std::move(request));
+    };
+    if (!enqueue()) return false;
+    const auto stale = subject.request_->id;
+    subject.setPreferences(false, UpdateChannel::Prerelease);
+    if (subject.inProgress()) return false;
+    if (!enqueue()) return false;
+    SendMessageW(subject.window_, Completed, stale, 0);
+    if (!subject.inProgress()) return false;
+    const auto deadline = GetTickCount64() + 2000;
+    while (subject.inProgress() && GetTickCount64() < deadline) {
+        MSG message{};
+        if (PeekMessageW(&message, subject.window_, WM_TIMER, WM_TIMER, PM_REMOVE)) DispatchMessageW(&message);
+        else Sleep(10);
+    }
+    return !subject.inProgress();
+}
+#endif
+
 std::unique_ptr<UpdateChecks> checks;
 }
+
+#ifdef STILL_WINDOW_TESTS
+bool testUpdateRequestRecovery() {
+    UpdateChecks subject(false, UpdateChannel::Stable);
+    return testRequestRecovery(subject);
+}
+
+bool testPartialUpdateFeed() {
+    const auto installed = parseVersion(L"1.0.0").value();
+    auto state = CheckState{};
+    constexpr std::wstring_view cached = L"1.1.0";
+    cached.copy(state.release.data(), cached.size());
+    auto result = Result{std::wstring(cached), true};
+    result.recentOnly = true;
+    constexpr auto previews = LR"([{"tag_name":"v1.2.0-beta.1","draft":false,"prerelease":true}])";
+    const auto latest = selectRelease(previews, Channel::Stable);
+    if (!latest || !latest->empty()) return false;
+    applyReleaseResult(result, state, *latest, installed, Channel::Stable, 0);
+    if (result.failed || result.available != cached || state.release.data() != cached ||
+        state.nextCheck != RetryInterval) return false;
+    result.recentOnly = false;
+    applyReleaseResult(result, state, *latest, installed, Channel::Stable, 0);
+    return !result.failed && result.available.empty() && !state.release.front() && state.nextCheck == CheckInterval;
+}
+#endif
 
 void startUpdateChecks(bool automatic, UpdateChannel channel) { checks = std::make_unique<UpdateChecks>(automatic, channel); }
 void stopUpdateChecks() { checks.reset(); }

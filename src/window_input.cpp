@@ -136,12 +136,6 @@ std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring
     return bindings;
 }
 
-std::wstring shortcutConfigError(const Config& config) {
-    std::wstring error;
-    readBindings(config.shortcuts, &error);
-    return error;
-}
-
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {
     constexpr GhosttyMods alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
     if (style == ShortcutStyle::Mac && (mods & GHOSTTY_MODS_ALT_SIDE)) return std::nullopt;

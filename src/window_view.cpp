@@ -94,7 +94,7 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress, uint32_t back
     if (progress.state == TerminalProgress::None) return;
     auto bar = bounds(tab);
     if (highContrast_) {
-        // The chrome may use a custom terminal theme even in high contrast.
+        // Keep the progress track legible over the selected tab's highlight.
         auto backing = bar;
         backing.top = backing.bottom - scale(6);
         graphics_.fill(backing, systemColor(COLOR_WINDOW));
@@ -149,6 +149,140 @@ void Window::graphicsFailure() {
     scheduleFrameDeadline(delay);
 }
 
+void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
+    const auto chromeBackground = highContrast_ ? systemColor(COLOR_WINDOW) : background;
+    const auto chromeText = highContrast_ ? systemColor(COLOR_WINDOWTEXT) : foreground;
+    const auto highlight = highContrast_ ? systemColor(COLOR_HIGHLIGHT) : 0u;
+    const auto highlightText = highContrast_ ? systemColor(COLOR_HIGHLIGHTTEXT) : foreground;
+    const auto muted = highContrast_ ? chromeText : blend(background, foreground, 68);
+    if (highContrast_) graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
+    const auto chromeEdge = highContrast_ ? chromeText : blend(background, foreground, 14);
+    const float corner = static_cast<float>(scale(6));
+    const auto now = GetTickCount64();
+    for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
+        const auto& tab = sessions_.tabs_[i];
+        const auto& geometry = chrome_.tabs[i];
+        if (IsRectEmpty(&geometry.hit)) continue;
+        const bool hovered = PtInRect(&geometry.hit, input_.hover_) != FALSE;
+        const bool selected = i == sessions_.active_;
+        const auto tabText = selected ? highlightText : muted;
+        if (selected) {
+            graphics_.round(bounds(geometry.hit), corner, highContrast_ ? highlight : blend(background, foreground, 7));
+            graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
+        } else if (hovered) {
+            if (highContrast_) graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
+            else graphics_.round(bounds(geometry.hit), corner, blend(background, foreground, 4));
+        }
+        auto rect = bounds(geometry.hit);
+        rect.left += scale(9);
+        rect.right = IsRectEmpty(&geometry.close) ? rect.right - scale(9) : static_cast<float>(geometry.close.left);
+        if (rect.right - rect.left >= scale(50)) {
+            const float x = std::floor(rect.left + 0.5f) + 0.5f;
+            const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
+            const auto ink = selected && !highContrast_ ? blend(background, foreground, 82) : tabText;
+            const bool paused = tab.progress.state == TerminalProgress::Paused;
+            const bool error = tab.progress.state == TerminalProgress::Error;
+            if (paused) {
+                graphics_.fill({x + scale(3), y - scale(4), x + scale(5), y + scale(4)}, ink);
+                graphics_.fill({x + scale(7), y - scale(4), x + scale(9), y + scale(4)}, ink);
+            } else if (error) {
+                graphics_.fill({x + scale(5), y - scale(5), x + scale(7), y + scale(1)}, ink);
+                graphics_.fill({x + scale(5), y + scale(3), x + scale(7), y + scale(5)}, ink);
+            } else {
+                graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
+                                       static_cast<float>(scale(2)), ink);
+                graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
+                graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
+                graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
+            }
+            rect.left += scale(19);
+        }
+        if (tab.attention) {
+            const float y = (rect.top + rect.bottom) / 2;
+            graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
+                            static_cast<float>(scale(3)), highContrast_ ? tabText : foreground);
+            rect.left += scale(10);
+        }
+        graphics_.label(tab.focus->terminal->title(), rect, tabText);
+        paintTabProgress(geometry.hit, tab.progress, background, foreground, now);
+        if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
+            const bool closeHovered = PtInRect(&geometry.close, input_.hover_) != FALSE;
+            auto ink = highContrast_ ? tabText : muted;
+            if (closeHovered) {
+                graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
+                                highContrast_ ? (selected ? chromeBackground : highlight) : blend(background, foreground, 22));
+                if (highContrast_) ink = selected ? chromeText : highlightText;
+            }
+            float x = (geometry.close.left + geometry.close.right) / 2.f;
+            float y = (geometry.close.top + geometry.close.bottom) / 2.f;
+            float radius = static_cast<float>(scale(3));
+            graphics_.line(x - radius, y - radius, x + radius, y + radius, ink);
+            graphics_.line(x - radius, y + radius, x + radius, y - radius, ink);
+        }
+    }
+    const bool plusHovered = PtInRect(&chrome_.plus, input_.hover_) != FALSE;
+    const bool menuHovered = PtInRect(&chrome_.shellMenu, input_.hover_) != FALSE;
+    if (plusHovered || menuHovered) {
+        auto hover = bounds(plusHovered ? chrome_.plus : chrome_.shellMenu);
+        hover.left += 1;
+        hover.top += 1;
+        hover.right -= 1;
+        hover.bottom -= 1;
+        graphics_.round(hover, static_cast<float>(scale(4)), highContrast_ ? highlight : blend(background, foreground, 9));
+    }
+    const auto controls = bounds({chrome_.plus.left, chrome_.plus.top, chrome_.shellMenu.right, chrome_.shellMenu.bottom});
+    graphics_.roundOutline(controls, corner, chromeEdge);
+    const float divider = static_cast<float>(chrome_.shellMenu.left) + 0.5f;
+    graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
+    float px = (chrome_.plus.left + chrome_.plus.right) / 2.f, py = (chrome_.plus.top + chrome_.plus.bottom) / 2.f;
+    float radius = static_cast<float>(scale(4));
+    px = std::floor(px) + 0.5f;
+    py = std::floor(py) + 0.5f;
+    graphics_.line(px - radius, py, px + radius, py, plusHovered ? highlightText : muted);
+    graphics_.line(px, py - radius, px, py + radius, plusHovered ? highlightText : muted);
+    const float sx = (chrome_.shellMenu.left + chrome_.shellMenu.right) / 2.f;
+    const float arrow = static_cast<float>(scale(3));
+    graphics_.line(sx - arrow, py - arrow / 2, sx, py + arrow / 2, menuHovered ? highlightText : muted);
+    graphics_.line(sx, py + arrow / 2, sx + arrow, py - arrow / 2, menuHovered ? highlightText : muted);
+    if (!availableUpdate().empty()) {
+        const float x = static_cast<float>(chrome_.shellMenu.right - scale(6));
+        const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
+        const float dot = static_cast<float>(scale(2));
+        graphics_.round({x - dot, y - dot, x + dot, y + dot}, dot,
+                        highContrast_ ? (menuHovered ? highlightText : chromeText) : foreground);
+    }
+    graphics_.label(L"‹", bounds(chrome_.previous), muted);
+    graphics_.label(L"›", bounds(chrome_.next), muted);
+    for (int i = 0; i < 3; ++i) {
+        auto button = bounds(chrome_.caption[i]);
+        float x = std::floor((button.left + button.right) / 2.f) + 0.5f;
+        float y = std::floor((button.top + button.bottom) / 2.f) + 0.5f;
+        float d = static_cast<float>(scale(4));
+        uint32_t ink = muted;
+        if (input_.captionHot_ == i) {
+            const bool pressed = input_.captionPressed_ == i;
+            if (highContrast_) {
+                graphics_.fill(button, pressed ? chromeText : highlight);
+                ink = pressed ? chromeBackground : highlightText;
+            } else {
+                graphics_.fill(button, i == 2 ? 0xc42b1c : blend(background, foreground, pressed ? 26 : 15));
+                ink = i == 2 ? 0xffffff : foreground;
+            }
+        }
+        if (i == 0) graphics_.line(x - d, y, x + d, y, ink);
+        if (i == 1 && !IsZoomed(window_)) graphics_.outline({x - d, y - d, x + d, y + d}, ink);
+        if (i == 1 && IsZoomed(window_)) {
+            graphics_.line(x - d + 2, y - d - 2, x + d + 2, y - d - 2, ink);
+            graphics_.line(x + d + 2, y - d - 2, x + d + 2, y + d - 2, ink);
+            graphics_.outline({x - d, y - d, x + d, y + d}, ink);
+        }
+        if (i == 2) {
+            graphics_.line(x - d, y - d, x + d, y + d, ink);
+            graphics_.line(x - d, y + d, x + d, y - d, ink);
+        }
+    }
+}
+
 void Window::paint(HDC dc) {
     frameDelay_ = 0;
     RECT client{};
@@ -185,134 +319,15 @@ void Window::paint(HDC dc) {
         ? &backgroundPane->terminal->frame() : nullptr;
     const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
     const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
-    const auto muted = blend(background, foreground, 68);
     if (benchmarking) timing.drawStart = benchmarkTick();
     if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
         graphicsFailure();
         paintFallback();
         return;
     }
-    const auto chromeEdge = blend(background, foreground, 14);
-    const float corner = static_cast<float>(scale(6));
-    const auto now = GetTickCount64();
-    for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
-        const auto& tab = sessions_.tabs_[i];
-        const auto& geometry = chrome_.tabs[i];
-        if (IsRectEmpty(&geometry.hit)) continue;
-        const bool hovered = PtInRect(&geometry.hit, input_.hover_) != FALSE;
-        const bool selected = i == sessions_.active_;
-        if (selected) {
-            graphics_.round(bounds(geometry.hit), corner, blend(background, foreground, 7));
-            graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
-        } else if (hovered) {
-            graphics_.round(bounds(geometry.hit), corner, blend(background, foreground, 4));
-        }
-        auto rect = bounds(geometry.hit);
-        rect.left += scale(9);
-        rect.right = IsRectEmpty(&geometry.close) ? rect.right - scale(9) : static_cast<float>(geometry.close.left);
-        if (rect.right - rect.left >= scale(50)) {
-            const float x = std::floor(rect.left + 0.5f) + 0.5f;
-            const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
-            const auto ink = selected ? blend(background, foreground, 82) : muted;
-            const bool paused = tab.progress.state == TerminalProgress::Paused;
-            const bool error = tab.progress.state == TerminalProgress::Error;
-            if (highContrast_ && (paused || error))
-                graphics_.fill({x, y - scale(7), x + scale(12), y + scale(7)}, systemColor(COLOR_WINDOW));
-            const auto color = highContrast_ && (paused || error) ? systemColor(COLOR_WINDOWTEXT) : ink;
-            if (paused) {
-                graphics_.fill({x + scale(3), y - scale(4), x + scale(5), y + scale(4)}, color);
-                graphics_.fill({x + scale(7), y - scale(4), x + scale(9), y + scale(4)}, color);
-            } else if (error) {
-                graphics_.fill({x + scale(5), y - scale(5), x + scale(7), y + scale(1)}, color);
-                graphics_.fill({x + scale(5), y + scale(3), x + scale(7), y + scale(5)}, color);
-            } else {
-                graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
-                                       static_cast<float>(scale(2)), ink);
-                graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
-                graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
-                graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
-            }
-            rect.left += scale(19);
-        }
-        if (tab.attention) {
-            const float y = (rect.top + rect.bottom) / 2;
-            graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
-                            static_cast<float>(scale(3)), foreground);
-            rect.left += scale(10);
-        }
-        graphics_.label(tab.focus->terminal->title(), rect, selected ? foreground : muted);
-        paintTabProgress(geometry.hit, tab.progress, background, foreground, now);
-        if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
-            if (PtInRect(&geometry.close, input_.hover_))
-                graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
-                                blend(background, foreground, 22));
-            float x = (geometry.close.left + geometry.close.right) / 2.f;
-            float y = (geometry.close.top + geometry.close.bottom) / 2.f;
-            float radius = static_cast<float>(scale(3));
-            graphics_.line(x - radius, y - radius, x + radius, y + radius, muted);
-            graphics_.line(x - radius, y + radius, x + radius, y - radius, muted);
-        }
-    }
-    const bool plusHovered = PtInRect(&chrome_.plus, input_.hover_) != FALSE;
-    const bool menuHovered = PtInRect(&chrome_.shellMenu, input_.hover_) != FALSE;
-    if (plusHovered || menuHovered) {
-        auto hover = bounds(plusHovered ? chrome_.plus : chrome_.shellMenu);
-        hover.left += 1;
-        hover.top += 1;
-        hover.right -= 1;
-        hover.bottom -= 1;
-        graphics_.round(hover, static_cast<float>(scale(4)), blend(background, foreground, 9));
-    }
-    const auto controls = bounds({chrome_.plus.left, chrome_.plus.top, chrome_.shellMenu.right, chrome_.shellMenu.bottom});
-    graphics_.roundOutline(controls, corner, chromeEdge);
-    const float divider = static_cast<float>(chrome_.shellMenu.left) + 0.5f;
-    graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
-    float px = (chrome_.plus.left + chrome_.plus.right) / 2.f, py = (chrome_.plus.top + chrome_.plus.bottom) / 2.f;
-    float radius = static_cast<float>(scale(4));
-    px = std::floor(px) + 0.5f;
-    py = std::floor(py) + 0.5f;
-    graphics_.line(px - radius, py, px + radius, py, plusHovered ? foreground : muted);
-    graphics_.line(px, py - radius, px, py + radius, plusHovered ? foreground : muted);
-    const float sx = (chrome_.shellMenu.left + chrome_.shellMenu.right) / 2.f;
-    const float arrow = static_cast<float>(scale(3));
-    graphics_.line(sx - arrow, py - arrow / 2, sx, py + arrow / 2, menuHovered ? foreground : muted);
-    graphics_.line(sx, py + arrow / 2, sx + arrow, py - arrow / 2, menuHovered ? foreground : muted);
-    if (!availableUpdate().empty()) {
-        const float x = static_cast<float>(chrome_.shellMenu.right - scale(6));
-        const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
-        const float dot = static_cast<float>(scale(2));
-        if (highContrast_) {
-            const float backing = dot + static_cast<float>(scale(1));
-            graphics_.round({x - backing, y - backing, x + backing, y + backing}, backing, systemColor(COLOR_WINDOW));
-        }
-        graphics_.round({x - dot, y - dot, x + dot, y + dot}, dot,
-                        highContrast_ ? systemColor(COLOR_WINDOWTEXT) : foreground);
-    }
-    graphics_.label(L"‹", bounds(chrome_.previous), muted);
-    graphics_.label(L"›", bounds(chrome_.next), muted);
-    for (int i = 0; i < 3; ++i) {
-        auto button = bounds(chrome_.caption[i]);
-        float x = std::floor((button.left + button.right) / 2.f) + 0.5f;
-        float y = std::floor((button.top + button.bottom) / 2.f) + 0.5f;
-        float d = static_cast<float>(scale(4));
-        uint32_t ink = muted;
-        if (input_.captionHot_ == i) {
-            graphics_.fill(button, i == 2 ? 0xc42b1c : blend(background, foreground, input_.captionPressed_ == i ? 26 : 15));
-            ink = i == 2 ? 0xffffff : foreground;
-        }
-        if (i == 0) graphics_.line(x - d, y, x + d, y, ink);
-        if (i == 1 && !IsZoomed(window_)) graphics_.outline({x - d, y - d, x + d, y + d}, ink);
-        if (i == 1 && IsZoomed(window_)) {
-            graphics_.line(x - d + 2, y - d - 2, x + d + 2, y - d - 2, ink);
-            graphics_.line(x + d + 2, y - d - 2, x + d + 2, y + d - 2, ink);
-            graphics_.outline({x - d, y - d, x + d, y + d}, ink);
-        }
-        if (i == 2) {
-            graphics_.line(x - d, y - d, x + d, y + d, ink);
-            graphics_.line(x - d, y + d, x + d, y - d, ink);
-        }
-    }
+    paintHeader(client.right, background, foreground);
     if (searching()) {
+        const float corner = static_cast<float>(scale(6));
         const auto bottom = searchField_.bottom + scale(6);
         graphics_.fill(bounds({0, header(), client.right, bottom}), searchColor(4, COLOR_WINDOW));
         const auto field = bounds(searchField_);

@@ -8,6 +8,8 @@ Still is a native Windows x64 application written in C++20. The Win32 UI thread 
 
 Each shell runs in a Windows job configured to end its process tree when the job closes. Window shutdown hands session cleanup to the workers. When all windows are closing, a five-second deadline bounds application exit if ConPTY or a session worker stalls. Open windows continue running while another window cleans up.
 
+Sessions count toward the process limit until cleanup completes. Diagnostics record the session and the cleanup step that exceeded the deadline. Inline-media work has a four-second wait budget on the console reader. If a system decoder outlives that budget, terminal output resumes and the decoder retains its slot until it returns. Diagnostics distinguish a timeout from a request skipped because all decoder slots were occupied.
+
 ## Build from source
 
 | Tool | Requirement |
@@ -73,9 +75,13 @@ The `graphics-transport` CTest checks capability replies through ConPTY, decoded
 
 For terminal UI changes, also exercise typing and keybindings, multiline paste with a trailing newline, selection and scrolling while output arrives, and split resizing. If the application offers both inline and alternate-screen layouts, check both.
 
+Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to have `window-regressions` save the rendered dark and system-color title bars. The test exercises the high-contrast drawing path with the current Windows system colors. Pull request builds attach these captures to the Windows CI run.
+
+For release candidates, record a desktop smoke test on Windows 10 22H2 (build 19045), including launch, typing, multiline paste, split resizing, and session shutdown. The hosted Windows Server runners complement this check.
+
 ## Run static analysis and fuzz testing
 
-Windows CI runs MSVC static analysis on the Windows 2022 runner and the configuration fuzz test on both runners. Reproduce the static analysis build and instrument the fuzz executable with the Visual Studio **C++ AddressSanitizer** component.
+Windows CI runs MSVC static analysis and instruments the configuration fuzz test with AddressSanitizer on the Windows 2022 runner. The Windows 2025 runner also runs the fuzz test. Reproduce the analysis build with the Visual Studio **C++ AddressSanitizer** component installed.
 
 ```powershell
 .\scripts\build.ps1 -BuildDirectory build\analysis -WarningsAsErrors -Analyze -FuzzAddressSanitizer

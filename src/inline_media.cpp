@@ -74,7 +74,8 @@ RasterImage videoFrame(IMFSample* sample, UINT width, UINT height, UINT outputWi
 
 }
 
-RasterImage decodePdf(std::span<const uint8_t> bytes) {
+RasterImage decodePdf(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled) {
+    if (cancelled) return {};
     const Apartment apartment;
     if (FAILED(apartment.result)) return {};
     try {
@@ -84,10 +85,11 @@ RasterImage decodePdf(std::span<const uint8_t> bytes) {
         DataWriter writer(input);
         writer.WriteBytes(winrt::array_view<const uint8_t>{bytes.data(), bytes.data() + bytes.size()});
         writer.StoreAsync().get();
+        if (cancelled) return {};
         writer.DetachStream();
         input.Seek(0);
         const auto document = PdfDocument::LoadFromStreamAsync(input).get();
-        if (!document.PageCount()) return {};
+        if (cancelled || !document.PageCount()) return {};
         const auto page = document.GetPage(0);
         const auto size = page.Size();
         if (!std::isfinite(size.Width) || !std::isfinite(size.Height) || size.Width <= 0 || size.Height <= 0)
@@ -99,10 +101,10 @@ RasterImage decodePdf(std::span<const uint8_t> bytes) {
         options.BitmapEncoderId(winrt::Windows::Graphics::Imaging::BitmapEncoder::PngEncoderId());
         InMemoryRandomAccessStream output;
         page.RenderToStreamAsync(output, options).get();
-        if (!output.Size() || output.Size() > ImageBytesPerSession) return {};
+        if (cancelled || !output.Size() || output.Size() > ImageBytesPerSession) return {};
         const auto length = static_cast<uint32_t>(output.Size());
         DataReader reader(output.GetInputStreamAt(0));
-        if (reader.LoadAsync(length).get() != length) return {};
+        if (reader.LoadAsync(length).get() != length || cancelled) return {};
         std::vector<uint8_t> png(length);
         reader.ReadBytes(png);
         return decodeRaster(png);
@@ -111,8 +113,8 @@ RasterImage decodePdf(std::span<const uint8_t> bytes) {
     }
 }
 
-AnimatedRaster decodeVideo(std::span<const uint8_t> bytes) {
-    if (bytes.size() < 12 || bytes.size() > ImageBytesPerSession) return {};
+AnimatedRaster decodeVideo(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled) {
+    if (cancelled || bytes.size() < 12 || bytes.size() > ImageBytesPerSession) return {};
     const auto* file = reinterpret_cast<const char*>(bytes.data());
     const bool mp4 = std::string_view(file + 4, 4) == "ftyp";
     const bool avi = std::string_view(file, 4) == "RIFF" && std::string_view(file + 8, 4) == "AVI ";
@@ -127,6 +129,7 @@ AnimatedRaster decodeVideo(std::span<const uint8_t> bytes) {
 #endif
         return {};
     }
+    if (cancelled) return {};
     ComPtr<IStream> stream;
     ULONG written = 0;
     LARGE_INTEGER start{};
@@ -144,12 +147,12 @@ AnimatedRaster decodeVideo(std::span<const uint8_t> bytes) {
         byteAttributes->SetString(MF_BYTESTREAM_ORIGIN_NAME,
                                   mp4 ? L"inline.mp4" : avi ? L"inline.avi" : L"inline.webm");
     }
-    if (FAILED(MFCreateAttributes(&options, 2)) ||
+    if (cancelled || FAILED(MFCreateAttributes(&options, 2)) ||
         FAILED(options->SetUINT32(MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, TRUE)) ||
         !mediaResult(MFCreateSourceReaderFromByteStream(byteStream.Get(), options.Get(), &reader), "open video stream"))
         return {};
     constexpr auto video = static_cast<DWORD>(MF_SOURCE_READER_FIRST_VIDEO_STREAM);
-    if (!mediaResult(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE),
+    if (cancelled || !mediaResult(reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE),
                      "clear stream selection") ||
         !mediaResult(reader->SetStreamSelection(video, TRUE), "select video stream") || FAILED(MFCreateMediaType(&desired)) ||
         FAILED(desired->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Video)) ||
@@ -180,12 +183,12 @@ AnimatedRaster decodeVideo(std::span<const uint8_t> bytes) {
     const auto timeout = GetTickCount64() + 3000;
     LONGLONG last = -interval;
     for (;;) {
-        if (GetTickCount64() > timeout) return {};
+        if (cancelled || GetTickCount64() > timeout) return {};
         ComPtr<IMFSample> sample;
         DWORD flags = 0;
         LONGLONG timestamp = 0;
         if (!mediaResult(reader->ReadSample(video, 0, nullptr, &flags, &timestamp, &sample), "read video frame") ||
-            (flags & MF_SOURCE_READERF_ERROR)) return {};
+            (flags & MF_SOURCE_READERF_ERROR) || cancelled) return {};
         if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
             if (FAILED(reader->GetCurrentMediaType(video, &type)) || !readFormat()) return {};
         }
