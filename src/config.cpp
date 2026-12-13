@@ -4,7 +4,6 @@
 
 #include <shellapi.h>
 #include <shlwapi.h>
-#include <bcrypt.h>
 #include <algorithm>
 #include <cerrno>
 #include <cwchar>
@@ -245,7 +244,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     return config;
 }
 
-Config readConfig() {
+Config readLegacyConfig() {
     std::wstring error;
     const auto document = readConfigDocument(configFilePath(configPath()), error);
     return parseConfig(document.value_or(ConfigDocument{}), error, false).value_or(Config{});
@@ -260,41 +259,6 @@ std::optional<std::wstring> defaultConfigText() {
     const auto size = SizeofResource(nullptr, resource);
     if (!bytes || !size) return std::nullopt;
     return widen({bytes, size});
-}
-
-bool ensureConfigFile(const std::wstring& requestedPath) {
-    const auto path = configFilePath(requestedPath);
-    if (fileExists(path)) return true;
-    const auto defaults = defaultConfigText();
-    if (!defaults) return false;
-    const auto contents = L"\uFEFF" + *defaults;
-
-    const auto folder = std::filesystem::path(path).parent_path();
-    std::error_code error;
-    std::filesystem::create_directories(folder, error);
-    if (error) return false;
-
-    std::wstring temporary;
-    HANDLE tempFile = INVALID_HANDLE_VALUE;
-    for (int attempt = 0; attempt < 4; ++attempt) {
-        ULONGLONG nonce{};
-        if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
-                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return false;
-        temporary = (folder / (L"still-" + std::to_wstring(nonce) + L".tmp")).wstring();
-        tempFile = CreateFileW(temporary.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                               FILE_ATTRIBUTE_NORMAL, nullptr);
-        if (tempFile != INVALID_HANDLE_VALUE) break;
-        if (GetLastError() != ERROR_FILE_EXISTS) return fileExists(path);
-    }
-    if (tempFile == INVALID_HANDLE_VALUE) return fileExists(path);
-    const auto length = static_cast<DWORD>(contents.size() * sizeof(wchar_t));
-    DWORD count = 0;
-    const bool written = WriteFile(tempFile, contents.data(), length, &count, nullptr) && count == length;
-    CloseHandle(tempFile);
-    // Publish the complete file without replacing a config created in another window.
-    if (written && MoveFileW(temporary.c_str(), path.c_str())) return true;
-    DeleteFileW(temporary.c_str());
-    return fileExists(path);
 }
 
 bool saveBashPath(const std::wstring& path) {

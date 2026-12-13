@@ -878,8 +878,14 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         GetWindowTextW(window, title, static_cast<int>(std::size(title)));
         return std::wstring_view(title).find(L"needs attention") != std::wstring_view::npos;
     };
-    const bool invalid = write(path, "[terminal]\r\nfont-size=broken\r\n") &&
+    std::wstring startupError, writeError;
+    const bool invalid = write(path, "[terminal]\r\nshell=cmd\r\npadding=100\r\n") &&
+                         readStartupConfig(startupError).shell == Config{}.shell &&
+                         startupError.find(L"padding") != startupError.npos &&
                          await(warned) && activeConfig()->points == 15;
+    const bool invalidEncoding = write(path, "\xff\xfe" "x") &&
+        readStartupConfig(startupError).padding == Config{}.padding && !startupError.empty() &&
+        !saveConfigEdits({{L"terminal", L"padding", {}, L"9"}}, writeError) && !writeError.empty();
     bool effectiveSettings = false;
     if (const auto dialog = openSettings(window, *activeConfig())) {
         wchar_t font[64]{}, points[8]{};
@@ -917,7 +923,6 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         activeConfig()->profiles.front().keyboardMode == KeyboardMode::Vt &&
         activeConfig()->profiles.front().shiftEnterAsCtrlJ &&
         activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"last"}};
-    std::wstring writeError;
     ConfigConflict conflictDetail;
     const bool conflict = !saveConfigEdits({{L"terminal", L"font-size", L"15", L"19"}}, writeError,
                                            ConfigSave::CheckConflicts, &conflictDetail) &&
@@ -946,7 +951,9 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         const bool saved = saveConfigEdits({{L"terminal", L"padding", L"9", L"13"}}, writeError,
                                            ConfigSave::CheckConflicts, &unexpected, Window::configSaveError);
         const auto disk = readConfigDocument(configPath(), writeError);
-        return !saved && disk && disk->bytes == content && await(warned) && activeConfig()->padding == 9;
+        return !saved && disk && disk->bytes == content &&
+               readStartupConfig(startupError).shortcuts.empty() && !startupError.empty() &&
+               await(warned) && activeConfig()->padding == 9;
     };
     const bool invalidShortcut = rejected("copy=Broken\r\n");
     const bool duplicateShortcut = rejected("copy=Ctrl+Shift+C\r\npaste=ctrl+shift+c\r\n");
@@ -963,8 +970,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         await(warned) && activeConfig()->padding == 9;
     if (!rejectedFont) std::fputs("A settings save must preflight the externally changed font before writing.\n", stderr);
     const bool deleted = DeleteFileW(path.c_str()) && await(warned) && activeConfig()->padding == 9;
-    const bool recreated = write(path, "[terminal]\r\npadding=11\r\n") &&
+    const bool recreated = write(path, "[terminal]\r\npadding=11\r\nshell=cmd\r\n") &&
                            await([&] { return !warned() && activeConfig()->padding == 11; });
+    const auto restarted = readStartupConfig(startupError);
+    const bool startup = invalidEncoding && startupError.empty() && restarted.padding == 11 &&
+                         restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
+    if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
     stopConfigMonitor();
     Window::showConfigStatus(L"");
     const bool restored = Window::applyConfig(original);
@@ -980,7 +991,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
                      deleted, recreated, restored);
     return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
-           profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont &&
+           profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
            deleted && recreated && restored && terminal.id() == session;
 }
 
@@ -1321,7 +1332,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             WritePrivateProfileStringW(L"terminal", L"font-size", L"17junk", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"padding", L"", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"scrollback-mib", L"999999999999", longConfig.c_str());
-        const auto defaults = readConfig();
+        const auto defaults = readLegacyConfig();
         const bool validWritten = invalidWritten &&
             WritePrivateProfileStringW(L"terminal", L"shell", L"CMD", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"font-ligatures", L"OFF", longConfig.c_str()) &&
@@ -1336,11 +1347,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             WritePrivateProfileStringW(L"profile:编码助手", L"shift-enter", L"ctrl-j", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"input-mode", L"native", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"environment:编码助手", L"STILL_PROBE", L"some value", longConfig.c_str());
-        const auto configured = readConfig();
+        const auto configured = readLegacyConfig();
         const bool wroteLegacy = WritePrivateProfileStringW(L"terminal", L"shell", L"bash", longConfig.c_str());
-        const auto legacy = readConfig();
+        const auto legacy = readLegacyConfig();
         const bool wrotePowerShell7 = saveDefaultShell(Shell::PowerShell7);
-        const auto powerShell7 = readConfig();
+        const auto powerShell7 = readLegacyConfig();
         SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
         DeleteFileW(longConfig.c_str());
         RemoveDirectoryW((L"\\\\?\\" + (longBase / L"Still Terminal").wstring()).c_str());
@@ -1421,6 +1432,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         auto clipboardFixture = std::make_shared<ClipboardReadRequest>();
         window.clipboardRead_.emplace(Window::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Ask, originalSession, GetTickCount64() + 1000, true});
+        TerminalTestAccess::failNextTerminalFinalNotification();
         window.newTab((configFolder / L"missing").wstring());
         if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
                      "Switching tabs cancels a pending Ask clipboard read and its timer fallback")) return false;
@@ -1433,9 +1445,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.completePaste();
         if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
                      "A background read completion takes and clears its entire request")) return false;
-        const auto finishBy = GetTickCount64() + 2000;
-        while (!window.terminal()->finished() && GetTickCount64() < finishBy) Sleep(10);
-        if (!require(window.terminal()->finished(), "Missing startup directory provides a recovery action")) return false;
+        if (!require(WaitForSingleObject(Terminal::updateFallbackEvent(), 3000) == WAIT_OBJECT_0 &&
+                     window.terminal()->finished() && window.terminal()->needsUpdateDispatch(),
+                     "A failed final session notification wakes the UI independently of queued messages")) return false;
+        KillTimer(hwnd, FrameTimer);
+        window.framePending_ = false;
+        Window::dispatchPendingSessionUpdates();
+        if (!require(window.framePending_ && !window.terminal()->needsUpdateDispatch() &&
+                     window.terminal()->recovery() == RecoveryAction::ChooseFolder && !window.terminal()->status().empty(),
+                     "Fallback dispatch consumes the final update and schedules the recovery frame")) return false;
+        KillTimer(hwnd, FrameTimer);
+        window.framePending_ = false;
+        Window::dispatchPendingSessionUpdates();
+        if (!require(!window.framePending_, "Fallback dispatch acknowledges each pending session once")) return false;
+        const auto failedSession = window.terminal()->id();
         auto* recoveryPane = window.focus();
         const auto originalArea = recoveryPane->area;
         const auto savedDpi = window.dpi_;
@@ -1472,7 +1495,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             });
         ShowWindow(hwnd, SW_HIDE);
         window.closeTab(window.sessions_.active_);
-        if (!require(recoveryEdges && accessibleEdges && window.terminal()->id() == originalSession,
+        const bool pendingBeforeStale = window.framePending_;
+        SendMessageW(hwnd, SessionUpdate, failedSession, 0);
+        if (!require(recoveryEdges && accessibleEdges && window.terminal()->id() == originalSession &&
+                     window.framePending_ == pendingBeforeStale,
                      "Recovery bounds match UIA, DPI scaling, padding and clipped hit edges")) return false;
 
         constexpr LPARAM keypadUp = 0x48LL << 16;
