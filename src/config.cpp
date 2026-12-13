@@ -110,6 +110,12 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             if (same(name, key)) return value;
         return std::wstring(fallback);
     };
+    const auto clipboardPolicy = [&](const std::wstring& value, bool read) -> std::optional<ClipboardPolicy> {
+        if (same(value, L"ask") || (read && same(value, L"on"))) return ClipboardPolicy::Ask;
+        if (same(value, L"allow") || same(value, L"on")) return ClipboardPolicy::Allow;
+        if (same(value, L"deny") || same(value, L"off")) return ClipboardPolicy::Deny;
+        return std::nullopt;
+    };
     if (strict) {
         error = document.syntaxError();
         if (!error.empty()) return std::nullopt;
@@ -129,9 +135,12 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"input-mode")) valid = same(value, L"native") || same(value, L"vt");
+            else if (same(key, L"clipboard-read") || same(key, L"clipboard-write"))
+                valid = clipboardPolicy(value, same(key, L"clipboard-read")).has_value();
             else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
                      same(key, L"kitty-image-previews") || same(key, L"shell-integration") ||
-                     same(key, L"shell-integration-cursor")) valid = same(value, L"on") || same(value, L"off");
+                     same(key, L"shell-integration-cursor") || same(key, L"title-report"))
+                valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
                 error = L"Invalid value for [terminal] " + key + L".";
                 return std::nullopt;
@@ -165,6 +174,9 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
     config.shellIntegration = _wcsicmp(setting(L"shell-integration").c_str(), L"off") != 0;
     config.shellIntegrationCursor = _wcsicmp(setting(L"shell-integration-cursor").c_str(), L"off") != 0;
+    config.clipboardRead = clipboardPolicy(setting(L"clipboard-read"), true).value_or(config.clipboardRead);
+    config.clipboardWrite = clipboardPolicy(setting(L"clipboard-write"), false).value_or(config.clipboardWrite);
+    config.titleReport = same(setting(L"title-report"), L"on");
 
     constexpr std::wstring_view prefix = L"profile:";
     for (const auto& section : document.sections()) {
@@ -179,14 +191,14 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"clipboard-write") || same(key, L"clipboard-read") ||
                      same(key, L"shift-enter") || same(key, L"input-mode")) {
                 const bool clipboard = same(key, L"clipboard-write") || same(key, L"clipboard-read");
-                const bool valid = clipboard ? same(value, L"on") || same(value, L"off") :
+                const bool valid = clipboard ? clipboardPolicy(value, same(key, L"clipboard-read")).has_value() :
                     same(key, L"shift-enter") ? same(value, L"ctrl-j") : same(value, L"vt") || same(value, L"native");
                 if (strict && !value.empty() && !valid) {
                     error = L"Invalid value for [" + section + L"] " + key + L".";
                     return std::nullopt;
                 }
-                if (same(key, L"clipboard-write")) profile.clipboardWrite = value == L"on";
-                else if (same(key, L"clipboard-read")) profile.clipboardRead = value == L"on";
+                if (same(key, L"clipboard-write")) profile.clipboardWrite = clipboardPolicy(value, false);
+                else if (same(key, L"clipboard-read")) profile.clipboardRead = clipboardPolicy(value, true);
                 else if (same(key, L"shift-enter")) profile.shiftEnterAsCtrlJ = value == L"ctrl-j";
                 else if (same(value, L"vt")) profile.keyboardMode = KeyboardMode::Vt;
                 else if (same(value, L"native")) profile.keyboardMode = KeyboardMode::Native;

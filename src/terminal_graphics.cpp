@@ -162,7 +162,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes) {
                 else if (byte == 'q') state_ = State::Dcs;
                 else if (sequence_.size() > 40 || (byte != ';' && (byte < '0' || byte > '9'))) flush();
             } else {
-                constexpr std::array commands{"1337;File=", "1337;MultipartFile=", "1337;FilePart=",
+                constexpr std::array commands{"52;", "1337;File=", "1337;MultipartFile=", "1337;FilePart=",
                                               "1337;FileEnd", "1337;Capabilities", "1337;ReportCellSize"};
                 const auto candidate = std::string_view(sequence_).substr(2);
                 if (std::ranges::find(commands, candidate) != commands.end()) state_ = State::Osc;
@@ -174,6 +174,9 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes) {
         }
 
         const auto isOsc = state_ == State::Osc;
+        const bool clipboard = isOsc && sequence_.starts_with("\x1b]52;");
+        const auto limit = clipboard ? (still::OscClipboardTextLimit + 2) / 3 * 4 + 32 :
+            state_ == State::Kitty ? 8192 : EncodedLimit + 4096;
         if (state_ == State::Tmux && stringEscape_ && byte == '\x1b') {
             if (sequence_.size() < EncodedLimit + 4096) sequence_ += byte;
             else overflow_ = true;
@@ -181,7 +184,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes) {
             continue;
         }
         if (byte == '\x18' || byte == '\x1a') {
-            if (isOsc) transfer_.reset();
+            if (isOsc && !clipboard) transfer_.reset();
         } else if ((!stringEscape_ && (byte == '\x9c' || (isOsc && byte == '\x07'))) ||
                    (stringEscape_ && byte == '\\')) {
             if (!overflow_) {
@@ -201,9 +204,9 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes) {
                 }
                 else if (state_ == State::Kitty) handleKitty(session, command.substr(1));
                 else handleDcs(session, command);
-            } else if (isOsc) transfer_.reset();
+            } else if (isOsc && !clipboard) transfer_.reset();
         } else if (stringEscape_) {
-            if (isOsc) transfer_.reset();
+            if (isOsc && !clipboard) transfer_.reset();
             sequence_ = Esc;
             state_ = State::Escape;
             stringEscape_ = overflow_ = false;
@@ -211,7 +214,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes) {
             continue;
         } else {
             if (byte == '\x1b') stringEscape_ = true;
-            else if (sequence_.size() < (state_ == State::Kitty ? 8192 : EncodedLimit + 4096)) sequence_ += byte;
+            else if (sequence_.size() < limit) sequence_ += byte;
             else overflow_ = true;
             continue;
         }
@@ -333,6 +336,24 @@ void TerminalGraphics::handleDcs(Terminal& session, std::string_view sequence) {
 }
 
 void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence) {
+    if (sequence.starts_with("52;")) {
+        auto fields = sequence.substr(3);
+        if (fields.find(';') == fields.npos) return;
+        const auto target = part(fields, ';');
+        if (target.size() > 1 || target == "p" || target == "s") return;
+        if (fields == "?") {
+            session.requestClipboardRead();
+        } else {
+            // Use libghostty's OSC 52 text decoding. OSC 5522 needs its own transaction replies.
+            if (fields.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+                != fields.npos) return;
+            const auto command = "\x1b]52;c;" + std::string(fields) + "\x1b\\";
+            session.osc52Write_ = true;
+            feed(session.terminal_, command);
+            session.osc52Write_ = false;
+        }
+        return;
+    }
     sequence.remove_prefix(5); // 1337;
     if (sequence == "Capabilities") {
         session.send("\x1b]1337;Capabilities=" + std::string(TerminalGraphicsFeatures) + "\x1b\\",

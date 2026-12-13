@@ -52,7 +52,7 @@ bool tempFile(std::wstring_view path) {
 
 }
 
-std::vector<uint8_t> inflateKittyImage(std::span<const uint8_t> input, size_t expected, bool allowPadding) {
+std::vector<uint8_t> inflateKittyImage(std::span<const uint8_t> input, size_t expected) {
     if (input.size() < 6 || input.size() > ImageBytesPerSession ||
         !expected || expected > ImageBytesPerSession) return {};
     const unsigned header = unsigned{input[0]} * 256 + input[1];
@@ -66,7 +66,7 @@ std::vector<uint8_t> inflateKittyImage(std::span<const uint8_t> input, size_t ex
         static std::mutex inflateMutex;
         std::lock_guard lock(inflateMutex);
         if (puff(output.data(), &outSize, raw.data(), &inSize) || outSize != expected ||
-            (!allowPadding && inSize != raw.size())) return {};
+            inSize != raw.size()) return {};
     }
     unsigned a = 1, b = 0;
     for (const auto byte : output) {

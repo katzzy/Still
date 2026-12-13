@@ -15,6 +15,10 @@ input-mode=native
 bell=on
 scroll-on-input=on
 kitty-image-previews=on
+; Clipboard policies for terminal programs: ask, allow, deny.
+clipboard-read=ask
+clipboard-write=allow
+title-report=off
 shell-integration=on
 shell-integration-cursor=on
 default-profile=
@@ -44,8 +48,8 @@ default-profile=
 ; [profile:Claude Code]
 ; executable=claude.exe
 ; shift-enter=ctrl-j
-; clipboard-write=on
-; Application-initiated clipboard reads are currently unavailable.
+; clipboard-read=ask
+; clipboard-write=allow
 
 ; [environment:Codex]
 ; EDITOR=notepad.exe

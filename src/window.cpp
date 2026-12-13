@@ -996,12 +996,6 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 sessions_.tabs_[i].attention = true;
                 redraw();
             }
-            auto clipboard = updated->takeClipboardWrite();
-            if (foreground && GetFocus() == window_ && clipboard && !writeClipboard(window_, *clipboard)) {
-                diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError(),
-                         updated->id(), L"Could not commit the terminal clipboard write.");
-                MessageBeep(MB_ICONWARNING);
-            }
             if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
                 framePending_ = true;
                 if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
@@ -1010,9 +1004,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     redraw();
                 }
             }
-            if (foreground) {
-                if (auto download = updated->takeDownload()) saveTerminalDownload(window_, *download);
-            }
+            const auto owner = window_;
+            auto download = foreground ? updated->takeDownload() : std::nullopt;
+            handleClipboardRequests(*updated, foreground);
+            if (download && reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == this)
+                saveTerminalDownload(owner, *download);
             break;
         }
         return 0;

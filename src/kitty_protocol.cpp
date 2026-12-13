@@ -10,16 +10,6 @@ using namespace still::graphics_protocol;
 
 namespace {
 
-std::string encodeBase64(std::span<const uint8_t> bytes) {
-    DWORD length = 0;
-    constexpr auto flags = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
-    if (!CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()), flags, nullptr, &length)) return {};
-    std::string result(length, '\0');
-    if (!CryptBinaryToStringA(bytes.data(), static_cast<DWORD>(bytes.size()), flags, result.data(), &length)) return {};
-    result.resize(length);
-    return result;
-}
-
 using KittyKeys = std::array<std::string_view, 128>;
 
 KittyKeys kittyKeys(std::string_view text) {
@@ -30,45 +20,6 @@ KittyKeys kittyKeys(std::string_view text) {
             keys[static_cast<unsigned char>(field[0])] = field.substr(2);
     }
     return keys;
-}
-
-std::vector<uint8_t> sharedImage(const KittyKeys& keys, std::string_view encodedName) {
-    if (encodedName.size() > 4096) return {};
-    const auto name = base64(encodedName);
-    if (std::ranges::find(name, 0) != name.end()) return {};
-    const auto path = widen(still::view({name.data(), name.size()}));
-    if (path.empty()) return {};
-    const HANDLE mapping = OpenFileMappingW(FILE_MAP_READ, FALSE, path.c_str());
-    if (!mapping) return {};
-    const auto offset = number(keys['O']);
-    size_t length = number(keys['S']);
-    const auto format = number(keys['f'], 32);
-    if (!length && keys['o'].empty() && format != 100) {
-        const auto width = number(keys['s']), height = number(keys['v']);
-        if (width && height && width <= 8192 && height <= 8192)
-            length = size_t{width} * height * std::max(1u, format / 8);
-    }
-    if (length > still::ImageBytesPerSession) {
-        CloseHandle(mapping);
-        return {};
-    }
-    SYSTEM_INFO system{};
-    GetSystemInfo(&system);
-    const auto aligned = offset - offset % system.dwAllocationGranularity;
-    const auto remainder = offset - aligned;
-    const auto* region = static_cast<const uint8_t*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, aligned,
-        length ? length + remainder : 0));
-    CloseHandle(mapping);
-    if (!region) return {};
-    const auto unmap = [](const uint8_t* view) { UnmapViewOfFile(view); };
-    const std::unique_ptr<const uint8_t, decltype(unmap)> cleanup(region, unmap);
-    if (!length) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (!VirtualQuery(region, &info, sizeof(info)) || remainder >= info.RegionSize ||
-            info.RegionSize - remainder > still::ImageBytesPerSession) return {};
-        length = info.RegionSize - remainder;
-    }
-    return {region + remainder, region + remainder + length};
 }
 
 std::string kittyId(const KittyKeys& keys) {
@@ -98,7 +49,7 @@ std::string_view supportedKittyKeys(char action) {
 
 bool supportedKittyValue(char action, char key, std::string_view value) {
     if (value.empty() || value == "0") return false;
-    if (key == 't') return value == "f" || value == "t" || value == "s";
+    if (key == 't') return value == "f" || value == "t";
     if (key == 'f') return value == "24" || value == "100" ||
         (action != 'f' && (value == "8" || value == "16"));
     if (key == 'o') return value == "z";
@@ -209,8 +160,11 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence)
         return;
     }
     std::vector<uint8_t> bytes;
-    if (shared) bytes = sharedImage(keys, payload);
-    else if (file) {
+    if (shared) {
+        reply(kittyId(keys), "EINVAL:Unsupported transmission medium");
+        return;
+    }
+    if (file) {
         const auto name = base64(payload);
         bytes = still::readKittyImage(still::view({name.data(), name.size()}),
                                       number(keys['O']), number(keys['S']), medium == "t");
@@ -231,7 +185,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence)
             reply(kittyId(keys), "EINVAL:Invalid indexed image dimensions or compression");
             return;
         }
-        if (keys['o'] == "z") bytes = still::inflateKittyImage(bytes, count * channels, shared && !number(keys['S']));
+        if (keys['o'] == "z") bytes = still::inflateKittyImage(bytes, count * channels);
         if (bytes.size() != count * channels) {
             reply(kittyId(keys), "EINVAL:Incorrect indexed image data length");
             return;

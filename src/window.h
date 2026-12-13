@@ -235,6 +235,10 @@ private:
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
     void cancelPaste();
+    void startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy = std::nullopt);
+    void replyClipboardRead(UINT_PTR session, std::wstring_view text = {});
+    void handleClipboardRequests(Terminal& requester, bool foreground);
+    bool reviewClipboard(std::wstring_view text, bool reading);
     void showPasteResult(PasteResult result);
     bool locateBash();
     void retry(std::wstring directory = {});
@@ -275,6 +279,8 @@ private:
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
     ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
     std::shared_ptr<ClipboardReadRequest> clipboardRead_;
+    std::optional<ClipboardPolicy> clipboardProtocolRead_;
+    bool clipboardReviewActive_ = false;
     ULONGLONG clipboardDeadline_ = 0;
     UINT_PTR clipboardSession_ = 0;
     bool clipboardTimerFallback_ = false;
