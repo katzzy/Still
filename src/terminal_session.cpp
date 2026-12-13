@@ -134,6 +134,22 @@ bool Terminal::shutdownOverdue() const {
     return since && !done_ && GetTickCount64() - since >= SessionShutdownGraceMs;
 }
 
+bool Terminal::reportOverdueShutdown() {
+    if (!shutdownOverdue()) return false;
+    if (!std::exchange(shutdownTimeoutReported_, true)) {
+        const wchar_t* detail = L"Waiting for session worker";
+        switch (shutdownStage_.load()) {
+        case ShutdownStage::SessionWorker: break;
+        case ShutdownStage::CloseJob: detail = L"Closing shell job"; break;
+        case ShutdownStage::CloseConsole: detail = L"Closing ConPTY"; break;
+        case ShutdownStage::JoinReader: detail = L"Waiting for output reader"; break;
+        case ShutdownStage::JoinWriter: detail = L"Waiting for input writer"; break;
+        }
+        diagnose(DiagnosticOperation::SessionShutdown, DiagnosticDomain::Win32, ERROR_TIMEOUT, id_, detail);
+    }
+    return true;
+}
+
 void Terminal::notify() noexcept {
     if (!notified_.exchange(true) && !PostMessageW(window_, SessionUpdate, id_, 0)) notified_ = false;
 }
@@ -467,21 +483,29 @@ void Terminal::run() {
                         GetExitCodeProcess(process.value, &exitCode);
     stopWriter();
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
+    shutdownStage_ = ShutdownStage::CloseJob;
     job.reset();
+    shutdownStage_ = ShutdownStage::CloseConsole;
 #ifdef STILL_WINDOW_TESTS
     if (const auto delay = shutdownDelay_.load()) Sleep(delay);
 #endif
     // Windows 10 can block here until the output pipe is drained by the reader.
     if (!reader.joinable() || ioFailed_) {
         if (reader.joinable()) {
+            shutdownStage_ = ShutdownStage::JoinReader;
             abortOutput_ = true;
             cancelIoAndJoin(reader);
         }
         outputRead.reset();
     }
+    shutdownStage_ = ShutdownStage::CloseConsole;
     console.close();
-    if (writer.joinable()) cancelIoAndJoin(writer);
+    if (writer.joinable()) {
+        shutdownStage_ = ShutdownStage::JoinWriter;
+        cancelIoAndJoin(writer);
+    }
     if (reader.joinable()) {
+        shutdownStage_ = ShutdownStage::JoinReader;
         // The console close can return before the output writer reaches EOF.
         if (WaitForSingleObject(reader.native_handle(), 1000) == WAIT_TIMEOUT) {
             abortOutput_ = true;
@@ -490,6 +514,7 @@ void Terminal::run() {
             reader.join();
         }
     }
+    shutdownStage_ = ShutdownStage::SessionWorker;
     if (resizeMismatch_) finish(L"Terminal and console sizes diverged. Restart the shell.");
     else if (cancelled) finish(name + L" session stopped.");
     else if (!started) finish(L"Could not start the " + name + L" session.");

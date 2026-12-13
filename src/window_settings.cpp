@@ -965,14 +965,9 @@ private:
         rebuild();
     }
 
-    bool validate() {
-        auto candidate = source;
-        for (const auto& edit : edits) candidate.set(edit);
-        Text error;
-        const auto config = parseConfig(candidate, error);
-        if (!config) { setStatus(error); return false; }
-        error = shortcutConfigError(*config);
-        if (!error.empty()) { setStatus(error); return false; }
+    bool save() {
+        if (!capture()) return false;
+        if (edits.empty()) return true;
         for (const auto& edit : edits) {
             if (_wcsnicmp(edit.section.c_str(), L"profile:", 8) == 0 && same(edit.key, L"executable") &&
                 edit.after && edit.after->empty()) {
@@ -980,20 +975,6 @@ private:
                 return false;
             }
         }
-        if (findEdit(Text(TerminalSection), L"font")) {
-            Graphics preview;
-            if (!preview.prepareFont(*config, GetDpiForWindow(window), false)) {
-                setStatus(L"Choose an installed monospaced terminal font.");
-                return false;
-            }
-        }
-        return true;
-    }
-
-    bool save() {
-        if (!capture()) return false;
-        if (edits.empty()) return true;
-        if (!validate()) return false;
         auto changes = edits;
         const auto display = [](const std::optional<Text>& value) -> Text {
             if (!value) return L"(removed)";
@@ -1003,7 +984,7 @@ private:
         Text error;
         for (;;) {
             ConfigConflict conflict{changes.size()};
-            if (saveConfigEdits(changes, error, ConfigSave::CheckConflicts, &conflict, shortcutConfigError)) break;
+            if (saveConfigEdits(changes, error, ConfigSave::CheckConflicts, &conflict, Window::configSaveError)) break;
             if (conflict.index >= changes.size()) {
                 setStatus(error);
                 return false;
