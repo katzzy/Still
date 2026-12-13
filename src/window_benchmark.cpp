@@ -3,7 +3,7 @@
 #include <cwchar>
 
 namespace still {
-void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, LONGLONG paintStart) {
+void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, const BenchmarkPaint& timing) {
     static bool firstFrame = false;
     if (!firstFrame) {
         firstFrame = true;
@@ -38,7 +38,7 @@ void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backg
     wchar_t event[128];
     const auto& row = backgroundFrame->rows.front();
     swprintf_s(event, L"workload-paint-%ls-%zu-%zu-%zu-%lld", graphics_.software() ? L"warp" : L"hardware",
-               graphics_.paintedRows(), row.size(), backgroundFrame->rows.size(), finished.QuadPart - paintStart);
+               graphics_.paintedRows(), row.size(), backgroundFrame->rows.size(), finished.QuadPart - timing.drawStart);
     benchmarkEvent(event);
 
     constexpr std::wstring_view prefix = L"STILL-FRAME-";
@@ -55,6 +55,11 @@ void Window::recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backg
         frame = frame * 10 + (text.front() - L'0');
     }
     if (frame != benchmarkFrame_ + 1) return;
+    if (timing.snapshotStart) {
+        swprintf_s(event, L"workload-ui-%d-%lld-%lld-%lld-%lld-%lld", frame, timing.snapshotStart, timing.drawStart,
+                   timing.drawEnd, timing.presentStart, timing.presentEnd);
+        benchmarkEvent(event);
+    }
     ULONG64 cycles = 0;
     QueryProcessCycleTime(GetCurrentProcess(), &cycles);
     swprintf_s(event, L"workload-frame-%d-%llu", frame, cycles);

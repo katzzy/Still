@@ -371,13 +371,14 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     return true;
 }
 
-bool Graphics::end() {
+bool Graphics::end(LONGLONG* presentStart) {
     const auto drawn = context_->EndDraw();
 #ifdef STILL_WINDOW_TESTS
     const bool failPresent = std::exchange(failPresent_, false);
 #else
     constexpr bool failPresent = false;
 #endif
+    if (presentStart) *presentStart = benchmarkTick();
     const auto result = FAILED(drawn) ? drawn : failPresent ? E_FAIL : swap_->Present(1, 0);
     if (FAILED(result)) {
         diagnose(FAILED(drawn) ? DiagnosticOperation::Draw : DiagnosticOperation::Present,
@@ -582,8 +583,11 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
                                  static_cast<UINT>(bounds.bottom - bounds.top));
     auto& pane = paneSurfaces_[session];
     const bool sizeChanged = pane.size.width != size.width || pane.size.height != size.height;
-    const bool full = !pane.bitmap || sizeChanged || pane.background != frame.background || pane.padding != padding ||
-                      pane.revisions.size() != frame.rows.size();
+    const auto rows = static_cast<int>(frame.rows.size());
+    const bool hardware = !software_;
+    const bool sameGrid = !sizeChanged && pane.background == frame.background && pane.padding == padding &&
+                          pane.revisions.size() == frame.rows.size();
+    const bool full = !pane.bitmap || !pane.valid || !sameGrid;
     const bool blinkChanged = pane.textBlinkOn != textBlinkOn;
     const auto cursor = shapingCursor(frame);
     const auto previousCursor = std::exchange(pane.shapingCursor, cursor);
@@ -593,53 +597,95 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
     pane.textBlinkOn = textBlinkOn;
     pane.seen = true;
 
-    const auto needsPaint = [&](uint64_t revision, const Frame::RowState& state) {
-        const size_t row = &state - frame.rowStates.data();
-        return revision != state.revision || (blinkChanged && state.blinking) ||
-               (cursor != previousCursor && ((cursor && cursor->first == row) ||
-                                             (previousCursor && previousCursor->first == row)));
+    const auto cursorColumn = [](const auto& position, int row) -> std::optional<size_t> {
+        return position && position->first == static_cast<size_t>(row) ? std::optional{position->second} : std::nullopt;
     };
-    // A fully changed grid gains no reuse from an intermediate bitmap. Keep its row revisions so a later
-    // sparse update can rebuild the surface and resume incremental painting.
-    if (frame.rows.size() > 1 && pane.revisions.size() == frame.rowStates.size() &&
-        std::equal(pane.revisions.begin(), pane.revisions.end(), frame.rowStates.begin(), needsPaint)) {
+    const auto needsPaint = [&](int row, int previous) {
+        const auto& state = frame.rowStates[row];
+        return previous < 0 || previous >= rows || pane.revisions[previous] != state.revision ||
+               (blinkChanged && state.blinking) || cursorColumn(cursor, row) != cursorColumn(previousCursor, previous);
+    };
+    const auto countChanges = [&](int shift) {
+        int count = 0;
+        for (int row = 0; row < rows; ++row) count += needsPaint(row, row + shift);
+        return count;
+    };
+    int changed = sameGrid || (!hardware && pane.revisions.size() == frame.rows.size()) ? countChanges(0) : 0;
+    int shift = 0;
+    if (hardware && sameGrid && changed > rows / 2 && padding + rows * cellHeight_ <= static_cast<int>(size.height)) {
+        // Enough matching rows justify keeping the surface, even when the last frame drew directly.
+        for (int delta = 1; delta <= std::min(5, rows - 1); ++delta) {
+            for (int candidate : {delta, -delta}) {
+                const int changes = countChanges(candidate);
+                if (changes <= rows / 2 && changes < changed) {
+                    changed = changes;
+                    shift = candidate;
+                }
+            }
+        }
+    }
+    // Near-full hardware updates cost less when drawn straight into the back buffer.
+    // Keep the allocation so a later sparse update can repopulate it without creating a texture.
+    if (rows > 1 && (changed == rows || (hardware && changed * 10 >= rows * 9))) {
+        if (!hardware || sizeChanged) pane.bitmap.Reset();
+        pane.valid = false;
+        pane.firstRow = 0;
+        pane.revisions.resize(rows);
         std::transform(frame.rowStates.begin(), frame.rowStates.end(), pane.revisions.begin(),
                        [](const Frame::RowState& row) { return row.revision; });
-        pane.bitmap.Reset();
         return false;
     }
     if (!pane.bitmap || sizeChanged) {
         pane.bitmap.Reset();
+        pane.valid = false;
         const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(context_->CreateBitmap(size, nullptr, 0, &properties, &pane.bitmap))) return false;
     }
     pane.revisions.resize(frame.rows.size());
+    if (full) pane.firstRow = 0;
+    else if (shift) pane.firstRow = (static_cast<int>(pane.firstRow) + shift + rows) % rows;
     bool drawing = full;
     if (full) {
         context_->SetTarget(pane.bitmap.Get());
         context_->Clear(D2D1::ColorF(frame.background));
     }
     paintRows_.clear();
-    for (size_t row = 0; row < frame.rows.size(); ++row) {
-        const auto& state = frame.rowStates[row];
-        if (!full && !needsPaint(pane.revisions[row], state)) continue;
+    for (int row = 0; row < rows; ++row) {
+        if (!full && !needsPaint(row, row + shift)) continue;
         if (!drawing) {
             context_->SetTarget(pane.bitmap.Get());
             drawing = true;
         }
-        const float top = static_cast<float>(padding) + row * cellHeight_;
+        const size_t slot = (pane.firstRow + row) % rows;
+        const float top = static_cast<float>(padding) + slot * cellHeight_;
         if (!full) fill(D2D1::RectF(0, top, static_cast<float>(size.width), top + cellHeight_), frame.background);
-        paintRows_.push_back({&frame.rows[row], top, cursor && cursor->first == row ?
-                                                   std::optional{cursor->second} : std::nullopt});
-        pane.revisions[row] = state.revision;
+        paintRows_.push_back({&frame.rows[row], top, cursorColumn(cursor, row)});
     }
+    std::transform(frame.rowStates.begin(), frame.rowStates.end(), pane.revisions.begin(),
+                   [](const Frame::RowState& row) { return row.revision; });
     if (drawing) {
         drawRows(D2D1::RectF(0, 0, static_cast<float>(size.width), static_cast<float>(size.height)),
                  static_cast<float>(padding), frame.background, textBlinkOn);
         context_->SetTarget(target_.Get());
     }
-    context_->DrawBitmap(pane.bitmap.Get(), bounds, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    pane.valid = true;
+    if (pane.firstRow) {
+        const auto y = [&](size_t row) { return static_cast<float>(padding + row * cellHeight_); };
+        const auto copy = [&](float from, float to, float height) {
+            if (height <= 0) return;
+            context_->DrawBitmap(pane.bitmap.Get(), {bounds.left, bounds.top + to, bounds.right, bounds.top + to + height},
+                                 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                                 {0, from, static_cast<float>(size.width), from + height});
+        };
+        const float upper = static_cast<float>((rows - pane.firstRow) * cellHeight_);
+        copy(0, 0, y(0));
+        copy(y(pane.firstRow), y(0), upper);
+        copy(y(0), y(0) + upper, static_cast<float>(pane.firstRow * cellHeight_));
+        copy(y(rows), y(rows), static_cast<float>(size.height) - y(rows));
+    } else {
+        context_->DrawBitmap(pane.bitmap.Get(), bounds, 1.f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR);
+    }
     return true;
 }
 

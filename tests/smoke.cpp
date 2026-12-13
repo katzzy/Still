@@ -1100,6 +1100,20 @@ void testTerminalState(HWND window, const Config& config) {
         require(screen(reflow).find(L"History A") != std::wstring::npos, "Growing the grid preserves scrollback");
     }
     {
+        Terminal scrolled(window, 7, config, config.directory);
+        require(TerminalTestAccess::resizeGrid(scrolled, 30, 12), "Create a grid for short scrolling");
+        for (int row = 1; row <= 12; ++row) {
+            TerminalTestAccess::output(scrolled, "\x1b[" + std::to_string(row) + ";1HRow " + std::to_string(row));
+        }
+        const auto before = scrolled.frame();
+        TerminalTestAccess::output(scrolled, "\x1b[2;12r\x1b[3S\x1b[5;1H\x1b[48;2;1;2;3mR");
+        const auto& after = scrolled.frame();
+        require(after.rows[1] == before.rows[4] && after.rowStates[1].revision == before.rowStates[4].revision &&
+                after.rowStates[0].revision == before.rowStates[0].revision &&
+                after.rowStates[4].revision != before.rowStates[7].revision,
+                "A short scroll preserves unchanged rows and invalidates a recolored row");
+    }
+    {
         Terminal progress(window, 7, config, config.directory);
         const auto report = [&](std::string_view value, TerminalProgress expected, const char* message) {
             TerminalTestAccess::output(progress, value);

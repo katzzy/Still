@@ -297,6 +297,93 @@ bool testRetainedRendering(Graphics& graphics) {
     return compare(area, 4, true, true);
 }
 
+bool testHardwareScrollRendering(Graphics& graphics) {
+    constexpr RECT area{7, 9, 297, 325};
+    constexpr UINT width = 320, height = 340;
+    constexpr int padding = 4;
+    constexpr uint32_t outside = 0x314257;
+    constexpr UINT_PTR session = 900;
+    Frame frame;
+    frame.background = 0x111923;
+    frame.cursorColor = 0xddeeff;
+    const auto row = [&](unsigned index) {
+        std::vector<Cell> cells(18);
+        for (auto& cell : cells) {
+            cell.text = std::to_wstring(index);
+            cell.foreground = 0xe0c38c;
+            cell.background = 0x111923 + index * 0x010301;
+        }
+        cells[3].underline = GHOSTTY_SGR_UNDERLINE_CURLY;
+        cells[3].underlineColor = 0x80c8e9;
+        return cells;
+    };
+    for (unsigned i = 1; i <= 12; ++i) {
+        frame.rows.push_back(row(i));
+        frame.rowStates.push_back({i});
+    }
+    frame.cursor.visible = frame.cursor.viewport_has_value = true;
+    frame.cursor.viewport_y = 6;
+    const auto samePixel = [](uint32_t a, uint32_t b) {
+        // Translating an antialiased stroke through an offscreen bitmap can round coverage by one level.
+        for (unsigned shift : {0u, 8u, 16u}) {
+            if (std::abs(int((a >> shift) & 0xff) - int((b >> shift) & 0xff)) > 1) return false;
+        }
+        return true;
+    };
+    const auto compare = [&](size_t expected) {
+        if (!graphics.begin(width, height, outside)) return false;
+        graphics.terminal(session, frame, area, padding, true, true, true);
+        const auto rendered = GraphicsTestAccess::readFrame(graphics);
+        const auto painted = GraphicsTestAccess::paintedRows(graphics);
+        if (rendered.empty() || painted != expected || !graphics.begin(width, height, outside)) {
+            std::fprintf(stderr, "Hardware pane rendered %zu rows, expected %zu.\n", painted, expected);
+            return false;
+        }
+        auto direct = frame;
+        direct.rowStates.clear();
+        graphics.terminal(session + 1, direct, area, padding, true, true, true);
+        const auto reference = GraphicsTestAccess::readFrame(graphics);
+        if (rendered.size() != reference.size()) return false;
+        const auto difference = std::mismatch(rendered.begin(), rendered.end(), reference.begin(), samePixel);
+        if (difference.first == rendered.end()) return true;
+        const auto index = static_cast<size_t>(difference.first - rendered.begin());
+        std::fprintf(stderr, "Hardware pane pixel (%zu,%zu) is %08x, expected %08x after painting %zu rows.\n",
+                     index % width, index / width, *difference.first, *difference.second, expected);
+        return false;
+    };
+    if (!graphics.begin(width, height, outside) || !graphics.end()) return false;
+    if (graphics.software()) return true;
+    if (!compare(12)) return false;
+    for (unsigned i = 13; i <= 15; ++i) {
+        frame.rows.erase(frame.rows.begin());
+        frame.rowStates.erase(frame.rowStates.begin());
+        frame.rows.push_back(row(i));
+        frame.rowStates.push_back({i});
+    }
+    frame.cursor.viewport_y -= 3;
+    if (!compare(3) || !compare(0)) return false;
+    frame.rows.pop_back();
+    frame.rowStates.pop_back();
+    frame.rows.insert(frame.rows.begin(), row(3));
+    frame.rowStates.insert(frame.rowStates.begin(), {3});
+    ++frame.cursor.viewport_y;
+    if (!compare(1)) return false;
+    for (unsigned i = 1; i < frame.rows.size(); ++i) {
+        frame.rows[i] = row(30 + i);
+        frame.rowStates[i].revision = 30 + i;
+    }
+    if (!compare(12) || GraphicsTestAccess::retained(graphics, session)) return false;
+    for (unsigned i = 60; i <= 61; ++i) {
+        frame.rows.erase(frame.rows.begin());
+        frame.rowStates.erase(frame.rowStates.begin());
+        frame.rows.push_back(row(i));
+        frame.rowStates.push_back({i});
+        --frame.cursor.viewport_y;
+        if (!compare(i == 60 ? 12 : 1)) return false;
+    }
+    return compare(0);
+}
+
 bool testShellMenuAppearance(HWND owner) {
     const Config config;
     PopupMenu popup(96, config, ShellChosen);
@@ -755,6 +842,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Wide cursor shapes align on both cells and respect focus and visibility at 96, 120 and 144 DPI"))
             return false;
         if (!require(testRetainedRendering(window.graphics_), "Retained rows match direct rendering after edits and invalidation"))
+            return false;
+        if (!require(testHardwareScrollRendering(window.graphics_), "Hardware scroll reuse and redraw match direct pixels"))
             return false;
         if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))
             return false;
