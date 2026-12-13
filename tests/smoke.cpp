@@ -1121,9 +1121,14 @@ void testTerminalState(HWND window, const Config& config) {
         report("\x1b]9;4;4\x1b\\", {TerminalProgress::Paused, 45}, "A paused report without a value retains the percentage");
         report("\x1b]9;4;3;99\a", {TerminalProgress::Indeterminate, 45}, "Indeterminate progress ignores the percentage");
         report("\x1b]9;4;2;75\a", {TerminalProgress::Error, 75}, "OSC 9;4 can report an error and percentage");
+        report("\x1b]9;4;4;0\a", {TerminalProgress::Paused, 75}, "A paused report with zero retains the percentage");
+        report("\x1b]9;4;2;0\a", {TerminalProgress::Error, 75}, "An error report with zero retains the percentage");
         report("\x1b]9;4;1;255\a", {TerminalProgress::Normal, 100}, "Progress above 100 is clamped");
         report("\x1b]9;4;9;5\a", {TerminalProgress::Normal, 100}, "An unknown progress state is ignored");
         report("\x1b]9;4;0\x1b\\", {}, "OSC 9;4 clears progress with ST");
+        report("\x1b]9;4;2;0\a", {TerminalProgress::Error, 10}, "An initial error with zero has a visible minimum");
+        report("\x1b]9;4;1;0\a", {TerminalProgress::Normal, 0}, "Normal progress can be reset to zero");
+        report("\x1b]9;4;4\a", {TerminalProgress::Paused, 10}, "A pause at zero has a visible minimum");
     }
     {
         auto scrollConfig = config;
@@ -1558,6 +1563,9 @@ int wmain(int argc, wchar_t** argv) {
             command(term, L"printf '\\033]9;4;1;61\\a'");
             waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Normal, 61}; },
                       "OSC 9;4 from Git Bash reaches the progress callback through ConPTY");
+            command(term, L"printf '\\033]9;4;4;0\\a'");
+            waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Paused, 61}; },
+                      "A paused report with zero preserves progress through ConPTY");
             command(term, L"printf '\\033]9;4;0\\033\\\\'");
             waitUntil([&] { return term.progress() == TerminalProgress{}; }, "OSC 9;4 clears progress through ConPTY");
 

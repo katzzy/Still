@@ -1,4 +1,41 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+class TestTaskbar final : public Microsoft::WRL::RuntimeClass<
+    Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ITaskbarList3> {
+public:
+    struct Call {
+        TBPFLAG state;
+        ULONGLONG completed = 0, total = 0;
+        bool operator==(const Call&) const = default;
+    };
+    std::vector<Call> calls;
+    bool failNextValue = false;
+
+    IFACEMETHODIMP SetProgressState(HWND, TBPFLAG state) override {
+        calls.push_back({state});
+        return S_OK;
+    }
+    IFACEMETHODIMP SetProgressValue(HWND, ULONGLONG completed, ULONGLONG total) override {
+        calls.push_back({TBPF_NOPROGRESS, completed, total});
+        return std::exchange(failNextValue, false) ? E_FAIL : S_OK;
+    }
+    IFACEMETHODIMP HrInit() override { return E_NOTIMPL; }
+    IFACEMETHODIMP AddTab(HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP DeleteTab(HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP ActivateTab(HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetActiveAlt(HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP MarkFullscreenWindow(HWND, BOOL) override { return E_NOTIMPL; }
+    IFACEMETHODIMP RegisterTab(HWND, HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP UnregisterTab(HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetTabOrder(HWND, HWND) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetTabActive(HWND, HWND, DWORD) override { return E_NOTIMPL; }
+    IFACEMETHODIMP ThumbBarAddButtons(HWND, UINT, LPTHUMBBUTTON) override { return E_NOTIMPL; }
+    IFACEMETHODIMP ThumbBarUpdateButtons(HWND, UINT, LPTHUMBBUTTON) override { return E_NOTIMPL; }
+    IFACEMETHODIMP ThumbBarSetImageList(HWND, HIMAGELIST) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetOverlayIcon(HWND, HICON, LPCWSTR) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetThumbnailTooltip(HWND, LPCWSTR) override { return E_NOTIMPL; }
+    IFACEMETHODIMP SetThumbnailClip(HWND, RECT*) override { return E_NOTIMPL; }
+};
+
 bool testWindowGeometry() {
     for (const UINT dpi : {96u, 144u}) {
         const auto width = MulDiv(400, dpi, 96);
@@ -745,6 +782,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
 }
 
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
+    APTTYPE apartment{};
+    APTTYPEQUALIFIER qualifier{};
+    if (FAILED(CoGetApartmentType(&apartment, &qualifier)) || (apartment != APTTYPE_MAINSTA && apartment != APTTYPE_STA)) {
+        std::fputs("The window thread must initialize an STA before creating windows.\n", stderr);
+        return 1;
+    }
     LaunchOptions options;
     if (simulateTimeout || graphicsOnly || configReload) options.shell = Shell::Cmd;
     Config config;
@@ -1212,6 +1255,38 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
                      window.sessions_.tabs_[1].progress.state == TerminalProgress::None,
                      "A background session updates only its own tab's attention and progress")) return false;
+        const auto testTaskbarProgress = [&] {
+            const auto taskbar = Microsoft::WRL::Make<TestTaskbar>();
+            if (!taskbar) return false;
+            taskbar->calls.reserve(16);
+            auto previousTaskbar = std::exchange(window.taskbar_, Microsoft::WRL::ComPtr<ITaskbarList3>(taskbar));
+            window.taskbarProgress_.reset();
+            const auto report = [&](std::string_view sequence) {
+                TerminalTestAccess::output(*window.terminal(), sequence);
+                SendMessageW(hwnd, SessionUpdate, second, 0);
+            };
+            window.selectTab(0);
+            window.selectTab(1);
+            report("\x1b]9;4;4;40\a");
+            report("\x1b]9;4;3\a");
+            report("\x1b]9;4;3;90\a");
+            taskbar->failNextValue = true;
+            report("\x1b]9;4;1;60\a");
+            SendMessageW(hwnd, SessionUpdate, second, 0);
+            report("\x1b]9;4;1;70\a");
+            report("\x1b]9;4;0\a");
+            window.taskbar_ = std::move(previousTaskbar);
+            window.taskbarProgress_.reset();
+            window.updateTaskbarProgress();
+            constexpr auto value = TBPF_NOPROGRESS;
+            return taskbar->calls == std::vector<TestTaskbar::Call>{
+                {TBPF_ERROR}, {value, 25, 100}, {TBPF_NOPROGRESS}, {TBPF_PAUSED}, {value, 40, 100},
+                {TBPF_NOPROGRESS}, {TBPF_INDETERMINATE}, {TBPF_NORMAL}, {value, 60, 100},
+                {TBPF_NORMAL}, {value, 60, 100}, {value, 70, 100}, {TBPF_NOPROGRESS},
+            };
+        };
+        if (!require(testTaskbarProgress(), "Taskbar follows the active tab, resets before indeterminate, and retries failed updates"))
+            return false;
         AccessibilitySnapshot accessibility;
         window.readAccessibility(accessibility);
         if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&

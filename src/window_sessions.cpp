@@ -41,7 +41,7 @@ void Window::finishSessionSwitch() {
     resetCursorBlink();
     if (searching()) search(false);
     if (!sessions_.tabs_.empty()) updateTabProgress(sessions_.active_);
-    updateTaskbarProgress();
+    else updateTaskbarProgress();
     redraw();
 }
 
@@ -62,15 +62,17 @@ void Window::updateTabProgress(size_t index) {
         const auto candidate = pane.terminal->progress();
         if (priority(candidate.state) > priority(next.state)) next = candidate;
     });
-    if (tab.progress == next) return;
-    tab.progress = next;
+    if (tab.progress != next) {
+        tab.progress = next;
+        redraw();
+    }
     if (index == sessions_.active_) updateTaskbarProgress();
-    redraw();
 }
 
 void Window::updateTaskbarProgress() {
     if (!taskbar_) return;
-    const auto progress = sessions_.tabs_.empty() ? TerminalProgress{} : sessions_.tabs_[sessions_.active_].progress;
+    auto progress = sessions_.tabs_.empty() ? TerminalProgress{} : sessions_.tabs_[sessions_.active_].progress;
+    if (progress.state == TerminalProgress::Indeterminate) progress.percent = 0;
     if (taskbarProgress_ == progress) return;
     TBPFLAG state = TBPF_NOPROGRESS;
     switch (progress.state) {
@@ -80,9 +82,16 @@ void Window::updateTaskbarProgress() {
     case TerminalProgress::Indeterminate: state = TBPF_INDETERMINATE; break;
     case TerminalProgress::Paused: state = TBPF_PAUSED; break;
     }
-    if (state != TBPF_NOPROGRESS && state != TBPF_INDETERMINATE &&
-        FAILED(taskbar_->SetProgressValue(window_, progress.percent, 100))) return;
-    if (SUCCEEDED(taskbar_->SetProgressState(window_, state))) taskbarProgress_ = progress;
+    HRESULT result = S_OK;
+    if (!taskbarProgress_ || taskbarProgress_->state != progress.state) {
+        // Explorer can retain the previous error or paused bar when switching to indeterminate.
+        if (state == TBPF_INDETERMINATE) result = taskbar_->SetProgressState(window_, TBPF_NOPROGRESS);
+        if (SUCCEEDED(result)) result = taskbar_->SetProgressState(window_, state);
+    }
+    if (SUCCEEDED(result) && state != TBPF_NOPROGRESS && state != TBPF_INDETERMINATE)
+        result = taskbar_->SetProgressValue(window_, progress.percent, 100);
+    if (SUCCEEDED(result)) taskbarProgress_ = progress;
+    else taskbarProgress_.reset();
 }
 
 void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,
