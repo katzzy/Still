@@ -1352,8 +1352,6 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 {TBPF_NORMAL}, {value, 60, 100}, {value, 70, 100}, {TBPF_NOPROGRESS},
             };
         };
-        if (!require(testTaskbarProgress(), "Taskbar follows the active tab, resets before indeterminate, and retries failed updates"))
-            return false;
         auto& backgroundTerminal = *window.sessions_.tabs_[0].focus->terminal;
         backgroundTerminal.acknowledge();
         MSG titleMessage{};
@@ -1370,18 +1368,22 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         }
         AccessibilitySnapshot accessibility;
         window.readAccessibility(accessibility);
-        if (accessibility.items.size() >= 2 && (!GetUpdateRect(hwnd, nullptr, FALSE) ||
-            accessibility.items[1].name != L"Tab 1: last title")) {
+        const auto invalidated = GetUpdateRect(hwnd, nullptr, FALSE);
+        const bool updatedName = accessibility.items.size() >= 2 &&
+            accessibility.items[1].name == L"Tab 1: last title, attention requested";
+        if (accessibility.items.size() >= 2 && (!invalidated || !updatedName)) {
             std::fprintf(stderr, "Background tab update: invalidated=%d, title=%s\n",
-                         GetUpdateRect(hwnd, nullptr, FALSE), narrow(accessibility.items[1].name).c_str());
+                         invalidated, narrow(accessibility.items[1].name).c_str());
         }
-        if (!require(GetUpdateRect(hwnd, nullptr, FALSE) && accessibility.items.size() >= 2 &&
-                     accessibility.items[1].name == L"Tab 1: last title",
-                     "Back-to-back background titles invalidate the window and update the accessible tab name")) return false;
+        if (!require(invalidated && updatedName,
+                     "Back-to-back background titles invalidate the window and update the accessible name while retaining attention"))
+            return false;
         if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&
                      accessibility.items[1].status == L"Error at 25%" &&
                      accessibility.items[2].selected && accessibility.items[3].kind == AccessibleItem::Pane,
                      "Accessibility exposes tab selection and the visible pane")) return false;
+        if (!require(testTaskbarProgress(), "Taskbar follows the active tab, resets before indeterminate, and retries failed updates"))
+            return false;
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         TerminalTestAccess::output(*window.terminal(), "\x1b[?1049h\x1b[HUIA-中文");
         window.terminal()->frame();
