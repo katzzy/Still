@@ -57,9 +57,10 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | `cli-profiles` | Detection of installed CLI commands, custom profile precedence, and Windows script launcher arguments and working directory |
 | `shell-integration` | Automatic shell integration, prompt markers, working-directory reporting, and cursor settings |
 | `clipboard-paste` | Clipboard formats and paste errors on a private Windows clipboard |
-| `config-fuzz` | Seeded mutations of OSC 7 directory reports and command-line options |
+| `config-fuzz` | Seeded mutations of OSC 7 directory reports, command-line options, and INI documents |
 | `ghostty-loading` | Runtime dependency loading and failure handling |
-| `window-regressions` | Rendering, tab and pane behavior, input, search, paste, and window lifecycle |
+| `window-regressions` | Rendering, tab and pane behavior, input, search, paste, and recovery after a lost session update |
+| `settings-reload` | Startup parsing, save validation, and live reload of the same configuration files |
 | `shutdown-deadline` | Isolation while another window remains open, and the deadline for quitting after the last window closes |
 
 Set `STILL_TEST_BASH` to the full path of a Git for Windows `bin\bash.exe` to test that installation. Set `STILL_TEST_CODEX` to the full path of an installed Codex CLI executable to include its sign-in-screen and quit check using a temporary Codex configuration.
@@ -88,7 +89,7 @@ Windows CI runs MSVC static analysis and instruments the configuration fuzz test
 ctest --test-dir build\analysis -C Release -R "^config-fuzz$" --output-on-failure
 ```
 
-The default fuzz run mutates 20,000 inputs per parser using seed 127355. It checks that accepted directory reports produce stable, local Windows paths and that command-line options maintain their success and error invariants. To repeat a failed sequence or try another seed, pass the seed and case count to the regular Release fuzz executable. An AddressSanitizer build can also run this command from an x64 Visual Studio developer shell.
+The default fuzz run mutates 20,000 inputs per parser using seed 127355. It checks that accepted directory reports produce stable local Windows paths and that command-line options maintain their success and error invariants. The INI cases exercise the same decoder as file loading, including BOMs, mixed line endings, and duplicate keys. They edit and decode the document again to verify the effective values and preservation of unrelated settings. To repeat a failure or try another seed, pass the seed and case count to the Release fuzz executable. Run an AddressSanitizer build from an x64 Visual Studio developer shell.
 
 ```powershell
 .\build\Release\still-config-fuzz.exe 127355 200000
@@ -112,10 +113,16 @@ The default fuzz run mutates 20,000 inputs per parser using seed 127355. It chec
 | Ghostty VT state and terminal interaction | `src/terminal.cpp` |
 | Session keyboard encoding and runtime diagnostics | `src/keyboard.cpp`, `src/diagnostics.cpp` |
 | Direct3D 11, Direct2D, DirectWrite, and the glyph atlas | `src/graphics.cpp`, `src/text_atlas.cpp` |
-| INI parsing, shell lookup, and environment | `src/config.cpp` |
+| INI document decoding, editing, and saving | `src/config_document.cpp` |
+| Configuration values, shell lookup, and environment | `src/config.cpp` |
+| Win32 handle and temporary file ownership | `src/win32_resource.h` |
 | Shell integration scripts | `scripts/still-integration.bash`, `scripts/still-integration.ps1` |
 | Windows UI Automation providers and text ranges | `src/accessibility.cpp`, `src/accessibility_text.cpp` |
 | Regression scenarios and Windows CI | `tests/` and `.github/workflows/windows-ci.yml` |
+
+The window thread owns the split tree, the focused pane, and the published frame. Each pane is either a leaf with a terminal or a branch with two children. Tab focus points to one of its leaves. Session IDs stay with the terminal instance and are never transferred on restart. The window resolves an update by ID when consuming it, so queued updates for retired sessions are harmless.
+
+ConPTY workers publish terminal changes and coalesce wakeups. When posting a window message fails, the same session stays pending and an auto-reset event wakes the window thread to dispatch it. Code that captures the Ghostty snapshot takes `terminalMutex_` before `snapshotMutex_`. Pixel conversion in the frame path runs after releasing `terminalMutex_`.
 
 For a pull request, describe the user-visible change and how you verified it. Include screenshots for visible UI changes and check Windows CI before requesting review.
 

@@ -139,15 +139,16 @@ std::wstring chooseFolder(HWND owner);
 HWND openSettings(HWND owner, const Config& config);
 bool translateSettings(MSG& message);
 void refreshSettings(const std::wstring& status);
+Config readStartupConfig(std::wstring& error);
 void startConfigMonitor(const Config& config);
 void stopConfigMonitor();
 void requestConfigReload();
 void openConfigFile(HWND owner);
 const Config* activeConfig();
-HWND createWindow(LaunchOptions options, Config config = readConfig());
-void openWindow(LaunchOptions options, Config config = readConfig());
+HWND createWindow(LaunchOptions options, Config config);
+void openWindow(LaunchOptions options, Config config);
 bool registerWindowClass(HINSTANCE module);
-int runWindowApplication(LaunchOptions options, Config config);
+int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError);
 #ifdef STILL_WINDOW_TESTS
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 #endif
@@ -158,6 +159,7 @@ public:
     ~Window();
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static void maintainWindows();
+    static void dispatchPendingSessionUpdates();
     static bool applyConfig(const Config& config, Config* active = nullptr,
                             const std::vector<ShortcutBinding>* bindings = nullptr);
     static std::wstring configSaveError(const Config& config);
@@ -173,6 +175,7 @@ private:
     friend int runWindowTests(bool, bool, bool);
 #endif
     static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
+    static BOOL CALLBACK dispatchPendingSessionUpdates(HWND window, LPARAM);
     static BOOL CALLBACK reportShutdownTimeouts(HWND window, LPARAM timedOut);
     int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
     int padding() const { return scale(config_.padding); }

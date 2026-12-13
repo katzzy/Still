@@ -9,8 +9,7 @@
 namespace {
 using Random = std::mt19937;
 
-std::string mutate(std::string input, Random& random) {
-    constexpr std::string_view syntax = "%:/\\\"- abcdef0123456789";
+std::string mutate(std::string input, Random& random, std::string_view syntax = "%:/\\\"- abcdef0123456789") {
     constexpr size_t maxLength = 1024;
     const auto edits = 1 + random() % 16;
     for (unsigned edit = 0; edit < edits; ++edit) {
@@ -52,6 +51,38 @@ bool launchInvariant(std::string_view input) {
            (options->directory.empty() || directoryExists(options->directory));
 }
 
+std::string utf16Config(std::wstring_view text) {
+    std::string bytes = "\xff\xfe";
+    bytes.append(reinterpret_cast<const char*>(text.data()), text.size() * sizeof(wchar_t));
+    return bytes;
+}
+
+bool documentInvariant(std::string input) {
+    std::wstring error;
+    auto document = decodeConfigDocument(std::move(input), error);
+    if (!document) return !error.empty();
+    if (!error.empty()) return false;
+
+    document->text += L"\n[fuzz-probe]\nuntouched=keep\n";
+    const auto initial = parseConfig(*document, error);
+    if (initial.has_value() != error.empty()) return false;
+    const auto shortcuts = document->section(L"shortcuts");
+    document->set({L"terminal", L"PaDdinG", {}, L"7"});
+    document->set({L"fuzz-probe", L"edited", {}, L"new"});
+    const auto reread = decodeConfigDocument(utf16Config(document->text), error);
+    if (!reread || !error.empty() || reread->text != document->text ||
+        reread->value(L"terminal", L"padding") != L"7" || reread->value(L"fuzz-probe", L"edited") != L"new" ||
+        reread->value(L"fuzz-probe", L"untouched") != L"keep" || reread->section(L"shortcuts") != shortcuts)
+        return false;
+
+    // Tolerant reads must see the edited value even when another setting is malformed.
+    const auto tolerant = parseConfig(*reread, error, false);
+    if (!tolerant || !error.empty() || tolerant->padding != 7) return false;
+    if (!initial) return true;
+    const auto strict = parseConfig(*reread, error);
+    return strict && error.empty() && strict->padding == 7;
+}
+
 bool readNumber(std::string_view text, uint32_t& value) {
     const auto parsed = std::from_chars(text.data(), text.data() + text.size(), value);
     return parsed.ec == std::errc{} && parsed.ptr == text.data() + text.size();
@@ -89,12 +120,36 @@ int main(int argc, char** argv) {
         "--shell powershell --profile work", "--profile \"unterminated", "--unknown",
         "--working-directory \".\"",
     };
+    const std::array<std::pair<std::string, bool>, 8> documents{{
+        {"", true},
+        {"[terminal]\npadding=5\nPADDING=17\n", true},
+        {"\xef\xbb\xbf; note\r\n[terminal]\r\nfont=\xe7\xad\x89\xe5\xae\xbd\r\n", true},
+        {"[profile:Tools]\rinput-mode=vt\rinput-mode=\r[PROFILE:tools]\rexecutable=cmd.exe\r", true},
+        {utf16Config(L"[terminal]\r\nfont-size=12\r\n[shortcuts]\r\ncopy=Ctrl+Shift+C\r\n"), true},
+        {"\xef\xbb\xbf\xff", false},
+        {"\xff\xfe" "x", false},
+        {std::string("[terminal]\0", 11), false},
+    }};
+    for (const auto& [input, decodes] : documents) {
+        std::wstring error;
+        if (decodeConfigDocument(input, error).has_value() != decodes || !documentInvariant(input)) {
+            std::fputs("Configuration document failed an unmutated seed check.\n", stderr);
+            return 1;
+        }
+    }
     Random random(seed);
+    Random documentRandom(seed);
     for (uint32_t i = 0; i < cases; ++i) {
         const auto directory = mutate(directories[random() % directories.size()], random);
         const auto launch = mutate(std::string(launches[random() % launches.size()]), random);
         if (!directoryInvariant(directory) || !launchInvariant(launch)) {
             std::fprintf(stderr, "Configuration fuzz invariant failed. Seed %u, case %u.\n", seed, i + 1);
+            return 1;
+        }
+        const auto& ini = documents[documentRandom() % documents.size()].first;
+        const auto document = mutate(ini, documentRandom, "%:/\\\"-[]=;\r\n abcdef0123456789");
+        if (!documentInvariant(document)) {
+            std::fprintf(stderr, "Configuration document invariant failed. Seed %u, case %u.\n", seed, i + 1);
             return 1;
         }
     }
