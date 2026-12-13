@@ -325,6 +325,7 @@ void Terminal::run() {
     try {
         reader = std::thread([&] { try {
             std::vector<uint8_t> buffer(32768);
+            const bool trace = benchmarkStagesEnabled();
             DWORD count = 0;
             ULONGLONG nextBackgroundUpdate = 0;
             while (!abortRead) {
@@ -343,9 +344,16 @@ void Terminal::run() {
                     return;
                 }
 #endif
-                reportReady({reinterpret_cast<const char*>(buffer.data()), count});
+                const auto received = trace ? benchmarkTick() : 0;
+                const auto update = reportReady({reinterpret_cast<const char*>(buffer.data()), count}, trace);
                 for (DWORD offset = 0; offset < count; offset += 4096)
                     consumeOutput(buffer.data() + offset, std::min<DWORD>(4096, count - offset));
+                if (update) {
+                    const auto parsed = benchmarkTick();
+                    wchar_t event[128];
+                    swprintf_s(event, L"workload-output-%u-%lld-%lld", *update, received, parsed);
+                    benchmarkEvent(event);
+                }
                 const auto now = GetTickCount64();
                 if (visible_ || now >= nextBackgroundUpdate) {
                     nextBackgroundUpdate = now + 250;

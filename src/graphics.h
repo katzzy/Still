@@ -20,7 +20,7 @@ public:
     void adoptFont(Graphics& prepared);
     bool setFont(float points, UINT dpi);
     bool begin(UINT width, UINT height, uint32_t background);
-    bool end();
+    bool end(LONGLONG* presentStart = nullptr);
     void resetDevice();
     void preferSoftware() { forceSoftware_ = true; }
     bool software() const { return software_; }
@@ -51,8 +51,10 @@ private:
         std::vector<uint64_t> revisions;
         std::optional<std::pair<size_t, size_t>> shapingCursor;
         uint32_t background = 0;
+        size_t firstRow = 0;
         int padding = 0;
         bool seen = false;
+        bool valid = false;
         bool textBlinkOn = true;
     };
     struct Glyph {

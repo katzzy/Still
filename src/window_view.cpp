@@ -31,7 +31,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         return;
     }
     if (pane.terminal->valid()) {
-        const auto& frame = &pane == backgroundPane ? *backgroundFrame : pane.terminal->frame();
+        const auto& frame = &pane == backgroundPane && backgroundFrame ? *backgroundFrame : pane.terminal->frame();
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), &pane == focus() &&
@@ -176,14 +176,16 @@ void Window::paint(HDC dc) {
     }
     Pane* backgroundPane = sessions_.tabs_.empty() ? nullptr : sessions_.tabs_[sessions_.active_].root.get();
     while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
+    const bool benchmarking = benchmarkEnabled();
+    const bool trace = benchmarking && benchmarkStagesEnabled();
+    BenchmarkPaint timing;
+    if (trace) timing.snapshotStart = benchmarkTick();
     const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
         ? &backgroundPane->terminal->frame() : nullptr;
     const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
     const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
     const auto muted = blend(background, foreground, 68);
-    LARGE_INTEGER paintStart{};
-    const bool benchmarking = benchmarkEnabled();
-    if (benchmarking) QueryPerformanceCounter(&paintStart);
+    if (benchmarking) timing.drawStart = benchmarkTick();
     if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
         graphicsFailure();
         paintFallback();
@@ -309,7 +311,8 @@ void Window::paint(HDC dc) {
         graphics_.label(searchStatus_, bounds(searchResult_), searchColor(78, COLOR_WINDOWTEXT));
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
-    if (!sessions_.tabs_.empty()) paintPane(*sessions_.tabs_[sessions_.active_].root, backgroundPane, backgroundFrame);
+    if (!sessions_.tabs_.empty())
+        paintPane(*sessions_.tabs_[sessions_.active_].root, backgroundPane, backgroundFrame);
     if (sessions_.shutdownWarning_) {
         const auto banner = bounds(sizeRect(0, client.bottom - scale(28), client.right, scale(28)));
         graphics_.fill(banner, background);
@@ -322,7 +325,9 @@ void Window::paint(HDC dc) {
             textBlink_ = true;
         }
     }
-    const bool presented = graphics_.end();
+    if (trace) timing.drawEnd = benchmarkTick();
+    const bool presented = graphics_.end(trace ? &timing.presentStart : nullptr);
+    if (trace) timing.presentEnd = benchmarkTick();
     if (!presented) {
         if (benchmarking) benchmarkEvent(L"present-failed");
         graphicsFailure();
@@ -332,7 +337,7 @@ void Window::paint(HDC dc) {
     graphicsFailures_ = 0;
     graphicsRetryAt_ = 0;
     scheduleFrameDeadline(frameDelay_);
-    if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, paintStart.QuadPart);
+    if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, timing);
     queueAccessibility();
 }
 
