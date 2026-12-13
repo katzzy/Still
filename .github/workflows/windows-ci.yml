@@ -67,6 +67,8 @@ jobs:
       - name: Build Windows x64, run CTest, and package
         shell: pwsh
         env:
+          # Still and still-smoke copy runtimes into the same output directory.
+          CMAKE_BUILD_PARALLEL_LEVEL: '1'
           CANDIDATE_DEPENDENCY: ${{ inputs.dependency }}
           CANDIDATE_VERSION: ${{ inputs.version }}
           CANDIDATE_ARCHIVE: ${{ inputs.archive_sha256 }}
@@ -85,7 +87,7 @@ jobs:
             $ManifestKey = if ($env:CANDIDATE_DEPENDENCY -eq 'ghostty') { 'GhosttyManifest' } else { 'ConptyManifest' }
             $Overrides[$ManifestKey] = $Manifest
           }
-          .\scripts\build.ps1 -Package -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors @Overrides
+          .\scripts\build.ps1 -Package -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors -CompilerJobs 4 @Overrides
       - name: Verify packages and fresh install lifecycle
         shell: pwsh
         run: |

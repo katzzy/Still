@@ -13,7 +13,8 @@ param(
     [string]$TimestampUrl,
     [switch]$RequireSigned,
     [switch]$Analyze,
-    [switch]$FuzzAddressSanitizer
+    [switch]$FuzzAddressSanitizer,
+    [ValidateRange(1, 65536)][int]$CompilerJobs = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -206,18 +207,23 @@ function Invoke-CMake([string[]]$Arguments) {
 $WarningMode = if ($WarningsAsErrors) { 'ON' } else { 'OFF' }
 $AnalysisMode = if ($Analyze) { 'ON' } else { 'OFF' }
 $FuzzAsanMode = if ($FuzzAddressSanitizer) { 'ON' } else { 'OFF' }
+$Phase = [Diagnostics.Stopwatch]::StartNew()
 Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
     "-DGHOSTTY_METADATA=$GhosttyManifest", "-DCONPTY_METADATA=$ConptyManifest",
     "-DGHOSTTY_ARCHIVE=$Archive", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
     "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode",
-    "-DSTILL_ENABLE_ANALYSIS=$AnalysisMode", "-DSTILL_FUZZ_ASAN=$FuzzAsanMode")
+    "-DSTILL_ENABLE_ANALYSIS=$AnalysisMode", "-DSTILL_FUZZ_ASAN=$FuzzAsanMode",
+    "-DSTILL_MSVC_COMPILE_JOBS=$CompilerJobs")
+Write-Host ('Configure took {0:F1}s' -f $Phase.Elapsed.TotalSeconds)
 if ($Package) {
     $AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -Raw).Trim()
     if (!$OutputDirectory) { $Dist = Join-Path $Parent.FullName $AppVersion }
     Assert-PackageDestination $Dist
 }
+$Phase.Restart()
 Invoke-CMake @('--build', $Build, '--config', 'Release')
+Write-Host ('Build took {0:F1}s with up to {1} MSVC compile jobs per target' -f $Phase.Elapsed.TotalSeconds, $CompilerJobs)
 if (!$SkipTests) {
     if ($env:STILL_TEST_BASH) {
         & $env:STILL_TEST_BASH --version
@@ -228,8 +234,10 @@ if (!$SkipTests) {
     }
     if ($LASTEXITCODE -ne 0) { throw 'Git for Windows is required by the integration tests.' }
     $CTest = Join-Path (Split-Path -Parent $CMake) 'ctest.exe'
+    $Phase.Restart()
     & $CTest --test-dir $Build --build-config Release --output-on-failure
     $TestExit = $LASTEXITCODE
+    Write-Host ('CTest took {0:F1}s' -f $Phase.Elapsed.TotalSeconds)
     if ($TestExit -ne 0) {
         $TestLog = Join-Path $Build 'Testing\Temporary\LastTest.log'
         if (Test-Path -LiteralPath $TestLog -PathType Leaf) { Get-Content -LiteralPath $TestLog -Tail 180 }
@@ -238,6 +246,7 @@ if (!$SkipTests) {
 }
 if (!$Package) { return }
 
+$Phase.Restart()
 if (!$InnoCompiler) {
     $InnoCompiler = @(
         (Join-Path $Deps 'InnoSetup\ISCC.exe')
@@ -337,6 +346,7 @@ try {
         }
     }
 }
+Write-Host ('Packaging and verification took {0:F1}s' -f $Phase.Elapsed.TotalSeconds)
 foreach ($File in $Bundle, $Installer, $Checksums, $ProvenancePath) {
     Join-Path $Dist (Split-Path -Leaf $File)
 }
