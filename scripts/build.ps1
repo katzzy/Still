@@ -71,20 +71,27 @@ $Deps = if ($DependencyDirectory) { [IO.Path]::GetFullPath($DependencyDirectory)
 $Archive = Join-Path $Deps "$Asset.zip"
 $Build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Project 'build' }
 
-function Get-PackageSource {
+function Get-PackageSource([string]$PublishStage) {
     # Hash the paths and contents that can be edited without changing HEAD.
     $Commit = & git.exe -C $Project rev-parse --verify HEAD
     if ($LASTEXITCODE -ne 0) { throw 'Packaging requires a Git checkout with a source commit.' }
-    $Status = @(& git.exe -C $Project -c core.quotepath=false status --porcelain --untracked-files=all)
+    $Status = @(& git.exe -C $Project -c core.quotepath=false status --porcelain --untracked-files=no)
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the source status.' }
     $Changes = @(& git.exe -C $Project diff --no-ext-diff --no-textconv --binary HEAD --)
     if ($LASTEXITCODE -ne 0) { throw 'Could not read the source changes.' }
-    $Untracked = @(& git.exe -C $Project -c core.quotepath=false ls-files --others --exclude-standard)
+    $SourcePaths = @('.')
+    $ProjectPrefix = $Project.TrimEnd('\', '/') + '\'
+    if ($PublishStage.StartsWith($ProjectPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        # The temporary publish directory can sit beside dist at the checkout root.
+        $StageRelative = $PublishStage.Substring($ProjectPrefix.Length).Replace('\', '/')
+        $SourcePaths += ":(top,exclude,literal,icase)$StageRelative"
+    }
+    $Untracked = @(& git.exe -C $Project -c core.quotepath=false ls-files --others --exclude-standard -- @SourcePaths)
     if ($LASTEXITCODE -ne 0) { throw 'Could not list untracked source files.' }
     $Contents = @($Untracked | ForEach-Object {
         "$_ $((Get-FileHash -LiteralPath (Join-Path $Project $_) -Algorithm SHA256).Hash)"
     })
-    [pscustomobject]@{ Commit = $Commit; Dirty = [bool]$Status.Count; Status = $Status
+    [pscustomobject]@{ Commit = $Commit; Dirty = [bool]($Status.Count -or $Untracked.Count); Status = $Status
                       Changes = $Changes; Untracked = $Contents }
 }
 
@@ -96,7 +103,9 @@ if ($Package) {
     }
     $Parent = [IO.Directory]::GetParent($Dist)
     if (!$Parent) { throw "Package output must have a parent directory: $Dist" }
-    $Source = Get-PackageSource
+    $RunId = [Guid]::NewGuid().ToString('N')
+    $PublishStage = Join-Path $Parent.FullName ".still-package-$RunId"
+    $Source = Get-PackageSource $PublishStage
 }
 [void][IO.Directory]::CreateDirectory($Build)
 $BuildLock = [IO.File]::Open((Join-Path $Build '.still-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
@@ -245,8 +254,6 @@ $AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -
 $NumericVersion = ($AppVersion -split '-', 2)[0]
 $BaseName = "Still-Terminal-$AppVersion-win-x64"
 [void][IO.Directory]::CreateDirectory($Parent.FullName)
-$RunId = [Guid]::NewGuid().ToString('N')
-$PublishStage = Join-Path $Parent.FullName ".still-package-$RunId"
 $Staging = Join-Path $Build "package-$RunId"
 $Bundle = Join-Path $PublishStage "$BaseName.zip"
 $Installer = Join-Path $PublishStage "$BaseName-setup.exe"
@@ -301,7 +308,7 @@ try {
         "$Hash  $(Split-Path -Leaf $_)"
     } | Set-Content -LiteralPath $Checksums -Encoding ascii
     & (Join-Path $PSScriptRoot 'verify-package.ps1') -Directory $PublishStage -RequireSigned:$RequireSigned
-    $SourceAfter = Get-PackageSource
+    $SourceAfter = Get-PackageSource $PublishStage
     if (($Source | ConvertTo-Json -Depth 3 -Compress) -cne ($SourceAfter | ConvertTo-Json -Depth 3 -Compress)) {
         throw 'Source changed during the build or packaging. Rebuild from a stable checkout.'
     }
