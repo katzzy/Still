@@ -13,6 +13,14 @@ enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class KeyboardMode { Native, Vt };
 enum class ConfirmCloseSurface { Running, Never, Always };
+enum class UpdateChannel { Automatic, Stable, Prerelease };
+constexpr const wchar_t* updateChannelKey(UpdateChannel channel) {
+    switch (channel) {
+    case UpdateChannel::Stable: return L"stable";
+    case UpdateChannel::Prerelease: return L"prerelease";
+    default: return L"auto";
+    }
+}
 enum class ClipboardPolicy { Ask, Allow, Deny };
 constexpr const wchar_t* clipboardPolicyName(ClipboardPolicy policy) {
     switch (policy) {
@@ -68,6 +76,8 @@ struct Config : SessionConfig {
     std::vector<LaunchProfile> profiles;
     std::wstring defaultProfile;
     bool bell = true;
+    bool automaticUpdateChecks = true;
+    UpdateChannel updateChannel = UpdateChannel::Automatic;
 };
 
 void applyAppearance(Config& config, const Settings& values);

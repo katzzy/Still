@@ -162,6 +162,7 @@ public:
                             const std::vector<ShortcutBinding>* bindings = nullptr);
     static std::optional<Config> settingsConfig(HWND owner);
     static void showConfigStatus(const std::wstring& error);
+    static void redrawUpdateStatus();
     bool pretranslate(const MSG& message);
 
 private:

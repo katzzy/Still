@@ -23,6 +23,10 @@ shell-integration=on
 shell-integration-cursor=on
 confirm-close-surface=true
 default-profile=
+; Check GitHub in the background for new Still Terminal releases.
+check-for-updates=on
+; auto follows the installed release stage, stable accepts only stable, and prerelease accepts both.
+update-channel=auto
 
 ; Use shortcut-style=tui to leave Alt letter keys and Shift+PageUp/PageDown to apps.
 ; Override a terminal action with a chord or disable it with none.
