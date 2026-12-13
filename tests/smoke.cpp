@@ -510,21 +510,11 @@ void testKittyExtensions(HWND window, const Config& config, const std::filesyste
     expectPixel({0, 0, 128, 128}, "Kitty preserves alpha and an automatically allocated image ID");
     write("\x1b_Ga=d,d=N,I=16,q=2\x1b\\");
 
-    const auto name = L"Local\\StillKittySmoke" + std::to_wstring(GetCurrentProcessId());
-    still::Win32Handle mapping;
-    mapping.value = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, 4, name.c_str());
-    if (!mapping.value) throw std::runtime_error("Create Kitty named shared memory fixture");
-    auto* pixels = static_cast<uint8_t*>(MapViewOfFile(mapping.value, FILE_MAP_WRITE, 0, 0, 4));
-    if (!pixels) throw std::runtime_error("Map Kitty named shared memory fixture");
-    pixels[0] = 9;
-    pixels[1] = 12;
-    pixels[2] = 34;
-    pixels[3] = 56;
-    UnmapViewOfFile(pixels);
-    write("\x1b_Ga=T,i=17,t=s,f=24,s=1,v=1,C=1,q=2,O=1,S=3;" +
-          encodeImageFixture(narrow(name)) + "\x1b\\");
-    expectPixel({56, 34, 12, 255}, "Kitty reads a Windows named mapping with the requested size and offset");
-    write("\x1b_Ga=d,d=I,i=17,q=2\x1b\\");
+    write("\x1b_Ga=q,i=17,t=s,f=24,s=1,v=1;Zml4dHVyZQ==\x1b\\");
+    const auto& replies = TerminalTestAccess::input(term);
+    require(!replies.empty() && replies.back().find("EINVAL:") != std::string::npos &&
+            term.frame().images().empty(), "Kitty reports Windows shared-memory transfers as unsupported");
+
     const auto path = scratch / L"kitty-image.dat";
     {
         std::ofstream file(path, std::ios::binary);
@@ -909,8 +899,8 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
                               {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", mode}}};
         const bool nativeProbe = std::wstring_view(mode) == L"off";
         profile.shiftEnterAsCtrlJ = !nativeProbe;
-        profile.clipboardWrite = true;
-        profile.clipboardRead = !nativeProbe;
+        profile.clipboardWrite = ClipboardPolicy::Allow;
+        profile.clipboardRead = nativeProbe ? ClipboardPolicy::Deny : ClipboardPolicy::Allow;
         if (std::wstring_view(mode) == L"vt-fallback") profile.keyboardMode = KeyboardMode::Vt;
         auto tui = config;
         tui.shortcutStyle = ShortcutStyle::Tui;
@@ -923,7 +913,8 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
                   "Native raw-input probe starts with the profile arguments, directory and environment");
         if (probe.finished()) std::cerr << narrow(probe.status()) << '\n';
         require(!probe.finished(), "Native raw-input probe remains ready to receive keys");
-        require(probe.takeClipboardWrite() == L"中文", "ConPTY forwards OSC 52 writes");
+        const auto write = probe.takeClipboardWrite();
+        require(write && write->text == L"中文", "ConPTY forwards OSC 52 writes");
         require(probe.frame().images().size() == 1 &&
                 probe.frame().images().front().pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255},
                 "ConPTY forwards Kitty graphics with decoded RGB pixels");
@@ -1191,39 +1182,69 @@ void testTerminalProtocols(HWND window, const Config& config) {
     {
         LaunchProfile profile;
         profile.name = L"Clipboard probe";
+        profile.clipboardWrite = ClipboardPolicy::Deny;
         Terminal denied(window, 11, config, config.directory, std::nullopt, &profile);
-        profile.clipboardWrite = true;
+        profile.clipboardWrite = ClipboardPolicy::Allow;
         Terminal permitted(window, 12, config, config.directory, std::nullopt, &profile);
         constexpr std::string_view copyRequest = "\x1b]52;c;5Lit5paH\x07";
         denied.focus(true);
         TerminalTestAccess::output(denied, copyRequest);
         TerminalTestAccess::output(permitted, copyRequest);
-        require(!denied.takeClipboardWrite() && !permitted.takeClipboardWrite(),
-                "Clipboard writes require both opt-in and pane focus");
+        require(!denied.takeClipboardWrite(), "Clipboard writes respect an explicit deny");
+        const auto allowed = permitted.takeClipboardWrite();
+        require(allowed && allowed->text == L"中文", "Allowed clipboard writes work from an unfocused pane");
         permitted.focus(true);
         TerminalTestAccess::output(permitted, copyRequest);
         TerminalTestAccess::output(permitted, "\x1b]52;c;dHdv\x07");
-        require(permitted.takeClipboardWrite() == L"中文", "A pending clipboard write retains its Unicode text");
-        TerminalTestAccess::output(permitted, copyRequest);
-        permitted.focus(false);
-        permitted.focus(true);
-        require(!permitted.takeClipboardWrite(), "Losing focus cancels a pending clipboard write");
+        const auto pending = permitted.takeClipboardWrite();
+        require(pending && pending->text == L"two", "The newest allowed write takes precedence");
         TerminalTestAccess::output(permitted, "\x1b]52;c;?\x07");
         require(!permitted.takeClipboardWrite(), "OSC 52 clipboard reads do not write to the clipboard");
-        profile.clipboardRead = true;
+        Terminal prompted(window, 17, config, config.directory);
+        TerminalTestAccess::output(prompted, copyRequest);
+        const auto defaultWrite = prompted.takeClipboardWrite();
+        require(defaultWrite && defaultWrite->policy == ClipboardPolicy::Allow,
+                "New sessions default to allowing OSC 52 writes");
+        prompted.focus(true);
+        TerminalTestAccess::output(prompted, "\x1b]52;c;");
+        TerminalTestAccess::output(prompted, "?\x1b\\");
+        require(prompted.takeClipboardRead() == ClipboardPolicy::Ask &&
+                TerminalTestAccess::input(prompted).empty(), "OSC 52 waits for approval by default");
+        prompted.replyClipboardRead(L"中文");
+        require(TerminalTestAccess::input(prompted).back() == "\x1b]52;c;5Lit5paH\x07",
+                "The clipboard reply is sent to the terminal that requested it");
+        TerminalTestAccess::output(prompted, "\x1b]52;c;?\x07");
+        require(prompted.takeClipboardRead() == ClipboardPolicy::Ask, "OSC 52 asks for each read");
+        prompted.replyClipboardRead();
+        require(TerminalTestAccess::input(prompted).back() == "\x1b]52;c;\x07",
+                "A denied read sends no clipboard data");
+        profile.clipboardRead = ClipboardPolicy::Allow;
         Terminal reader(window, 18, config, config.directory, std::nullopt, &profile);
         TerminalTestAccess::setClipboardReadFixture(reader, L"中文");
         TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
         const auto& replies = TerminalTestAccess::input(reader);
-        require(replies.empty() || replies.back() == "\x1b]52;c;\x07",
-                "OSC 52 omits clipboard contents when the profile's pane is unfocused");
+        require(!replies.empty() && replies.back() == "\x1b]52;c;5Lit5paH\x07",
+                "An explicit clipboard read allow applies to an unfocused pane");
         reader.focus(true);
         TerminalTestAccess::output(reader, "\x1b]52;c;?\x07");
         require(!replies.empty() && replies.back() == "\x1b]52;c;5Lit5paH\x07",
-                "OSC 52 replies with base64 Unicode text only for the focused opted-in pane");
+                "OSC 52 replies with base64 Unicode text for an opted-in pane");
         TerminalTestAccess::output(reader, "\x1b[?5522h");
         require(reader.paste(L"unicode 中文", false) == PasteResult::Queued && replies.back() == "unicode 中文",
                 "Kitty paste-event mode still sends text without an asynchronous clipboard read");
+    }
+    {
+        auto titleConfig = config;
+        titleConfig.titleReport = false;
+        Terminal title(window, 17, titleConfig, config.directory);
+        TerminalTestAccess::output(title, "\x1b]2;Fixture title\x07\x1b[21t");
+        const auto& replies = TerminalTestAccess::input(title);
+        require(replies.empty(), "Terminal title reporting is disabled by default");
+        titleConfig.titleReport = true;
+        title.applyLiveConfig(titleConfig, false);
+        TerminalTestAccess::output(title, "\x1b[21t");
+        require(!replies.empty() && replies.back().find("Fixture title") != std::string::npos,
+                "An explicit title-report setting permits terminal title queries");
     }
     {
         Terminal input(window, 13, config, config.directory);

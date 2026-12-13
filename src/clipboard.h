@@ -7,6 +7,7 @@
 #include <string_view>
 
 namespace still {
+inline constexpr size_t OscClipboardTextLimit = 1024 * 1024;
 enum class ClipboardRead { Success, Image, Denied, Unavailable, Busy, TooLarge };
 struct ClipboardReadRequest {
     std::wstring text;

@@ -72,11 +72,13 @@ When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to t
 
 Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline-image protocol. Applications can discover these capabilities in the terminal session. The Windows child environment also includes `TERM_FEATURES` for Sixel and iTerm2 and, with Kitty previews enabled, `KITTY_WINDOW_ID` for compatible local apps.
 
-Kitty file and shared-memory transfers read resources on the local Windows host. Use direct transfers from SSH or WSL unless the sender and Still share the requested local resource. Inline video plays silently within the terminal's image size and playback limits. Available video formats depend on Windows Media Foundation.
+Kitty file and temporary-file transfers access the local Windows filesystem. Temporary transfers can remove a matching file in the Windows temporary directory. Use direct transfers from SSH or WSL. Kitty shared-memory transfers are unavailable on Windows. Inline video plays silently within the terminal's image size and playback limits. Available video formats depend on Windows Media Foundation.
 
-### Share clipboard text with a profile
+### Clipboard permissions for terminal programs
 
-For a trusted launch profile, use `clipboard-write=on` to let the focused pane request a text write via OSC 52. This permission defaults to off. Clipboard reads requested through terminal escape sequences such as OSC 52 are temporarily disabled, including for existing profiles with `clipboard-read=on`. Still's Paste shortcut continues to read text and offer multiline confirmation. Native Windows apps such as Codex CLI can still use the Windows clipboard directly for image attachments.
+OSC 52 writes Unicode text to the Windows clipboard by default. When a program in the focused pane requests a read, Still previews the text and asks before sending it to that program. Set `clipboard-read` or `clipboard-write` to `ask`, `allow`, or `deny` under `[terminal]` or override them in a launch profile. The `allow` policy also applies to background panes. Clipboard policy changes apply to new sessions. Older `clipboard-write=on` maps to `allow`, `clipboard-read=on` maps to `ask`, and `off` maps to `deny` for either setting.
+
+The Paste shortcut continues to offer multiline confirmation. Native Windows apps such as Codex CLI can use the Windows clipboard directly for image attachments. Terminal title reporting via CSI 21 t defaults to off and can be enabled with `title-report=on`.
 
 ## Configuration file
 
@@ -177,8 +179,8 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 | Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
 | Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
-| Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 writes Unicode text from the focused pane when enabled in its profile. Kitty clipboard acknowledgements and paste events are unavailable. |
-| Kitty graphics | PNG, RGB, RGBA and indexed color, direct and local file or Windows named-memory transfers, Unicode placeholders, related placements and animation. Supports protocol and feature queries. |
+| Clipboard | Selection copy supplies both formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 writes text by default and asks before reading it in the focused pane. Kitty clipboard transfers and paste events are unavailable. |
+| Kitty graphics | PNG, RGB, RGBA and indexed color, direct and local file transfers, Unicode placeholders, related placements and animation. Supports protocol and feature queries. |
 | Sixel graphics | DEC bitmap sequences, RGB/HLS color registers, transparency and display modes. Advertised through DA1, XTSMGRAPHICS and `TERM_FEATURES`. |
 | iTerm2 images | OSC 1337 single and multipart transfers, inline images, animated GIFs, PDF page previews, and video for containers and codecs supported by Windows Media Foundation. Non-inline files open a Save dialog when the receiving pane is active. Supports capability and cell-size queries. |
 | Accessibility | Windows UI Automation exposes tabs, panes, recovery actions, and read-only text, caret, and selection for visible panes. Scroll to bring retained history into view. Search and paste review use native Windows controls. |

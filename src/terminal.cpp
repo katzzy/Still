@@ -1,6 +1,7 @@
 #include "terminal.h"
 #include "terminal_vt.h"
 #include "terminal_graphics.h"
+#include "terminal_graphics_util.h"
 #include "png.h"
 #include "diagnostics.h"
 
@@ -135,6 +136,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &apcLimit);
     }
     terminalGraphics_ = std::make_unique<TerminalGraphics>();
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     auto foreground = rgb(config.foreground);
     auto background = rgb(config.background);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
@@ -245,12 +247,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         };
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_BELL, reinterpret_cast<const void*>(bell));
     }
-    if (profile_ && profile_->clipboardWrite) {
+    {
         GhosttyTerminalClipboardWriteFn clipboard = [](GhosttyTerminal, void* data,
                                                        const GhosttyClipboardWrite* request) noexcept {
             auto& self = *static_cast<Terminal*>(data);
-            if (!self.focused_ || request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD ||
-                request->can_remember || request->name.len) return;
+            const auto policy = self.clipboardWritePolicy();
+            if (!self.osc52Write_ || policy == ClipboardPolicy::Deny ||
+                (policy == ClipboardPolicy::Ask && !self.focused_) ||
+                request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) return;
             try {
                 std::optional<std::wstring> text;
                 if (!request->contents_len) text.emplace();
@@ -258,7 +262,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                     const auto& content = request->contents[i];
                     if (view(content.mime) != "text/plain") continue;
                     const auto bytes = view(content.data);
-                    if (bytes.size() > 1024 * 1024 || bytes.find('\0') != bytes.npos) return;
+                    if (bytes.size() > still::OscClipboardTextLimit || bytes.find('\0') != bytes.npos) return;
                     text = widen(bytes);
                     if (text->empty() && !bytes.empty()) return;
                     break;
@@ -267,12 +271,12 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 bool queued = false;
                 {
                     std::lock_guard lock(self.clipboardMutex_);
-                    if (!self.clipboardWrite_) {
-                        self.clipboardWrite_ = std::move(text);
+                    if (!self.clipboardWrite_ || policy == ClipboardPolicy::Allow) {
+                        self.clipboardWrite_ = ClipboardWrite{std::move(*text), policy};
                         queued = true;
                     }
                 }
-                // OSC 52 ignores the reply. Kitty acknowledgements cannot be completed asynchronously.
+                // OSC 52 does not acknowledge writes.
                 const GhosttyClipboardWriteReply reply{sizeof(reply), queued
                     ? GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED : GHOSTTY_CLIPBOARD_WRITE_RESULT_BUSY, false};
                 request->reply(request, &reply);
@@ -282,41 +286,6 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                              reinterpret_cast<const void*>(clipboard));
     }
-#ifdef STILL_SMOKE_TESTS
-    if (profile_ && profile_->clipboardRead) {
-        GhosttyTerminalClipboardReadFn clipboard = [](GhosttyTerminal, void* data,
-                                                      const GhosttyClipboardRead* request) noexcept {
-            auto& self = *static_cast<Terminal*>(data);
-            constexpr std::string_view mime = "text/plain";
-            if (!self.focused_ || request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD ||
-                request->name.len || request->mimes_len != 1 || view(request->mimes[0]) != mime ||
-                request->list || request->can_remember || request->granted) return;
-            try {
-                constexpr size_t limit = 1024 * 1024;
-                std::wstring text;
-                GhosttyClipboardReadReply reply{};
-                reply.size = sizeof(reply);
-                const auto result = self.readClipboardFixture(text, limit);
-                const auto bytes = narrow(text);
-                const GhosttyClipboardContent content{vtString(mime), vtString(bytes)};
-                switch (result) {
-                case still::ClipboardRead::Success:
-                    if (bytes.size() > limit) return;
-                    reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS;
-                    reply.contents = &content;
-                    reply.contents_len = 1;
-                    break;
-                case still::ClipboardRead::Busy: reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_BUSY; break;
-                case still::ClipboardRead::Denied: reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_DENIED; break;
-                default: reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_IO_ERROR; break;
-                }
-                request->reply(request, &reply);
-            } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
-        };
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
-                             reinterpret_cast<const void*>(clipboard));
-    }
-#endif
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (active && !self.holdDeadline_) try {
@@ -349,14 +318,6 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ++instances_;
 }
 
-#ifdef STILL_SMOKE_TESTS
-still::ClipboardRead Terminal::readClipboardFixture(std::wstring& text, size_t limit) const {
-    if (!clipboardReadFixture_) return still::ClipboardRead::Denied;
-    if (clipboardReadFixture_->size() > limit) return still::ClipboardRead::TooLarge;
-    text = *clipboardReadFixture_;
-    return still::ClipboardRead::Success;
-}
-#endif
 
 Terminal::~Terminal() {
     stop();
@@ -376,9 +337,59 @@ Terminal::~Terminal() {
     --instances_;
 }
 
-std::optional<std::wstring> Terminal::takeClipboardWrite() {
+std::optional<Terminal::ClipboardWrite> Terminal::takeClipboardWrite() {
     std::lock_guard lock(clipboardMutex_);
     return std::exchange(clipboardWrite_, std::nullopt);
+}
+
+ClipboardPolicy Terminal::clipboardReadPolicy() const {
+    return profile_ ? profile_->clipboardRead.value_or(config_.clipboardRead) : config_.clipboardRead;
+}
+
+ClipboardPolicy Terminal::clipboardWritePolicy() const {
+    return profile_ ? profile_->clipboardWrite.value_or(config_.clipboardWrite) : config_.clipboardWrite;
+}
+
+void Terminal::requestClipboardRead() {
+    const auto policy = clipboardReadPolicy();
+    std::lock_guard lock(clipboardMutex_);
+    if (clipboardReadInFlight_) return;
+    if (policy == ClipboardPolicy::Deny || (policy == ClipboardPolicy::Ask && !focused_)) {
+        sendClipboardRead({});
+        return;
+    }
+#ifdef STILL_SMOKE_TESTS
+    if (policy == ClipboardPolicy::Allow && clipboardReadFixture_) {
+        sendClipboardRead(*clipboardReadFixture_);
+        return;
+    }
+#endif
+    clipboardReadRequested_ = policy;
+    clipboardReadInFlight_ = true;
+    notify();
+}
+
+std::optional<ClipboardPolicy> Terminal::takeClipboardRead() {
+    std::lock_guard lock(clipboardMutex_);
+    return std::exchange(clipboardReadRequested_, std::nullopt);
+}
+
+void Terminal::replyClipboardRead(std::wstring_view text) {
+    std::lock_guard lock(clipboardMutex_);
+    if (!std::exchange(clipboardReadInFlight_, false)) return;
+    clipboardReadRequested_.reset();
+    sendClipboardRead(text);
+}
+
+void Terminal::sendClipboardRead(std::wstring_view text) {
+    std::string response = "\x1b]52;c;";
+    const auto bytes = narrow(text);
+    if (bytes.size() <= still::OscClipboardTextLimit) {
+        response += still::graphics_protocol::encodeBase64(
+            {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()});
+    }
+    response += '\a';
+    sendOwned(std::move(response), InputPriority::Reply);
 }
 
 std::optional<Terminal::Download> Terminal::takeDownload() {
@@ -569,6 +580,7 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) {
     std::lock_guard lock(terminalMutex_);
     config_.keyboardMode = config.keyboardMode;
     config_.scrollOnInput = config.scrollOnInput;
+    if (terminal_) ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     bellEnabled_ = config.bell;
     if (!bellEnabled_) bellPending_ = false;
     if (terminal_ && colorsChanged) {
@@ -699,7 +711,12 @@ void Terminal::focus(bool focused) {
     if (std::exchange(focused_, focused) == focused) return;
     if (!focused) {
         std::lock_guard clipboardLock(clipboardMutex_);
-        clipboardWrite_.reset();
+        if (clipboardReadRequested_ == ClipboardPolicy::Ask) {
+            clipboardReadRequested_.reset();
+            clipboardReadInFlight_ = false;
+            sendClipboardRead({});
+        }
+        if (clipboardWrite_ && clipboardWrite_->policy == ClipboardPolicy::Ask) clipboardWrite_.reset();
     } else if (download_) notify();
     if (focusReporting_) send(focused ? "\x1b[I" : "\x1b[O", InputPriority::Control);
 }

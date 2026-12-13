@@ -1,4 +1,5 @@
 #include "window.h"
+#include "diagnostics.h"
 #include "resource.h"
 
 #include <commctrl.h>
@@ -18,6 +19,8 @@ void Window::copy() {
         if (!text.empty()) writeClipboard(window_, text, html);
     }
 }
+
+enum class ReviewAction { Paste, ClipboardRead, ClipboardWrite };
 
 struct PasteReview {
     PasteReview(const Config& config, float fontPoints)
@@ -60,6 +63,7 @@ struct PasteReview {
     }
 
     std::wstring text, font;
+    ReviewAction action = ReviewAction::Paste;
     float points;
     uint32_t background, foreground;
     bool highContrast = false;
@@ -158,6 +162,15 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
     if (message == WM_INITDIALOG) {
         auto& review = *reinterpret_cast<PasteReview*>(lparam);
         SetWindowLongPtrW(dialog, DWLP_USER, lparam);
+        if (review.action != ReviewAction::Paste) {
+            const bool reading = review.action == ReviewAction::ClipboardRead;
+            SetDlgItemTextW(dialog, IDC_PASTE_HEADING, reading ? L"Allow clipboard read?" : L"Allow clipboard write?");
+            SetDlgItemTextW(dialog, IDC_PASTE_NOTE, reading
+                ? L"The program in this pane will receive this clipboard text."
+                : L"The program in this pane will replace the Windows clipboard.");
+            SetDlgItemTextW(dialog, IDC_PASTE_SEND, L"&Allow once");
+            SetDlgItemTextW(dialog, IDCANCEL, L"&Deny");
+        }
         wchar_t title[64]{};
         GetDlgItemTextW(dialog, IDC_PASTE_HEADING, title, 64);
         SetWindowTextW(dialog, title);
@@ -165,6 +178,7 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
         styleChromeButton(GetDlgItem(dialog, IDCANCEL));
         styleChromeButton(GetDlgItem(dialog, IDC_PASTE_SEND));
         const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+        if (review.action != ReviewAction::Paste) SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
         if (review.highContrast || !SetWindowSubclass(edit, pasteReviewEdit, 1, reinterpret_cast<DWORD_PTR>(&review)))
             ShowScrollBar(edit, SB_VERT, TRUE);
         SendMessageW(edit, EM_SETLIMITTEXT, std::max(ClipboardTextLimit, review.text.size()), 0);
@@ -174,7 +188,7 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
             return TRUE;
         }
         SendMessageW(edit, EM_SETSEL, 0, 0);
-        SetFocus(edit);
+        SetFocus(review.action == ReviewAction::Paste ? edit : GetDlgItem(dialog, IDCANCEL));
         return FALSE;
     }
     auto* review = reinterpret_cast<PasteReview*>(GetWindowLongPtrW(dialog, DWLP_USER));
@@ -227,6 +241,10 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
         return TRUE;
     }
     if (message != WM_COMMAND || LOWORD(wparam) != IDC_PASTE_SEND) return FALSE;
+    if (review->action != ReviewAction::Paste) {
+        EndDialog(dialog, IDOK);
+        return TRUE;
+    }
 
     const auto length = GetWindowTextLengthW(edit);
     std::wstring text(static_cast<size_t>(length) + 1, L'\0');
@@ -243,8 +261,9 @@ INT_PTR CALLBACK pasteReviewDialog(HWND dialog, UINT message, WPARAM wparam, LPA
     return TRUE;
 }
 
-bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points) {
+static bool showReview(HWND owner, std::wstring& text, const Config& config, float points, ReviewAction action) {
     PasteReview review(config, points);
+    review.action = action;
     auto& draft = review.text;
     draft.reserve(text.size());
     for (size_t i = 0; i < text.size(); ++i) {
@@ -257,45 +276,122 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
     }
     const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_PASTE_REVIEW), owner, pasteReviewDialog,
                                         reinterpret_cast<LPARAM>(&review));
-    if (result == -1) {
+    if (result == -1 && action == ReviewAction::Paste) {
         MessageBoxW(owner, L"Could not open the paste editor.", L"Paste failed", MB_OK | MB_ICONWARNING);
     }
+    if (action != ReviewAction::Paste) return result == IDOK;
     if (result != IDOK || draft.empty()) return false;
     text = std::move(draft);
     return true;
 }
 
+bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points) {
+    return showReview(owner, text, config, points, ReviewAction::Paste);
+}
+
+bool Window::reviewClipboard(std::wstring_view text, bool reading) {
+    const auto owner = window_;
+    auto preview = std::wstring(text.substr(0, 8192));
+    if (preview.size() < text.size()) preview += L"\n…";
+    clipboardReviewActive_ = true;
+    bool allowed = false;
+    try {
+        allowed = showReview(owner, preview, config_, points_,
+                             reading ? ReviewAction::ClipboardRead : ReviewAction::ClipboardWrite);
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::WindowMessage);
+    }
+    if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return false;
+    clipboardReviewActive_ = false;
+    return allowed && GetForegroundWindow() == owner && GetFocus() == owner;
+}
+
 void Window::paste() {
-    if (!terminal() || clipboardRead_) return;
-    clipboardRead_ = readClipboardAsync(ClipboardTextLimit);
+    if (auto* requester = terminal()) startClipboardRead(*requester);
+}
+
+void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
+    if (clipboardRead_ || (clipboardReviewActive_ && policy != ClipboardPolicy::Allow)) return;
+    try {
+        clipboardRead_ = readClipboardAsync(policy ? OscClipboardTextLimit : ClipboardTextLimit);
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::WindowMessage, requester.id());
+    }
     if (!clipboardRead_) {
-        showPasteResult(PasteResult::ClipboardBusy);
+        if (policy) requester.replyClipboardRead();
+        else showPasteResult(PasteResult::ClipboardBusy);
         return;
     }
-    clipboardSession_ = terminal()->id();
+    clipboardProtocolRead_ = policy;
+    clipboardSession_ = requester.id();
     clipboardDeadline_ = GetTickCount64() + 1000;
     clipboardTimerFallback_ = !SetTimer(window_, ClipboardTimer, 20, nullptr);
     timerFallback |= clipboardTimerFallback_;
 }
 
+void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
+    for (const auto& tab : sessions_.tabs_) {
+        visitLeaves(*tab.root, [&](const Pane& pane) {
+            if (pane.terminal->id() == session) pane.terminal->replyClipboardRead(text);
+        });
+    }
+}
+
+void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
+    const auto owner = window_;
+    const auto session = requester.id();
+    const bool canReview = foreground && GetFocus() == owner && !clipboardReviewActive_;
+    if (const auto policy = requester.takeClipboardRead()) {
+        if ((canReview || policy == ClipboardPolicy::Allow) && !clipboardRead_) startClipboardRead(requester, policy);
+        else requester.replyClipboardRead();
+    }
+    const auto write = requester.takeClipboardWrite();
+    if (!write) return;
+    if (write->policy == ClipboardPolicy::Ask &&
+        (!canReview || clipboardRead_ || !reviewClipboard(write->text, false) ||
+         !terminal() || terminal()->id() != session)) return;
+    if (!writeClipboard(owner, write->text)) {
+        diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError(), session,
+                 L"Could not commit the terminal clipboard write.");
+        MessageBeep(MB_ICONWARNING);
+    }
+}
+
 void Window::cancelPaste() {
-    if (!clipboardRead_) return;
+    if (!clipboardRead_ || clipboardProtocolRead_ == ClipboardPolicy::Allow) return;
     KillTimer(window_, ClipboardTimer);
     clipboardTimerFallback_ = false;
     clipboardRead_.reset();
+    if (std::exchange(clipboardProtocolRead_, std::nullopt)) replyClipboardRead(clipboardSession_);
 }
 
 void Window::completePaste() {
     if (!clipboardRead_) return;
-    if (!terminal() || terminal()->id() != clipboardSession_ || GetFocus() != window_ ||
-        GetForegroundWindow() != window_) {
+    if (clipboardProtocolRead_ != ClipboardPolicy::Allow &&
+        (!terminal() || terminal()->id() != clipboardSession_ || GetFocus() != window_ ||
+         GetForegroundWindow() != window_)) {
         cancelPaste();
         return;
     }
     const auto completed = clipboardRead_->completedAt.load();
     if (!completed && GetTickCount64() < clipboardDeadline_) return;
     auto request = clipboardRead_;
+    const auto policy = std::exchange(clipboardProtocolRead_, std::nullopt);
     cancelPaste();
+    if (policy) {
+        const auto owner = window_;
+        const auto session = clipboardSession_;
+        const bool available = completed && completed <= clipboardDeadline_ &&
+            request->result == ClipboardRead::Success && request->sequence == GetClipboardSequenceNumber();
+        const bool allowed = available &&
+            (*policy == ClipboardPolicy::Allow || reviewClipboard(request->text, true));
+        if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == this) {
+            const bool canReply = *policy == ClipboardPolicy::Allow || (terminal() && terminal()->id() == session);
+            replyClipboardRead(session, allowed && canReply && request->sequence == GetClipboardSequenceNumber()
+                ? std::wstring_view(request->text) : std::wstring_view{});
+        }
+        return;
+    }
     if (!completed || completed > clipboardDeadline_) {
         showPasteResult(PasteResult::ClipboardBusy);
         return;
