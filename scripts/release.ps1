@@ -63,7 +63,11 @@ if ($PSCmdlet.ParameterSetName -eq 'Plan') {
     if ($LASTEXITCODE -ne 0) { throw 'Release detection requires a fast-forward push with both commits available.' }
     $Previous = Read-ReleaseVersion $Before
     $Order = Compare-ReleaseVersion $Current $Previous
-    if ($Order -lt 0) { throw "Version decreased from $($Previous.Text) to $($Current.Text)." }
+    if ($Order -lt 0) {
+        $RemoteTags = & git -C $Project ls-remote --refs --tags origin
+        if ($LASTEXITCODE -ne 0) { throw 'Could not check origin for tags before resetting the release version.' }
+        if ($RemoteTags) { throw "Version decreased from $($Previous.Text) to $($Current.Text) while origin still has tags." }
+    }
     if ($Order -eq 0) {
         Write-Host "Version is still $($Current.Text)."
         return
