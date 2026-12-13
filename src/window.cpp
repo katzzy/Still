@@ -23,6 +23,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <wrl/implements.h>
 
 struct GraphicsTestAccess {
     static const std::wstring& font(const Graphics& graphics) { return graphics.font_; }
