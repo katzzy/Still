@@ -5,6 +5,7 @@
 #include <commctrl.h>
 #include <commdlg.h>
 #include <windowsx.h>
+#include <algorithm>
 #include <cmath>
 #include <cwctype>
 #include <utility>
@@ -98,6 +99,23 @@ LRESULT CALLBACK pasteReviewEdit(HWND edit, UINT message, WPARAM wparam, LPARAM 
 }
 
 namespace {
+void centerReviewDialog(HWND dialog) {
+    const auto owner = GetWindow(dialog, GW_OWNER);
+    RECT area{}, bounds{};
+    if (!owner || !GetClientRect(owner, &area) || IsRectEmpty(&area) || !GetWindowRect(dialog, &bounds)) return;
+    MapWindowPoints(owner, nullptr, reinterpret_cast<POINT*>(&area), 2);
+    const LONG width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
+    LONG x = area.left + (area.right - area.left - width) / 2;
+    LONG y = area.top + (area.bottom - area.top - height) / 2;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor)) {
+        const auto& work = monitor.rcWork;
+        x = std::clamp(x, work.left, std::max(work.left, work.right - width));
+        y = std::clamp(y, work.top, std::max(work.top, work.bottom - height));
+    }
+    SetWindowPos(dialog, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 LRESULT CALLBACK chromeButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
                                       UINT_PTR id, DWORD_PTR hovered) {
     if (message == WM_MOUSEMOVE && !hovered) {
@@ -199,6 +217,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         wchar_t title[64]{};
         GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, title, 64);
         SetWindowTextW(dialog, title);
+        centerReviewDialog(dialog);
         review.setFonts(dialog, GetDpiForWindow(dialog));
         styleChromeButton(GetDlgItem(dialog, IDCANCEL));
         styleChromeButton(GetDlgItem(dialog, IDC_REVIEW_ACCEPT));

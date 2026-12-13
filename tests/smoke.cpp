@@ -155,6 +155,33 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
     require(!term.needsCloseConfirmation(ConfirmCloseSurface::Running) &&
              term.needsCloseConfirmation(ConfirmCloseSurface::Always),
             "An idle shell skips the default close confirmation and honors always");
+    if (shell == Shell::PowerShell7) {
+        command(term, L"$o = Get-PSReadLineOption; if ($o.PredictionSource -in 'History','HistoryAndPlugin' -and "
+                      L"$o.PredictionViewStyle -eq 'InlineView') { Set-PSReadLineOption -HistorySaveStyle SaveNothing; "
+                      L"[Microsoft.PowerShell.PSConsoleReadLine]::AddToHistory('cd .; # STILL_PREDICTION'); "
+                      L"'STILL_PREDICTION_READY' } else { 'STILL_PREDICTION_DISABLED' }");
+        bool inlinePrediction = false;
+        waitUntil([&] {
+            const auto text = screen(term);
+            inlinePrediction = text.find(L"\nSTILL_PREDICTION_READY") != text.npos;
+            return atPrompt() && (inlinePrediction || text.find(L"\nSTILL_PREDICTION_DISABLED") != text.npos);
+        }, "Check the native PSReadLine prediction settings and seed history");
+        if (inlinePrediction) {
+            term.key(GHOSTTY_KEY_C, 0, GHOSTTY_KEY_ACTION_PRESS, "c", 'c');
+            term.key(GHOSTTY_KEY_D, 0, GHOSTTY_KEY_ACTION_PRESS, "d", 'd');
+            waitUntil([&] {
+                const auto& frame = term.frame();
+                if (!frame.cursor.viewport_has_value) return false;
+                const auto& row = frame.rows.at(frame.cursor.viewport_y);
+                std::wstring suggestion;
+                for (size_t i = frame.cursor.viewport_x; i < row.size(); ++i) suggestion += row[i].text;
+                return suggestion.starts_with(L" .; # STILL_PREDICTION");
+            }, "PowerShell 7 displays a history suggestion after typed cd");
+            const auto drafted = term.frame().cursor.viewport_x;
+            key(term, GHOSTTY_KEY_ESCAPE);
+            waitUntil([&] { return term.frame().cursor.viewport_x < drafted; }, "Clear the predicted draft");
+        }
+    }
     command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
             L"Set-Location -LiteralPath '" + dir.wstring() + L"'");
     waitUntil([&] { return atPrompt() && _wcsicmp(term.directory().c_str(), dir.c_str()) == 0; },
@@ -199,12 +226,18 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
         waitUntil(atPrompt, "The next prompt restores the blinking bar after a foreground application");
     }
     key(term, GHOSTTY_KEY_ENTER);
-    constexpr std::wstring_view draft = L"STILL_DRAFT";
+    constexpr std::wstring_view draft = L"cd STILL_DRAFT";
     require(term.paste(draft, false) == PasteResult::Queued, "Queue an unsubmitted draft");
     waitUntil([&] { return screen(term).find(L"STILL_DRAFT") != std::wstring::npos; },
               "The integrated shell accepts input after empty Enter");
     if (shell != Shell::Bash) {
         const auto end = term.frame().cursor.viewport_x;
+        {
+            const auto& frame = term.frame();
+            const auto& row = frame.rows.at(frame.cursor.viewport_y);
+            for (size_t i = end - draft.size(); i < end; ++i)
+                require(row[i].background == frame.background, "PowerShell command and arguments match the terminal background");
+        }
         for (size_t i = 0; i < draft.size(); ++i) key(term, GHOSTTY_KEY_BACKSPACE);
         waitUntil([&] { return term.frame().cursor.viewport_x + draft.size() == end; }, "Erase the draft with Backspace");
         const auto& frame = term.frame();
