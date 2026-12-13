@@ -119,15 +119,16 @@ std::optional<std::wstring> releaseFeed() {
                              WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX) ||
         status != HTTP_STATUS_OK) return {};
     constexpr size_t maxBytes = 8 * 1024 * 1024;
+    constexpr DWORD readChunkBytes = 16 * 1024;
     const auto deadline = GetTickCount64() + 10000;
     std::string body;
-    std::array<char, 16384> buffer;
+    const auto buffer = std::make_unique_for_overwrite<char[]>(readChunkBytes);
     for (;;) {
         DWORD read = 0;
-        if (!WinHttpReadData(request.get(), buffer.data(), static_cast<DWORD>(buffer.size()), &read) ||
+        if (!WinHttpReadData(request.get(), buffer.get(), readChunkBytes, &read) ||
             body.size() + read > maxBytes || GetTickCount64() >= deadline) return {};
         if (!read) return widen(body);
-        body.append(buffer.data(), read);
+        body.append(buffer.get(), read);
     }
 }
 
