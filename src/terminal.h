@@ -91,6 +91,7 @@ public:
     bool finished() const { return done_; }
     bool needsCloseConfirmation(ConfirmCloseSurface mode);
     bool shutdownOverdue() const;
+    bool reportOverdueShutdown();
     UINT_PTR id() const { return id_; }
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
@@ -112,7 +113,7 @@ public:
     };
     std::optional<Download> takeDownload();
     void notifyPendingDownload();
-    static bool hasCapacity() { return instances_ < 32; }
+    static bool hasCapacity();
     void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
@@ -243,6 +244,9 @@ private:
     bool pasteOverflow_ = false;
     std::atomic_bool stopping_{false}, done_{false}, notified_{false};
     std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0}, replyWarningUntil_{0};
+    enum class ShutdownStage { SessionWorker, CloseJob, CloseConsole, JoinReader, JoinWriter };
+    std::atomic<ShutdownStage> shutdownStage_{ShutdownStage::SessionWorker};
+    bool shutdownTimeoutReported_ = false;
     std::atomic_bool resizeFailed_{false}, ioFailed_{false};
     std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};

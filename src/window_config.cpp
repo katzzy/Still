@@ -64,7 +64,7 @@ private:
             if (result) {
                 if (result->config) {
                     if (!Window::applyConfig(*result->config, &monitor.active, &result->bindings)) {
-                        result->status = L"Settings could not be applied. Check that the terminal font is installed and monospaced.";
+                        result->status = L"Settings could not be applied. Check the terminal font, then choose Reload now to retry.";
                         result->warning = true;
                     }
                 }

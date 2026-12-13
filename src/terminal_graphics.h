@@ -86,6 +86,8 @@ private:
         if (abandoned()) return {};
         if (imageJobs_.fetch_add(1) >= MaxImageJobs) {
             --imageJobs_;
+            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_BUSY,
+                     session.id_, L"Decoder slots occupied");
             return {};
         }
         std::thread worker;
@@ -121,6 +123,8 @@ private:
             *cancelled = true;
             CancelSynchronousIo(worker.native_handle());
             worker.detach();
+            if (!abandoned())
+                diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, session.id_);
         }
         lock.lock();
         if (!completed || abandoned() || generation != session.gridGeneration_) return {};

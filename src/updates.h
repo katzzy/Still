@@ -15,5 +15,9 @@ void checkForUpdates(HWND owner);
 bool updateCheckInProgress();
 std::wstring_view availableUpdate();
 void openUpdateRelease(HWND owner);
+#ifdef STILL_WINDOW_TESTS
+bool testUpdateRequestRecovery();
+bool testPartialUpdateFeed();
+#endif
 
 }

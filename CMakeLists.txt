@@ -123,8 +123,6 @@ function(configure_still_target target)
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
     ole32 oleaut32 runtimeobject mfplat mfreadwrite mfuuid)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
-  add_custom_command(TARGET ${target} POST_BUILD COMMAND "${CMAKE_COMMAND}" -E copy_if_different
-    "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "$<TARGET_FILE_DIR:${target}>" VERBATIM)
 endfunction()
 
 set_source_files_properties(third_party/puff/puff.c PROPERTIES COMPILE_OPTIONS "/wd4244;/wd4324")
@@ -153,8 +151,15 @@ function(add_still_window target)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
 
+function(add_still_runtime target output)
+  add_custom_target(${target} COMMAND "${CMAKE_COMMAND}" -E make_directory "${output}"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+      "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "${output}" VERBATIM)
+endfunction()
+
 add_still_window(Still)
-add_dependencies(Still still-shell-integration)
+add_still_runtime(still-runtime "$<TARGET_FILE_DIR:Still>")
+add_dependencies(Still still-shell-integration still-runtime)
 set(payload_manifest "${CMAKE_CURRENT_SOURCE_DIR}/installer/payload.txt")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${payload_manifest}")
 file(STRINGS "${payload_manifest}" payload_entries)
@@ -189,7 +194,7 @@ include(CTest)
 if(BUILD_TESTING)
   add_executable(still-smoke tests/smoke.cpp src/config.cpp src/config_document.cpp src/benchmark.cpp src/diagnostics.cpp src/keyboard.cpp)
   configure_still_target(still-smoke)
-  add_dependencies(still-smoke still-shell-integration)
+  add_dependencies(still-smoke still-shell-integration still-runtime)
   set(smoke_watchdog_seconds 80)
   math(EXPR smoke_ctest_seconds "${smoke_watchdog_seconds} + 10")
   target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS STILL_SMOKE_WATCHDOG_SECONDS=${smoke_watchdog_seconds})
@@ -225,6 +230,8 @@ if(BUILD_TESTING)
   target_compile_definitions(still-window-tests PRIVATE STILL_WINDOW_TESTS)
   set_target_properties(still-window-tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-tests")
+  add_still_runtime(still-window-test-runtime "$<TARGET_FILE_DIR:still-window-tests>")
+  add_dependencies(still-window-tests still-window-test-runtime)
   add_test(NAME window-regressions COMMAND still-window-tests)
   add_test(NAME settings-reload COMMAND still-window-tests --config-reload)
   set_tests_properties(settings-reload PROPERTIES TIMEOUT 30)
