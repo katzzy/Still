@@ -113,6 +113,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
       initialDirectory_(std::move(directory)),
       shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
       status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…") {
+    // Allocate before acquiring the native resources below.
+    terminalGraphics_ = std::make_unique<TerminalGraphics>();
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ready_ = control_ &&
         ghostty_terminal_new(nullptr, &terminal_, appliedSize_.columns, appliedSize_.rows) == GHOSTTY_SUCCESS &&
@@ -135,7 +137,6 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         const size_t apcLimit = (still::ImageBytesPerSession + 2) / 3 * 4 + 4096;
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &apcLimit);
     }
-    terminalGraphics_ = std::make_unique<TerminalGraphics>();
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     auto foreground = rgb(config.foreground);
     auto background = rgb(config.background);
@@ -164,6 +165,12 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     graphemes.value = true;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    GhosttyTerminalTitleChangedFn titleChanged = [](GhosttyTerminal, void* data) noexcept {
+        auto& self = *static_cast<Terminal*>(data);
+        self.titleChanged_ = true;
+        self.notify();
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, reinterpret_cast<const void*>(titleChanged));
     GhosttyTerminalDeviceAttributesFn attributes = [](GhosttyTerminal, void*, GhosttyDeviceAttributes* reply) {
         *reply = {};
         reply->primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT220;
@@ -397,6 +404,11 @@ void Terminal::sendClipboardRead(std::wstring_view text) {
     sendOwned(std::move(response), InputPriority::Reply);
 }
 
+void Terminal::notifyPendingDownload() {
+    std::lock_guard lock(terminalMutex_);
+    if (download_) notify();
+}
+
 std::optional<Terminal::Download> Terminal::takeDownload() {
     std::lock_guard lock(terminalMutex_);
     return std::exchange(download_, std::nullopt);
@@ -461,19 +473,31 @@ PasteResult Terminal::queueInput(std::string bytes, InputPriority priority, bool
     {
         std::lock_guard lock(queueMutex_);
         if (writerStopped_ || stopping_) return PasteResult::Unavailable;
-        if (motion && lastInputMotion_) {
-            const auto next = inputBytes_ - input_.back().size() + bytes.size();
-            if (next > byteLimit) return PasteResult::QueueFull;
-            input_.back() = std::move(bytes);
+        if (motion && !input_.empty() && input_.back().motion) {
+            const auto next = inputBytes_ - input_.back().bytes.size() + bytes.size();
+            if (next + writingBytes_ > byteLimit) return PasteResult::QueueFull;
+            input_.back().bytes = std::move(bytes);
             inputBytes_ = next;
             return PasteResult::Queued;
         }
-        if (input_.size() >= itemLimit || inputBytes_ + bytes.size() > byteLimit)
+        if (input_.size() >= itemLimit || inputBytes_ + writingBytes_ + bytes.size() > byteLimit)
             return PasteResult::QueueFull;
         const auto size = bytes.size();
-        input_.emplace_back(std::move(bytes));
+        // A reply can pass queued paste, but the writer never injects bytes
+        // into a paste that has already started.
+        if (priority == InputPriority::Reply) {
+            const auto paste = std::ranges::find(input_, InputPriority::Bulk, &Input::priority);
+            input_.insert(paste, Input{std::move(bytes), priority, motion});
+        } else input_.push_back({std::move(bytes), priority, motion});
         inputBytes_ += size;
-        lastInputMotion_ = motion;
+        if (priority == InputPriority::Interrupt) {
+            ++pasteInterrupt_;
+            std::erase_if(input_, [&](const Input& input) {
+                if (input.priority != InputPriority::Bulk) return false;
+                inputBytes_ -= input.bytes.size();
+                return true;
+            });
+        }
     }
     queued_.notify_one();
     return PasteResult::Queued;
@@ -483,6 +507,8 @@ void Terminal::stopWriter() {
     {
         std::lock_guard lock(queueMutex_);
         writerStopped_ = true;
+        input_.clear();
+        inputBytes_ = 0;
     }
     queued_.notify_all();
 }
@@ -530,11 +556,11 @@ std::optional<unsigned> Terminal::reportReady(std::string_view bytes, bool trace
 }
 
 void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
-    std::lock_guard lock(terminalMutex_);
+    std::unique_lock lock(terminalMutex_);
 #ifdef STILL_SMOKE_TESTS
     if (outputFixture_) outputFixture_->append(view({bytes, size}));
 #endif
-    terminalGraphics_->write(*this, view({bytes, size}));
+    terminalGraphics_->write(*this, view({bytes, size}), lock);
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
     if (reporting && !focusReporting_ && focused_) send("\x1b[I", InputPriority::Control);
     focusReporting_ = reporting;
@@ -591,7 +617,7 @@ std::wstring Terminal::status() {
     return status_;
 }
 
-void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) {
+void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcept {
     std::lock_guard lock(terminalMutex_);
     config_.keyboardMode = config.keyboardMode;
     config_.scrollOnInput = config.scrollOnInput;
@@ -617,9 +643,11 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
     const auto encoded = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods, action,
                                           text, baseCodepoint, repeat, native);
     if (!encoded) return PasteResult::Unavailable;
-    const bool control = action == GHOSTTY_KEY_ACTION_RELEASE ||
-                         (key == GHOSTTY_KEY_C && (mods & GHOSTTY_MODS_CTRL));
-    const auto priority = control ? InputPriority::Control : InputPriority::Normal;
+    constexpr auto chord = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER;
+    const bool interrupt = key == GHOSTTY_KEY_C && (mods & chord) == GHOSTTY_MODS_CTRL &&
+                           action != GHOSTTY_KEY_ACTION_RELEASE;
+    const auto priority = interrupt ? InputPriority::Interrupt :
+        action == GHOSTTY_KEY_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal;
     PasteResult queued;
     if (repeat == 1 || native) {
         if (encoded->empty()) return PasteResult::Queued;
@@ -732,7 +760,7 @@ void Terminal::focus(bool focused) {
             sendClipboardRead({});
         }
         if (clipboardWrite_ && clipboardWrite_->policy == ClipboardPolicy::Ask) clipboardWrite_.reset();
-    } else if (download_) notify();
+    }
     if (focusReporting_) send(focused ? "\x1b[I" : "\x1b[O", InputPriority::Control);
 }
 
@@ -908,6 +936,10 @@ void Terminal::clearSearchSelectionLocked() {
 void Terminal::clearScreen() {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
+    terminalGraphics_->requestClear(*this);
+}
+
+void Terminal::clearScreenLocked() {
     if (anchor_) ghostty_tracked_grid_ref_free(std::exchange(anchor_, nullptr));
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
     searchSelection_ = false;

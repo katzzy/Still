@@ -1,4 +1,5 @@
 #include "config.h"
+#include "terminal_runtime.h"
 
 #include <bcrypt.h>
 #include <algorithm>
@@ -157,9 +158,10 @@ void ConfigDocument::set(const ConfigEdit& edit) {
 std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error) {
     error.clear();
     ConfigDocument document;
-    const auto file = CreateFileW(configFilePath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+    still::Win32Handle file;
+    file.value = CreateFileW(configFilePath(path).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
                                   OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN, nullptr);
-    if (file == INVALID_HANDLE_VALUE) {
+    if (file.value == INVALID_HANDLE_VALUE) {
         const auto code = GetLastError();
         if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return document;
         error = L"Could not read config.ini (Windows error " + std::to_wstring(code) + L").";
@@ -167,11 +169,11 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
     }
     LARGE_INTEGER size{};
     DWORD count = 0;
-    const bool sized = GetFileSizeEx(file, &size) && size.QuadPart >= 0 && size.QuadPart <= MaxConfigBytes;
+    const bool sized = GetFileSizeEx(file.value, &size) && size.QuadPart >= 0 && size.QuadPart <= MaxConfigBytes;
     if (sized) document.bytes.resize(static_cast<size_t>(size.QuadPart));
-    const bool read = sized && ReadFile(file, document.bytes.data(), static_cast<DWORD>(document.bytes.size()),
+    const bool read = sized && ReadFile(file.value, document.bytes.data(), static_cast<DWORD>(document.bytes.size()),
                                         &count, nullptr) && count == document.bytes.size();
-    CloseHandle(file);
+    file.reset();
     if (!read) {
         error = L"Could not read a complete configuration file (limit 1 MiB).";
         return std::nullopt;

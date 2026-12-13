@@ -125,6 +125,7 @@ std::optional<Shell> parseShell(std::wstring_view value);
 const wchar_t* shellName(Shell shell);
 const wchar_t* shellExecutableName(Shell shell);
 std::wstring shellPath(Shell shell, const SessionConfig& config);
+std::wstring powerShell7Alias();
 std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);

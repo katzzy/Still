@@ -528,6 +528,70 @@ bool testPasteReview(HWND owner) {
     return true;
 }
 
+bool testDownloadCommit() {
+    const auto directory = std::filesystem::current_path() / (L"download-test-" + std::to_wstring(GetCurrentProcessId()));
+    if (!std::filesystem::create_directory(directory)) return false;
+    struct Cleanup {
+        const std::filesystem::path& directory;
+        ~Cleanup() {
+            std::error_code error;
+            std::filesystem::remove_all(directory, error);
+        }
+    } cleanup{directory};
+    const auto file = (directory / L"download.txt").wstring();
+    const std::vector<uint8_t> first(2 * 1024 * 1024 + 1, 'a'), second{'b'};
+    const auto contents = [&] {
+        std::ifstream input(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    const auto allow = [] { return true; };
+    const auto deny = [] { return false; };
+    if (FAILED(commitTerminalDownload(file, first, deny)) ||
+        commitTerminalDownload(file, second, deny) != HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+        contents() != std::string(first.size(), 'a') ||
+        FAILED(commitTerminalDownload(file, second, allow)) || contents() != "b") return false;
+    const auto open = CreateFileW(file.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (open == INVALID_HANDLE_VALUE) return false;
+    const auto blocked = commitTerminalDownload(file, first, allow);
+    CloseHandle(open);
+    return FAILED(blocked) && contents() == "b" &&
+           std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator{}) == 1;
+}
+
+bool testClipboardReview(HWND owner, const auto& review) {
+    struct Scenario {
+        const std::wstring& text;
+        bool inspected = false;
+    };
+    static constexpr wchar_t property[] = L"Still.Test.ClipboardReview";
+    std::wstring text(8191, L'a');
+    text += L"\U0001f642\r\n";
+    for (int line = 0; line < 100; ++line) text += L"clipboard line\r\n";
+    text += L"End of clipboard \U0001f642";
+    Scenario scenario{text};
+    if (!SetPropW(owner, property, &scenario)) return false;
+    const auto timer = SetTimer(owner, 0x4244, USER_TIMER_MINIMUM, [](HWND parent, UINT, UINT_PTR id, DWORD) {
+        const auto dialog = GetWindow(parent, GW_ENABLEDPOPUP);
+        const auto edit = dialog && dialog != parent ? GetDlgItem(dialog, IDC_PASTE_TEXT) : nullptr;
+        if (!edit) return;
+        KillTimer(parent, id);
+        auto& state = *static_cast<Scenario*>(GetPropW(parent, property));
+        const auto length = GetWindowTextLengthW(edit);
+        std::wstring displayed(static_cast<size_t>(length) + 1, L'\0');
+        GetWindowTextW(edit, displayed.data(), length + 1);
+        displayed.resize(length);
+        SendMessageW(edit, EM_SETSEL, length, length);
+        SendMessageW(edit, EM_SCROLLCARET, 0, 0);
+        state.inspected = displayed == state.text && (GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY) &&
+                          SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0;
+        SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    const bool denied = timer && !review(text);
+    if (timer) KillTimer(owner, timer);
+    RemovePropW(owner, property);
+    return denied && scenario.inspected;
+}
+
 bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto& requestClose) {
     struct Scenario {
         const wchar_t* heading;
@@ -989,6 +1053,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(compactHeader(), "A single tab and both new-tab controls share the left side of the header"))
             return false;
         if (!require(testPasteReview(hwnd), "The frameless paste review supports editing, scrolling, and cancellation")) return false;
+        if (!require(testClipboardReview(hwnd, [&](const auto& text) { return window.reviewClipboard(text, true); }),
+                     "Clipboard consent displays the entire multiline payload and denies the transfer")) return false;
+        if (!require(testDownloadCommit(), "Download commit preserves the old file on denial and replacement failure")) return false;
         const auto dpi = window.graphics_.fontDpi();
         const auto width = window.graphics_.cellWidth(), height = window.graphics_.cellHeight();
         if (!require(!window.graphics_.setFont(0, dpi * 2) && window.graphics_.fontDpi() == dpi &&
@@ -1287,8 +1354,30 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         };
         if (!require(testTaskbarProgress(), "Taskbar follows the active tab, resets before indeterminate, and retries failed updates"))
             return false;
+        auto& backgroundTerminal = *window.sessions_.tabs_[0].focus->terminal;
+        backgroundTerminal.acknowledge();
+        MSG titleMessage{};
+        while (PeekMessageW(&titleMessage, hwnd, SessionUpdate, SessionUpdate, PM_REMOVE)) {
+            DispatchMessageW(&titleMessage);
+        }
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        window.layout();
+        ValidateRect(hwnd, nullptr);
+        TerminalTestAccess::output(backgroundTerminal, "\x1b]2;first title\x07");
+        TerminalTestAccess::output(backgroundTerminal, "\x1b]2;last title\x07");
+        while (PeekMessageW(&titleMessage, hwnd, SessionUpdate, SessionUpdate, PM_REMOVE)) {
+            DispatchMessageW(&titleMessage);
+        }
         AccessibilitySnapshot accessibility;
         window.readAccessibility(accessibility);
+        if (accessibility.items.size() >= 2 && (!GetUpdateRect(hwnd, nullptr, FALSE) ||
+            accessibility.items[1].name != L"Tab 1: last title")) {
+            std::fprintf(stderr, "Background tab update: invalidated=%d, title=%s\n",
+                         GetUpdateRect(hwnd, nullptr, FALSE), narrow(accessibility.items[1].name).c_str());
+        }
+        if (!require(GetUpdateRect(hwnd, nullptr, FALSE) && accessibility.items.size() >= 2 &&
+                     accessibility.items[1].name == L"Tab 1: last title",
+                     "Back-to-back background titles invalidate the window and update the accessible tab name")) return false;
         if (!require(accessibility.items.size() == 4 && accessibility.items[1].kind == AccessibleItem::Tab &&
                      accessibility.items[1].status == L"Error at 25%" &&
                      accessibility.items[2].selected && accessibility.items[3].kind == AccessibleItem::Pane,

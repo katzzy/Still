@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "terminal_graphics.h"
 #include "terminal_runtime.h"
 
 #include <wincrypt.h>
@@ -15,6 +16,11 @@ struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view text) {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
     }
+    template<class Work>
+    static auto imageJob(Terminal& terminal, Work work) {
+        std::unique_lock lock(terminal.terminalMutex_);
+        return TerminalGraphics::runImageJob(terminal, lock, std::move(work));
+    }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
         terminal.failResizeAttempts_ = attempts;
@@ -29,7 +35,23 @@ struct TerminalTestAccess {
         terminal.holdDeadline_ = GetTickCount64();
         terminal.failNextHoldRelease_ = true;
     }
-    static const auto& input(Terminal& terminal) { return terminal.input_; }
+    struct InputView {
+        const std::deque<Terminal::Input>& queue;
+        bool empty() const { return queue.empty(); }
+        size_t size() const { return queue.size(); }
+        const auto& front() const { return queue.front().bytes; }
+        const auto& back() const { return queue.back().bytes; }
+        const auto& operator[](size_t index) const { return queue[index].bytes; }
+    };
+    static InputView input(Terminal& terminal) { return {terminal.input_}; }
+    static size_t pendingInputBytes(Terminal& terminal) {
+        std::lock_guard lock(terminal.queueMutex_);
+        return terminal.inputBytes_ + terminal.writingBytes_;
+    }
+    static bool writingInput(Terminal& terminal) {
+        std::lock_guard lock(terminal.queueMutex_);
+        return terminal.writingBytes_ != 0;
+    }
     static PasteResult bulkInput(Terminal& terminal, std::string text) {
         return terminal.queueInput(std::move(text), Terminal::InputPriority::Bulk);
     }
@@ -107,10 +129,23 @@ void command(Terminal& term, std::wstring_view text) {
     key(term, GHOSTTY_KEY_ENTER);
 }
 
-void testShellIntegration(HWND window, Config config, Shell shell, const std::filesystem::path& dir, bool promptCursor) {
+std::wstring testPowerShell7(const Config& config) {
+    wchar_t fixture[32768]{};
+    const auto length = GetEnvironmentVariableW(L"STILL_TEST_PWSH", fixture, std::size(fixture));
+    if (length) {
+        require(length < std::size(fixture) && isProfileExecutable(fixture), "STILL_TEST_PWSH must point to a PowerShell 7 executable or alias");
+        return {fixture, length};
+    }
+    auto path = shellPath(Shell::PowerShell7, config);
+    if (path.empty()) std::cerr << "Skipping optional PowerShell 7 path (set STILL_TEST_PWSH to exercise an alias)\n";
+    return path;
+}
+
+void testShellIntegration(HWND window, Config config, Shell shell, const std::filesystem::path& dir, bool promptCursor,
+                          std::optional<std::wstring> executable = std::nullopt) {
     std::cerr << "Shell: " << narrow(shellName(shell)) << (promptCursor ? "\n" : " (prompt cursor off)\n");
     config.shellIntegrationCursor = promptCursor;
-    Terminal term(window, 27, config, dir.parent_path().wstring(), shell);
+    Terminal term(window, 27, config, dir.parent_path().wstring(), shell, nullptr, std::move(executable));
     term.resize(132, 18, 8, 16);
     term.start();
     const auto style = promptCursor ? GHOSTTY_CURSOR_STYLE_BAR : GHOSTTY_CURSOR_STYLE_BLOCK;
@@ -270,6 +305,9 @@ int runInputProbe() {
     if (requested == L"kitty" && !WriteFile(output, kitty, sizeof(kitty) - 1, &count, nullptr)) return 4;
     if (mode && !WriteFile(output, query, sizeof(query) - 1, &count, nullptr)) return 4;
     if (!WriteFile(output, ready, sizeof(ready) - 1, &count, nullptr)) return 4;
+    if (requested == L"interrupt") {
+        while (!std::filesystem::exists(L"input-read-ready")) Sleep(10);
+    }
     size_t matched = 0;
     for (INPUT_RECORD record{}; ReadConsoleInputW(input, &record, 1, &count);) {
         if (!count || record.EventType != KEY_EVENT) continue;
@@ -388,6 +426,39 @@ void testGraphicsTransport(HWND window, const Config& config, const std::filesys
     require(cursor == "1,1", "ConPTY synchronizes its cursor after the Sixel and iTerm2 images");
 }
 
+void testSlowImageJobs(HWND window, const Config& config) {
+    Terminal term(window, 10, config, L"");
+    enum class End { Resize, Timeout, Stop };
+    for (auto end : {End::Resize, End::Timeout, End::Stop}) {
+        struct Fixture {
+            std::atomic_bool entered{false}, released{false}, finished{false};
+        };
+        auto fixture = std::make_shared<Fixture>();
+        auto job = std::async(std::launch::async, [&term, fixture] {
+            return TerminalTestAccess::imageJob(term, [fixture](const std::atomic_bool& cancelled) {
+                fixture->entered = true;
+                while (!fixture->released && !cancelled) Sleep(1);
+                fixture->finished = true;
+                return std::vector<uint8_t>{42};
+            });
+        });
+        waitUntil([&] { return fixture->entered.load(); }, "Slow image work has reached its blocking call");
+        const auto start = GetTickCount64();
+        term.frame();
+        require(term.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a") == PasteResult::Queued,
+                "The window can use the terminal while the image worker is blocked");
+        if (end == End::Stop) term.stop();
+        if (end == End::Resize)
+            require(TerminalTestAccess::resizeGrid(term, 40, 8), "Resize while image work is active");
+        require(GetTickCount64() - start < 1000, "A slow image job does not hold the terminal lock");
+        if (end == End::Resize) fixture->released = true;
+        const auto wait = std::chrono::seconds(end == End::Timeout ? 5 : 1);
+        require(job.wait_for(wait) == std::future_status::ready && job.get().empty(),
+                "Image jobs cannot commit after resize, timeout or session stop");
+        waitUntil([&] { return fixture->finished.load(); }, "The worker observes cancellation or finishes normally");
+    }
+}
+
 void testInlineGraphics(HWND window, const Config& config) {
     Terminal term(window, 10, config, L"");
     require(TerminalTestAccess::resizeGrid(term, 20, 6), "Resize grid for inline graphics");
@@ -437,6 +508,19 @@ void testInlineGraphics(HWND window, const Config& config) {
           "R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07\x1b\\");
     require(term.frame().images().size() == 1 && term.frame().images()[0].pixels->bgra[0] == 255,
             "The OSC 1337 payload inside tmux DCS passthrough is decoded");
+    {
+        Terminal wrap(window, 11, config, L"");
+        require(TerminalTestAccess::resizeGrid(wrap, 4, 1), "Resize to one row for inline overwrite");
+        TerminalTestAccess::output(wrap,
+            "\x1b]1337;File=inline=1;width=4;height=1;preserveAspectRatio=0;doNotMoveCursor=1:"
+            "R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07");
+        require(wrap.frame().images().size() == 1, "The inline image covers the one-row grid");
+        TerminalTestAccess::output(wrap, "abcde");
+        require(wrap.frame().images().empty(), "Text wrapping on the bottom row clears overwritten pixels");
+        wrap.scroll(-1);
+        require(screen(wrap).starts_with(L"abcd") && wrap.frame().images().empty(),
+                "Scrollback cannot resurrect the overwritten image");
+    }
     write("\x1b[H\x1b[2J\x1b]1337;File=inline=1:invalid\x18ok");
     require(term.frame().images().empty() && screen(term).starts_with(L"ok"),
             "Cancelling an OSC 1337 transfer leaves subsequent output intact");
@@ -894,6 +978,65 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     }
 }
 
+void testFinishedDownload(HWND window, const Config& config) {
+    std::wstring module(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+    require(size && size < module.size(), "Resolve download probe executable");
+    module.resize(size);
+    LaunchProfile profile{L"Download probe", module, L"--download-probe", config.directory};
+    Terminal probe(window, 587, config, config.directory, std::nullopt, &profile);
+    probe.setVisible(false);
+    probe.start();
+    waitUntil([&] { return probe.finished(); }, "The background download probe exits");
+    require(probe.status() == L"Download probe exited (0).", "The child exits right after writing its download");
+    MSG update{};
+    while (PeekMessageW(&update, window, SessionUpdate, SessionUpdate, PM_REMOVE)) {}
+    probe.acknowledge();
+    probe.notifyPendingDownload();
+    require(PeekMessageW(&update, window, SessionUpdate, SessionUpdate, PM_REMOVE) && update.wParam == probe.id(),
+            "Selecting the finished session republishes its pending download");
+    const auto item = probe.takeDownload();
+    require(item && item->bytes == std::vector<uint8_t>{'A'} && !probe.takeDownload(),
+            "The finished session can deliver its download exactly once");
+}
+
+void testInputInterrupt(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    std::wstring module(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, module.data(), static_cast<DWORD>(module.size()));
+    require(size && size < module.size(), "Resolve input probe executable");
+    module.resize(size);
+    LaunchProfile profile{L"Slow input probe", module, L"--input-probe", scratch.wstring(),
+                          {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", L"interrupt"}}};
+    profile.keyboardMode = KeyboardMode::Vt;
+    Terminal probe(window, 92, config, profile.directory, std::nullopt, &profile);
+    probe.start();
+    waitUntil([&] { return screen(probe).find(L"STILL_INPUT_READY") != std::wstring::npos; },
+              "Slow reader waits at the gate after enabling bracketed paste");
+    TerminalTestAccess::output(probe, "\x1b[?2004h");
+    const std::wstring text(4 * 1024 * 1024, L'x');
+    require(probe.paste(text, false) == PasteResult::Queued, "Queue a large paste for the slow reader");
+    waitUntil([&] { return TerminalTestAccess::writingInput(probe); }, "The writer has started the large paste");
+    require(probe.key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued &&
+            probe.commitText(narrow(ProbeEnd)) == PasteResult::Queued, "Queue the interrupt and later input");
+    const auto gate = scratch / L"input-read-ready";
+    require(static_cast<bool>(std::ofstream(gate)), "Release the slow reader");
+    waitUntil([&] { return probe.finished(); }, "The interrupted child receives the following input");
+    require(probe.status() == L"Slow input probe exited (0)." && !TerminalTestAccess::pendingInputBytes(probe),
+            "Child exit releases all queued and in-flight bytes");
+    std::ifstream events(scratch / L"input-events.txt");
+    std::string received;
+    unsigned keyCode, keys, character, down, repeat;
+    while (events >> keyCode >> keys >> character >> down >> repeat) {
+        if (down && character && character < 128) received.append(repeat, static_cast<char>(character));
+    }
+    const auto begin = received.find("\x1b[200~");
+    const auto ctrlC = received.find('\x03');
+    require(begin != received.npos && ctrlC != received.npos && begin < ctrlC &&
+            std::string_view(received).substr(begin, ctrlC - begin).ends_with("\x1b[201~") &&
+            std::ranges::count(received, 'x') < std::ssize(text),
+            "The slow child receives the closing paste marker and Ctrl+C before the original payload ends");
+}
+
 void testInputProbes(HWND window, const Config& config, const std::filesystem::path& scratch) {
     for (const auto* mode : {L"on", L"off", L"kitty", L"vt-fallback"}) {
         std::wstring module(32768, L'\0');
@@ -1017,10 +1160,14 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
                 received[last + 1] == received[first + 1], "Native paste preserves blank and final lines");
     }
     for (const auto shell : {Shell::Cmd, Shell::PowerShell, Shell::PowerShell7}) {
-        if (shell == Shell::PowerShell7 && shellPath(shell, config).empty()) continue;
+        std::optional<std::wstring> executable;
+        if (shell == Shell::PowerShell7) {
+            executable = testPowerShell7(config);
+            if (executable->empty()) continue;
+        }
         Config nativeConfig = config;
         nativeConfig.shell = shell;
-        Terminal native(window, 9, nativeConfig, config.directory);
+        Terminal native(window, 9, nativeConfig, config.directory, shell, nullptr, std::move(executable));
         require(native.title() == shellName(shell), "The new session displays its shell name");
         native.resize(132, 24, 8, 16);
         native.start();
@@ -1057,6 +1204,19 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
 
 void testTerminalState(HWND window, const Config& config) {
     {
+        Terminal term(window, 95, config, config.directory);
+        TerminalTestAccess::output(term, "before\xe4\xb8");
+        term.clearScreen();
+        require(screen(term).starts_with(L"before"), "Clear waits for the incomplete UTF-8 scalar");
+        TerminalTestAccess::output(term, "\xad" "after");
+        require(screen(term).starts_with(L"after"), "Clear is applied between the completed scalar and later text");
+        TerminalTestAccess::output(term, "\x1b]2;split");
+        term.clearScreen();
+        TerminalTestAccess::output(term, " title\x07next");
+        require(term.title() == L"split title" && screen(term).starts_with(L"next"),
+                "Clear waits for a delegated control string and preserves its effect");
+    }
+    {
         Terminal input(window, 94, config, config.directory, Shell::Cmd);
         require(input.key(GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, {}, 0, 3) ==
                     PasteResult::Queued && TerminalTestAccess::input(input).back().ends_with(";3_"),
@@ -1070,10 +1230,13 @@ void testTerminalState(HWND window, const Config& config) {
         require(TerminalTestAccess::bulkInput(input, "y") == PasteResult::QueueFull, "Bulk input is item-bounded");
         require(input.key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued,
                 "Ctrl+C can enter a queue whose bulk item allowance is full");
+        require(TerminalTestAccess::input(input).size() == 4, "Ctrl+C discards queued paste and preserves earlier keys");
         const auto beforeReply = TerminalTestAccess::input(input).size();
         TerminalTestAccess::output(input, "\x1b[6n");
         require(TerminalTestAccess::input(input).size() == beforeReply + 1,
-                "A terminal reply can enter a queue whose bulk item allowance is full");
+                "A terminal reply is queued after the interrupted paste");
+        input.stop();
+        require(TerminalTestAccess::input(input).empty(), "Stopping immediately discards pending input");
     }
     {
         Terminal reflow(window, 7, config, config.directory);
@@ -1330,6 +1493,14 @@ void testTerminalProtocols(HWND window, const Config& config) {
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--download-probe") {
+        const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+        constexpr std::string_view download = "\x1b]1337;File=inline=0:QQ==\x07";
+        DWORD written{};
+        return SetConsoleMode(output, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING) &&
+            WriteFile(output, download.data(), static_cast<DWORD>(download.size()), &written, nullptr) &&
+            written == download.size() ? 0 : 1;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--input-probe") return runInputProbe();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--graphics-probe") return runGraphicsProbe();
     SmokeDeadline deadline;
@@ -1421,6 +1592,8 @@ int wmain(int argc, wchar_t** argv) {
             testKittyExtensions(window, config, scratch);
             testInlineGraphics(window, config);
             testInlineMedia(window, config);
+            testSlowImageJobs(window, config);
+            testFinishedDownload(window, config);
             testGraphicsTransport(window, config, scratch);
             std::filesystem::remove_all(scratch);
             DestroyWindow(window);
@@ -1444,7 +1617,12 @@ int wmain(int argc, wchar_t** argv) {
                 require(static_cast<bool>(profile), "Create a Bash login profile with an existing prompt hook");
             }
             for (const auto shell : {Shell::PowerShell, Shell::PowerShell7, Shell::Bash}) {
-                if (!shellPath(shell, config).empty()) testShellIntegration(window, config, shell, integrationDir, true);
+                if (shell == Shell::PowerShell7) {
+                    if (auto path = testPowerShell7(config); !path.empty())
+                        testShellIntegration(window, config, shell, integrationDir, true, std::move(path));
+                } else if (!shellPath(shell, config).empty()) {
+                    testShellIntegration(window, config, shell, integrationDir, true);
+                }
             }
             testShellIntegration(window, config, Shell::PowerShell, integrationDir, false);
             {
@@ -1472,6 +1650,7 @@ int wmain(int argc, wchar_t** argv) {
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
         testInputProbes(window, config, scratch);
+        testInputInterrupt(window, config, scratch);
         testTerminalState(window, config);
         testTerminalProtocols(window, config);
         {
@@ -1516,8 +1695,8 @@ int wmain(int argc, wchar_t** argv) {
                     "Interactive reserve remains available at the paste limit");
             TerminalTestAccess::output(buffered, "\x1b[5n");
             const auto& input = TerminalTestAccess::input(buffered);
-            require(input.size() == 4 && input[1] == "1234" && input[2] == "\r" && input[3] == "\x1b[0n",
-                    "Pastes, keyboard events and protocol replies share FIFO order");
+            require(input.size() == 4 && input[0] == "\x1b[0n" && input[2] == "1234" && input[3] == "\r",
+                    "A protocol reply can pass pending paste while the remaining input keeps its order");
             require(buffered.key(GHOSTTY_KEY_UNIDENTIFIED, 0, GHOSTTY_KEY_ACTION_PRESS, std::string(65537, 'a'))
                 == PasteResult::QueueFull && buffered.warning() != nullptr,
                 "Full interactive queue explicitly rejects input and produces a visible warning");
@@ -1724,7 +1903,8 @@ int wmain(int argc, wchar_t** argv) {
                 result = 1;
             }
         }
-        for (const auto& path : {invalidImage, gridReport, shellRc, scratch / L"input-events.txt", integrationDir, scratch}) {
+        for (const auto& path : {invalidImage, gridReport, shellRc, scratch / L"input-events.txt",
+                                 scratch / L"input-read-ready", integrationDir, scratch}) {
             std::error_code error;
             std::filesystem::remove(path, error);
             if (error) {

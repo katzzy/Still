@@ -96,7 +96,7 @@ public:
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return bellPending_.exchange(false); }
     TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
-    void applyLiveConfig(const Config& config, bool colorsChanged);
+    void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     struct ClipboardWrite {
         std::wstring text;
         ClipboardPolicy policy;
@@ -111,6 +111,7 @@ public:
         std::vector<uint8_t> bytes;
     };
     std::optional<Download> takeDownload();
+    void notifyPendingDownload();
     static bool hasCapacity() { return instances_ < 32; }
     void setVisible(bool visible) { visible_ = visible; }
     void acknowledge() { notified_ = false; }
@@ -119,6 +120,7 @@ public:
     const Frame& publishedFrame() const { return frame_; }
     UINT frameDelay() const;
     std::wstring title();
+    bool takeTitleChange() { return titleChanged_.exchange(false); }
     std::wstring directory();
     std::wstring retryDirectory();
     std::wstring status();
@@ -154,7 +156,7 @@ private:
     friend class TerminalGraphics;
     void run();
     void notify() noexcept;
-    enum class InputPriority { Bulk, Normal, Control, Reply };
+    enum class InputPriority { Bulk, Normal, Control, Reply, Interrupt };
     PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
     PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;
     PasteResult warnInputFull() noexcept;
@@ -176,6 +178,7 @@ private:
     void requestClipboardRead();
     void sendClipboardRead(std::wstring_view text);
     void clearSearchSelectionLocked();
+    void clearScreenLocked();
     struct Size {
         uint16_t columns = 80, rows = 24;
         uint32_t width = 8, height = 16;
@@ -215,7 +218,7 @@ private:
     Frame frame_;
     uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
-    uint64_t resizeGeneration_ = 0;
+    uint64_t resizeGeneration_ = 0, gridGeneration_ = 0;
     bool resizeMismatch_ = false;
     bool focused_ = false, focusReporting_ = false;
     bool snapshotBlocked_ = false;
@@ -227,10 +230,15 @@ private:
     std::thread worker_;
     std::mutex queueMutex_;
     std::condition_variable queued_;
-    std::deque<std::string> input_;
-    size_t inputBytes_ = 0;
-    bool writerStopped_ = false;
-    bool lastInputMotion_ = false;
+    struct Input {
+        std::string bytes;
+        InputPriority priority;
+        bool motion;
+    };
+    std::deque<Input> input_;
+    size_t inputBytes_ = 0, writingBytes_ = 0;
+    std::atomic_bool writerStopped_{false}, abortOutput_{false};
+    std::atomic_uint64_t pasteInterrupt_{0};
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
     std::atomic_bool stopping_{false}, done_{false}, notified_{false};
@@ -239,7 +247,7 @@ private:
     std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};
     std::atomic_bool visible_{true};
-    std::atomic_bool bellPending_{false};
+    std::atomic_bool bellPending_{false}, titleChanged_{false};
     bool bellEnabled_ = true;
     std::mutex clipboardMutex_;
     std::optional<ClipboardWrite> clipboardWrite_;

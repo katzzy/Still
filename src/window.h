@@ -151,7 +151,7 @@ public:
     ~Window();
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static void maintainWindows();
-    static bool applyConfig(const Config& config);
+    static bool applyConfig(const Config& config, Config* active = nullptr);
     static std::optional<Config> settingsConfig(HWND owner);
     static void showConfigStatus(const std::wstring& error);
     bool pretranslate(const MSG& message);

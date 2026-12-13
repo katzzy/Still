@@ -268,7 +268,7 @@ bool Graphics::setFont(float points, UINT dpi) {
     return true;
 }
 
-void Graphics::adoptFont(Graphics& prepared) {
+void Graphics::adoptFont(Graphics& prepared) noexcept {
     font_ = std::move(prepared.font_);
     fontAdvance_ = prepared.fontAdvance_;
     dpi_ = prepared.dpi_;
@@ -282,7 +282,7 @@ void Graphics::adoptFont(Graphics& prepared) {
     clearFontCaches();
 }
 
-void Graphics::clearFontCaches() {
+void Graphics::clearFontCaches() noexcept {
     glyphIndex_.clear();
     glyphs_.clear();
     shapingCache_.clear();

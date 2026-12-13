@@ -71,6 +71,37 @@ $Deps = if ($DependencyDirectory) { [IO.Path]::GetFullPath($DependencyDirectory)
 $Archive = Join-Path $Deps "$Asset.zip"
 $Build = if ($BuildDirectory) { [IO.Path]::GetFullPath($BuildDirectory) } else { Join-Path $Project 'build' }
 
+function Get-PackageSource {
+    # Hash the paths and contents that can be edited without changing HEAD.
+    $Commit = & git.exe -C $Project rev-parse --verify HEAD
+    if ($LASTEXITCODE -ne 0) { throw 'Packaging requires a Git checkout with a source commit.' }
+    $Status = @(& git.exe -C $Project -c core.quotepath=false status --porcelain --untracked-files=all)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the source status.' }
+    $Changes = @(& git.exe -C $Project diff --no-ext-diff --no-textconv --binary HEAD --)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read the source changes.' }
+    $Untracked = @(& git.exe -C $Project -c core.quotepath=false ls-files --others --exclude-standard)
+    if ($LASTEXITCODE -ne 0) { throw 'Could not list untracked source files.' }
+    $Contents = @($Untracked | ForEach-Object {
+        "$_ $((Get-FileHash -LiteralPath (Join-Path $Project $_) -Algorithm SHA256).Hash)"
+    })
+    [pscustomobject]@{ Commit = $Commit; Dirty = [bool]$Status.Count; Status = $Status
+                      Changes = $Changes; Untracked = $Contents }
+}
+
+if ($Package) {
+    $Dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $Project 'dist' }
+    $Dist = $Dist.TrimEnd('\', '/')
+    if ($Dist -match '^[a-zA-Z]:$' -or (Test-Path -LiteralPath $Dist)) {
+        throw "Package output already exists or is invalid. Use a fresh -OutputDirectory: $Dist"
+    }
+    $Parent = [IO.Directory]::GetParent($Dist)
+    if (!$Parent) { throw "Package output must have a parent directory: $Dist" }
+    $Source = Get-PackageSource
+}
+[void][IO.Directory]::CreateDirectory($Build)
+$BuildLock = [IO.File]::Open((Join-Path $Build '.still-build.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+
 $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
 if (!(Test-Path -LiteralPath $VsWhere -PathType Leaf)) {
     throw 'Install Visual Studio or Visual Studio Build Tools with the Desktop development with C++ workload.'
@@ -128,9 +159,27 @@ $ConptyRoot = Join-Path $Deps "$ConptyName-$ConptyVersion"
 $ConptyArchive = "$ConptyRoot.nupkg"
 $ConptyUrl = "https://api.nuget.org/v3-flatcontainer/$ConptyName/$ConptyVersion/$ConptyName.$ConptyVersion.nupkg"
 Get-VerifiedArchive $ConptyUrl $ConptyArchive $Conpty.archiveSha256
-New-Item -ItemType Directory -Force -Path $ConptyRoot | Out-Null
-& tar.exe -xf $ConptyArchive -C $ConptyRoot runtimes/win-x64/native/conpty.dll build/native/runtimes/x64/OpenConsole.exe
-if ($LASTEXITCODE -ne 0) { throw "Microsoft ConPTY extraction failed ($LASTEXITCODE)." }
+$ConptyFiles = [ordered]@{
+    'runtimes/win-x64/native/conpty.dll' = $Conpty.dllSha256
+    'build/native/runtimes/x64/OpenConsole.exe' = $Conpty.hostSha256
+}
+$ConptyLock = [IO.File]::Open("$ConptyRoot.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+    $Extract = $false
+    foreach ($Name in $ConptyFiles.Keys) {
+        $File = Join-Path $ConptyRoot $Name
+        if (!(Test-Path -LiteralPath $File -PathType Leaf) -or (Get-FileHash -LiteralPath $File).Hash -ne $ConptyFiles[$Name]) {
+            $Extract = $true
+        }
+    }
+    if ($Extract) {
+        New-Item -ItemType Directory -Force -Path $ConptyRoot | Out-Null
+        & tar.exe -xf $ConptyArchive -C $ConptyRoot @($ConptyFiles.Keys)
+        if ($LASTEXITCODE -ne 0) { throw "Microsoft ConPTY extraction failed ($LASTEXITCODE)." }
+    }
+} finally {
+    $ConptyLock.Dispose()
+}
 
 function Invoke-CMake([string[]]$Arguments) {
     & $CMake @Arguments
@@ -195,14 +244,16 @@ function Sign-Binary([string]$Path) {
 $AppVersion = (Get-Content -LiteralPath (Join-Path $Build 'still-version.txt') -Raw).Trim()
 $NumericVersion = ($AppVersion -split '-', 2)[0]
 $BaseName = "Still-Terminal-$AppVersion-win-x64"
-$Dist = if ($OutputDirectory) { [IO.Path]::GetFullPath($OutputDirectory) } else { Join-Path $Project 'dist' }
-$Bundle = Join-Path $Dist "$BaseName.zip"
-$Installer = Join-Path $Dist "$BaseName-setup.exe"
-$Checksums = Join-Path $Dist "SHA256SUMS-$AppVersion.txt"
-New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-$Staging = Join-Path $Build ('package-' + [Guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Path $Staging | Out-Null
+[void][IO.Directory]::CreateDirectory($Parent.FullName)
+$RunId = [Guid]::NewGuid().ToString('N')
+$PublishStage = Join-Path $Parent.FullName ".still-package-$RunId"
+$Staging = Join-Path $Build "package-$RunId"
+$Bundle = Join-Path $PublishStage "$BaseName.zip"
+$Installer = Join-Path $PublishStage "$BaseName-setup.exe"
+$Checksums = Join-Path $PublishStage "SHA256SUMS-$AppVersion.txt"
+$ProvenancePath = Join-Path $PublishStage "PROVENANCE-$AppVersion.json"
 try {
+    New-Item -ItemType Directory -Path $Staging, $PublishStage | Out-Null
     Invoke-CMake @('--install', $Build, '--config', 'Release', '--prefix', $Staging)
     Sign-Binary (Join-Path $Staging 'Still.exe')
     Compress-Archive -Path (Join-Path $Staging '*') -DestinationPath $Bundle -Force
@@ -214,21 +265,13 @@ try {
     $PayloadFiles = Join-Path $Build 'installer-files.iss'
     & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DStillNumericVersion=$NumericVersion" `
         "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
-        "/DPortableSha256=$PortableDigest" "/O$Dist" "/F$BaseName-setup" $InstallerScript
+        "/DPortableSha256=$PortableDigest" "/O$PublishStage" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
     Sign-Binary $Installer
-    $sourceCommit = $null
-    $sourceDirty = $null
-    if (Get-Command git -ErrorAction SilentlyContinue) {
-        $sourceCommit = git -C $Project rev-parse HEAD 2>$null
-        if ($LASTEXITCODE -eq 0) {
-            $sourceDirty = [bool](git -C $Project status --porcelain --untracked-files=normal)
-        }
-    }
     $provenance = [ordered]@{
         version = $AppVersion
-        sourceCommit = $sourceCommit
-        sourceDirty = $sourceDirty
+        sourceCommit = $Source.Commit
+        sourceDirty = $Source.Dirty
         compiler = (Get-Content -LiteralPath (Join-Path $Build 'still-compiler.txt') -Raw).Trim()
         inno = [ordered]@{
             banner = (& $InnoCompiler '/?' 2>&1 | Select-Object -First 1).ToString()
@@ -252,16 +295,32 @@ try {
         }
     }
     $provenance | ConvertTo-Json -Depth 5 |
-        Set-Content -LiteralPath (Join-Path $Dist "PROVENANCE-$AppVersion.json") -Encoding utf8
+        Set-Content -LiteralPath $ProvenancePath -Encoding utf8
     @($Bundle, $Installer) | ForEach-Object {
         $Hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
         "$Hash  $(Split-Path -Leaf $_)"
     } | Set-Content -LiteralPath $Checksums -Encoding ascii
+    & (Join-Path $PSScriptRoot 'verify-package.ps1') -Directory $PublishStage -RequireSigned:$RequireSigned
+    $SourceAfter = Get-PackageSource
+    if (($Source | ConvertTo-Json -Depth 3 -Compress) -cne ($SourceAfter | ConvertTo-Json -Depth 3 -Compress)) {
+        throw 'Source changed during the build or packaging. Rebuild from a stable checkout.'
+    }
+    # The same-volume directory rename publishes the whole set in one move.
+    # An existing destination, including one published concurrently, wins.
+    [IO.Directory]::Move($PublishStage, $Dist)
 } finally {
-    $ResolvedStage = (Resolve-Path -LiteralPath $Staging).Path
-    $ResolvedBuild = (Resolve-Path -LiteralPath $Build).Path.TrimEnd('\') + '\'
-    if ($ResolvedStage.StartsWith($ResolvedBuild, [StringComparison]::OrdinalIgnoreCase)) {
-        Remove-Item -LiteralPath $ResolvedStage -Recurse -Force
+    foreach ($Entry in @(@{ Path = $Staging; Root = $Build }, @{ Path = $PublishStage; Root = $Parent.FullName })) {
+        if (!(Test-Path -LiteralPath $Entry.Path -PathType Container)) { continue }
+        $Resolved = (Resolve-Path -LiteralPath $Entry.Path).Path
+        $Root = (Resolve-Path -LiteralPath $Entry.Root).Path.TrimEnd('\') + '\'
+        if ($Resolved.StartsWith($Root, [StringComparison]::OrdinalIgnoreCase)) {
+            Remove-Item -LiteralPath $Resolved -Recurse -Force
+        }
     }
 }
-$Bundle, $Installer, $Checksums
+foreach ($File in $Bundle, $Installer, $Checksums, $ProvenancePath) {
+    Join-Path $Dist (Split-Path -Leaf $File)
+}
+} finally {
+    $BuildLock.Dispose()
+}
