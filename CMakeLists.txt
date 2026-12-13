@@ -88,6 +88,10 @@ configure_file(src/shell_integration.h.in shell_integration.h @ONLY)
 
 option(STILL_ENABLE_ANALYSIS "Run MSVC static code analysis" OFF)
 option(STILL_FUZZ_ASAN "Build the configuration fuzz test with AddressSanitizer" OFF)
+set(STILL_MSVC_COMPILE_JOBS 1 CACHE STRING "Maximum concurrent MSVC compilations per target")
+if(NOT STILL_MSVC_COMPILE_JOBS MATCHES "^[1-9][0-9]*$" OR STILL_MSVC_COMPILE_JOBS GREATER 65536)
+  message(FATAL_ERROR "STILL_MSVC_COMPILE_JOBS must be between 1 and 65536.")
+endif()
 
 function(configure_still_compiler target)
   target_compile_features(${target} PRIVATE cxx_std_20)
@@ -97,6 +101,9 @@ function(configure_still_compiler target)
     $<$<COMPILE_LANGUAGE:CXX>:/W4>
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
     $<$<AND:$<COMPILE_LANGUAGE:CXX>,$<BOOL:${STILL_ENABLE_ANALYSIS}>>:/analyze>)
+  if(STILL_MSVC_COMPILE_JOBS GREATER 1)
+    target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:/MP${STILL_MSVC_COMPILE_JOBS}>)
+  endif()
   set_property(TARGET ${target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 endfunction()
 
