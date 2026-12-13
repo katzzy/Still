@@ -478,7 +478,7 @@ bool testPasteReview(HWND owner) {
             SendMessageW(edit, EM_SETSEL, 0, 0);
             SendMessageW(edit, WM_CHAR, L'\r', 1);
             SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"echo 已编辑\r\n"));
-            SendMessageW(dialog, WM_COMMAND, scenario.accept ? IDC_PASTE_SEND : IDCANCEL, 0);
+            SendMessageW(dialog, WM_COMMAND, scenario.accept ? IDC_REVIEW_ACCEPT : IDCANCEL, 0);
         });
         std::wstring draft(original);
         const Config config;
@@ -489,6 +489,42 @@ bool testPasteReview(HWND owner) {
             accepted != accept || draft != (accept ? edited : original)) return false;
     }
     return true;
+}
+
+bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto& requestClose) {
+    struct Scenario {
+        const wchar_t* heading;
+        bool accept;
+        bool valid = false;
+    } scenario{heading, accept};
+    static constexpr wchar_t property[] = L"Still.Test.CloseReview";
+    if (!SetPropW(owner, property, &scenario)) return false;
+    const auto timer = SetTimer(owner, 0x4243, USER_TIMER_MINIMUM, [](HWND owner, UINT, UINT_PTR id, DWORD) {
+        const auto dialog = GetWindow(owner, GW_ENABLEDPOPUP);
+        if (!dialog || dialog == owner || !GetDlgItem(dialog, IDC_REVIEW_ACCEPT)) return;
+        KillTimer(owner, id);
+        auto& scenario = *static_cast<Scenario*>(GetPropW(owner, property));
+        wchar_t heading[64]{};
+        GetWindowTextW(dialog, heading, static_cast<int>(std::size(heading)));
+        const auto cancel = GetDlgItem(dialog, IDCANCEL);
+        scenario.valid = std::wstring_view(heading) == scenario.heading &&
+            !IsWindowEnabled(owner) && GetFocus() == cancel;
+        if (!scenario.valid)
+            std::fprintf(stderr, "Close review title '%ls' expected '%ls', owner disabled=%d, Cancel focused=%d\n",
+                heading, scenario.heading, !IsWindowEnabled(owner), GetFocus() == cancel);
+        SendMessageW(owner, WM_CLOSE, 0, 0);
+        const auto button = GetDlgItem(dialog, scenario.accept ? IDC_REVIEW_ACCEPT : IDCANCEL);
+        if (scenario.accept) SetFocus(button);
+        MSG key{button, WM_KEYDOWN, static_cast<WPARAM>(scenario.accept ? VK_RETURN : VK_ESCAPE), 1};
+        if (!IsDialogMessageW(dialog, &key)) DispatchMessageW(&key);
+        PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+    });
+    if (timer) {
+        requestClose();
+        KillTimer(owner, timer);
+    }
+    RemovePropW(owner, property);
+    return scenario.valid;
 }
 
 bool testTerminalFonts(HWND hwnd) {
@@ -640,8 +676,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     };
     const UINT_PTR session = terminal.id();
     TerminalTestAccess::output(terminal, "\x1b]11;#202122\x07");
-    const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont=\r\nfont-size=15\r\npadding=7\r\nbackground=#102030\r\n[other]\r\nvalue=keep\r\n") &&
-                         await([] { return activeConfig()->points == 15 && activeConfig()->padding == 7; });
+    const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont=\r\nfont-size=15\r\npadding=7\r\n"
+                                    "background=#102030\r\nconfirm-close-surface=always\r\n[other]\r\nvalue=keep\r\n") &&
+        await([] {
+            return activeConfig()->points == 15 && activeConfig()->padding == 7 &&
+                   activeConfig()->confirmCloseSurface == ConfirmCloseSurface::Always;
+        });
     const auto oscColor = terminal.frame().background;
     const bool oscPreserved = oscColor == 0x202122;
     TerminalTestAccess::output(terminal, "\x1b]111\x07");
@@ -709,6 +749,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     if (simulateTimeout || graphicsOnly || configReload) options.shell = Shell::Cmd;
     Config config;
     config.directory = environment(L"SystemRoot");
+    config.confirmCloseSurface = ConfirmCloseSurface::Never;
     const auto hwnd = createWindow(options, config);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
@@ -772,7 +813,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
         if (configReload) {
-            const auto peerWindow = createWindow(options, Config{});
+            const auto peerWindow = createWindow(options, config);
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
@@ -797,6 +838,45 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                    require(testInlineCompositing(hwnd, window.graphics_, 0x000000, 0xffff00),
                            "Inline images preserve their pixels and split boundaries with high-contrast colors");
         }
+        const auto closeConfirmation = [&] {
+            const auto owner = createWindow({.shell = Shell::Cmd}, config);
+            if (!owner) return false;
+            auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
+            ShowWindow(owner, SW_SHOWNORMAL);
+            state.config_.confirmCloseSurface = ConfirmCloseSurface::Always;
+            state.split(false);
+            const auto pane = state.terminal()->id();
+            const bool split = state.sessions_.tabs_.front().root->first &&
+                testCloseReview(owner, L"Close this split?", false, [&] { state.closePane(); }) &&
+                state.terminal()->id() == pane &&
+                testCloseReview(owner, L"Close this split?", true, [&] { state.closePane(); }) &&
+                state.terminal()->id() != pane && !state.sessions_.tabs_.front().root->first;
+            state.newTab({}, Shell::Cmd);
+            const auto active = state.terminal()->id();
+            const bool tab = state.sessions_.tabs_.size() == 2 &&
+                testCloseReview(owner, L"Close this tab?", false, [&] { state.closeTab(0); }) &&
+                state.sessions_.tabs_.size() == 2 &&
+                testCloseReview(owner, L"Close this tab?", true, [&] { state.closeTab(0); }) &&
+                state.sessions_.tabs_.size() == 1 && state.terminal()->id() == active;
+            const auto close = [&] { SendMessageW(owner, WM_CLOSE, 0, 0); };
+            const bool closed = testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_ &&
+                testCloseReview(owner, L"Close this window?", true, [&] { state.closeTab(0); });
+            if (IsWindow(owner) && !state.destroyed_) {
+                state.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
+                close();
+            }
+            const auto deadline = GetTickCount64() + 3000;
+            while (IsWindow(owner) && GetTickCount64() < deadline) {
+                Window::maintainWindows();
+                Sleep(10);
+            }
+            const bool splitPassed = require(split, "Split close confirmation preserves or removes only the focused pane");
+            const bool tabPassed = require(tab, "Tab close confirmation can cancel or close an inactive tab");
+            const bool windowPassed = require(closed && !IsWindow(owner),
+                                              "Close confirmation precedes shutdown of the last tab");
+            return splitPassed && tabPassed && windowPassed;
+        };
+        if (!closeConfirmation()) return false;
         if (!require(testTerminalFonts(hwnd), "Terminal fonts preserve fixed grid metrics and diagnose fallback"))
             return false;
         if (!require(testProgrammingLigatures(hwnd),
@@ -805,6 +885,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         const auto startup = [&](LaunchOptions launch, const wchar_t* expectedProfile, const std::wstring& directory) {
             Config config;
             config.directory = environment(L"SystemRoot");
+            config.confirmCloseSurface = ConfirmCloseSurface::Never;
             config.defaultProfile = L"Build Tools";
             config.profiles.push_back({.name = config.defaultProfile, .executable = shellPath(Shell::Cmd, config),
                                        .directory = config.directory});

@@ -27,6 +27,7 @@ $ShellArguments = '-NoLogo -NoProfile -NoExit -ExecutionPolicy RemoteSigned -Fil
 [terminal]
 font=Consolas
 font-size=12
+confirm-close-surface=false
 
 [profile:Benchmark]
 executable=$Shell

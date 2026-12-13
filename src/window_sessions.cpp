@@ -127,11 +127,27 @@ void Window::retire(std::unique_ptr<Pane> item) {
     }
 }
 
+bool Window::needsCloseConfirmation(Pane& root) {
+    if (config_.confirmCloseSurface == ConfirmCloseSurface::Never) return false;
+    bool needsConfirmation = false;
+    visitLeaves(root, [&](Pane& pane) {
+        if (!needsConfirmation) needsConfirmation = pane.terminal->needsCloseConfirmation(config_.confirmCloseSurface);
+    });
+    return needsConfirmation;
+}
+
 void Window::closeTab(size_t index) {
-    if (index >= sessions_.tabs_.size()) return;
+    if (destroyed_ || closeReviewActive_ || index >= sessions_.tabs_.size()) return;
     if (sessions_.tabs_.size() == 1) {
         SendMessageW(window_, WM_CLOSE, 0, 0);
         return;
+    }
+    if (needsCloseConfirmation(*sessions_.tabs_[index].root)) {
+        const auto tabId = sessions_.tabs_[index].id;
+        if (!reviewClose(L"Close this tab?")) return;
+        const auto target = std::ranges::find(sessions_.tabs_, tabId, &Tab::id);
+        if (target == sessions_.tabs_.end()) return;
+        index = static_cast<size_t>(target - sessions_.tabs_.begin());
     }
     const bool closingActive = index == sessions_.active_;
     if (closingActive) beginSessionSwitch();
@@ -166,10 +182,17 @@ void Window::split(bool stacked) {
 }
 
 void Window::closePane() {
+    if (destroyed_ || closeReviewActive_) return;
     auto* leaf = focus();
     if (!leaf) return;
+    if (sessions_.tabs_[sessions_.active_].root.get() == leaf) { closeTab(sessions_.active_); return; }
+    if (needsCloseConfirmation(*leaf)) {
+        const auto session = leaf->terminal->id();
+        if (!reviewClose(L"Close this split?")) return;
+        leaf = focus();
+        if (!leaf || leaf->terminal->id() != session) return;
+    }
     auto& tab = sessions_.tabs_[sessions_.active_];
-    if (tab.root.get() == leaf) { closeTab(sessions_.active_); return; }
     beginSessionSwitch();
     auto remove = [&](auto&& visit, std::unique_ptr<Pane>& node) -> bool {
         if (node->terminal) return false;
@@ -218,7 +241,9 @@ void Window::retry(std::wstring directory) {
 }
 
 void Window::closeWindowSessions() {
-    if (destroyed_) return;
+    if (destroyed_ || closeReviewActive_) return;
+    if (std::ranges::any_of(sessions_.tabs_, [&](Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
+        !reviewClose(L"Close this window?")) return;
     destroyed_ = true;
     ++closingWindows;
     armShutdownDeadline();

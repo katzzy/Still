@@ -121,6 +121,7 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 | `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
 | `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。 |
 | `shell-integration-cursor` | `on` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `off` 可沿用 Shell 的光标样式。 |
+| `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
 
 ### 启动配置
 

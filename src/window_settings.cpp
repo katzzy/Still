@@ -24,6 +24,7 @@ constexpr const wchar_t* shells[] = {L"powershell", L"pwsh", L"cmd", L"bash", nu
 constexpr const wchar_t* presets[] = {L"mac", L"windows", L"tui", nullptr};
 constexpr const wchar_t* shiftEnter[] = {L"", L"ctrl-j", nullptr};
 constexpr const wchar_t* clipboardPolicies[] = {L"ask", L"allow", L"deny", nullptr};
+constexpr const wchar_t* confirmCloseModes[] = {L"true", L"false", L"always", nullptr};
 constexpr const wchar_t* profileClipboardPolicies[] = {L"", L"ask", L"allow", L"deny", nullptr};
 constexpr size_t ProfileEnvironment = 8;
 constexpr std::wstring_view TerminalSection = L"terminal";
@@ -53,6 +54,7 @@ constexpr Field terminal[] = {
     {L"kitty-image-previews", L"&Kitty image previews", L"on", toggle},
     {L"clipboard-read", L"Clipboard &read", L"ask", clipboardPolicies},
     {L"clipboard-write", L"Clipboard &write", L"allow", clipboardPolicies},
+    {L"confirm-close-surface", L"Confirm c&lose", L"true", confirmCloseModes},
 };
 constexpr Field profile[] = {
     {L"", L"&Name"}, {L"executable", L"&Executable"}, {L"arguments", L"&Arguments"}, {L"directory", L"&Folder"},
@@ -100,6 +102,13 @@ Text terminalValue(const Config& config, std::wstring_view key) {
     }
     if (key == L"input-mode") return config.keyboardMode == KeyboardMode::Vt ? L"vt" : L"native";
     if (key == L"bell") return toggleValue(config.bell);
+    if (key == L"confirm-close-surface") {
+        switch (config.confirmCloseSurface) {
+        case ConfirmCloseSurface::Running: return L"true";
+        case ConfirmCloseSurface::Never: return L"false";
+        case ConfirmCloseSurface::Always: return L"always";
+        }
+    }
     if (key == L"scroll-on-input") return toggleValue(config.scrollOnInput);
     if (key == L"scrollback-mib") return std::to_wstring(config.scrollback / (1024 * 1024));
     if (key == L"shell-integration") return toggleValue(config.shellIntegration);
@@ -117,6 +126,9 @@ const wchar_t* choiceLabel(std::wstring_view value) {
     if (value == L"ask") return L"Ask";
     if (value == L"allow") return L"Allow";
     if (value == L"deny") return L"Deny";
+    if (value == L"true") return L"When a command may be running";
+    if (value == L"false") return L"Never";
+    if (value == L"always") return L"Always for active sessions";
     if (value == L"native") return L"Native";
     if (value == L"vt") return L"VT";
     if (value == L"mac") return L"Still";
@@ -608,8 +620,8 @@ private:
         } else if (page == Page::Terminal) {
             specs = terminal;
             buildFields(43);
-            control(L"Static", L"Scrollback, integration, image capability and clipboard permissions apply to new sessions.",
-                    -1, 0, ContentLeft, 244, 295, 25);
+            control(L"Static", L"Scrollback, shell integration, images, and clipboard settings apply to new sessions.",
+                    -1, 0, ContentLeft, 252, 302, 13);
         } else if (page == Page::Profiles) {
             buildProfiles();
         } else if (page == Page::Shortcuts) {

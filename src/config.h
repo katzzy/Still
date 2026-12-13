@@ -12,6 +12,7 @@ enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class KeyboardMode { Native, Vt };
+enum class ConfirmCloseSurface { Running, Never, Always };
 enum class ClipboardPolicy { Ask, Allow, Deny };
 constexpr const wchar_t* clipboardPolicyName(ClipboardPolicy policy) {
     switch (policy) {
@@ -62,6 +63,7 @@ struct Config : SessionConfig {
     uint32_t background = 0x15171b;
     uint32_t foreground = 0xe2e4e9;
     ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
+    ConfirmCloseSurface confirmCloseSurface = ConfirmCloseSurface::Running;
     Settings shortcuts;
     std::vector<LaunchProfile> profiles;
     std::wstring defaultProfile;

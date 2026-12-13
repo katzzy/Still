@@ -21,6 +21,7 @@ clipboard-write=allow
 title-report=off
 shell-integration=on
 shell-integration-cursor=on
+confirm-close-surface=true
 default-profile=
 
 ; Use shortcut-style=tui to leave Alt letter keys and Shift+PageUp/PageDown to apps.

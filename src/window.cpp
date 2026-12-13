@@ -778,7 +778,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
     switch (message) {
     case ShellChosen: {
-        if (destroyed_ || lparam != configGeneration) return 0;
+        if (destroyed_ || closeReviewActive_ || lparam != configGeneration) return 0;
         if (wparam == ShowSettings) openConfig();
         else if (wparam == AddGitBash) {
             if (locateBash()) newTab({}, Shell::Bash);
@@ -1164,6 +1164,7 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage);
         if (message == WM_CREATE) return -1;
+        if (message == WM_CLOSE) return 0;
         if (message == WM_PAINT) {
             self->graphicsFailure();
             return 0;
