@@ -1,4 +1,5 @@
 #include "terminal.h"
+#include "terminal_graphics.h"
 #include "terminal_runtime.h"
 #include "diagnostics.h"
 #include "shell_integration.h"
@@ -101,13 +102,19 @@ void Terminal::start() {
         worker_ = std::thread([this] {
             try { run(); }
             catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
+            stopWriter();
             // Run's local process, console and pipe owners are gone before the GUI may join.
-            done_ = true;
+            {
+                std::lock_guard lock(terminalMutex_);
+                terminalGraphics_->endOutput(*this);
+                done_ = true;
+            }
             notify();
         });
     }
     catch (...) {
         diagnoseException(DiagnosticOperation::SessionWorker, id_);
+        stopWriter();
         ioFailed_ = true;
         done_ = true;
         notify();
@@ -115,7 +122,10 @@ void Terminal::start() {
 }
 
 void Terminal::stop() {
-    if (!stopping_.exchange(true)) stopTime_ = GetTickCount64();
+    if (!stopping_.exchange(true)) {
+        stopTime_ = GetTickCount64();
+        stopWriter();
+    }
     if (control_) SetEvent(control_);
 }
 
@@ -150,11 +160,15 @@ void Terminal::run() {
         return;
     }
 
+    const bool alias = (profile_ || shell_ == Shell::PowerShell7) && isAppExecutionAlias(executable);
     auto reportLaunchError = [&](DWORD error) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
         if (error == ERROR_DIRECTORY || !directoryExists(initialDirectory_)) {
             finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
+        } else if (alias && !profile_ && shell_ == Shell::PowerShell7) {
+            finish(L"Could not start the PowerShell 7 app execution alias" + detail +
+                   L" Enable the PowerShell alias in Windows Settings or install PowerShell 7.");
         } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
             finish(L"The " + name + L" executable was not found" + detail, executableRecovery);
         } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
@@ -163,7 +177,6 @@ void Terminal::run() {
             finish(L"Could not start " + name + detail);
         }
     };
-    const bool alias = (profile_ || shell_ == Shell::PowerShell7) && isAppExecutionAlias(executable);
     const bool batch = profile_ && isBatchScript(executable);
     auto application = executable;
     if (batch) {
@@ -307,7 +320,6 @@ void Terminal::run() {
 
     std::thread reader;
     std::thread writer;
-    std::atomic_bool abortRead{false};
     bool started = false;
     const auto signalIoFailure = [&] {
         ioFailed_ = true;
@@ -328,12 +340,12 @@ void Terminal::run() {
             const bool trace = benchmarkStagesEnabled();
             DWORD count = 0;
             ULONGLONG nextBackgroundUpdate = 0;
-            while (!abortRead) {
+            while (!abortOutput_) {
                 const bool read = ReadFile(outputRead.value, buffer.data(),
                                            static_cast<DWORD>(buffer.size()), &count, nullptr);
                 if (!read || !count) {
                     const auto code = read ? ERROR_BROKEN_PIPE : GetLastError();
-                    if (!abortRead) reportPipeFailureIfRunning(DiagnosticOperation::ReadOutput, readError_, code);
+                    if (!abortOutput_) reportPipeFailureIfRunning(DiagnosticOperation::ReadOutput, readError_, code);
                     return;
                 }
 #ifdef STILL_SMOKE_TESTS
@@ -366,30 +378,59 @@ void Terminal::run() {
         }
         });
         writer = std::thread([&] { try {
-            for (;;) {
-                std::string bytes;
-                {
-                    std::unique_lock lock(queueMutex_);
-                    queued_.wait(lock, [&] { return writerStopped_ || !input_.empty(); });
-                    if (writerStopped_) return;
-                    bytes = std::move(input_.front());
-                    input_.pop_front();
-                    if (input_.empty()) lastInputMotion_ = false;
-                }
-                for (size_t sent = 0; sent < bytes.size() && !stopping_;) {
+            const auto write = [&](std::string_view data) {
+                while (!data.empty() && !writerStopped_) {
                     DWORD count = 0;
-                    const bool written = WriteFile(inputWrite.value, bytes.data() + sent,
-                                                   static_cast<DWORD>(std::min<size_t>(4096, bytes.size() - sent)),
+                    const bool written = WriteFile(inputWrite.value, data.data(), static_cast<DWORD>(data.size()),
                                                    &count, nullptr);
                     if (!written || !count) {
                         reportPipeFailureIfRunning(DiagnosticOperation::WriteInput, writeError_,
                                                    written ? ERROR_BROKEN_PIPE : GetLastError());
-                        return;
+                        return false;
                     }
-                    sent += count;
+                    data.remove_prefix(count);
                 }
-                std::lock_guard lock(queueMutex_);
-                inputBytes_ -= bytes.size();
+                return data.empty();
+            };
+            for (;;) {
+                Input input{};
+                uint64_t interrupt = 0;
+                {
+                    std::unique_lock lock(queueMutex_);
+                    queued_.wait(lock, [&] { return writerStopped_ || !input_.empty(); });
+                    if (writerStopped_) return;
+                    input = std::move(input_.front());
+                    input_.pop_front();
+                    writingBytes_ = input.bytes.size();
+                    inputBytes_ -= writingBytes_;
+                    interrupt = pasteInterrupt_;
+                }
+                struct AccountWrite {
+                    Terminal& session;
+                    ~AccountWrite() {
+                        std::lock_guard lock(session.queueMutex_);
+                        session.writingBytes_ = 0;
+                    }
+                } account{*this};
+                std::string_view bytes = input.bytes;
+                constexpr std::string_view begin = "\x1b[200~", end = "\x1b[201~";
+                const bool paste = input.priority == InputPriority::Bulk;
+                const bool bracketed = paste && bytes.starts_with(begin) && bytes.ends_with(end);
+                if (paste && pasteInterrupt_ != interrupt) continue;
+                if (bracketed) {
+                    if (!write(begin)) return;
+                    bytes.remove_prefix(begin.size());
+                    bytes.remove_suffix(end.size());
+                }
+                while (!bytes.empty() && (!paste || pasteInterrupt_ == interrupt)) {
+                    auto length = std::min<size_t>(4096, bytes.size());
+                    // Cancellation can occur between chunks, so keep each UTF-8 scalar whole.
+                    if (paste) while (length < bytes.size() && (static_cast<uint8_t>(bytes[length]) & 0xc0) == 0x80) --length;
+                    if (!length) length = std::min<size_t>(4096, bytes.size());
+                    if (!write(bytes.substr(0, length))) return;
+                    bytes.remove_prefix(length);
+                }
+                if (bracketed && !write(end)) return;
             }
         } catch (...) {
             diagnoseException(DiagnosticOperation::WriteInput, id_);
@@ -424,7 +465,6 @@ void Terminal::run() {
     DWORD exitCode = 0;
     const bool exited = WaitForSingleObject(process.value, 0) == WAIT_OBJECT_0 &&
                         GetExitCodeProcess(process.value, &exitCode);
-    stop();
     stopWriter();
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
     job.reset();
@@ -434,7 +474,7 @@ void Terminal::run() {
     // Windows 10 can block here until the output pipe is drained by the reader.
     if (!reader.joinable() || ioFailed_) {
         if (reader.joinable()) {
-            abortRead = true;
+            abortOutput_ = true;
             cancelIoAndJoin(reader);
         }
         outputRead.reset();
@@ -444,7 +484,7 @@ void Terminal::run() {
     if (reader.joinable()) {
         // The console close can return before the output writer reaches EOF.
         if (WaitForSingleObject(reader.native_handle(), 1000) == WAIT_TIMEOUT) {
-            abortRead = true;
+            abortOutput_ = true;
             cancelIoAndJoin(reader);
         } else {
             reader.join();
@@ -473,6 +513,7 @@ bool Terminal::resizeGrid(Size size) {
     if (ghostty_terminal_resize(terminal_, size.columns, size.rows, size.width, size.height) != GHOSTTY_SUCCESS)
         return false;
     appliedSize_ = size;
+    ++gridGeneration_;
     return true;
 }
 

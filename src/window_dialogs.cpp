@@ -184,8 +184,8 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
             const bool reading = review.action == ReviewAction::ClipboardRead;
             SetDlgItemTextW(dialog, IDC_REVIEW_HEADING, reading ? L"Allow clipboard read?" : L"Allow clipboard write?");
             SetDlgItemTextW(dialog, IDC_REVIEW_NOTE, reading
-                ? L"The program in this pane will receive this clipboard text."
-                : L"The program in this pane will replace the Windows clipboard.");
+                ? L"The program in this pane will receive the full clipboard text."
+                : L"The text below will replace the entire Windows clipboard.");
             SetDlgItemTextW(dialog, IDC_REVIEW_ACCEPT, L"&Allow once");
             SetDlgItemTextW(dialog, IDCANCEL, L"&Deny");
         }
@@ -288,7 +288,8 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
     return TRUE;
 }
 
-static bool showReview(HWND owner, std::wstring& text, const Config& config, float points, ReviewAction action) {
+static bool showReview(HWND owner, std::wstring_view text, const Config& config, float points, ReviewAction action,
+                       std::wstring* edited = nullptr) {
     ReviewDialog review(config, points);
     review.action = action;
     auto& draft = review.text;
@@ -308,12 +309,12 @@ static bool showReview(HWND owner, std::wstring& text, const Config& config, flo
     }
     if (action != ReviewAction::Paste) return result == IDOK;
     if (result != IDOK || draft.empty()) return false;
-    text = std::move(draft);
+    *edited = std::move(draft);
     return true;
 }
 
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points) {
-    return showReview(owner, text, config, points, ReviewAction::Paste);
+    return showReview(owner, text, config, points, ReviewAction::Paste, &text);
 }
 
 bool Window::reviewClose(const wchar_t* heading) {
@@ -331,12 +332,10 @@ bool Window::reviewClose(const wchar_t* heading) {
 
 bool Window::reviewClipboard(std::wstring_view text, bool reading) {
     const auto owner = window_;
-    auto preview = std::wstring(text.substr(0, 8192));
-    if (preview.size() < text.size()) preview += L"\n…";
     clipboardReviewActive_ = true;
     bool allowed = false;
     try {
-        allowed = showReview(owner, preview, config_, points_,
+        allowed = showReview(owner, text, config_, points_,
                              reading ? ReviewAction::ClipboardRead : ReviewAction::ClipboardWrite);
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage);

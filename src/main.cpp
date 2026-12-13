@@ -9,7 +9,7 @@ using namespace still;
 namespace {
 std::optional<std::wstring> availableShellPath(Shell shell, const Config& config) {
     auto path = shellPath(shell, config);
-    if (shell == Shell::PowerShell7 ? path.empty() : !isWindowsExecutable(path)) return std::nullopt;
+    if (!isWindowsExecutable(path)) return std::nullopt;
     return path;
 }
 
@@ -39,6 +39,8 @@ void showCommandLineMessage(const std::wstring& message, bool error) {
 std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
     if (options.shell) {
         options.executable = availableShellPath(*options.shell, config);
+        if (!options.executable && *options.shell == Shell::PowerShell7)
+            if (auto alias = powerShell7Alias(); !alias.empty()) options.executable = std::move(alias);
         if (!options.executable) return std::wstring(L"Shell is unavailable: ") + shellName(*options.shell);
     }
     if (options.profile.empty()) return {};

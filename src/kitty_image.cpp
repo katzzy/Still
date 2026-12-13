@@ -78,8 +78,9 @@ std::vector<uint8_t> inflateKittyImage(std::span<const uint8_t> input, size_t ex
     return checksum == ((b << 16) | a) ? std::move(output) : std::vector<uint8_t>{};
 }
 
-std::vector<uint8_t> readKittyImage(std::string_view utf8Path, unsigned offset, unsigned size, bool temporary) {
-    if (utf8Path.empty() || utf8Path.size() > 32767 || utf8Path.find('\0') != utf8Path.npos) return {};
+std::vector<uint8_t> readKittyImage(std::string_view utf8Path, unsigned offset, unsigned size, bool temporary,
+                                    const std::atomic_bool& cancelled) {
+    if (cancelled || utf8Path.empty() || utf8Path.size() > 32767 || utf8Path.find('\0') != utf8Path.npos) return {};
     auto local = widen(utf8Path);
     std::replace(local.begin(), local.end(), L'/', L'\\');
     if (!localPath(local) || (temporary && !tempFile(local))) return {};
@@ -90,7 +91,7 @@ std::vector<uint8_t> readKittyImage(std::string_view utf8Path, unsigned offset, 
         file.value = nullptr;
         return {};
     }
-    if (GetFileType(file.value) != FILE_TYPE_DISK) return {};
+    if (cancelled || GetFileType(file.value) != FILE_TYPE_DISK) return {};
     std::wstring resolved(32768, L'\0');
     const auto count = GetFinalPathNameByHandleW(file.value, resolved.data(), static_cast<DWORD>(resolved.size()),
                                                 FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
@@ -104,9 +105,11 @@ std::vector<uint8_t> readKittyImage(std::string_view utf8Path, unsigned offset, 
     const auto available = static_cast<uint64_t>(length.QuadPart - position.QuadPart);
     const auto toRead = size ? size : available;
     if (toRead > available || toRead > ImageBytesPerSession) return {};
+    if (cancelled) return {};
     std::vector<uint8_t> result(static_cast<size_t>(toRead));
     DWORD read = 0;
     if (!ReadFile(file.value, result.data(), static_cast<DWORD>(toRead), &read, nullptr) || read != toRead) return {};
+    if (cancelled) return {};
     if (temporary) {
         FILE_DISPOSITION_INFO remove{TRUE};
         SetFileInformationByHandle(file.value, FileDispositionInfo, &remove, sizeof(remove));
