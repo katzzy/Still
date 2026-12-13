@@ -42,6 +42,12 @@ struct ScrollbarLayout {
     RECT track{}, thumb{};
 };
 
+inline Terminal* findSession(const Pane& pane, UINT_PTR id) {
+    if (pane.terminal) return pane.terminal->id() == id ? pane.terminal.get() : nullptr;
+    if (auto* first = findSession(*pane.first, id)) return first;
+    return findSession(*pane.second, id);
+}
+
 template <typename Visit>
 void visitLeaves(Pane& pane, const Visit& visit) {
     if (pane.terminal) visit(pane);
@@ -109,8 +115,9 @@ struct ShortcutBinding {
 };
 
 struct PopupMenu;
-std::vector<ShortcutBinding> readBindings(const Settings& settings);
-std::wstring shortcutConfigError(const Settings& settings);
+std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured);
+std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error = nullptr);
+std::wstring shortcutConfigError(const Config& config);
 std::wstring_view shortcutName(size_t index);
 std::wstring shortcutChord(WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods);
@@ -151,7 +158,8 @@ public:
     ~Window();
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static void maintainWindows();
-    static bool applyConfig(const Config& config, Config* active = nullptr);
+    static bool applyConfig(const Config& config, Config* active = nullptr,
+                            const std::vector<ShortcutBinding>* bindings = nullptr);
     static std::optional<Config> settingsConfig(HWND owner);
     static void showConfigStatus(const std::wstring& error);
     bool pretranslate(const MSG& message);
@@ -177,7 +185,7 @@ private:
                 const LaunchProfile* profile = nullptr, std::optional<std::wstring> executable = std::nullopt);
     void openShellMenu();
     void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7,
-                           bool hasCodex = false, bool hasClaude = false) const;
+                           bool hasCodex = false, bool hasClaude = false, bool hasPowerShell7Alias = false) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
     bool needsCloseConfirmation(Pane& root);
@@ -188,6 +196,7 @@ private:
     void cyclePane(int direction);
     void focusPane(Pane* pane);
     void layout();
+    void layoutChrome(int width);
     void layoutPane(Pane& pane, RECT area);
     RECT paneContent(const Pane& pane) const;
     ScrollbarLayout scrollbarLayout(const Pane& pane) const;
@@ -237,6 +246,17 @@ private:
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
     void cancelPaste();
+    struct PendingClipboardRead {
+        std::shared_ptr<ClipboardReadRequest> request;
+        std::optional<ClipboardPolicy> policy;
+        UINT_PTR session;
+        ULONGLONG deadline;
+        bool timerFallback;
+    };
+    PendingClipboardRead takeClipboardRead();
+    static bool ownsWindow(HWND owner, const Window* expected);
+    Terminal* focusedSession(UINT_PTR id);
+    bool clipboardTimerFallback() const { return clipboardRead_ && clipboardRead_->timerFallback; }
     void startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy = std::nullopt);
     void replyClipboardRead(UINT_PTR session, std::wstring_view text = {});
     void handleClipboardRequests(Terminal& requester, bool foreground);
@@ -245,7 +265,7 @@ private:
     bool locateBash();
     void retry(std::wstring directory = {});
     void recover();
-    void readAccessibility(AccessibilitySnapshot& snapshot, bool includeText = false);
+    void readAccessibility(AccessibilitySnapshot& snapshot);
     void toggleSearch(bool show);
     void setSearchFont();
     uint32_t searchColor(unsigned amount, int systemColor) const;
@@ -260,9 +280,7 @@ private:
 
     HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
     HFONT searchFont_{};
-    HBRUSH searchBrush_{};
     RECT searchField_{}, searchResult_{};
-    bool searchHighContrast_ = false;
     Config config_;
     std::vector<ShortcutBinding> bindings_;
     Graphics graphics_;
@@ -280,13 +298,9 @@ private:
     bool highContrast_ = false, animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
     ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
-    std::shared_ptr<ClipboardReadRequest> clipboardRead_;
-    std::optional<ClipboardPolicy> clipboardProtocolRead_;
+    std::optional<PendingClipboardRead> clipboardRead_;
     bool clipboardReviewActive_ = false;
     bool closeReviewActive_ = false;
-    ULONGLONG clipboardDeadline_ = 0;
-    UINT_PTR clipboardSession_ = 0;
-    bool clipboardTimerFallback_ = false;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
     int graphicsFailures_ = 0;

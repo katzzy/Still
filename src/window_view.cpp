@@ -356,11 +356,11 @@ void Window::updateAccessibility() {
     accessibilityPending_ = false;
     if (destroyed_) return;
     auto snapshot = std::make_shared<AccessibilitySnapshot>();
-    readAccessibility(*snapshot, true);
+    readAccessibility(*snapshot);
     publishAccessibility(accessibility_, std::move(snapshot));
 }
 
-void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText) {
+void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
     POINT origin{};
     ClientToScreen(window_, &origin);
     const bool visible = IsWindowVisible(window_) && !IsIconic(window_);
@@ -399,7 +399,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot, bool includeText
             item.scrollPercent = 100. * std::min(scroll.offset, last) / last;
             item.scrollViewSize = 100. * scroll.len / scroll.total;
         }
-        if (includeText && !IsRectEmpty(&item.screen)) {
+        if (!IsRectEmpty(&item.screen)) {
             auto text = std::make_shared<AccessibleText>();
             text->viewport = screenRect(paneContent(pane));
             text->origin = {item.screen.left + padding(), item.screen.top + padding()};

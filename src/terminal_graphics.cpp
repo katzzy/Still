@@ -18,8 +18,11 @@ unsigned dimension(std::string_view value, unsigned cell, unsigned extent) {
     return static_cast<unsigned>(std::min<uint64_t>(uint64_t{number(value)} * cell, extent));
 }
 
-std::vector<uint8_t> decodeFileParts(std::string_view encoded) {
+std::vector<uint8_t> decodeFileParts(std::string_view encoded, bool multipart, const std::atomic_bool& cancelled) {
+    if (cancelled) return {};
+    if (!multipart) return base64(encoded);
     std::vector<uint8_t> data;
+    data.reserve(std::min(encoded.size() / 4 * 3, still::ImageBytesPerSession));
     while (encoded.find_first_not_of(" \t\r\n") != encoded.npos) {
         const auto padding = encoded.find('=');
         auto length = encoded.size();
@@ -27,10 +30,7 @@ std::vector<uint8_t> decodeFileParts(std::string_view encoded) {
             length = padding + 1;
             if (length < encoded.size() && encoded[length] == '=') ++length;
         }
-        auto bytes = base64(encoded.substr(0, length));
-        if (bytes.empty() || bytes.size() > still::ImageBytesPerSession - data.size()) return {};
-        if (data.empty()) data = std::move(bytes);
-        else data.insert(data.end(), bytes.begin(), bytes.end());
+        if (cancelled || !appendBase64(data, encoded.substr(0, length))) return {};
         encoded.remove_prefix(length);
     }
     return data;
@@ -376,7 +376,7 @@ void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, s
         sequence.remove_prefix(5);
         if (sequence.find(':') == sequence.npos) return;
         const auto args = part(sequence, ':');
-        inlineImage(session, args, sequence, false, lock);
+        inlineImage(session, args, sequence, sequence_, false, lock);
     } else if (sequence.starts_with("MultipartFile=")) {
         sequence.remove_prefix(14);
         if (sequence.size() > 4096) transfer_.reset();
@@ -388,12 +388,12 @@ void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, s
         else transfer_->payload.append(sequence);
     } else if (sequence == "FileEnd" && transfer_) {
         auto completed = std::exchange(transfer_, std::nullopt);
-        inlineImage(session, completed->options, completed->payload, true, lock);
+        inlineImage(session, completed->options, completed->payload, completed->payload, true, lock);
     }
 }
 
 void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std::string_view payload,
-                                   bool multipart, std::unique_lock<std::mutex>& lock) {
+                                   std::string& storage, bool multipart, std::unique_lock<std::mutex>& lock) {
     std::string_view widthValue, heightValue, name;
     bool display = false, preserve = true, keepCursor = false;
     while (!args.empty()) {
@@ -406,10 +406,21 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         else if (key == "doNotMoveCursor") keepCursor = option == "1";
         else if (key == "name") name = option;
     }
-    auto decoded = multipart ? decodeFileParts(payload) : base64(payload);
-    if (decoded.empty()) return;
+    if (payload.empty() || payload.size() > EncodedLimit) return;
     if (!display) {
-        if (session.download_) return;
+        if (session.download_ || session.stopping_ || session.abortOutput_) return;
+        // Bounded CPU-only decode on the output reader. A busy image decoder
+        // does not consume the download slot or change the order of the stream.
+        std::vector<uint8_t> decoded;
+        lock.unlock();
+        try {
+            decoded = decodeFileParts(payload, multipart, session.stopping_);
+        } catch (...) {
+            lock.lock();
+            throw;
+        }
+        lock.lock();
+        if (decoded.empty() || session.stopping_ || session.abortOutput_) return;
         const auto filename = name.size() <= 1024 ? base64(name) : std::vector<uint8_t>{};
         auto label = widen(still::view({filename.data(), filename.size()}));
         for (auto& c : label) {
@@ -421,7 +432,14 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         session.notify();
         return;
     }
-    auto [image, animated] = runImageJob(session, lock, [bytes = std::move(decoded)](const std::atomic_bool& cancelled) {
+    const auto& size = session.appliedSize_;
+    const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
+    auto width = dimension(widthValue, size.width, maxWidth), height = dimension(heightValue, size.height, maxHeight);
+    const auto offset = static_cast<size_t>(payload.data() - storage.data());
+    auto [image, animated] = runImageJob(session, lock,
+        [encoded = std::move(storage), offset, multipart](const std::atomic_bool& cancelled) {
+        auto bytes = decodeFileParts(std::string_view(encoded).substr(offset), multipart, cancelled);
+        if (bytes.empty() || cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
         still::AnimatedRaster animation;
         const auto signature = still::view({bytes.data(), bytes.size()});
         if (signature.starts_with("GIF")) animation = still::decodeAnimation(bytes);
@@ -434,9 +452,6 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         return std::pair{std::move(raster), std::move(animation)};
     });
     if (image.bgra.empty()) return;
-    const auto& size = session.appliedSize_;
-    const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
-    auto width = dimension(widthValue, size.width, maxWidth), height = dimension(heightValue, size.height, maxHeight);
     const auto scaleWidth = [&](unsigned h) {
         return static_cast<unsigned>(std::max<uint64_t>(1, uint64_t{h} * image.width / image.height));
     };

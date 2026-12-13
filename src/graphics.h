@@ -17,7 +17,10 @@ public:
     Graphics(const Graphics&) = delete;
     Graphics& operator=(const Graphics&) = delete;
     bool initialize(HWND window, const Config& config, bool allowFontFallback = true);
+    bool prepareFont(const Config& config, UINT dpi, bool allowFontFallback);
     void adoptFont(Graphics& prepared) noexcept;
+    Microsoft::WRL::ComPtr<IDWriteTextLayout> previewLayout(std::wstring_view text);
+    void drawPreview(HDC dc, RECT area, int inset, uint32_t background, uint32_t foreground, IDWriteTextLayout* layout);
     bool setFont(float points, UINT dpi);
     bool begin(UINT width, UINT height, uint32_t background);
     bool end(LONGLONG* presentStart = nullptr);
@@ -44,6 +47,7 @@ public:
 
 private:
     void clearFontCaches() noexcept;
+    bool createTypography(IDWriteTypography** typography, bool ligatures);
     friend struct GraphicsTestAccess;
     struct PaneSurface {
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
@@ -109,6 +113,7 @@ private:
     Microsoft::WRL::ComPtr<IDWriteTypography> ligatureTypography_;
     std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4> mono_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
+    Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> previewTarget_;
     Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_;

@@ -10,11 +10,8 @@ namespace { UINT_PTR nextSession = 0; }
 std::unique_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile,
                                               std::optional<std::wstring> executable) {
     if (!executable && !profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled()) {
-        executable = shellPath(shell, config_);
-        if (executable->empty()) {
-            shell = Shell::PowerShell;
-            executable.reset();
-        }
+        executable = availableShellPath(shell, config_);
+        if (!executable) shell = Shell::PowerShell;
     }
     return std::make_unique<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile,
                                       std::move(executable));

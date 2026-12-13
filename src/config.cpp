@@ -10,7 +10,6 @@
 #include <cwchar>
 #include <filesystem>
 #include <map>
-#include <memory>
 
 std::wstring environment(const wchar_t* key) {
     DWORD size = GetEnvironmentVariableW(key, nullptr, 0);
@@ -66,6 +65,8 @@ uint32_t color(std::wstring value, uint32_t fallback) {
     return static_cast<uint32_t>(std::wcstoul(value.c_str(), nullptr, 16));
 }
 
+}
+
 const wchar_t* shellKey(Shell shell) {
     switch (shell) {
     case Shell::Bash: return L"bash";
@@ -73,7 +74,6 @@ const wchar_t* shellKey(Shell shell) {
     case Shell::PowerShell7: return L"pwsh";
     default: return L"powershell";
     }
-}
 }
 
 std::wstring widen(std::string_view text) {
@@ -100,15 +100,39 @@ std::wstring configPath() {
     return base + L"\\Still Terminal\\config.ini";
 }
 
+namespace {
+std::wstring settingValue(const Settings& settings, const wchar_t* key, const wchar_t* fallback = L"") {
+    for (const auto& [name, value] : settings)
+        if (_wcsicmp(name.c_str(), key) == 0) return value;
+    return fallback;
+}
+}
+
+void applyAppearance(Config& config, const Settings& values) {
+    if (auto font = settingValue(values, L"font"); !font.empty()) config.font = std::move(font);
+    config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures").c_str(), L"off") != 0;
+    config.points = static_cast<float>(number(settingValue(values, L"font-size"), static_cast<long>(config.points),
+                                              MinFontPoints, MaxFontPoints));
+    config.padding = static_cast<int>(number(settingValue(values, L"padding"), config.padding, 0, 40));
+    config.background = color(settingValue(values, L"background"), config.background);
+    config.foreground = color(settingValue(values, L"foreground"), config.foreground);
+}
+
 std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict) {
     error.clear();
     Config config;
-    const auto terminal = document.section(L"terminal");
+    auto sections = document.readSections(error, strict);
+    if (!error.empty()) return std::nullopt;
+    Settings empty;
+    const auto sectionValues = [&](const std::wstring& name) -> Settings& {
+        for (auto& [section, values] : sections)
+            if (CompareStringOrdinal(section.c_str(), -1, name.c_str(), -1, TRUE) == CSTR_EQUAL) return values;
+        return empty;
+    };
+    const auto& terminal = sectionValues(L"terminal");
     const auto same = [](const std::wstring& a, const wchar_t* b) { return _wcsicmp(a.c_str(), b) == 0; };
     const auto setting = [&](const wchar_t* key, const wchar_t* fallback = L"") {
-        for (const auto& [name, value] : terminal)
-            if (same(name, key)) return value;
-        return std::wstring(fallback);
+        return settingValue(terminal, key, fallback);
     };
     const auto clipboardPolicy = [&](const std::wstring& value, bool read) -> std::optional<ClipboardPolicy> {
         if (same(value, L"ask") || (read && same(value, L"on"))) return ClipboardPolicy::Ask;
@@ -123,8 +147,6 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
         return std::nullopt;
     };
     if (strict) {
-        error = document.syntaxError();
-        if (!error.empty()) return std::nullopt;
         for (const auto& [key, value] : terminal) {
             bool valid = true;
             if (same(key, L"font-size")) {
@@ -161,20 +183,14 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
     if (!directoryExists(config.directory)) config.directory = environment(L"SystemRoot");
-    if (auto font = setting(L"font"); !font.empty()) config.font = std::move(font);
-    config.fontLigatures = _wcsicmp(setting(L"font-ligatures").c_str(), L"off") != 0;
-    config.points = static_cast<float>(number(setting(L"font-size"), static_cast<long>(config.points),
-                                              MinFontPoints, MaxFontPoints));
-    config.padding = static_cast<int>(number(setting(L"padding"), config.padding, 0, 40));
+    applyAppearance(config, terminal);
     config.scrollback = static_cast<size_t>(number(setting(L"scrollback-mib"),
                                                    static_cast<long>(config.scrollback / MiB), 1, 128)) * MiB;
-    config.background = color(setting(L"background"), config.background);
-    config.foreground = color(setting(L"foreground"), config.foreground);
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
         config.shortcutStyle = ShortcutStyle::Windows;
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"tui") == 0)
         config.shortcutStyle = ShortcutStyle::Tui;
-    config.shortcuts = document.section(L"shortcuts");
+    config.shortcuts = std::move(sectionValues(L"shortcuts"));
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");
     config.confirmCloseSurface = confirmClose(setting(L"confirm-close-surface")).value_or(config.confirmCloseSurface);
@@ -187,12 +203,12 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.titleReport = same(setting(L"title-report"), L"on");
 
     constexpr std::wstring_view prefix = L"profile:";
-    for (const auto& section : document.sections()) {
+    for (const auto& [section, values] : sections) {
         if (config.profiles.size() >= 32) break;
         if (section.size() <= prefix.size() || _wcsnicmp(section.c_str(), prefix.data(), prefix.size()) != 0) continue;
         LaunchProfile profile;
         profile.name = section.substr(prefix.size());
-        for (const auto& [key, value] : document.section(section)) {
+        for (const auto& [key, value] : values) {
             if (_wcsicmp(key.c_str(), L"executable") == 0) profile.executable = expand(value);
             else if (_wcsicmp(key.c_str(), L"arguments") == 0) profile.arguments = value;
             else if (_wcsicmp(key.c_str(), L"directory") == 0) profile.directory = expand(value);
@@ -213,7 +229,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             }
         }
         if (profile.executable.empty()) continue;
-        profile.environment = document.section(L"environment:" + profile.name);
+        profile.environment = std::move(sectionValues(L"environment:" + profile.name));
         config.profiles.push_back(std::move(profile));
     }
     return config;
@@ -441,6 +457,15 @@ std::wstring shellPath(Shell shell, const SessionConfig& config) {
     if (!length || length >= std::size(system)) return {};
     return std::wstring(system, length) + (shell == Shell::Cmd ? L"\\cmd.exe"
         : L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+}
+
+std::optional<std::wstring> availableShellPath(Shell shell, const SessionConfig& config, bool allowAlias) {
+    auto path = shellPath(shell, config);
+    if (!path.empty() && (shell == Shell::Bash || shell == Shell::PowerShell7 || isWindowsExecutable(path))) return path;
+    if (allowAlias && shell == Shell::PowerShell7) {
+        if (auto alias = powerShell7Alias(); !alias.empty()) return alias;
+    }
+    return std::nullopt;
 }
 
 std::wstring localDirectory(std::string_view reported) {

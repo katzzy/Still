@@ -88,4 +88,6 @@ jobs:
           .\scripts\build.ps1 -Package -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors @Overrides
       - name: Verify packages and fresh install lifecycle
         shell: pwsh
-        run: .\scripts\verify-package.ps1 -Directory dist -InstallLifecycle
+        run: |
+          $Version = (Get-Content -LiteralPath build/still-version.txt -Raw).Trim()
+          .\scripts\verify-package.ps1 -Directory (Join-Path dist $Version) -InstallLifecycle

@@ -330,6 +330,16 @@ bool Window::reviewClose(const wchar_t* heading) {
     return result == IDOK;
 }
 
+bool Window::ownsWindow(HWND owner, const Window* expected) {
+    return reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == expected && !expected->destroyed_;
+}
+
+Terminal* Window::focusedSession(UINT_PTR id) {
+    if (GetForegroundWindow() != window_ || GetFocus() != window_) return nullptr;
+    auto* current = terminal();
+    return current && current->id() == id && !current->finished() ? current : nullptr;
+}
+
 bool Window::reviewClipboard(std::wstring_view text, bool reading) {
     const auto owner = window_;
     clipboardReviewActive_ = true;
@@ -340,9 +350,9 @@ bool Window::reviewClipboard(std::wstring_view text, bool reading) {
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage);
     }
-    if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return false;
+    if (!ownsWindow(owner, this)) return false;
     clipboardReviewActive_ = false;
-    return allowed && GetForegroundWindow() == owner && GetFocus() == owner;
+    return allowed;
 }
 
 void Window::paste() {
@@ -351,28 +361,29 @@ void Window::paste() {
 
 void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
     if (clipboardRead_ || (clipboardReviewActive_ && policy != ClipboardPolicy::Allow)) return;
+    std::shared_ptr<ClipboardReadRequest> request;
     try {
-        clipboardRead_ = readClipboardAsync(policy ? OscClipboardTextLimit : ClipboardTextLimit);
+        request = readClipboardAsync(policy ? OscClipboardTextLimit : ClipboardTextLimit);
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage, requester.id());
     }
-    if (!clipboardRead_) {
+    if (!request) {
         if (policy) requester.replyClipboardRead();
         else showPasteResult(PasteResult::ClipboardBusy);
         return;
     }
-    clipboardProtocolRead_ = policy;
-    clipboardSession_ = requester.id();
-    clipboardDeadline_ = GetTickCount64() + 1000;
-    clipboardTimerFallback_ = !SetTimer(window_, ClipboardTimer, 20, nullptr);
-    timerFallback |= clipboardTimerFallback_;
+    const auto deadline = GetTickCount64() + 1000;
+    const bool fallback = !SetTimer(window_, ClipboardTimer, 20, nullptr);
+    clipboardRead_.emplace(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback});
+    timerFallback |= fallback;
 }
 
 void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
     for (const auto& tab : sessions_.tabs_) {
-        visitLeaves(*tab.root, [&](const Pane& pane) {
-            if (pane.terminal->id() == session) pane.terminal->replyClipboardRead(text);
-        });
+        if (auto* requester = findSession(*tab.root, session)) {
+            if (!requester->finished()) requester->replyClipboardRead(text);
+            return;
+        }
     }
 }
 
@@ -388,7 +399,7 @@ void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
     if (!write) return;
     if (write->policy == ClipboardPolicy::Ask &&
         (!canReview || clipboardRead_ || !reviewClipboard(write->text, false) ||
-         !terminal() || terminal()->id() != session)) return;
+         !focusedSession(session))) return;
     if (!writeClipboard(owner, write->text)) {
         diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError(), session,
                  L"Could not commit the terminal clipboard write.");
@@ -396,58 +407,58 @@ void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
     }
 }
 
-void Window::cancelPaste() {
-    if (!clipboardRead_ || clipboardProtocolRead_ == ClipboardPolicy::Allow) return;
+Window::PendingClipboardRead Window::takeClipboardRead() {
     KillTimer(window_, ClipboardTimer);
-    clipboardTimerFallback_ = false;
+    auto pending = std::move(*clipboardRead_);
     clipboardRead_.reset();
-    if (std::exchange(clipboardProtocolRead_, std::nullopt)) replyClipboardRead(clipboardSession_);
+    return pending;
+}
+
+void Window::cancelPaste() {
+    if (!clipboardRead_ || (!destroyed_ && clipboardRead_->policy == ClipboardPolicy::Allow)) return;
+    const auto pending = takeClipboardRead();
+    if (pending.policy && !destroyed_) replyClipboardRead(pending.session);
 }
 
 void Window::completePaste() {
     if (!clipboardRead_) return;
-    if (clipboardProtocolRead_ != ClipboardPolicy::Allow &&
-        (!terminal() || terminal()->id() != clipboardSession_ || GetFocus() != window_ ||
-         GetForegroundWindow() != window_)) {
+    if (clipboardRead_->policy != ClipboardPolicy::Allow && !focusedSession(clipboardRead_->session)) {
         cancelPaste();
         return;
     }
-    const auto completed = clipboardRead_->completedAt.load();
-    if (!completed && GetTickCount64() < clipboardDeadline_) return;
-    auto request = clipboardRead_;
-    const auto policy = std::exchange(clipboardProtocolRead_, std::nullopt);
-    cancelPaste();
-    if (policy) {
-        const auto owner = window_;
-        const auto session = clipboardSession_;
-        const bool available = completed && completed <= clipboardDeadline_ &&
-            request->result == ClipboardRead::Success && request->sequence == GetClipboardSequenceNumber();
-        const bool allowed = available &&
-            (*policy == ClipboardPolicy::Allow || reviewClipboard(request->text, true));
-        if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == this) {
-            const bool canReply = *policy == ClipboardPolicy::Allow || (terminal() && terminal()->id() == session);
-            replyClipboardRead(session, allowed && canReply && request->sequence == GetClipboardSequenceNumber()
-                ? std::wstring_view(request->text) : std::wstring_view{});
+    const auto completed = clipboardRead_->request->completedAt.load();
+    if (!completed && GetTickCount64() < clipboardRead_->deadline) return;
+    const auto pending = takeClipboardRead();
+    auto& request = *pending.request;
+    const auto owner = window_;
+    const bool timely = completed && completed <= pending.deadline;
+    const auto currentSequence = [&] { return request.sequence == GetClipboardSequenceNumber(); };
+    if (pending.policy) {
+        const bool available = timely && request.result == ClipboardRead::Success && currentSequence();
+        const bool allowBackground = pending.policy == ClipboardPolicy::Allow;
+        const bool allowed = available && (allowBackground || reviewClipboard(request.text, true));
+        if (ownsWindow(owner, this)) {
+            const bool canReply = allowBackground || focusedSession(pending.session);
+            replyClipboardRead(pending.session, allowed && canReply && currentSequence()
+                ? std::wstring_view(request.text) : std::wstring_view{});
         }
         return;
     }
-    if (!completed || completed > clipboardDeadline_) {
+    if (!timely) {
         showPasteResult(PasteResult::ClipboardBusy);
         return;
     }
-    if (request->sequence != GetClipboardSequenceNumber()) {
+    if (!currentSequence()) {
         showPasteResult(PasteResult::ClipboardUnavailable);
         return;
     }
-    auto text = std::move(request->text);
-    const auto owner = window_;
-    const auto session = clipboardSession_;
-    auto result = terminal()->pasteClipboard(request->result, text);
+    auto text = std::move(request.text);
+    auto result = terminal()->pasteClipboard(request.result, text);
     if (result == PasteResult::NeedsConfirmation) {
-        if (!reviewPaste(owner, text, config_, points_) ||
-            reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this ||
-            !terminal() || terminal()->id() != session) return;
-        result = terminal()->paste(text, true);
+        if (!reviewPaste(owner, text, config_, points_) || !ownsWindow(owner, this)) return;
+        auto* requester = focusedSession(pending.session);
+        if (!requester) return;
+        result = requester->paste(text, true);
     }
     showPasteResult(result);
 }
