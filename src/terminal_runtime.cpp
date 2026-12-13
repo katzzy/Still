@@ -1,4 +1,5 @@
 #include "terminal_runtime.h"
+#include "win32_resource.h"
 #include "diagnostics.h"
 #include "png.h"
 
@@ -19,19 +20,19 @@ bool verifyDependency(const std::wstring& path, std::string_view expected, Win32
         return false;
     };
     Win32Handle mapping;
-    file.value = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                             FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    file.reset(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                             FILE_FLAG_OPEN_REPARSE_POINT, nullptr));
     FILE_ATTRIBUTE_TAG_INFO attributes{};
     LARGE_INTEGER size{};
-    if (file.value == INVALID_HANDLE_VALUE ||
-        !GetFileInformationByHandleEx(file.value, FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
-        !GetFileSizeEx(file.value, &size)) return fail(DiagnosticDomain::Win32, GetLastError());
+    if (!file ||
+        !GetFileInformationByHandleEx(file.get(), FileAttributeTagInfo, &attributes, sizeof(attributes)) ||
+        !GetFileSizeEx(file.get(), &size)) return fail(DiagnosticDomain::Win32, GetLastError());
     if ((attributes.FileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
         size.QuadPart <= 0 || size.QuadPart > 64 * 1024 * 1024)
         return fail(DiagnosticDomain::Integrity, ERROR_INVALID_DATA);
-    mapping.value = CreateFileMappingW(file.value, nullptr, PAGE_READONLY, 0, 0, nullptr);
-    if (!mapping.value) return fail(DiagnosticDomain::Win32, GetLastError());
-    auto* bytes = MapViewOfFile(mapping.value, FILE_MAP_READ, 0, 0, 0);
+    mapping.reset(CreateFileMappingW(file.get(), nullptr, PAGE_READONLY, 0, 0, nullptr));
+    if (!mapping) return fail(DiagnosticDomain::Win32, GetLastError());
+    auto* bytes = MapViewOfFile(mapping.get(), FILE_MAP_READ, 0, 0, 0);
     if (!bytes) return fail(DiagnosticDomain::Win32, GetLastError());
     BCRYPT_ALG_HANDLE algorithm{};
     std::array<uint8_t, 32> actual{};

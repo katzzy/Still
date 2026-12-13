@@ -1,6 +1,7 @@
 #include "terminal.h"
 #include "terminal_graphics.h"
 #include "terminal_runtime.h"
+#include "win32_resource.h"
 #include "diagnostics.h"
 #include "shell_integration.h"
 
@@ -150,8 +151,29 @@ bool Terminal::reportOverdueShutdown() {
     return true;
 }
 
+HANDLE Terminal::updateFallbackEvent() noexcept {
+    static const Win32Handle event(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+    return event.get();
+}
+
 void Terminal::notify() noexcept {
-    if (!notified_.exchange(true) && !PostMessageW(window_, SessionUpdate, id_, 0)) notified_ = false;
+    auto idle = Notification::Idle;
+    if (!notification_.compare_exchange_strong(idle, Notification::Posted)) return;
+#ifdef STILL_WINDOW_TESTS
+    if (done_ && failFinalNotification_) {
+        SetLastError(ERROR_NOT_ENOUGH_QUOTA);
+    } else
+#endif
+    if (PostMessageW(window_, SessionUpdate, id_, 0)) return;
+    const auto error = GetLastError();
+    if (!IsWindow(window_)) {
+        notification_ = Notification::Idle;
+        return;
+    }
+    notification_ = Notification::Fallback;
+    if (const auto event = updateFallbackEvent()) SetEvent(event);
+    diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, error, id_,
+             L"Could not post a session update. Queued for fallback dispatch.");
 }
 
 void Terminal::run() {
@@ -235,14 +257,14 @@ void Terminal::run() {
         initialSize = desiredSize_;
     }
     COORD size{static_cast<SHORT>(initialSize.columns), static_cast<SHORT>(initialSize.rows)};
-    if (!CreatePipe(&inputRead.value, &inputWrite.value, nullptr, 0) ||
-        !CreatePipe(&outputRead.value, &outputWrite.value, nullptr, 0)) {
+    if (!CreatePipe(inputRead.put(), inputWrite.put(), nullptr, 0) ||
+        !CreatePipe(outputRead.put(), outputWrite.put(), nullptr, 0)) {
         const auto error = GetLastError();
         diagnose(DiagnosticOperation::CreatePipes, DiagnosticDomain::Win32, error, id_);
         finish(L"Could not create console pipes (Windows error " + std::to_wstring(error) + L").");
         return;
     }
-    const auto createdConsole = still::checkConpty() ? conptyApi().create(size, inputRead.value, outputWrite.value,
+    const auto createdConsole = still::checkConpty() ? conptyApi().create(size, inputRead.get(), outputWrite.get(),
                                                                    ConptyGraphemeWidth, &console.value)
                                               : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
     if (FAILED(createdConsole)) {
@@ -265,10 +287,10 @@ void Terminal::run() {
         finish(L"Could not prepare the " + name + L" process.");
         return;
     }
-    job.value = CreateJobObjectW(nullptr, nullptr);
+    job.reset(CreateJobObjectW(nullptr, nullptr));
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-    if (!job.value || !SetInformationJobObject(job.value, JobObjectExtendedLimitInformation,
+    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
                                                &limits, sizeof(limits))) {
         finish(L"Could not create the " + name + L" session job.");
         return;
@@ -326,10 +348,10 @@ void Terminal::run() {
         reportLaunchError(error);
         return;
     }
-    process.value = child.hProcess;
-    mainThread.value = child.hThread;
-    if (!AssignProcessToJobObject(job.value, process.value)) {
-        TerminateProcess(process.value, 1);
+    process.reset(child.hProcess);
+    mainThread.reset(child.hThread);
+    if (!AssignProcessToJobObject(job.get(), process.get())) {
+        TerminateProcess(process.get(), 1);
         finish(L"Could not contain the " + name + L" process tree.");
         return;
     }
@@ -344,7 +366,7 @@ void Terminal::run() {
     const auto reportPipeFailureIfRunning = [&](DiagnosticOperation operation, std::atomic<DWORD>& error, DWORD code) {
         // Pipe closure can precede the child process handle becoming signaled.
         const DWORD exitGrace = code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA ? 150 : 0;
-        if (!stopping_ && WaitForSingleObject(process.value, exitGrace) == WAIT_TIMEOUT && !stopping_) {
+        if (!stopping_ && WaitForSingleObject(process.get(), exitGrace) == WAIT_TIMEOUT && !stopping_) {
             error = code;
             diagnose(operation, DiagnosticDomain::Win32, code, id_);
             signalIoFailure();
@@ -357,7 +379,7 @@ void Terminal::run() {
             DWORD count = 0;
             ULONGLONG nextBackgroundUpdate = 0;
             while (!abortOutput_) {
-                const bool read = ReadFile(outputRead.value, buffer.data(),
+                const bool read = ReadFile(outputRead.get(), buffer.data(),
                                            static_cast<DWORD>(buffer.size()), &count, nullptr);
                 if (!read || !count) {
                     const auto code = read ? ERROR_BROKEN_PIPE : GetLastError();
@@ -397,7 +419,7 @@ void Terminal::run() {
             const auto write = [&](std::string_view data) {
                 while (!data.empty() && !writerStopped_) {
                     DWORD count = 0;
-                    const bool written = WriteFile(inputWrite.value, data.data(), static_cast<DWORD>(data.size()),
+                    const bool written = WriteFile(inputWrite.get(), data.data(), static_cast<DWORD>(data.size()),
                                                    &count, nullptr);
                     if (!written || !count) {
                         reportPipeFailureIfRunning(DiagnosticOperation::WriteInput, writeError_,
@@ -452,7 +474,7 @@ void Terminal::run() {
             diagnoseException(DiagnosticOperation::WriteInput, id_);
             signalIoFailure();
         } });
-        started = !stopping_ && ResumeThread(mainThread.value) != DWORD(-1);
+        started = !stopping_ && ResumeThread(mainThread.get()) != DWORD(-1);
     } catch (...) {
         diagnoseException(DiagnosticOperation::SessionWorker, id_);
         started = false;
@@ -463,7 +485,7 @@ void Terminal::run() {
             status_.clear();
         }
         notify();
-        HANDLE events[]{process.value, control_};
+        HANDLE events[]{process.get(), control_};
         while (!stopping_ && !ioFailed_) {
             const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
             if (result == WAIT_FAILED) {
@@ -479,8 +501,8 @@ void Terminal::run() {
     } catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
     const bool cancelled = stopping_;
     DWORD exitCode = 0;
-    const bool exited = WaitForSingleObject(process.value, 0) == WAIT_OBJECT_0 &&
-                        GetExitCodeProcess(process.value, &exitCode);
+    const bool exited = WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0 &&
+                        GetExitCodeProcess(process.get(), &exitCode);
     stopWriter();
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
     shutdownStage_ = ShutdownStage::CloseJob;

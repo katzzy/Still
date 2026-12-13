@@ -13,9 +13,11 @@
 #include <mutex>
 #include <span>
 #include <thread>
+#include <utility>
 
 inline constexpr UINT SessionUpdate = WM_APP + 1;
 inline constexpr DWORD SessionShutdownGraceMs = 5000;
+inline constexpr size_t SessionLimit = 32;
 
 struct Cell {
     std::wstring text;
@@ -115,7 +117,9 @@ public:
     void notifyPendingDownload();
     static bool hasCapacity();
     void setVisible(bool visible) { visible_ = visible; }
-    void acknowledge() { notified_ = false; }
+    void acknowledge() { notification_ = Notification::Idle; }
+    bool needsUpdateDispatch() const { return notification_ == Notification::Fallback; }
+    static HANDLE updateFallbackEvent() noexcept;
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame();
     const Frame& publishedFrame() const { return frame_; }
@@ -242,7 +246,9 @@ private:
     std::atomic_uint64_t pasteInterrupt_{0};
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
-    std::atomic_bool stopping_{false}, done_{false}, notified_{false};
+    std::atomic_bool stopping_{false}, done_{false};
+    enum class Notification { Idle, Posted, Fallback };
+    std::atomic<Notification> notification_{Notification::Idle};
     std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0}, replyWarningUntil_{0};
     enum class ShutdownStage { SessionWorker, CloseJob, CloseConsole, JoinReader, JoinWriter };
     std::atomic<ShutdownStage> shutdownStage_{ShutdownStage::SessionWorker};
@@ -271,6 +277,8 @@ private:
 #endif
 #ifdef STILL_WINDOW_TESTS
     std::atomic<DWORD> shutdownDelay_{0};
+    static inline bool failNextTerminalFinalNotification_ = false;
+    bool failFinalNotification_ = std::exchange(failNextTerminalFinalNotification_, false);
 #endif
     std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
     bool readyReported_ = false, stressStarted_ = false, stressFinished_ = false;

@@ -1,6 +1,6 @@
 #include "window.h"
 #include "diagnostics.h"
-#include "terminal_runtime.h"
+#include "win32_resource.h"
 #include "resource.h"
 #include "updates.h"
 
@@ -82,6 +82,7 @@ struct TerminalTestAccess {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
+    static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
@@ -1325,6 +1326,27 @@ void Window::maintainWindows() {
     }
 }
 
+BOOL CALLBACK Window::dispatchPendingSessionUpdates(HWND window, LPARAM) {
+    if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
+    auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    if (!state || state->destroyed_) return TRUE;
+    // Clipboard and download prompts can run a nested message loop. Save IDs before dispatch.
+    std::array<UINT_PTR, SessionLimit> pending{};
+    size_t count = 0;
+    for (const auto& tab : state->sessions_.tabs_) {
+        visitLeaves(*tab.root, [&](const Pane& pane) {
+            if (pane.terminal->needsUpdateDispatch()) pending[count++] = pane.terminal->id();
+        });
+    }
+    for (size_t index = 0; index < count && ownsWindow(window, state); ++index)
+        SendMessageW(window, SessionUpdate, pending[index], 0);
+    return TRUE;
+}
+
+void Window::dispatchPendingSessionUpdates() {
+    EnumThreadWindows(GetCurrentThreadId(), dispatchPendingSessionUpdates, 0);
+}
+
 HWND createWindow(LaunchOptions options, Config config) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
     auto state = std::make_unique<Window>(std::move(options), std::move(config));
@@ -1361,8 +1383,8 @@ void openWindow(LaunchOptions options, Config config) {
 Window::Window(LaunchOptions options, Config config) : config_(std::move(config)), bindings_(readBindings(config_.shortcuts)),
     points_(config_.points) {
     sessions_.initialLaunch_ = std::move(options);
-    sessions_.tabs_.reserve(32);
-    sessions_.retired_.reserve(32);
+    sessions_.tabs_.reserve(SessionLimit);
+    sessions_.retired_.reserve(SessionLimit);
 }
 
 Window::~Window() {
@@ -1383,7 +1405,11 @@ bool registerWindowClass(HINSTANCE module) {
     return RegisterClassExW(&window) != 0;
 }
 
-int runWindowApplication(LaunchOptions options, Config config) {
+int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError) {
+    if (!configError.empty()) {
+        Window::showConfigStatus(configError);
+        refreshSettings(configError + L" Still started with default settings.");
+    }
     startConfigMonitor(config);
     const bool automaticUpdateChecks = config.automaticUpdateChecks;
     const auto updateChannel = config.updateChannel;
@@ -1393,24 +1419,47 @@ int runWindowApplication(LaunchOptions options, Config config) {
         return 1;
     }
     startUpdateChecks(automaticUpdateChecks, updateChannel);
+    const auto sessionUpdates = Terminal::updateFallbackEvent();
+    const DWORD handles = sessionUpdates ? 1 : 0;
+    constexpr unsigned messagesBetweenEventChecks = 32;
     MSG message{};
-    BOOL status;
+    int exitCode = 0;
+    unsigned dispatched = 0;
     ULONGLONG nextMaintenance = 0;
+    const auto maintenanceNeeded = [&] { return timerFallback || closingWindows || !sessionUpdates; };
     for (;;) {
-        if ((timerFallback || closingWindows) && GetTickCount64() >= nextMaintenance) {
-            nextMaintenance = GetTickCount64() + 100;
-            Window::maintainWindows();
-        }
-        if (timerFallback || closingWindows) {
-            if (!PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-                MsgWaitForMultipleObjectsEx(0, nullptr, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-                continue;
+        if (maintenanceNeeded()) {
+            const auto now = GetTickCount64();
+            if (now >= nextMaintenance) {
+                nextMaintenance = now + 100;
+                if (!sessionUpdates) Window::dispatchPendingSessionUpdates();
+                Window::maintainWindows();
             }
-            status = message.message != WM_QUIT;
-        } else {
-            status = GetMessageW(&message, nullptr, 0, 0);
         }
-        if (status <= 0) break;
+        // Check the event periodically even if the message queue stays busy.
+        const bool checkEvent = dispatched == messagesBetweenEventChecks;
+        if (checkEvent || !PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
+            dispatched = 0;
+            DWORD timeout = checkEvent ? 0 : INFINITE;
+            if (!checkEvent && maintenanceNeeded()) {
+                const auto now = GetTickCount64();
+                timeout = nextMaintenance > now ? static_cast<DWORD>(nextMaintenance - now) : 0;
+            }
+            const auto result = MsgWaitForMultipleObjectsEx(handles, sessionUpdates ? &sessionUpdates : nullptr,
+                                                           timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            if (result == WAIT_FAILED) {
+                diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError());
+                exitCode = 1;
+                break;
+            }
+            if (sessionUpdates && result == WAIT_OBJECT_0) Window::dispatchPendingSessionUpdates();
+            continue;
+        }
+        ++dispatched;
+        if (message.message == WM_QUIT) {
+            exitCode = static_cast<int>(message.wParam);
+            break;
+        }
         if (translateSettings(message)) continue;
         auto root = GetAncestor(message.hwnd, GA_ROOT);
         auto* state = root && reinterpret_cast<WNDPROC>(GetClassLongPtrW(root, GCLP_WNDPROC)) == Window::procedure
@@ -1421,6 +1470,6 @@ int runWindowApplication(LaunchOptions options, Config config) {
     }
     stopUpdateChecks();
     stopConfigMonitor();
-    return status < 0 ? 1 : static_cast<int>(message.wParam);
+    return exitCode;
 }
 }
