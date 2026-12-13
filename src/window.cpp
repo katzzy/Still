@@ -863,13 +863,17 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (const auto profile = resolveLaunchProfile(config_, name)) newTab({}, std::nullopt, &*profile);
             else MessageBoxW(window_, (std::wstring(name) + L" is no longer available.").c_str(),
                              L"Still Terminal", MB_OK | MB_ICONERROR);
-        } else if (wparam < std::size(BuiltinShells)) {
-            const auto shell = BuiltinShells[wparam];
-            // Resolve the selected shell again. An empty explicit path gives
-            // the session its normal recovery action if the shell disappeared.
-            newTab({}, shell, nullptr, availableShellPath(shell, config_, true).value_or(std::wstring{}));
-        } else if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
-            newTab({}, std::nullopt, &config_.profiles[index]);
+        } else {
+            WPARAM command = 0;
+            for (const auto shell : BuiltinShells) {
+                if (wparam != command++) continue;
+                // Resolve the selected shell again so the session can recover if it disappeared.
+                newTab({}, shell, nullptr, availableShellPath(shell, config_, true).value_or(std::wstring{}));
+                return 0;
+            }
+            if (const auto index = wparam - std::size(BuiltinShells); index < config_.profiles.size())
+                newTab({}, std::nullopt, &config_.profiles[index]);
+        }
         return 0;
     }
     case TerminalMenuChosen:
