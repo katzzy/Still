@@ -61,9 +61,9 @@ The match counter belongs to the active pane. Here, Still highlights the matchin
 
 ### Use the app's keyboard shortcuts
 
-Choose the `tui` shortcut preset when an app needs Alt+letter combinations, Ctrl+Tab, or Shift+PageUp/PageDown. For apps that use Ctrl+J to insert a line break, add `shift-enter=ctrl-j` to that app's launch profile.
+Choose the `tui` shortcut preset when an app needs Alt+letter combinations, Ctrl+Tab, or Shift+PageUp/PageDown.
 
-Still uses Kitty keyboard encoding when the app negotiates it. With `input-mode=vt`, Shift+Tab and Esc use standard VT sequences. Still suppresses unmapped Shift+Enter and Ctrl+Enter so they do not submit commands as plain Enter.
+Still uses Kitty keyboard encoding when the app negotiates it, Win32 input records when ConPTY enables mode 9001, and standard VT sequences otherwise. Older `input-mode` and `shift-enter` settings are ignored. Press Ctrl+J directly if your app uses it to insert a line break.
 
 When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to the app. Use **Shift+wheel** for terminal history. While an app occupies the alternate screen, use the app's own history controls.
 
@@ -94,7 +94,7 @@ The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Not
 
 Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still.
 
-Appearance, shortcuts, bell, scroll-on-input and the global input mode update in open windows. An explicit profile input mode still takes precedence. Launch targets, working directories, profile environments, scrollback limits and shell integration settings apply when creating a session.
+Appearance, shortcuts, bell, and scroll-on-input update in open windows. Launch targets, working directories, profile environments, scrollback limits, and shell integration settings apply when creating a session.
 
 The installer and portable ZIP share this file for the current Windows account. The repository includes examples for PowerShell 7, Codex CLI, and Claude Code. [Example configuration](../config.ini.example)
 
@@ -132,7 +132,6 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 | `shortcut-style` | `mac` | `mac`, `windows`, or `tui` |
 | `bell` | `on` | Set to `off` to disable the background-tab marker. |
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
-| `input-mode` | `native` | Use `vt` for the standard VT compatibility path, or override it in a launch profile. |
 | `default-profile` | Empty | Name of the launch profile to use by default |
 | `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
 | `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. |

@@ -169,7 +169,6 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             } else if (same(key, L"foreground") || same(key, L"background")) valid = color(value, UINT32_MAX) != UINT32_MAX;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
-            else if (same(key, L"input-mode")) valid = same(value, L"native") || same(value, L"vt");
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
             else if (same(key, L"update-channel")) valid = updateChannel(value).has_value();
             else if (same(key, L"clipboard-read") || same(key, L"clipboard-write"))
@@ -187,7 +186,6 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     }
     constexpr size_t MiB = 1024 * 1024;
     config.shell = parseShell(setting(L"shell")).value_or(config.shell);
-    if (_wcsicmp(setting(L"input-mode").c_str(), L"vt") == 0) config.keyboardMode = KeyboardMode::Vt;
     config.bash = expand(setting(L"bash"));
     config.directory = expand(setting(L"directory", L"%USERPROFILE%"));
     if (!directoryExists(config.directory)) config.directory = environment(L"USERPROFILE");
@@ -223,21 +221,15 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             if (_wcsicmp(key.c_str(), L"executable") == 0) profile.executable = expand(value);
             else if (_wcsicmp(key.c_str(), L"arguments") == 0) profile.arguments = value;
             else if (_wcsicmp(key.c_str(), L"directory") == 0) profile.directory = expand(value);
-            else if (same(key, L"clipboard-write") || same(key, L"clipboard-read") ||
-                     same(key, L"shift-enter") || same(key, L"input-mode")) {
-                const bool clipboard = same(key, L"clipboard-write") || same(key, L"clipboard-read");
-                const bool ctrlJ = same(value, L"ctrl-j");
-                const bool valid = clipboard ? clipboardPolicy(value, same(key, L"clipboard-read")).has_value() :
-                    same(key, L"shift-enter") ? ctrlJ : same(value, L"vt") || same(value, L"native");
-                if (strict && !value.empty() && !valid) {
+            else if (same(key, L"clipboard-write") || same(key, L"clipboard-read")) {
+                const bool reading = same(key, L"clipboard-read");
+                const auto policy = clipboardPolicy(value, reading);
+                if (strict && !value.empty() && !policy) {
                     error = L"Invalid value for [" + section + L"] " + key + L".";
                     return std::nullopt;
                 }
-                if (same(key, L"clipboard-write")) profile.clipboardWrite = clipboardPolicy(value, false);
-                else if (same(key, L"clipboard-read")) profile.clipboardRead = clipboardPolicy(value, true);
-                else if (same(key, L"shift-enter")) profile.shiftEnterAsCtrlJ = ctrlJ;
-                else if (same(value, L"vt")) profile.keyboardMode = KeyboardMode::Vt;
-                else if (same(value, L"native")) profile.keyboardMode = KeyboardMode::Native;
+                if (reading) profile.clipboardRead = policy;
+                else profile.clipboardWrite = policy;
             }
         }
         if (profile.executable.empty()) continue;

@@ -11,7 +11,6 @@
 enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
-enum class KeyboardMode { Native, Vt };
 enum class ConfirmCloseSurface { Running, Never, Always };
 enum class UpdateChannel { Automatic, Stable, Prerelease };
 constexpr const wchar_t* updateChannelKey(UpdateChannel channel) {
@@ -43,8 +42,6 @@ struct LaunchProfile {
     std::wstring directory;
     Settings environment;
     std::optional<ClipboardPolicy> clipboardWrite;
-    bool shiftEnterAsCtrlJ = false;
-    std::optional<KeyboardMode> keyboardMode;
     std::optional<ClipboardPolicy> clipboardRead;
 };
 
@@ -52,7 +49,6 @@ struct SessionConfig {
     std::wstring bash;
     std::wstring directory;
     size_t scrollback = 16 * 1024 * 1024;
-    KeyboardMode keyboardMode = KeyboardMode::Native;
     bool scrollOnInput = true;
     bool kittyImagePreviews = true;
     bool shellIntegration = true;

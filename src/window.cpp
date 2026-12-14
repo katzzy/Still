@@ -818,8 +818,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         Update update{window, config, candidateBindings, std::move(font), points,
                       previous.foreground != config.foreground || previous.background != config.background,
                       previous.padding != config.padding,
-                      previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts ||
-                          previous.keyboardMode != config.keyboardMode,
+                      previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts,
                       window->window_};
         update.layoutChanged |= static_cast<bool>(update.font);
         updates.push_back(std::move(update));
