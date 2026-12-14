@@ -1584,6 +1584,250 @@ void testTerminalProtocols(HWND window, const Config& config) {
         waitUntil([&] { return screen(rendering).starts_with(L"RETRY"); }, "An expired hold retries after release failure");
     }
 }
+
+void testSessionRecovery(HWND window, const Config& config, const std::filesystem::path& scratch,
+                         const std::filesystem::path& invalidImage) {
+    Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
+    missingFolder.start();
+    waitUntil([&] { return missingFolder.finished(); }, "Unavailable startup directory is reported");
+    require(missingFolder.recovery() == RecoveryAction::ChooseFolder, "Invalid folder offers a folder picker");
+
+    {
+        std::ofstream invalid(invalidImage);
+        require(static_cast<bool>(invalid << "Not a Windows executable.\n"), "Write invalid executable fixture");
+    }
+    Config brokenBash = config;
+    brokenBash.bash = invalidImage.wstring();
+    require(shellPath(Shell::Bash, brokenBash) != brokenBash.bash,
+            "A malformed Git Bash candidate is ignored during detection");
+    LaunchProfile invalidProfile;
+    invalidProfile.name = L"Invalid profile";
+    invalidProfile.executable = invalidImage.wstring();
+    Terminal invalid(window, 4, config, config.directory, std::nullopt, &invalidProfile);
+    invalid.start();
+    waitUntil([&] { return invalid.finished(); }, "Invalid executable is reported");
+    require(invalid.status() == L"The selected Invalid profile file is not a Windows executable.",
+            "Malformed image is rejected before launching a Windows process");
+}
+
+void testInputQueueCapacity(HWND window, const Config& config) {
+    Terminal buffered(window, 2, config, config.directory);
+    // No writer is running, so queue capacity stays deterministic between pastes.
+    constexpr size_t capacity = 8 * 1024 * 1024;
+    const auto tooLargeMultiline = std::wstring(capacity / 3 + 1, L'中') + L"\n";
+    require(buffered.paste(tooLargeMultiline, false) == PasteResult::QueueFull,
+            "UTF-8 capacity takes precedence over confirmation for multiline text");
+    require(buffered.paste(L"中文\U0001F642\r\n", false) == PasteResult::NeedsConfirmation &&
+            buffered.paste(L"\n", false) == PasteResult::NeedsConfirmation &&
+            TerminalTestAccess::input(buffered).empty(), "Multiline confirmation leaves input untouched");
+    require(buffered.paste(std::wstring(capacity - 4, L'x'), false) == PasteResult::Queued,
+            "Queue near capacity");
+    require(buffered.paste(L"12345", false) == PasteResult::QueueFull, "Reject paste that cannot fit");
+    require(buffered.paste(L"1234", false) == PasteResult::Queued, "Rejected paste did not consume capacity");
+    require(buffered.paste(L"x", false) == PasteResult::QueueFull, "Full queue reports rejection");
+    require(buffered.key(GHOSTTY_KEY_ENTER, 0, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued,
+            "Interactive reserve remains available at the paste limit");
+    TerminalTestAccess::output(buffered, "\x1b[5n");
+    const auto& input = TerminalTestAccess::input(buffered);
+    require(input.size() == 4 && input[0] == "\x1b[0n" && input[2] == "1234" && input[3] == "\r",
+            "A protocol reply can pass pending paste while the remaining input keeps its order");
+    require(buffered.key(GHOSTTY_KEY_UNIDENTIFIED, 0, GHOSTTY_KEY_ACTION_PRESS, std::string(65537, 'a'))
+        == PasteResult::QueueFull && buffered.warning() != nullptr,
+        "Full interactive queue explicitly rejects input and produces a visible warning");
+}
+
+void testSessionOutputFailure(HWND window, const Config& config, const std::filesystem::path& shellRc) {
+    Terminal brokenPipe(window, 6, config, config.directory);
+    TerminalTestAccess::useRcFile(brokenPipe, shellRc);
+    brokenPipe.start();
+    waitUntil([&] { return screen(brokenPipe).find(L"STILL-SMOKE>") != std::wstring::npos; },
+              "Git Bash prompt before output-fault injection");
+    command(brokenPipe, L"sleep .3; printf 'output\\n'; sleep 30");
+    TerminalTestAccess::failRead(brokenPipe);
+    waitUntil([&] { return brokenPipe.finished(); }, "Output failure cancels and joins session workers");
+    require(brokenPipe.status() == L"Session I/O failed reading output (Windows error 30).",
+            "Output failure identifies the pipe direction and system error after teardown");
+}
+
+void testGitBashSession(HWND window, const Config& config, const std::filesystem::path& scratch,
+                        const std::filesystem::path& shellRc, const std::filesystem::path& gridReport) {
+    Config fallback = config;
+    fallback.directory = scratch.root_path().wstring();
+    Terminal term(window, 1, fallback, config.directory);
+    TerminalTestAccess::useRcFile(term, shellRc);
+    TerminalTestAccess::holdOutputWriter(term);
+    require(term.valid(), "Terminal creation");
+    require(term.retryDirectory() == scratch.wstring(), "Retry retains explicit directory before OSC 7");
+    term.start();
+    waitUntil([&] { return screen(term).find(L"STILL-SMOKE>") != std::wstring::npos; },
+              "Git Bash prompt via ConPTY");
+    command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
+                  L"vim --version | head -1; less --version | head -1; printf 'SMOKE_%s %s\\n' 'READY' \"$KITTY_WINDOW_ID\"");
+    waitUntil([&] { return screen(term).find(L"SMOKE_READY 0") != std::wstring::npos; },
+              "Git Bash receives the preview setting through ConPTY");
+    auto text = screen(term);
+    require(text.find(L"smoke 空格") != text.npos, "Unicode and space in startup directory");
+    require(text.find(L"git version") != text.npos, "Git in Bash");
+    require(text.find(L"VIM - Vi IMproved") != text.npos, "Vim available in Bash");
+    require(text.find(L"less ") != text.npos, "less available in Bash");
+    bool wideColor = false;
+    for (const auto& row : term.frame().rows)
+        for (const auto& cell : row)
+            if (cell.text == L"中" && cell.width == 2 && cell.foreground == 0x010203) wideColor = true;
+    require(wideColor, "Wide glyph and true color in render snapshot");
+
+    command(term, L"printf '\\033]9;4;1;61\\a'");
+    waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Normal, 61}; },
+              "OSC 9;4 from Git Bash reaches the progress callback through ConPTY");
+    command(term, L"printf '\\033]9;4;4;0\\a'");
+    waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Paused, 61}; },
+              "A paused report with zero preserves progress through ConPTY");
+    command(term, L"printf '\\033]9;4;0\\033\\\\'");
+    waitUntil([&] { return term.progress() == TerminalProgress{}; }, "OSC 9;4 clears progress through ConPTY");
+    command(term, L"printf '\\033]9;Build complete\\a\\033]777;notify;Still test;Tests complete\\a'");
+    std::vector<Terminal::DesktopNotification> shellNotices;
+    waitUntil([&] {
+        for (auto& notice : term.takeDesktopNotifications()) shellNotices.push_back(std::move(notice));
+        return shellNotices.size() >= 2;
+    }, "OSC 9 and OSC 777 from Git Bash reach the notification callback through ConPTY");
+    require(shellNotices[0].body == L"Build complete" && shellNotices[1].title == L"Still test" &&
+            shellNotices[1].body == L"Tests complete", "ConPTY preserves desktop notification payloads");
+
+    command(term, L"printf '\\033]7;file:///C:/Windows\\a'; "
+                  L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 15000; printf '%s%s\\n' 'HISTORY_' 'DONE'");
+    waitUntil([&] { return screen(term).find(L"HISTORY_DONE") != std::wstring::npos; }, "Scrollback output");
+    require(_wcsicmp(term.directory().c_str(), L"C:\\Windows") == 0, "OSC 7 directory");
+    require(_wcsicmp(term.retryDirectory().c_str(), L"C:\\Windows") == 0, "Retry prefers valid OSC 7");
+    auto match = term.find(L"FIND_HISTORY", false);
+    waitUntil([&] {
+        if (!match) match = term.advanceSearch();
+        return match.has_value();
+    }, "Incremental history search");
+    require(match == L"1 / 1", "Find older content");
+    const auto found = term.frame().scrollbar;
+    require(found.offset < found.total - found.len, "Finding older output also updates the scrollbar");
+    require(term.copy() == L"FIND_HISTORY", "Copy mapped search selection");
+    require(term.find(L"", false) == L"" && term.copy().empty(), "Empty query clears search highlight");
+    for (int y = 0; const auto& row : term.frame().rows) {
+        if (!row.empty() && row[0].text == L"F") {
+            term.select(1, y, true, true);
+            require(term.copy() == L"FIND_HISTORY", "Double-click still selects the word");
+            term.select(0, y, true);
+            require(term.copy().empty(), "Pressing a cell does not select it");
+            term.select(3, y, false);
+            break;
+        }
+        ++y;
+    }
+    require(term.copy() == L"FIND", "Pointer selection and copying");
+    term.clearSearch();
+    require(term.copy() == L"FIND", "Clearing search preserves pointer selection");
+    TerminalTestAccess::failResize(term, 3);
+    term.resize(95, 30, 10, 19);
+    waitUntil([&] { return TerminalTestAccess::resizeFailed(term); }, "Report persistent ConPTY resize failure");
+    require(term.frame().rows.size() != 30 && term.copy() == L"FIND",
+            "A failed resize preserves the grid and selection");
+    TerminalTestAccess::failResize(term);
+    term.resize(95, 30, 10, 19);
+    waitUntil([&] { return term.frame().rows.size() == 30; }, "Resize VT viewport");
+    std::string childGrid;
+    ULONGLONG nextSizeProbe = 0;
+    waitUntil([&] {
+        std::ifstream report(gridReport);
+        if (std::getline(report, childGrid) && !report.eof() && childGrid == "30 95") return true;
+        const auto now = GetTickCount64();
+        if (now >= nextSizeProbe) {
+            nextSizeProbe = now + 500;
+            key(term, GHOSTTY_KEY_U, GHOSTTY_MODS_CTRL);
+            command(term, L"stty size > smoke-grid.txt");
+        }
+        return false;
+    }, "ConPTY and VT agree on the grid size");
+
+    command(term, L"printf '\\033[?1049h'; for ((i=0; i<65; i++)); do "
+                  L"printf '\\033[H\\033[2J%04d %s%s\\r\\n' \"$i\" 'RESIZE_' 'STREAM'; "
+                  L"printf '正在输出 中文 🔒 | %.0s' {1..20}; sleep .04; done; "
+                  L"printf '\\033[?1049lRESIZE_%s\\n' 'DONE'");
+    waitUntil([&] { return screen(term).find(L"RESIZE_STREAM") != std::wstring::npos; },
+              "Fullscreen Unicode output is active");
+    for (int transition = 0; transition < 16; ++transition) {
+        const uint16_t columns = transition % 2 == 0 ? 176 : 95;
+        const uint16_t rows = transition % 2 == 0 ? 54 : 30;
+        term.resize(columns, rows, 10, 19);
+        waitUntil([&] {
+            const auto& frame = term.frame();
+            return term.finished() || (frame.rows.size() == rows && frame.rows.front().size() == columns);
+        }, "Apply maximize/restore grid during output");
+        require(!term.finished(), "The private ConPTY host stays connected during fullscreen redraws");
+        Sleep(30);
+    }
+    waitUntil([&] { return screen(term).find(L"RESIZE_DONE") != std::wstring::npos; },
+              "Fullscreen output exits and restores the shell after repeated resizing");
+
+    command(term, L"printf '\\033[?25l\\033[5m%s%s\\033[0m\\n' 'TEXT_' 'BLINK'; sleep 1; printf '\\033[?25h'");
+    waitUntil([&] {
+        const auto& frame = term.frame();
+        return frame.hasBlinkingText && !frame.cursor.visible;
+    }, "Blinking text remains tracked with hidden cursor");
+    waitUntil([&] { return term.frame().cursor.visible; }, "Cursor restored after blinking output");
+
+    command(term, L"printf '%s%s\\n' 'CTRL_' 'STARTED'; sleep 30");
+    waitUntil([&] { return screen(term).find(L"CTRL_STARTED") != std::wstring::npos; },
+              "Foreground command started before Ctrl+C");
+    Sleep(100);
+    key(term, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
+    // A console control event can discard input while Bash regains the foreground.
+    Sleep(500);
+    command(term, L"printf '%s%s\\n' 'CTRL_' 'WORKS'");
+    waitUntil([&] { return screen(term).find(L"CTRL_WORKS") != std::wstring::npos; }, "Ctrl+C reaches Bash");
+
+    command(term, L"set -o emacs; bind 'set enable-bracketed-paste off'; printf '%s%s\\n' 'PASTE_' 'READY'");
+    waitUntil([&] { return screen(term).find(L"PASTE_READY") != std::wstring::npos; }, "Prepare paste test");
+    constexpr std::wstring_view continued = L"printf '%s%s\\n' \\\r\n  'PASTE_' 'CONTINUED'";
+    require(term.paste(continued, false) == PasteResult::NeedsConfirmation, "Multiline paste needs confirmation");
+    require(term.paste(continued, true) == PasteResult::Queued, "Paste a command with a CRLF continuation");
+    key(term, GHOSTTY_KEY_ENTER);
+    waitUntil([&] { return screen(term).find(L"PASTE_CONTINUED") != std::wstring::npos; },
+              "A CRLF continuation behaves like one line break");
+
+    const auto longLine = L"xprintf '%s%s\\n' " + std::wstring(160, L' ') + L"'PASTE_' 'EDITED'";
+    require(term.paste(longLine, false) == PasteResult::Queued, "Paste a long command without line breaks");
+    waitUntil([&] { return screen(term).find(L"xprintf") != std::wstring::npos; }, "Paste is visible in Readline");
+    for (size_t i = 0; i < longLine.size(); ++i) key(term, GHOSTTY_KEY_ARROW_LEFT);
+    key(term, GHOSTTY_KEY_DELETE);
+    key(term, GHOSTTY_KEY_ARROW_RIGHT);
+    key(term, GHOSTTY_KEY_ENTER);
+    waitUntil([&] { return screen(term).find(L"PASTE_EDITED") != std::wstring::npos; },
+              "Navigate across a wrapped command, edit its start, and submit with the cursor in the middle");
+
+    // Wait for Bash to regain terminal input before sending the next command.
+    command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X && printf '%s%s\\n' 'LESS_' 'EXITED'");
+    waitUntil([&] { return screen(term).find(L"LESS_EXITED") != std::wstring::npos; }, "less returned to Bash");
+    require(screen(term).find(L"LESS_PAGER") != std::wstring::npos, "less pager displayed output");
+    command(term, L"vim -Nu NONE -i NONE -n +'call setline(1, \"VIM_\" . \"ACTIVE\")'"
+                  L" && printf '%s%s\\n' 'VIM_' 'EXITED'");
+    waitUntil([&] { return screen(term).find(L"VIM_ACTIVE") != std::wstring::npos; }, "Vim alternate screen");
+    key(term, GHOSTTY_KEY_ESCAPE);
+    term.key(GHOSTTY_KEY_Z, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Z");
+    term.key(GHOSTTY_KEY_Q, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Q");
+    waitUntil([&] { return screen(term).find(L"VIM_EXITED") != std::wstring::npos; }, "Return from Vim");
+    command(term, L"printf '\\033]9;4;3\\a'; sleep 30 & printf 'CHILD_%s\\n' \"$!\"; wait");
+    waitUntil([&] {
+        const auto text = screen(term);
+        auto marker = text.find(L"CHILD_");
+        while (marker != text.npos) {
+            if (marker + 6 < text.size() && iswdigit(text[marker + 6])) return true;
+            marker = text.find(L"CHILD_", marker + 6);
+        }
+        return false;
+    }, "Child process started before closing");
+    require(term.progress().state == TerminalProgress::Indeterminate, "Active work publishes indeterminate progress");
+    const auto closing = GetTickCount64();
+    term.stop();
+    waitUntil([&] { return term.finished(); }, "Close ConPTY with an active child and delayed output EOF");
+    require(term.progress() == TerminalProgress{}, "Finished sessions clear progress left by the child");
+    require(GetTickCount64() - closing < 5000, "Shutdown with delayed output EOF meets the five-second deadline");
+}
 }
 
 int wmain(int argc, wchar_t** argv) {
@@ -1680,7 +1924,7 @@ int wmain(int argc, wchar_t** argv) {
                 "New sessions advertise Still and respect the global preview setting and profile override");
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
-        require(window != nullptr, "Win32 session message sink");
+        if (!window) throw std::runtime_error("Create the Win32 session message sink");
         if (testMode == L"--graphics-transport") {
             testKittyGraphics(window, config);
             testKittyExtensions(window, config, scratch);
@@ -1748,244 +1992,10 @@ int wmain(int argc, wchar_t** argv) {
         testInputInterrupt(window, config, scratch);
         testTerminalState(window, config);
         testTerminalProtocols(window, config);
-        {
-            Terminal missingFolder(window, 3, config, (scratch / L"removed folder").wstring());
-            missingFolder.start();
-            waitUntil([&] { return missingFolder.finished(); }, "Unavailable startup directory is reported");
-            require(missingFolder.recovery() == RecoveryAction::ChooseFolder, "Invalid folder offers a folder picker");
-
-            {
-                std::ofstream invalid(invalidImage);
-                require(static_cast<bool>(invalid << "Not a Windows executable.\n"), "Write invalid executable fixture");
-            }
-            Config brokenBash = config;
-            brokenBash.bash = invalidImage.wstring();
-            require(shellPath(Shell::Bash, brokenBash) != brokenBash.bash,
-                    "A malformed Git Bash candidate is ignored during detection");
-            LaunchProfile invalidProfile;
-            invalidProfile.name = L"Invalid profile";
-            invalidProfile.executable = invalidImage.wstring();
-            Terminal invalid(window, 4, config, config.directory, std::nullopt, &invalidProfile);
-            invalid.start();
-            waitUntil([&] { return invalid.finished(); }, "Invalid executable is reported");
-            require(invalid.status() == L"The selected Invalid profile file is not a Windows executable.",
-                    "Malformed image is rejected before launching a Windows process");
-        }
-        {
-            Terminal buffered(window, 2, config, config.directory);
-            // No writer is running, so queue capacity stays deterministic between pastes.
-            constexpr size_t capacity = 8 * 1024 * 1024;
-            const auto tooLargeMultiline = std::wstring(capacity / 3 + 1, L'中') + L"\n";
-            require(buffered.paste(tooLargeMultiline, false) == PasteResult::QueueFull,
-                    "UTF-8 capacity takes precedence over confirmation for multiline text");
-            require(buffered.paste(L"中文\U0001F642\r\n", false) == PasteResult::NeedsConfirmation &&
-                    buffered.paste(L"\n", false) == PasteResult::NeedsConfirmation &&
-                    TerminalTestAccess::input(buffered).empty(), "Multiline confirmation leaves input untouched");
-            require(buffered.paste(std::wstring(capacity - 4, L'x'), false) == PasteResult::Queued,
-                    "Queue near capacity");
-            require(buffered.paste(L"12345", false) == PasteResult::QueueFull, "Reject paste that cannot fit");
-            require(buffered.paste(L"1234", false) == PasteResult::Queued, "Rejected paste did not consume capacity");
-            require(buffered.paste(L"x", false) == PasteResult::QueueFull, "Full queue reports rejection");
-            require(buffered.key(GHOSTTY_KEY_ENTER, 0, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued,
-                    "Interactive reserve remains available at the paste limit");
-            TerminalTestAccess::output(buffered, "\x1b[5n");
-            const auto& input = TerminalTestAccess::input(buffered);
-            require(input.size() == 4 && input[0] == "\x1b[0n" && input[2] == "1234" && input[3] == "\r",
-                    "A protocol reply can pass pending paste while the remaining input keeps its order");
-            require(buffered.key(GHOSTTY_KEY_UNIDENTIFIED, 0, GHOSTTY_KEY_ACTION_PRESS, std::string(65537, 'a'))
-                == PasteResult::QueueFull && buffered.warning() != nullptr,
-                "Full interactive queue explicitly rejects input and produces a visible warning");
-        }
-        {
-            Terminal brokenPipe(window, 6, config, config.directory);
-            TerminalTestAccess::useRcFile(brokenPipe, shellRc);
-            brokenPipe.start();
-            waitUntil([&] { return screen(brokenPipe).find(L"STILL-SMOKE>") != std::wstring::npos; },
-                      "Git Bash prompt before output-fault injection");
-            command(brokenPipe, L"sleep .3; printf 'output\\n'; sleep 30");
-            TerminalTestAccess::failRead(brokenPipe);
-            waitUntil([&] { return brokenPipe.finished(); }, "Output failure cancels and joins session workers");
-            require(brokenPipe.status() == L"Session I/O failed reading output (Windows error 30).",
-                    "Output failure identifies the pipe direction and system error after teardown");
-        }
-        {
-            Config fallback = config;
-            fallback.directory = scratch.root_path().wstring();
-            Terminal term(window, 1, fallback, config.directory);
-            TerminalTestAccess::useRcFile(term, shellRc);
-            TerminalTestAccess::holdOutputWriter(term);
-            require(term.valid(), "Terminal creation");
-            require(term.retryDirectory() == scratch.wstring(), "Retry retains explicit directory before OSC 7");
-            term.start();
-            waitUntil([&] { return screen(term).find(L"STILL-SMOKE>") != std::wstring::npos; },
-                      "Git Bash prompt via ConPTY");
-            command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
-                          L"vim --version | head -1; less --version | head -1; printf 'SMOKE_%s %s\\n' 'READY' \"$KITTY_WINDOW_ID\"");
-            waitUntil([&] { return screen(term).find(L"SMOKE_READY 0") != std::wstring::npos; },
-                      "Git Bash receives the preview setting through ConPTY");
-            auto text = screen(term);
-            require(text.find(L"smoke 空格") != text.npos, "Unicode and space in startup directory");
-            require(text.find(L"git version") != text.npos, "Git in Bash");
-            require(text.find(L"VIM - Vi IMproved") != text.npos, "Vim available in Bash");
-            require(text.find(L"less ") != text.npos, "less available in Bash");
-            bool wideColor = false;
-            for (const auto& row : term.frame().rows)
-                for (const auto& cell : row)
-                    if (cell.text == L"中" && cell.width == 2 && cell.foreground == 0x010203) wideColor = true;
-            require(wideColor, "Wide glyph and true color in render snapshot");
-
-            command(term, L"printf '\\033]9;4;1;61\\a'");
-            waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Normal, 61}; },
-                      "OSC 9;4 from Git Bash reaches the progress callback through ConPTY");
-            command(term, L"printf '\\033]9;4;4;0\\a'");
-            waitUntil([&] { return term.progress() == TerminalProgress{TerminalProgress::Paused, 61}; },
-                      "A paused report with zero preserves progress through ConPTY");
-            command(term, L"printf '\\033]9;4;0\\033\\\\'");
-            waitUntil([&] { return term.progress() == TerminalProgress{}; }, "OSC 9;4 clears progress through ConPTY");
-            command(term, L"printf '\\033]9;Build complete\\a\\033]777;notify;Still test;Tests complete\\a'");
-            std::vector<Terminal::DesktopNotification> shellNotices;
-            waitUntil([&] {
-                for (auto& notice : term.takeDesktopNotifications()) shellNotices.push_back(std::move(notice));
-                return shellNotices.size() >= 2;
-            }, "OSC 9 and OSC 777 from Git Bash reach the notification callback through ConPTY");
-            require(shellNotices[0].body == L"Build complete" && shellNotices[1].title == L"Still test" &&
-                    shellNotices[1].body == L"Tests complete", "ConPTY preserves desktop notification payloads");
-
-            command(term, L"printf '\\033]7;file:///C:/Windows\\a'; "
-                          L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 15000; printf '%s%s\\n' 'HISTORY_' 'DONE'");
-            waitUntil([&] { return screen(term).find(L"HISTORY_DONE") != std::wstring::npos; }, "Scrollback output");
-            require(_wcsicmp(term.directory().c_str(), L"C:\\Windows") == 0, "OSC 7 directory");
-            require(_wcsicmp(term.retryDirectory().c_str(), L"C:\\Windows") == 0, "Retry prefers valid OSC 7");
-            auto match = term.find(L"FIND_HISTORY", false);
-            waitUntil([&] {
-                if (!match) match = term.advanceSearch();
-                return match.has_value();
-            }, "Incremental history search");
-            require(match == L"1 / 1", "Find older content");
-            const auto found = term.frame().scrollbar;
-            require(found.offset < found.total - found.len, "Finding older output also updates the scrollbar");
-            require(term.copy() == L"FIND_HISTORY", "Copy mapped search selection");
-            require(term.find(L"", false) == L"" && term.copy().empty(), "Empty query clears search highlight");
-            for (int y = 0; const auto& row : term.frame().rows) {
-                if (!row.empty() && row[0].text == L"F") {
-                    term.select(1, y, true, true);
-                    require(term.copy() == L"FIND_HISTORY", "Double-click still selects the word");
-                    term.select(0, y, true);
-                    require(term.copy().empty(), "Pressing a cell does not select it");
-                    term.select(3, y, false);
-                    break;
-                }
-                ++y;
-            }
-            require(term.copy() == L"FIND", "Pointer selection and copying");
-            term.clearSearch();
-            require(term.copy() == L"FIND", "Clearing search preserves pointer selection");
-            TerminalTestAccess::failResize(term, 3);
-            term.resize(95, 30, 10, 19);
-            waitUntil([&] { return TerminalTestAccess::resizeFailed(term); }, "Report persistent ConPTY resize failure");
-            require(term.frame().rows.size() != 30 && term.copy() == L"FIND",
-                    "A failed resize preserves the grid and selection");
-            TerminalTestAccess::failResize(term);
-            term.resize(95, 30, 10, 19);
-            waitUntil([&] { return term.frame().rows.size() == 30; }, "Resize VT viewport");
-            std::string childGrid;
-            ULONGLONG nextSizeProbe = 0;
-            waitUntil([&] {
-                std::ifstream report(gridReport);
-                if (std::getline(report, childGrid) && !report.eof() && childGrid == "30 95") return true;
-                const auto now = GetTickCount64();
-                if (now >= nextSizeProbe) {
-                    nextSizeProbe = now + 500;
-                    key(term, GHOSTTY_KEY_U, GHOSTTY_MODS_CTRL);
-                    command(term, L"stty size > smoke-grid.txt");
-                }
-                return false;
-            }, "ConPTY and VT agree on the grid size");
-
-            command(term, L"printf '\\033[?1049h'; for ((i=0; i<65; i++)); do "
-                          L"printf '\\033[H\\033[2J%04d %s%s\\r\\n' \"$i\" 'RESIZE_' 'STREAM'; "
-                          L"printf '正在输出 中文 🔒 | %.0s' {1..20}; sleep .04; done; "
-                          L"printf '\\033[?1049lRESIZE_%s\\n' 'DONE'");
-            waitUntil([&] { return screen(term).find(L"RESIZE_STREAM") != std::wstring::npos; },
-                      "Fullscreen Unicode output is active");
-            for (int transition = 0; transition < 16; ++transition) {
-                const uint16_t columns = transition % 2 == 0 ? 176 : 95;
-                const uint16_t rows = transition % 2 == 0 ? 54 : 30;
-                term.resize(columns, rows, 10, 19);
-                waitUntil([&] {
-                    const auto& frame = term.frame();
-                    return term.finished() || (frame.rows.size() == rows && frame.rows.front().size() == columns);
-                }, "Apply maximize/restore grid during output");
-                require(!term.finished(), "The private ConPTY host stays connected during fullscreen redraws");
-                Sleep(30);
-            }
-            waitUntil([&] { return screen(term).find(L"RESIZE_DONE") != std::wstring::npos; },
-                      "Fullscreen output exits and restores the shell after repeated resizing");
-
-            command(term, L"printf '\\033[?25l\\033[5m%s%s\\033[0m\\n' 'TEXT_' 'BLINK'; sleep 1; printf '\\033[?25h'");
-            waitUntil([&] {
-                const auto& frame = term.frame();
-                return frame.hasBlinkingText && !frame.cursor.visible;
-            }, "Blinking text remains tracked with hidden cursor");
-            waitUntil([&] { return term.frame().cursor.visible; }, "Cursor restored after blinking output");
-
-            command(term, L"printf '%s%s\\n' 'CTRL_' 'STARTED'; sleep 30");
-            waitUntil([&] { return screen(term).find(L"CTRL_STARTED") != std::wstring::npos; },
-                      "Foreground command started before Ctrl+C");
-            Sleep(100);
-            key(term, GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL);
-            // A console control event can discard input while Bash regains the foreground.
-            Sleep(500);
-            command(term, L"printf '%s%s\\n' 'CTRL_' 'WORKS'");
-            waitUntil([&] { return screen(term).find(L"CTRL_WORKS") != std::wstring::npos; }, "Ctrl+C reaches Bash");
-
-            command(term, L"set -o emacs; bind 'set enable-bracketed-paste off'; printf '%s%s\\n' 'PASTE_' 'READY'");
-            waitUntil([&] { return screen(term).find(L"PASTE_READY") != std::wstring::npos; }, "Prepare paste test");
-            constexpr std::wstring_view continued = L"printf '%s%s\\n' \\\r\n  'PASTE_' 'CONTINUED'";
-            require(term.paste(continued, false) == PasteResult::NeedsConfirmation, "Multiline paste needs confirmation");
-            require(term.paste(continued, true) == PasteResult::Queued, "Paste a command with a CRLF continuation");
-            key(term, GHOSTTY_KEY_ENTER);
-            waitUntil([&] { return screen(term).find(L"PASTE_CONTINUED") != std::wstring::npos; },
-                      "A CRLF continuation behaves like one line break");
-
-            const auto longLine = L"xprintf '%s%s\\n' " + std::wstring(160, L' ') + L"'PASTE_' 'EDITED'";
-            require(term.paste(longLine, false) == PasteResult::Queued, "Paste a long command without line breaks");
-            waitUntil([&] { return screen(term).find(L"xprintf") != std::wstring::npos; }, "Paste is visible in Readline");
-            for (size_t i = 0; i < longLine.size(); ++i) key(term, GHOSTTY_KEY_ARROW_LEFT);
-            key(term, GHOSTTY_KEY_DELETE);
-            key(term, GHOSTTY_KEY_ARROW_RIGHT);
-            key(term, GHOSTTY_KEY_ENTER);
-            waitUntil([&] { return screen(term).find(L"PASTE_EDITED") != std::wstring::npos; },
-                      "Navigate across a wrapped command, edit its start, and submit with the cursor in the middle");
-
-            // Wait for Bash to regain terminal input before sending the next command.
-            command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X && printf '%s%s\\n' 'LESS_' 'EXITED'");
-            waitUntil([&] { return screen(term).find(L"LESS_EXITED") != std::wstring::npos; }, "less returned to Bash");
-            require(screen(term).find(L"LESS_PAGER") != std::wstring::npos, "less pager displayed output");
-            command(term, L"vim -Nu NONE -i NONE -n +'call setline(1, \"VIM_\" . \"ACTIVE\")'"
-                          L" && printf '%s%s\\n' 'VIM_' 'EXITED'");
-            waitUntil([&] { return screen(term).find(L"VIM_ACTIVE") != std::wstring::npos; }, "Vim alternate screen");
-            key(term, GHOSTTY_KEY_ESCAPE);
-            term.key(GHOSTTY_KEY_Z, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Z");
-            term.key(GHOSTTY_KEY_Q, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, "Q");
-            waitUntil([&] { return screen(term).find(L"VIM_EXITED") != std::wstring::npos; }, "Return from Vim");
-            command(term, L"printf '\\033]9;4;3\\a'; sleep 30 & printf 'CHILD_%s\\n' \"$!\"; wait");
-            waitUntil([&] {
-                const auto text = screen(term);
-                auto marker = text.find(L"CHILD_");
-                while (marker != text.npos) {
-                    if (marker + 6 < text.size() && iswdigit(text[marker + 6])) return true;
-                    marker = text.find(L"CHILD_", marker + 6);
-                }
-                return false;
-            }, "Child process started before closing");
-            require(term.progress().state == TerminalProgress::Indeterminate, "Active work publishes indeterminate progress");
-            const auto closing = GetTickCount64();
-            term.stop();
-            waitUntil([&] { return term.finished(); }, "Close ConPTY with an active child and delayed output EOF");
-            require(term.progress() == TerminalProgress{}, "Finished sessions clear progress left by the child");
-            require(GetTickCount64() - closing < 5000, "Shutdown with delayed output EOF meets the five-second deadline");
-        }
+        testSessionRecovery(window, config, scratch, invalidImage);
+        testInputQueueCapacity(window, config);
+        testSessionOutputFailure(window, config, shellRc);
+        testGitBashSession(window, config, scratch, shellRc, gridReport);
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         result = 1;
