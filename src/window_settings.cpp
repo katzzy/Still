@@ -204,6 +204,10 @@ public:
         activeFieldBrush = CreateSolidBrush(color(13, COLOR_WINDOW));
         BOOL dark = !highContrast && ((theme.background >> 16) & 255) < 128;
         DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
+        const COLORREF caption = highContrast ? DWMWA_COLOR_DEFAULT : paper;
+        const COLORREF captionText = highContrast ? DWMWA_COLOR_DEFAULT : ink;
+        DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
+        DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &captionText, sizeof(captionText));
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
