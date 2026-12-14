@@ -1,8 +1,10 @@
 # Still Terminal 性能测试报告
 
-[English](performance.md)
+[English](performance.md) · [项目首页](../README.zh-CN.md)
 
-渲染和启动基线采集于 2026 年 12 月 7 日，使用基于 `d9bdfe7` 工作树构建的 Still Terminal 0.4.2 x64 Release。Alacritty 对照于 2026 年 12 月 12 日用 Still Terminal 0.4.8-alpha.4（`d2d4ae8`）重新采集。两个版本均使用 MSVC 19.44.35230、Ghostty VT 1.0.2 和 ConPTY 1.25.261109001。
+[渲染](#渲染) · [与 Alacritty 的同机对照](#与-alacritty-的同机对照) · [帧调度实验](#帧调度实验) · [硬件渲染路径](#硬件渲染路径) · [启动](#启动) · [复测](#复测)
+
+本报告记录历史测试结果，版本号对应各次测试所用的构建。渲染和启动基线采集于 2026 年 12 月 7 日，使用基于 `d9bdfe7` 工作树构建的 Still Terminal 0.4.2 x64 Release。12 月 12 日的复测使用 Still Terminal 0.4.8-alpha.4（`d2d4ae8`）。两个构建均使用 MSVC 19.44.35230、Ghostty VT 1.0.2 和 ConPTY 1.25.261109001。
 
 | 测试环境 | 配置 |
 | --- | --- |

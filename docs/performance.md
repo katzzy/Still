@@ -1,8 +1,10 @@
 # Still Terminal performance report
 
-[简体中文](performance.zh-CN.md)
+[简体中文](performance.zh-CN.md) · [Project home](../README.md)
 
-The rendering and startup baseline was measured on December 7, 2026, with the Still Terminal 0.4.2 x64 Release working tree based on `d9bdfe7`. The December 12 follow-up used Still Terminal 0.4.8-alpha.4 (`d2d4ae8`). Both builds used MSVC 19.44.35230, Ghostty VT 1.0.2, and ConPTY 1.25.261109001.
+[Rendering](#rendering) · [Alacritty comparison](#alacritty-comparison) · [Frame scheduling](#frame-scheduling-experiment) · [Hardware rendering paths](#hardware-rendering-paths) · [Startup](#startup) · [Reproduce](#reproduce)
+
+These are historical measurements. The version numbers identify the builds used in each run. The December 7, 2026 rendering and startup baseline used a Still Terminal 0.4.2 x64 Release working tree based on `d9bdfe7`. The December 12 follow-up used Still Terminal 0.4.8-alpha.4 (`d2d4ae8`). Both builds used MSVC 19.44.35230, Ghostty VT 1.0.2, and ConPTY 1.25.261109001.
 
 | Environment | Configuration |
 | --- | --- |

@@ -2,7 +2,7 @@
 
 [简体中文](user-guide.zh-CN.md) · [Project home](../README.md)
 
-[Sessions and folders](#sessions-and-folders) · [Search, copy, and paste](#search-copy-and-paste) · [Terminal apps](#terminal-apps) · [Configuration](#configuration-file) · [Shortcuts](#keyboard-shortcuts) · [Compatibility](#terminal-compatibility) · [Troubleshooting](#troubleshooting)
+[Sessions and folders](#sessions-and-folders) · [Search, copy, and paste](#search-copy-and-paste) · [Terminal apps](#terminal-apps) · [Configuration](#configuration-file) · [Shortcuts](#keyboard-shortcuts) · [Updates](#updates) · [Compatibility](#terminal-compatibility) · [Troubleshooting](#troubleshooting)
 
 ## Sessions and folders
 
@@ -34,6 +34,8 @@ Still enables shell integration for built-in Git Bash, Windows PowerShell, and P
 Set `shell-integration=off` under `[terminal]` to disable automatic startup, or `shell-integration-cursor=off` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
 
 ### Close a session
+
+By default, Still asks for confirmation when closing an active session that is away from a recognized shell prompt or has no prompt markers. Change this behavior with [`confirm-close-surface`](#terminal-settings).
 
 Closing a pane, tab, or window stops its shell and the processes it started in that session. Still does the cleanup in the background so other sessions stay usable. If cleanup stalls when the last window closes, Still exits after a five-second grace period.
 
@@ -70,6 +72,8 @@ When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to t
 1. Copy the screenshot to the Windows clipboard.
 2. In native Windows Codex CLI, press **Ctrl+Alt+V**. If the clipboard contains only an image, Still's Paste shortcut also passes the request to the app. Use **Left Alt+V** in `mac` or **Ctrl+Shift+V** in `windows` and `tui`.
 
+### Display inline images and video
+
 Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline-image protocol. Applications can discover these capabilities in the terminal session. The Windows child environment also includes `TERM_FEATURES` for Sixel and iTerm2 and, with Kitty previews enabled, `KITTY_WINDOW_ID` for compatible local apps.
 
 Kitty file and temporary-file transfers access the local Windows filesystem. Temporary transfers can remove a matching file in the Windows temporary directory. Use direct transfers from SSH or WSL. Kitty shared-memory transfers are unavailable on Windows. Inline video plays silently within the terminal's image size and playback limits. Available video formats depend on Windows Media Foundation.
@@ -78,21 +82,7 @@ Kitty file and temporary-file transfers access the local Windows filesystem. Tem
 
 OSC 52 writes Unicode text to the Windows clipboard by default. When a program in the focused pane requests a read, Still previews the text and asks before sending it to that program. Set `clipboard-read` or `clipboard-write` to `ask`, `allow`, or `deny` under `[terminal]` or override them in a launch profile. The `allow` policy also applies to background panes. Clipboard policy changes apply to new sessions. Older `clipboard-write=on` maps to `allow`, `clipboard-read=on` maps to `ask`, and `off` maps to `deny` for either setting.
 
-The Paste shortcut continues to offer multiline confirmation. Native Windows apps such as Codex CLI can use the Windows clipboard directly for image attachments. Terminal title reporting via CSI 21 t defaults to off and can be enabled with `title-report=on`.
-
-## Updates
-
-To see the version you are running, open the launch menu beside **+** and choose **About Still Terminal…**.
-
-Still checks its GitHub releases in the background when the terminal is open. A dot beside **+** means an update is available. Open the launch menu and select **Update available** to view the release and choose the installer or portable ZIP.
-
-In **Settings → Startup**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
-
-- **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel=auto`).
-- **Stable only** checks for stable releases (`update-channel=stable`).
-- **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
-
-Checks run once a day, with a retry after four hours if GitHub is unreachable. Use **Check for updates…** in the launch menu to check immediately. To turn off automatic checks, set **Check for updates** to **Off**, or set `check-for-updates=off` under `[terminal]`.
+The Paste shortcut continues to offer multiline confirmation. Native Windows apps such as Codex CLI can use the Windows clipboard directly for image attachments.
 
 ## Configuration file
 
@@ -108,13 +98,23 @@ Appearance, shortcuts, bell, scroll-on-input and the global input mode update in
 
 The installer and portable ZIP share this file for the current Windows account. The repository includes examples for PowerShell 7, Codex CLI, and Claude Code. [Example configuration](../config.ini.example)
 
-### Choose settings at installation
+### Launch profiles
 
-The installer lists detected shells on **Default shell**. A fresh installation preselects Windows PowerShell. An upgrade preselects **Keep my current default**. Selecting a shell makes it the default in place of a custom default profile.
+Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
 
-Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first** preset. Use **Personalize Still Terminal** to preview three font sizes or browse for a starting folder. With no existing configuration, Setup preselects Still shortcuts, 12 pt, and your home folder. If a configuration already exists, Setup defaults to keeping it, including settings created by the portable build. Custom shortcut bindings retain priority over the preset. A folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation leaves the configuration as it is.
+Still adds **Codex CLI** and **Claude Code** to this menu when it finds their Windows commands on `PATH` or in common installation locations, including the native installers, WinGet links, and npm shims. Each entry opens a new tab in the current terminal folder. Use `--profile "Codex CLI"` or `--profile "Claude Code"` to open it from the command line, or use the same name for `default-profile`. A custom profile named **Codex**, **Codex CLI**, or **Claude Code** takes precedence for that tool. For a WSL installation, you can create a custom profile that invokes the CLI through `wsl.exe`.
 
-![Installer personalization page showing a 12 pt terminal preview and controls for choosing a default starting folder](installer-preferences.jpg)
+```ini
+[profile:PowerShell 7 (custom)]
+executable=pwsh.exe
+arguments=-NoLogo
+directory=%USERPROFILE%
+
+[environment:PowerShell 7 (custom)]
+EDITOR=notepad.exe
+```
+
+Use an absolute path or an executable on `PATH`. Arguments follow Windows command-line quoting. For a batch file, use `cmd.exe` as the executable and invoke the file from `arguments`. The matching `[environment:Name]` section sets variables for that profile's child process.
 
 ### Terminal settings
 
@@ -138,24 +138,17 @@ Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first*
 | `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. |
 | `shell-integration-cursor` | `on` | Sets the integrated shell prompt cursor to a blinking bar. Use `off` to keep the shell’s cursor style. |
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
+| `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
+| `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
+| `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
 
-### Launch profiles
+### Choose settings at installation
 
-Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
+The installer lists detected shells on **Default shell**. A fresh installation preselects Windows PowerShell. An upgrade preselects **Keep my current default**. Selecting a shell makes it the default in place of a custom default profile.
 
-Still adds **Codex CLI** and **Claude Code** to this menu when it finds their Windows commands on `PATH` or in common installation locations, including the native installers, WinGet links, and npm shims. Each entry opens a new tab in the current terminal folder. Use `--profile "Codex CLI"` or `--profile "Claude Code"` to open it from the command line, or use the same name for `default-profile`. A custom profile named **Codex**, **Codex CLI**, or **Claude Code** takes precedence for that tool. For a WSL installation, you can create a custom profile that invokes the CLI through `wsl.exe`.
+Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first** preset. Use **Personalize Still Terminal** to preview three font sizes or browse for a starting folder. With no existing configuration, Setup preselects Still shortcuts, 12 pt, and your home folder. If a configuration already exists, Setup defaults to keeping it, including settings created by the portable build. Custom shortcut bindings retain priority over the preset. A folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation leaves the configuration as it is.
 
-```ini
-[profile:PowerShell 7 (custom)]
-executable=pwsh.exe
-arguments=-NoLogo
-directory=%USERPROFILE%
-
-[environment:PowerShell 7 (custom)]
-EDITOR=notepad.exe
-```
-
-Use an absolute path or an executable on `PATH`. Arguments follow Windows command-line quoting. For a batch file, use `cmd.exe` as the executable and invoke the file from `arguments`. The matching `[environment:Name]` section sets variables for that profile's child process.
+![Installer personalization page showing a 12 pt terminal preview and controls for choosing a default starting folder](installer-preferences.jpg)
 
 ## Keyboard shortcuts
 
@@ -186,6 +179,24 @@ search=Ctrl+Shift+F
 paste=none
 ```
 
+## Updates
+
+### Find your version and check for updates
+
+To see the version you are running, open the launch menu beside **+** and choose **About Still Terminal…**.
+
+Still checks GitHub in the background while the terminal is open. A dot beside **+** means an update is available. Select **Update available** from the launch menu to open the release page and download the installer or portable ZIP. Select **Check for updates…** when you want to check immediately.
+
+### Choose an update channel
+
+In **Settings → Startup**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
+
+- **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel=auto`).
+- **Stable only** checks for stable releases (`update-channel=stable`).
+- **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
+
+To turn off background checks, set **Check for updates** to **Off** in **Settings → Startup**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
+
 ## Terminal compatibility
 
 Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole for shell I/O. The renderer uses Direct3D 11 and Direct2D, with DirectWrite for text and WARP as a software fallback. Sessions receive `TERM=xterm-256color`, `COLORTERM=truecolor`, and `TERM_PROGRAM=Still`.
@@ -210,6 +221,7 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 | Still reports a missing dependency | Reinstall or extract the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` from the same release next to `Still.exe`. |
 | A session starts in another folder | Check the profile's `directory`, startup scripts that may change folders, and whether the preceding shell reported its current folder via OSC 7. |
 | Terminal app keys trigger Still shortcuts | Try the `tui` preset or remap the conflicting action in `[shortcuts]`. |
+| Configuration changes do not take effect | Open **Settings** to check for a load error. Settings such as the shell and scrollback budget apply when you open a new session. See [Edit settings](#edit-settings). |
 
 To copy a diagnostic summary, press **Left Alt+Shift+F12** in `mac` or **Ctrl+Shift+F12** in `windows` and `tui`. It includes the Still and dependency versions and recent error codes. If Still fails to start, run the dependency report with redirected standard output.
 
