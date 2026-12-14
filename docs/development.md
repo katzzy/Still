@@ -117,15 +117,15 @@ For the same check locally, use [dependency-candidate.ps1](../scripts/dependency
 Build Release and run from the repository root in an interactive Windows desktop session. Keep the terminal on the same monitor and keep the comparison windows unobstructed. [Published measurements in English](performance.md) · [简体中文](performance.zh-CN.md)
 
 ```powershell
-.\scripts\benchmark.ps1 -Count 10 -Updates 60 -OutputFile build\performance.json
+.\scripts\benchmark.ps1 -Count 10 -Updates 60 -Scenario Startup,Sparse,Full,Scroll,SmallScroll -OutputFile build\performance.json
 .\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -OutputFile build\alacritty-comparison.json
 .\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -OutputFile build\alacritty-full-viewport.json
-.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -BatchDelayMs 0 -Marker Row -OutputFile build\alacritty-full-viewport-burst.json
+.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -BatchDelayMs 0 -OutputFile build\alacritty-full-viewport-burst.json
 ```
 
 The Still benchmark measures first frame, shell readiness, and rendering updates with hardware and WARP. Use `-Scenario` for specific workloads, `-Backend` for one renderer, or `-TraceStages` for per-stage timings. Pass `-Executable` to select a build.
 
-The comparison requires Alacritty. It matches the text grid and font settings, then records when the final marker appears on screen and captures process CPU cycles and working set. Use `-Still` and `-Alacritty` to select executables. `-FullViewport` switches from a fixed scroll region to the full screen. `-Marker Row` changes the final update to five central rows, and `-BatchDelayMs 0` removes fixed batch pauses.
+The comparison requires Alacritty. It matches the text grid and font settings, then records when the final marker appears on screen and captures process CPU cycles and working set. Use `-Still` and `-Alacritty` to select executables. `-FullViewport` switches from a fixed scroll region to the full screen. `-BatchDelayMs 0` removes fixed batch pauses.
 
 ## Find the code
 
