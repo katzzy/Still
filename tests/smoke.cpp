@@ -1357,11 +1357,24 @@ void testTerminalState(HWND window, const Config& config) {
         report("\x1b]9;4;4;0\a", {TerminalProgress::Paused, 75}, "A paused report with zero retains the percentage");
         report("\x1b]9;4;2;0\a", {TerminalProgress::Error, 75}, "An error report with zero retains the percentage");
         report("\x1b]9;4;1;255\a", {TerminalProgress::Normal, 100}, "Progress above 100 is clamped");
+        require(progress.takeDesktopNotifications().empty(), "Valid OSC 9;4 reports do not raise a desktop notification");
         report("\x1b]9;4;9;5\a", {TerminalProgress::Normal, 100}, "An unknown progress state is ignored");
+        const auto fallback = progress.takeDesktopNotifications();
+        require(fallback.size() == 1 && fallback.front().body == L"4;9;5",
+                "An invalid ConEmu OSC 9 follows libghostty-vt's notification fallback");
         report("\x1b]9;4;0\x1b\\", {}, "OSC 9;4 clears progress with ST");
         report("\x1b]9;4;2;0\a", {TerminalProgress::Error, 10}, "An initial error with zero has a visible minimum");
         report("\x1b]9;4;1;0\a", {TerminalProgress::Normal, 0}, "Normal progress can be reset to zero");
         report("\x1b]9;4;4\a", {TerminalProgress::Paused, 10}, "A pause at zero has a visible minimum");
+        require(progress.takeDesktopNotifications().empty(), "OSC 9;4 does not raise a desktop notification");
+        TerminalTestAccess::output(progress, "\x1b]9;Build ");
+        require(progress.takeDesktopNotifications().empty(), "Incomplete OSC 9 does not raise a desktop notification");
+        TerminalTestAccess::output(progress, "done\a\x1b]777;notify;Tests;\xe5\xae\x8c\xe6\x88\x90\x1b\\");
+        const auto notices = progress.takeDesktopNotifications();
+        require(notices.size() == 2 && notices[0].title.empty() && notices[0].body == L"Build done" &&
+                notices[1].title == L"Tests" && notices[1].body == L"\u5b8c\u6210" &&
+                progress.takeDesktopNotifications().empty(),
+                "OSC 9 and OSC 777 queue separate notifications with UTF-8 text and accept BEL and ST");
     }
     {
         auto scrollConfig = config;
@@ -1410,15 +1423,26 @@ void testTerminalState(HWND window, const Config& config) {
                 links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
                 links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
                 "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
+        require(links.frame(POINT{0, 1}).hoveredLink == LinkRange{1, 25} &&
+                !links.frame(POINT{2, 1}).hoveredLink && !links.frame().hoveredLink,
+                "Hover spans the wrapped URL and excludes surrounding punctuation");
         TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
             "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
         require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
                 links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
                 "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
         require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
+        require(links.frame(POINT{2, 3}).hoveredLink == LinkRange{72, 76} &&
+                !links.frame(POINT{6, 3}).hoveredLink,
+                "Hover spans an OSC 8 label and ignores non-web targets");
         require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
         links.scroll(-20);
         require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
+        TerminalTestAccess::output(links, "\x1b[?1049h\x1b[1;23H\x1b]8;;https://example.test/wide\a"
+            "\xe4\xb8\xad" "ab\x1b]8;;\a");
+        require(links.frame(POINT{23, 0}).hoveredLink == LinkRange{22, 25} &&
+                links.frame(POINT{0, 1}).hoveredLink == LinkRange{22, 25},
+                "A wrapped OSC 8 label highlights from either row, including the trailing half of a wide glyph");
     }
 }
 
@@ -1818,6 +1842,14 @@ int wmain(int argc, wchar_t** argv) {
                       "A paused report with zero preserves progress through ConPTY");
             command(term, L"printf '\\033]9;4;0\\033\\\\'");
             waitUntil([&] { return term.progress() == TerminalProgress{}; }, "OSC 9;4 clears progress through ConPTY");
+            command(term, L"printf '\\033]9;Build complete\\a\\033]777;notify;Still test;Tests complete\\a'");
+            std::vector<Terminal::DesktopNotification> shellNotices;
+            waitUntil([&] {
+                for (auto& notice : term.takeDesktopNotifications()) shellNotices.push_back(std::move(notice));
+                return shellNotices.size() >= 2;
+            }, "OSC 9 and OSC 777 from Git Bash reach the notification callback through ConPTY");
+            require(shellNotices[0].body == L"Build complete" && shellNotices[1].title == L"Still test" &&
+                    shellNotices[1].body == L"Tests complete", "ConPTY preserves desktop notification payloads");
 
             command(term, L"printf '\\033]7;file:///C:/Windows\\a'; "
                           L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 15000; printf '%s%s\\n' 'HISTORY_' 'DONE'");

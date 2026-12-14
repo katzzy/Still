@@ -696,6 +696,41 @@ bool testTerminalFonts(HWND hwnd) {
     return true;
 }
 
+bool testLinkHoverRendering(HWND hwnd) {
+    Graphics graphics;
+    const Config config;
+    if (!graphics.initialize(hwnd, config) || !graphics.setFont(config.points, 96)) return false;
+    Frame frame;
+    frame.background = config.background;
+    const Cell glyph{L"\u2588", config.foreground, frame.background};
+    frame.rows = {{glyph, glyph, glyph}, {glyph, glyph, glyph}};
+    frame.rows[0][1].selected = true;
+    frame.rowStates = {{1}, {2}};
+    const int cellWidth = graphics.cellWidth(), cellHeight = graphics.cellHeight();
+    const int width = 3 * cellWidth, height = 2 * cellHeight;
+    const auto render = [&](std::optional<uint32_t> systemLinkColor = std::nullopt) {
+        if (!graphics.begin(width, height, frame.background)) return std::vector<uint32_t>{};
+        graphics.terminal(0, frame, {0, 0, width, height}, 0, true, true, true, systemLinkColor);
+        return GraphicsTestAccess::readFrame(graphics);
+    };
+    const auto plain = render();
+    if (plain.size() != static_cast<size_t>(width) * height) return false;
+    frame.hoveredLink = LinkRange{1, 3};
+    const auto hovered = render();
+    const auto contrast = render(0xffff00);
+    if (hovered.size() != plain.size() || contrast.size() != plain.size()) return false;
+    bool blue = false, systemColor = false;
+    for (size_t i = 0; i < plain.size(); ++i) {
+        const auto cell = i / (width * cellHeight) * 3 + i % width / cellWidth;
+        if (cell == 2 || cell == 3) {
+            blue |= (hovered[i] & 0xffffff) == 0x69aaff;
+            systemColor |= (contrast[i] & 0xffffff) == 0xffff00;
+        } else if (plain[i] != hovered[i] || plain[i] != contrast[i]) return false;
+    }
+    frame.hoveredLink.reset();
+    return blue && systemColor && render() == plain;
+}
+
 bool testProgrammingLigatures(HWND hwnd) {
     Graphics graphics;
     Config config;
@@ -1207,6 +1242,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         };
         if (!closeConfirmation()) return false;
         if (!require(testTerminalFonts(hwnd), "Terminal fonts preserve fixed grid metrics and diagnose fallback"))
+            return false;
+        if (!require(testLinkHoverRendering(hwnd),
+                     "Link hover uses blue or the high-contrast color, preserves selection, and clears on exit"))
             return false;
         if (!require(testProgrammingLigatures(hwnd),
                      "Programming ligatures preserve grid columns and break at cursor and selection boundaries"))
@@ -1995,6 +2033,25 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
 
         ShowWindow(hwnd, SW_SHOWNORMAL);
+        SetFocus(hwnd);
+        window.config_.shortcutStyle = ShortcutStyle::Windows;
+        mouse(WM_MOUSEMOVE, cell);
+        BYTE hoverKeys[256]{};
+        hoverKeys[VK_CONTROL] = hoverKeys[VK_LCONTROL] = 0x80;
+        ValidateRect(hwnd, nullptr);
+        const bool pressed = SetKeyboardState(hoverKeys) != FALSE;
+        window.pretranslate(MSG{hwnd, WM_KEYDOWN, VK_CONTROL});
+        const auto hover = window.linkHoverCell(*window.focus());
+        const bool highlighted = hover && window.terminal()->frame(hover).hoveredLink && GetUpdateRect(hwnd, nullptr, FALSE);
+        ValidateRect(hwnd, nullptr);
+        hoverKeys[VK_CONTROL] = hoverKeys[VK_LCONTROL] = 0;
+        const bool released = SetKeyboardState(hoverKeys) != FALSE;
+        window.pretranslate(MSG{hwnd, WM_KEYUP, VK_CONTROL});
+        const bool cleared = !window.linkHoverCell(*window.focus()) && GetUpdateRect(hwnd, nullptr, FALSE);
+        SetKeyboardState(originalKeys);
+        window.config_.shortcutStyle = ShortcutStyle::Mac;
+        if (!require(pressed && highlighted && released && cleared,
+                     "Pressing and releasing the link modifier repaints under a stationary pointer")) return false;
         window.terminal()->select(4, 4, true, true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         auto* context = window.popup_.get();

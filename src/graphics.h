@@ -43,7 +43,7 @@ public:
     void clip(D2D1_RECT_F rectangle);
     void unclip();
     void terminal(UINT_PTR session, const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn,
-                  bool textBlinkOn);
+                  bool textBlinkOn, std::optional<uint32_t> systemLinkColor = std::nullopt);
 
 private:
     void clearFontCaches() noexcept;

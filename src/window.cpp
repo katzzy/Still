@@ -97,6 +97,34 @@ namespace still {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT ShellChosen = WM_APP + 10;
 constexpr UINT TerminalMenuChosen = WM_APP + 11;
+constexpr UINT_PTR DesktopNotificationTimer = 11;
+
+static void clearDesktopNotification(HWND window) {
+    KillTimer(window, DesktopNotificationTimer);
+    NOTIFYICONDATAW icon{sizeof(icon)};
+    icon.hWnd = window;
+    Shell_NotifyIconW(NIM_DELETE, &icon);
+}
+
+static void showDesktopNotification(HWND window, const Terminal::DesktopNotification& notice) {
+    const auto copyText = [](auto& field, std::wstring_view text) {
+        auto length = std::min(text.size(), std::size(field) - 1);
+        if (length && IS_HIGH_SURROGATE(text[length - 1])) --length;
+        std::copy_n(text.begin(), length, field);
+    };
+    NOTIFYICONDATAW icon{sizeof(icon)};
+    icon.hWnd = window;
+    icon.uFlags = NIF_INFO | NIF_ICON | NIF_TIP;
+    icon.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_STILL));
+    icon.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
+    copyText(icon.szTip, L"Still Terminal");
+    copyText(icon.szInfoTitle, notice.title.empty() || notice.body.empty() ?
+             std::wstring_view(L"Still Terminal") : notice.title);
+    copyText(icon.szInfo, notice.body.empty() ? notice.title : notice.body);
+    if (Shell_NotifyIconW(NIM_MODIFY, &icon) || Shell_NotifyIconW(NIM_ADD, &icon)) {
+        if (!SetTimer(window, DesktopNotificationTimer, 30000, nullptr)) clearDesktopNotification(window);
+    }
+}
 enum class TerminalMenuAction : WPARAM { Paste, Copy, ClearScreen };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
@@ -1088,6 +1116,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             auto* updated = findSession(*sessions_.tabs_[i].root, wparam);
             if (!updated) continue;
             updated->acknowledge();
+            for (const auto& notice : updated->takeDesktopNotifications()) showDesktopNotification(window_, notice);
             updateTabProgress(i);
             if (updated->takeTitleChange() && sessions_.tabs_[i].focus->terminal.get() == updated) {
                 if (sessions_.tabs_.size() == 1 && !IsIconic(window_)) {
@@ -1126,7 +1155,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == ScrollPageTimer) {
+        if (wparam == DesktopNotificationTimer) {
+            clearDesktopNotification(window_);
+        } else if (wparam == ScrollPageTimer) {
             repeatScrollbarPage();
         } else if (wparam == AccessibilityTimer) {
             updateAccessibility();
@@ -1236,6 +1267,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         closeWindowSessions();
         return 0;
     case WM_DESTROY:
+        clearDesktopNotification(window_);
         if (destroyed_) --closingWindows;
         if (counted_ && --windows == 0) {
             cancelShutdownDeadline();

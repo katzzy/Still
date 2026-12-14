@@ -301,6 +301,16 @@ std::wstring Window::webLinkAt(Pane& pane, POINT point) const {
     return pane.terminal->webLinkAt(x / graphics_.cellWidth(), y / graphics_.cellHeight());
 }
 
+std::optional<POINT> Window::linkHoverCell(const Pane& pane) const {
+    const auto content = paneContent(pane);
+    if (!activated_ || GetFocus() != window_ || input_.selectionDrag_ || input_.pointerButtons_.any() ||
+        input_.dividerDrag_ || input_.scrollbarPane_ || input_.tabDrag_ != SIZE_MAX ||
+        !PtInRect(&content, input_.hover_) || !linkModifiers(config_.shortcutStyle, modifiers())) return {};
+    const auto [x, y] = contentPoint(pane, input_.hover_);
+    if (x < 0 || y < 0) return {};
+    return POINT{x / graphics_.cellWidth(), y / graphics_.cellHeight()};
+}
+
 bool Window::pastDragThreshold(POINT point) const {
     return std::abs(point.x - input_.dragStart_.x) >= std::max(2, GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) ||
            std::abs(point.y - input_.dragStart_.y) >= std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_));
@@ -435,6 +445,7 @@ void Window::move(POINT point) {
     const auto previous = input_.hover_;
     const bool headerChanged = point.y < header() || (previous.y >= 0 && previous.y < header());
     input_.hover_ = point;
+    if (linkModifiers(config_.shortcutStyle, modifiers())) redraw();
     if (auto* pane = input_.scrollbarPane_) {
         const auto bar = scrollbarLayout(*pane);
         if (IsRectEmpty(&bar.track)) {
@@ -531,6 +542,7 @@ void Window::release(POINT point, GhosttyMouseButton button) {
         }
     }
     cancelDrag();
+    if (linkModifiers(config_.shortcutStyle, modifiers())) redraw();
 }
 
 void Window::releaseAppButton(POINT point, GhosttyMouseButton button) {
@@ -739,6 +751,9 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
 
 bool Window::pretranslate(const MSG& message) try {
     const auto key = message.wParam;
+    if (message.hwnd == window_ && (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU) &&
+        (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
+         message.message == WM_KEYUP || message.message == WM_SYSKEYUP)) redraw();
     const bool trackKey = key < input_.shortcutKeys_.size();
     if ((message.message == WM_KEYUP || message.message == WM_SYSKEYUP) && trackKey && input_.shortcutKeys_[key]) {
         input_.shortcutKeys_.reset(key);
