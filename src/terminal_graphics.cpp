@@ -11,6 +11,18 @@ using namespace still::graphics_protocol;
 
 namespace {
 
+constexpr auto StringStarts = static_cast<GhosttyTerminalBoundary>(
+    GHOSTTY_TERMINAL_BOUNDARY_APC_START | GHOSTTY_TERMINAL_BOUNDARY_DCS_START | GHOSTTY_TERMINAL_BOUNDARY_OSC_START);
+constexpr auto DelegateBoundaries = static_cast<GhosttyTerminalBoundary>(StringStarts | GHOSTTY_TERMINAL_BOUNDARY_GROUND);
+
+GhosttyTerminalWriteStop writeUntil(GhosttyTerminal terminal, std::string_view bytes, GhosttyTerminalBoundary boundaries) {
+    GhosttyTerminalWriteStop stop{};
+    stop.size = sizeof(stop);
+    ghostty_terminal_vt_write_until(terminal, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
+                                   boundaries, &stop);
+    return stop;
+}
+
 unsigned dimension(std::string_view value, unsigned cell, unsigned extent) {
     if (value.ends_with("px")) return std::min(number(value.substr(0, value.size() - 2)), extent);
     if (value.ends_with('%')) return static_cast<unsigned>(uint64_t{extent} *
@@ -52,6 +64,7 @@ void TerminalGraphics::requestClear(Terminal& session) {
         // EOF guarantees that a partial sequence cannot receive any more bytes.
         state_ = State::Text;
         sequence_.clear();
+        stringEscape_ = overflow_ = false;
         if (!data<bool>(session.terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND))
             feed(session.terminal_, "\x18");
     }
@@ -65,6 +78,20 @@ void TerminalGraphics::endOutput(Terminal& session) {
 
 void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::unique_lock<std::mutex>& lock) {
     auto terminal = session.terminal_;
+    const auto intercept = [&](const GhosttyTerminalWriteStop& stop) {
+        if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
+            state_ = State::OscHeader;
+            sequence_ = "\x1b]";
+        } else if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_DCS_START) {
+            state_ = State::DcsHeader;
+            sequence_ = "\x1bP";
+        } else if ((stop.reached & GHOSTTY_TERMINAL_BOUNDARY_APC_START) && (stop.byte == '_' || stop.byte == 0x9f)) {
+            state_ = State::ApcHeader;
+            sequence_ = "\x1b_";
+        } else return;
+        // Ghostty recognized the introducer. Cancel its empty string while we decide who receives the payload.
+        feed(terminal, "\x18");
+    };
     const auto flush = [&] {
         feed(terminal, sequence_);
         sequence_.clear();
@@ -74,13 +101,11 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
         clearAtBoundary(session);
         if (bytes.empty()) return;
         if (state_ == State::Delegate) {
-            GhosttyTerminalWriteStop stop{};
-            stop.size = sizeof(stop);
-            ghostty_terminal_vt_write_until(terminal, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(),
-                                           GHOSTTY_TERMINAL_BOUNDARY_GROUND, &stop);
+            const auto stop = writeUntil(terminal, bytes, DelegateBoundaries);
             bytes.remove_prefix(stop.consumed);
             if (!stop.reached) return;
-            state_ = State::Text;
+            if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_GROUND) state_ = State::Text;
+            else intercept(stop);
             continue;
         }
         if (state_ == State::Text) {
@@ -102,6 +127,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
                 if (placements_.empty()) feed(terminal, continuation);
                 else writeText(session, continuation);
             } else if (introducer == '\x90') {
+                // Ghostty interprets raw C1 bytes at ground as UTF-8. Normalize Still's 8-bit DCS.
                 sequence_ = "\x1bP";
                 state_ = State::DcsHeader;
             } else if (introducer == '\x9b') {
@@ -118,25 +144,26 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
         bytes.remove_prefix(1);
         if (state_ == State::Escape) {
             sequence_ += byte;
-            if (byte == '[') state_ = State::Csi;
-            else if (byte == ']') state_ = State::OscHeader;
-            else if (byte == 'P') state_ = State::DcsHeader;
-            else if (byte == '_') state_ = State::ApcHeader;
-            else {
-                if (byte == 'c') {
-                    placements_.clear();
-                    placementBytes_ = 0;
-                    transfer_.reset();
-                    indexedTransfer_.reset();
-                    indexed_.clear();
-                    displayMode_ = privatePalette_ = cursorRight_ = false;
-                    colorCount_ = still::SixelColorCount;
-                    topMargin_ = bottomMargin_ = 0;
-                    leftMargin_ = rightMargin_ = 0;
-                    palette_ = still::defaultSixelPalette();
-                }
-                flush();
+            if (byte == '[') {
+                state_ = State::Csi;
+                continue;
             }
+            if (byte == 'c') {
+                placements_.clear();
+                placementBytes_ = 0;
+                transfer_.reset();
+                indexedTransfer_.reset();
+                indexed_.clear();
+                displayMode_ = privatePalette_ = cursorRight_ = false;
+                colorCount_ = still::SixelColorCount;
+                topMargin_ = bottomMargin_ = 0;
+                leftMargin_ = rightMargin_ = 0;
+                palette_ = still::defaultSixelPalette();
+            }
+            const auto stop = writeUntil(terminal, sequence_, StringStarts);
+            sequence_.clear();
+            state_ = State::Delegate;
+            intercept(stop);
             continue;
         }
         if (state_ == State::ApcHeader) {

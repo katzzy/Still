@@ -155,7 +155,8 @@ public:
     void scrollPage(int direction);
     void scrollTo(double fraction);
     std::wstring webLinkAt(int column, int row);
-    void select(int column, int row, bool begin, bool word = false);
+    void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0);
+    void endSelectionGesture();
     void clearSearch();
     void clearScreen();
     bool hasSelection();
@@ -194,6 +195,7 @@ private:
     static void convertImages(const std::vector<ImageDecode>& decodes);
     void requestClipboardRead();
     void sendClipboardRead(std::wstring_view text);
+    void sendFocusReport(bool focused);
     void clearSearchSelectionLocked();
     void clearScreenLocked();
     struct Size {
@@ -229,7 +231,8 @@ private:
     SessionKeyboard keyboard_;
     GhosttyMouseEncoder mouseEncoder_{};
     GhosttyMouseEvent mouseEvent_{};
-    GhosttyTrackedGridRef anchor_{};
+    GhosttySelectionGesture selectionGesture_{};
+    GhosttySelectionGestureEvent selectionPress_{}, selectionDrag_{}, selectionScroll_{};
     std::string needle_;
     bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
     Frame frame_;

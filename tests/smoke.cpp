@@ -322,13 +322,25 @@ void testUnicodeSelection(HWND window, const Config& config) {
     require(row.at(0).foreground == 0x0c2238 && row.at(0).background == 0x4e5a0c,
             "A Unicode grapheme retains its explicit RGB foreground and background");
     term.select(0, 0, true);
-    term.select(19, 0, false);
+    term.select(20 * 8 - 1, 0, false);
     std::string html;
     const auto plain = term.copy(&html);
     require(plain == sample, "Plain copy preserves whole Unicode graphemes");
     require(html.find("&lt;&amp;&gt;") != html.npos && html.find("&#128105;&#8205;&#128187;") != html.npos &&
             html.find("color: rgb(12, 34, 56)") != html.npos && html.find("color: #cc6666") != html.npos,
             "Rich copy escapes HTML and supplies Unicode and inline RGB and palette colors");
+    term.endSelectionGesture();
+    term.select(20 * 8 - 1, 0, true);
+    term.select(0, 0, false);
+    require(term.copy() == sample, "A right-to-left drag selects the same complete graphemes");
+    term.endSelectionGesture();
+
+    TerminalTestAccess::output(term, "\r\nline 1\r\nline 2\r\nline 3\r\nline 4\r\nline 5\r\nline 6");
+    const auto bottom = term.frame().scrollbar.offset;
+    term.select(6 * 8 - 1, 16, true);
+    term.select(0, -16, false, false, -1);
+    require(term.frame().scrollbar.offset + 1 == bottom && term.copy() == L"line 1\nline 2\nline 3",
+            "Dragging above the pane scrolls one row and extends the selection into history");
 }
 
 int runInputProbe() {
@@ -594,6 +606,12 @@ void testInlineGraphics(HWND window, const Config& config) {
     write("\x1b[H\x1b[2J\x1b]1337;File=inline=1:invalid\x18ok");
     require(term.frame().images().empty() && screen(term).starts_with(L"ok"),
             "Cancelling an OSC 1337 transfer leaves subsequent output intact");
+    write("\x1b]7400;unhandled\x1b");
+    write("]1337;File=:Qg==\x1b");
+    write("\\");
+    const auto following = term.takeDownload();
+    require(following && following->bytes == std::vector<uint8_t>{'B'},
+            "A custom OSC reaches Still after interrupting a delegated OSC across reads");
 }
 
 std::string encodeImageFixture(std::string_view bytes) {
@@ -1405,7 +1423,7 @@ void testTerminalState(HWND window, const Config& config) {
                 "Alternate screen does not expose primary history for scrolling");
         TerminalTestAccess::output(scroll, "\x1b[?1049l");
         require(screen(scroll).find(L"ALTERNATE") == std::wstring::npos, "Exiting fullscreen restores the main grid");
-        scroll.select(2, 0, true, true);
+        scroll.select(2 * 8, 0, true, true);
         require(scroll.hasSelection(), "Text in scrollback can be selected before clearing the screen");
         scroll.clearScreen();
         require(screen(scroll).find(L"line ") == std::wstring::npos && !scroll.hasSelection(),
@@ -1710,11 +1728,11 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
     require(term.find(L"", false) == L"" && term.copy().empty(), "Empty query clears search highlight");
     for (int y = 0; const auto& row : term.frame().rows) {
         if (!row.empty() && row[0].text == L"F") {
-            term.select(1, y, true, true);
+            term.select(8, y * 16, true, true);
             require(term.copy() == L"FIND_HISTORY", "Double-click still selects the word");
-            term.select(0, y, true);
+            term.select(0, y * 16, true);
             require(term.copy().empty(), "Pressing a cell does not select it");
-            term.select(3, y, false);
+            term.select(4 * 8 - 1, y * 16, false);
             break;
         }
         ++y;
