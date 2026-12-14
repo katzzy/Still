@@ -964,8 +964,6 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         activeConfig()->profiles.front().arguments == L"\"C:\\Path With Spaces\\file.txt\"" &&
         activeConfig()->profiles.front().executable == L"cmd.exe" &&
         activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Deny &&
-        activeConfig()->profiles.front().keyboardMode == KeyboardMode::Vt &&
-        activeConfig()->profiles.front().shiftEnterAsCtrlJ &&
         activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"last"}};
     ConfigConflict conflictDetail;
     const bool conflict = !saveConfigEdits({{L"terminal", L"font-size", L"15", L"19"}}, writeError,
@@ -1435,12 +1433,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      powerShell7.profiles.size() == configured.profiles.size(),
                      "Config defaults to PowerShell and preserves explicit shell settings")) return false;
         if (!require(configured.shortcutStyle == ShortcutStyle::Tui && configured.shortcuts.size() == 1 &&
-                     configured.keyboardMode == KeyboardMode::Vt &&
                      defaults.kittyImagePreviews && !configured.kittyImagePreviews &&
                      configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
                      configured.profiles[0].arguments == L"--no-alt-screen" &&
-                     configured.profiles[0].shiftEnterAsCtrlJ &&
-                     configured.profiles[0].keyboardMode == KeyboardMode::Native &&
                      configured.profiles[0].environment == Settings{{L"STILL_PROBE", L"some value"}},
                      "Existing INI handling supports Unicode launch profiles and shortcut overrides")) return false;
         if (!require(defaults.fontLigatures && !configured.fontLigatures,

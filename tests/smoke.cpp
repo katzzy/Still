@@ -1095,7 +1095,6 @@ void testInputInterrupt(HWND window, const Config& config, const std::filesystem
     module.resize(size);
     LaunchProfile profile{L"Slow input probe", module, L"--input-probe", scratch.wstring(),
                           {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", L"interrupt"}}};
-    profile.keyboardMode = KeyboardMode::Vt;
     Terminal probe(window, 92, config, profile.directory, std::nullopt, &profile);
     probe.start();
     waitUntil([&] { return screen(probe).find(L"STILL_INPUT_READY") != std::wstring::npos; },
@@ -1134,10 +1133,8 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         LaunchProfile profile{L"Input probe", module, L"--input-probe", scratch.wstring(),
                               {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", mode}}};
         const bool nativeProbe = std::wstring_view(mode) == L"off";
-        profile.shiftEnterAsCtrlJ = !nativeProbe;
         profile.clipboardWrite = ClipboardPolicy::Allow;
         profile.clipboardRead = nativeProbe ? ClipboardPolicy::Deny : ClipboardPolicy::Allow;
-        if (std::wstring_view(mode) == L"vt-fallback") profile.keyboardMode = KeyboardMode::Vt;
         auto tui = config;
         tui.shortcutStyle = ShortcutStyle::Tui;
         Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
@@ -1159,6 +1156,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         const auto& readyCell = probe.frame().rows.at(0).at(0);
         require(readyCell.foreground == 0x0c2238 && readyCell.background == 0x4e5a0c,
                 "ConPTY preserves 24-bit TUI foreground and background");
+        if (std::wstring_view(mode) == L"vt-fallback") TerminalTestAccess::output(probe, "\x1b[?9001l");
         probe.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a");
         key(probe, GHOSTTY_KEY_ENTER);
         const auto probeKey = [&](GhosttyKey physical, GhosttyMods mods) {
@@ -1198,12 +1196,12 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         for (unsigned vk, mods, character, down, repeat; events >> vk >> mods >> character >> down >> repeat;) {
             record += std::to_string(vk) + "/" + std::to_string(mods) + "/" + std::to_string(character) +
                       (down ? "↓ " : "↑ ");
-            if (vk == VK_RETURN && character == L'\r' && (mods & LEFT_CTRL_PRESSED)) ctrlEnter.record(down, repeat);
+            if (vk == VK_RETURN && character == L'\n' && (mods & LEFT_CTRL_PRESSED)) ctrlEnter.record(down, repeat);
             if (vk == VK_RETURN && character == L'\r' && (mods & SHIFT_PRESSED))
                 (mods & ENHANCED_KEY ? keypadEnter : shiftEnter).record(down, repeat);
             if (vk == VK_TAB && (mods & SHIFT_PRESSED)) shiftTab.record(down, repeat);
             if (vk == VK_ESCAPE && character == 27) escape.record(down, repeat);
-            if (vk == 'V' && (mods & LEFT_CTRL_PRESSED) && (mods & LEFT_ALT_PRESSED))
+            if (vk == 'V' && !character && (mods & LEFT_CTRL_PRESSED) && (mods & LEFT_ALT_PRESSED))
                 imagePaste.record(down, repeat);
             if (!down) continue;
             if (character) received.push_back(static_cast<wchar_t>(character));
@@ -1223,7 +1221,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
             require(received.starts_with(L"a\r\r") && ctrlEnter.complete() && shiftEnter.complete() &&
                     keypadEnter.complete() && shiftTab.complete() && escape.complete() && imagePaste.complete(),
                     "ReadConsoleInput preserves modifiers, keypad identity, Escape and the image paste chord");
-        else require(received.starts_with(L"a\r\n"), "The configured Shift+Enter mapping sends LF after normal Enter");
+        else require(received.starts_with(L"a\r"), "The child receives ordinary text followed by Enter");
         if (std::wstring_view(mode) == L"on")
             require(received.find(L"\x1b[Z") != received.npos &&
                     received.find(L"\x1b[<0;1;1M\x1b[<32;2;1M\x1b[<0;3;1m") != received.npos,
@@ -1234,8 +1232,8 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
                     received.find(L"\x1b[27u") != received.npos,
                     "Kitty negotiation preserves modified Enter, Shift+Tab and Escape in the child stream");
         if (std::wstring_view(mode) == L"vt-fallback")
-            require(received.starts_with(L"a\r\n\x1b[Z\x1b") && !ctrlEnter.presses && !shiftEnter.presses,
-                    "VT fallback preserves configured LF, back-tab and Escape without submitting modified Enter");
+            require(received.find(L"\x1b[Z\x1b") != received.npos && !ctrlEnter.presses && !shiftEnter.presses,
+                    "Resetting mode 9001 sends normal VT keys without native key records");
         if (std::wstring_view(mode) != L"off")
             require(received.find(L"\x1b[200~p\n\nq\n\x1b[201~") != received.npos,
                     "VT paste retains its boundaries, blank line and final newline");
@@ -1306,9 +1304,13 @@ void testTerminalState(HWND window, const Config& config) {
     }
     {
         Terminal input(window, 94, config, config.directory, Shell::Cmd);
+        TerminalTestAccess::output(input, "\x1b[?9001h");
+        constexpr std::string_view backTab = "\x1b[9;15;9;1;16;1_";
         require(input.key(GHOSTTY_KEY_TAB, GHOSTTY_MODS_SHIFT, GHOSTTY_KEY_ACTION_PRESS, {}, 0, 3) ==
-                    PasteResult::Queued && TerminalTestAccess::input(input).back().ends_with(";3_"),
-                "Native input preserves one record with its original repeat count");
+                    PasteResult::Queued && TerminalTestAccess::input(input).back() ==
+                    std::string(backTab) + std::string(backTab) + std::string(backTab),
+                "Mode 9001 encodes each repetition as an upstream Win32 key record");
+        TerminalTestAccess::output(input, "\x1b[?9001l");
         require(input.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a", 0, 3) == PasteResult::Queued &&
                     TerminalTestAccess::input(input).back() == "aaa", "VT key repeats arrive as consecutive text");
         require(input.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_REPEAT, "a", 0, 3) == PasteResult::Queued &&
@@ -1553,7 +1555,7 @@ void testTerminalProtocols(HWND window, const Config& config) {
                 "A button release outside its pane reaches the edge of the captured grid");
         input.wheel(true, 0, 12, 4, false, true);
         require(queued.back() == "\x1b[<67;2;1M", "Horizontal wheel is reported in the enabled mouse protocol");
-        TerminalTestAccess::output(input, "\x1b[>1u");
+        TerminalTestAccess::output(input, "\x1b[?9001h\x1b[>1u");
         key(input, GHOSTTY_KEY_ENTER, GHOSTTY_MODS_CTRL);
         require(queued.back() == "\x1b[13;5u", "Kitty negotiation takes priority over native key records");
         require(input.commitText(narrow(L"中文🔒")) == PasteResult::Queued && queued.back() == narrow(L"中文🔒"),
