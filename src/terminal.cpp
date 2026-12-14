@@ -673,7 +673,6 @@ std::wstring Terminal::status() {
 
 void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcept {
     std::lock_guard lock(terminalMutex_);
-    config_.keyboardMode = config.keyboardMode;
     config_.scrollOnInput = config.scrollOnInput;
     if (terminal_) ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     bellEnabled_ = config.bell;
@@ -687,15 +686,11 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcep
 }
 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,
-                          uint32_t baseCodepoint, unsigned repeat) {
+                          uint32_t baseCodepoint, unsigned repeat, GhosttyKeyEventWin32 win32) {
     if (!ready_ || done_) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
-    const auto mode = profile_ ? profile_->keyboardMode.value_or(config_.keyboardMode) : config_.keyboardMode;
     repeat = action == GHOSTTY_KEY_ACTION_RELEASE ? 1 : std::clamp(repeat, 1u, 65535u);
-    const bool shiftEnterAsCtrlJ = profile_ && profile_->shiftEnterAsCtrlJ;
-    bool native = false;
-    const auto encoded = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods, action,
-                                          text, baseCodepoint, repeat, native);
+    const auto encoded = keyboard_.encode(terminal_, key, mods, action, text, baseCodepoint, win32);
     if (!encoded) return PasteResult::Unavailable;
     constexpr auto chord = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER;
     const bool interrupt = key == GHOSTTY_KEY_C && (mods & chord) == GHOSTTY_MODS_CTRL &&
@@ -703,7 +698,7 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
     const auto priority = interrupt ? InputPriority::Interrupt :
         action == GHOSTTY_KEY_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal;
     PasteResult queued;
-    if (repeat == 1 || native) {
+    if (repeat == 1) {
         if (encoded->empty()) return PasteResult::Queued;
         queued = send(*encoded, priority);
     } else {
@@ -712,8 +707,7 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
         if (action == GHOSTTY_KEY_ACTION_PRESS) {
             bytes = *encoded;
             --repeat;
-            repeated = keyboard_.encode(terminal_, mode, shiftEnterAsCtrlJ, key, mods,
-                                        GHOSTTY_KEY_ACTION_REPEAT, text, baseCodepoint, 1, native);
+            repeated = keyboard_.encode(terminal_, key, mods, GHOSTTY_KEY_ACTION_REPEAT, text, baseCodepoint, win32);
             if (!repeated) return PasteResult::Unavailable;
         }
         if (bytes.size() > InputCapacity || repeated->size() > (InputCapacity - bytes.size()) / repeat)

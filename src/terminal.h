@@ -144,7 +144,7 @@ public:
     bool applicationKeypad();
     RecoveryAction recovery() const { return recovery_; }
     PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {},
-                    uint32_t baseCodepoint = 0, unsigned repeat = 1);
+                    uint32_t baseCodepoint = 0, unsigned repeat = 1, GhosttyKeyEventWin32 win32 = {});
     PasteResult commitText(std::string_view text);
     bool mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                float x, float y, bool held);
