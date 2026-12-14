@@ -260,6 +260,36 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_BELL, reinterpret_cast<const void*>(bell));
     }
     {
+        GhosttyTerminalDesktopNotificationFn notification = [](GhosttyTerminal, void* data,
+            const GhosttyTerminalDesktopNotification* request) noexcept {
+            auto& self = *static_cast<Terminal*>(data);
+            try {
+                const auto decode = [](GhosttyString value) {
+                    auto bytes = view(value);
+                    bytes = bytes.substr(0, bytes.find('\0'));
+                    constexpr size_t maxBytes = 1024;
+                    if (bytes.size() > maxBytes) {
+                        size_t end = maxBytes;
+                        while (end && (static_cast<unsigned char>(bytes[end]) & 0xc0) == 0x80) --end;
+                        bytes = bytes.substr(0, end);
+                    }
+                    return widen(bytes);
+                };
+                DesktopNotification notice{decode(request->title), decode(request->body)};
+                if (notice.title.empty() && notice.body.empty()) return;
+                {
+                    std::lock_guard lock(self.desktopNotificationsMutex_);
+                    constexpr size_t maxPending = 16;
+                    if (self.desktopNotifications_.size() == maxPending) self.desktopNotifications_.pop_front();
+                    self.desktopNotifications_.push_back(std::move(notice));
+                }
+                self.notify();
+            } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
+        };
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+                             reinterpret_cast<const void*>(notification));
+    }
+    {
         GhosttyTerminalClipboardWriteFn clipboard = [](GhosttyTerminal, void* data,
                                                        const GhosttyClipboardWrite* request) noexcept {
             auto& self = *static_cast<Terminal*>(data);
@@ -354,6 +384,13 @@ Terminal::~Terminal() {
     if (terminal_) ghostty_terminal_free(terminal_);
     extraScrollbackUsed -= extraScrollback_;
     --instances_;
+}
+
+std::deque<Terminal::DesktopNotification> Terminal::takeDesktopNotifications() {
+    std::deque<DesktopNotification> pending;
+    std::lock_guard lock(desktopNotificationsMutex_);
+    pending.swap(desktopNotifications_);
+    return pending;
 }
 
 std::optional<Terminal::ClipboardWrite> Terminal::takeClipboardWrite() {
@@ -822,19 +859,65 @@ void Terminal::scrollTo(double fraction) {
 std::wstring Terminal::webLinkAt(int column, int row) {
     if (!ready_ || column < 0 || row < 0) return {};
     std::lock_guard lock(terminalMutex_);
-    if (column >= appliedSize_.columns || row >= appliedSize_.rows) return {};
+    return webLinkAtLocked(column, row);
+}
+
+std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
+    const int columns = appliedSize_.columns, rows = appliedSize_.rows;
+    if (column < 0 || column >= columns || row < 0 || row >= rows) return {};
+    const auto index = static_cast<ptrdiff_t>(row) * columns + column;
+    const auto cellCount = static_cast<ptrdiff_t>(rows) * columns;
     GhosttyGridRef ref{};
     if (ghostty_terminal_grid_ref(terminal_, viewportPoint(column, row), &ref) != GHOSTTY_SUCCESS) return {};
 
+    const auto linkCell = [&](GhosttyGridRef& cell, int x, int y) {
+        GhosttyCell raw{};
+        GhosttyCellWide wide{};
+        if (x > 0 && ghostty_grid_ref_cell(&cell, &raw) == GHOSTTY_SUCCESS &&
+            ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
+            wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)
+            ghostty_terminal_grid_ref(terminal_, viewportPoint(x - 1, y), &cell);
+    };
+    auto linked = ref;
+    linkCell(linked, column, row);
     constexpr size_t maxUrlLength = 8192;
     size_t size = 0;
-    const auto result = ghostty_grid_ref_hyperlink_uri(&ref, nullptr, 0, &size);
+    const auto result = ghostty_grid_ref_hyperlink_uri(&linked, nullptr, 0, &size);
     if (result == GHOSTTY_OUT_OF_SPACE) {
         if (size > maxUrlLength) return {};
         std::string uri(size, '\0');
-        if (ghostty_grid_ref_hyperlink_uri(&ref, reinterpret_cast<uint8_t*>(uri.data()), uri.size(), &size)
+        if (ghostty_grid_ref_hyperlink_uri(&linked, reinterpret_cast<uint8_t*>(uri.data()), uri.size(), &size)
                 != GHOSTTY_SUCCESS) return {};
-        return webLink(widen(std::string_view(uri.data(), size)));
+        auto url = webLink(widen(std::string_view(uri.data(), size)));
+        if (range && !url.empty()) {
+            std::string neighborUri(uri.size(), '\0');
+            const auto edge = [&](int step) {
+                auto at = index;
+                const auto limit = std::clamp(index + step * static_cast<ptrdiff_t>(maxUrlLength),
+                                              ptrdiff_t{-1}, cellCount);
+                for (auto next = at + step; next != limit; next += step) {
+                    const int x = static_cast<int>(next % columns), y = static_cast<int>(next / columns);
+                    GhosttyGridRef neighbor{};
+                    if (ghostty_terminal_grid_ref(terminal_, viewportPoint(x, y), &neighbor)
+                            != GHOSTTY_SUCCESS) break;
+                    if (next / columns != at / columns) {
+                        GhosttyRow line{};
+                        bool wrapped = false;
+                        if (ghostty_grid_ref_row(&neighbor, &line) != GHOSTTY_SUCCESS ||
+                            ghostty_row_get(line, step < 0 ? GHOSTTY_ROW_DATA_WRAP : GHOSTTY_ROW_DATA_WRAP_CONTINUATION,
+                                           &wrapped) != GHOSTTY_SUCCESS || !wrapped) break;
+                    }
+                    linkCell(neighbor, x, y);
+                    size_t length = 0;
+                    if (ghostty_grid_ref_hyperlink_uri(&neighbor, reinterpret_cast<uint8_t*>(neighborUri.data()),
+                        neighborUri.size(), &length) != GHOSTTY_SUCCESS || length != size || neighborUri != uri) break;
+                    at = next;
+                }
+                return static_cast<size_t>(at);
+            };
+            *range = {edge(-1), edge(1)};
+        }
+        return url;
     }
     if (result != GHOSTTY_SUCCESS) return {};
 
@@ -898,7 +981,14 @@ std::wstring Terminal::webLinkAt(int column, int row) {
         else if (std::wstring_view(L".,;:!?").find(token.back()) == token.npos) break;
         token.pop_back();
     }
-    return hit < token.size() ? webLink(token.substr(first)) : std::wstring{};
+    if (hit >= token.size()) return {};
+    auto url = webLink(token.substr(first));
+    if (range && !url.empty()) {
+        range->first = static_cast<size_t>(std::max<ptrdiff_t>(0, index - static_cast<ptrdiff_t>(hit - first)));
+        range->last = static_cast<size_t>(std::min(cellCount - 1,
+            index + static_cast<ptrdiff_t>(token.size() - hit - 1)));
+    }
+    return url;
 }
 
 void Terminal::select(int column, int row, bool begin, bool word) {

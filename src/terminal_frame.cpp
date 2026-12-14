@@ -159,7 +159,8 @@ void Terminal::convertImages(const std::vector<ImageDecode>& decodes) {
     }
 }
 
-const Frame& Terminal::frame() {
+const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
+    frame_.hoveredLink.reset();
     if (!ready_) return frame_;
     const auto now = GetTickCount64();
     if (frameRetry_ > now) return frame_;
@@ -204,6 +205,11 @@ const Frame& Terminal::frame() {
         // Grid references and Kitty pixel buffers belong to the terminal.
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
+        std::optional<LinkRange> hoveredLink;
+        if (update && hoverCell) {
+            LinkRange range{};
+            if (!webLinkAtLocked(hoverCell->x, hoverCell->y, &range).empty()) hoveredLink = range;
+        }
         std::vector<ImageDecode> decodes;
         std::shared_ptr<const Frame::ImageBatch> images;
         auto scrollbar = frame_.scrollbar;
@@ -360,6 +366,7 @@ const Frame& Terminal::frame() {
         frame_.cursorColor = colors.cursor_has_value ? rgb(colors.cursor) : frame_.foreground;
         frame_.cursor = cursor;
         frame_.scrollbar = scrollbar;
+        frame_.hoveredLink = hoveredLink;
         frame_.hasBlinkingText = std::any_of(frame_.rowStates.begin(), frame_.rowStates.end(),
                                              [](const Frame::RowState& row) { return row.blinking; });
         if (frame_.imageBatch != snapshotImages_) frame_.imageBatch = snapshotImages_;
