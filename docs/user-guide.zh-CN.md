@@ -143,11 +143,9 @@ EDITOR=notepad.exe
 
 ### 在安装时选择偏好
 
-安装器的 **Default shell** 页面会列出检测到的 Shell。全新安装预选 Windows PowerShell，升级时预选 **Keep my current default**。如果在这一步选定了 Shell，它会取代原先的默认启动配置。
+在 **Installation options** 页面，可以选择创建桌面快捷方式，并在文件资源管理器中添加 **Open Still here** 命令。安装器会自动创建开始菜单快捷方式。
 
-在 **Keyboard shortcuts** 页面可选 Still、Windows 或 **Terminal apps first** 预设。在 **Personalize Still Terminal** 页面可以预览三种字号并选择启动目录。没有配置文件时，安装器预选 Still 快捷键、12 pt 和用户主目录。已有配置时，安装器默认保留设置，包括便携版创建的设置。自定义快捷键优先于预设。命令行或资源管理器指定的文件夹优先于配置中的启动目录。静默安装保留现有配置。
-
-![安装器的个性化设置页显示 12 pt 字号预览和默认启动目录选择控件](installer-preferences.jpg)
+在 **Terminal preferences** 页面，可以从检测到的 Shell 中选择默认项、选择快捷键预设、输入或预览字号，以及选择启动目录。全新安装默认使用 Windows PowerShell（如果可用）、Still 快捷键预设、12 pt 和用户主目录。已有配置时，每一项都默认选择 **Keep current setting**，包括便携版创建的配置。明确选择一个 Shell 会替换自定义默认启动配置。自定义快捷键优先于预设，命令行或资源管理器传入的文件夹优先于配置中的启动目录。静默安装保留终端偏好。
 
 ## 快捷键
 

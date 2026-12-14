@@ -59,18 +59,18 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
             if (availableShellPath(BuiltinShells[i], config)) result |= 1 << i;
         return result;
     }
-    constexpr std::wstring_view setDefault = L"--installer-default-shell ";
-    if (command.starts_with(setDefault)) {
-        const auto shell = parseShell(command.substr(setDefault.size()));
-        return shell && availableShellPath(*shell, readLegacyConfig()) && saveDefaultShell(*shell) ? 0 : 1;
-    }
-    constexpr std::wstring_view setPreference = L"--installer-preference ";
-    if (command.starts_with(setPreference)) {
-        // Only the key is delimited. Everything after it is the value, including spaces in folder paths.
-        const auto setting = command.substr(setPreference.size());
-        const auto split = setting.find(L' ');
-        return split != setting.npos &&
-               saveInstallerPreference(setting.substr(0, split), std::wstring(setting.substr(split + 1))) ? 0 : 1;
+    constexpr std::wstring_view setPreferences = L"--installer-preferences ";
+    if (command.starts_with(setPreferences)) {
+        auto directory = command.substr(setPreferences.size());
+        std::wstring_view fields[3];
+        for (auto& field : fields) {
+            const auto split = directory.find(L' ');
+            if (split == directory.npos) return 1;
+            field = directory.substr(0, split);
+            directory.remove_prefix(split + 1);
+        }
+        // The remaining argument is the directory verbatim, including spaces and trailing backslashes.
+        return saveInstallerPreferences(fields[0], fields[1], fields[2], directory) ? 0 : 1;
     }
     if (std::wstring_view(arguments) == L"--check-dependencies") return checkVt() && checkConpty() ? 0 : 1;
     if (std::wstring_view(arguments) == L"--dependency-report") {

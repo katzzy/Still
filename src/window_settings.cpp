@@ -149,6 +149,7 @@ public:
     ~SettingsWindow() {
         if (brush) DeleteObject(brush);
         if (fieldBrush) DeleteObject(fieldBrush);
+        if (activeFieldBrush) DeleteObject(activeFieldBrush);
         if (headingFont) DeleteObject(headingFont);
     }
 
@@ -197,11 +198,13 @@ public:
         ink = color(100, COLOR_WINDOWTEXT);
         if (brush) DeleteObject(brush);
         if (fieldBrush) DeleteObject(fieldBrush);
+        if (activeFieldBrush) DeleteObject(activeFieldBrush);
         brush = CreateSolidBrush(paper);
         fieldBrush = CreateSolidBrush(field);
+        activeFieldBrush = CreateSolidBrush(color(13, COLOR_WINDOW));
         BOOL dark = !highContrast && ((theme.background >> 16) & 255) < 128;
         DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
-        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
     void refresh(const Text& message) {
@@ -273,6 +276,15 @@ public:
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX: {
+            const auto child = reinterpret_cast<HWND>(lparam);
+            if ((message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT) && isEdit(child) &&
+                !(GetWindowLongPtrW(child, GWL_STYLE) & ES_MULTILINE)) {
+                auto dc = reinterpret_cast<HDC>(wparam);
+                SetTextColor(dc, IsWindowEnabled(child) ? ink : color(46, COLOR_GRAYTEXT));
+                const bool active = editActive(child);
+                SetBkColor(dc, color(active ? 13 : 7, COLOR_WINDOW));
+                return reinterpret_cast<INT_PTR>(active ? activeFieldBrush : fieldBrush);
+            }
             if (highContrast) return FALSE;
             auto dc = reinterpret_cast<HDC>(wparam);
             const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX ||
@@ -342,11 +354,15 @@ private:
 
     HWND control(const wchar_t* klass, const wchar_t* label, int id, DWORD style, int x, int y, int w, int h) {
         const auto visibility = dynamic ? 0 : WS_VISIBLE;
+        const bool singleLineEdit = _wcsicmp(klass, L"Edit") == 0 && !(style & ES_MULTILINE);
+        if (singleLineEdit) style &= ~WS_BORDER;
         const auto child = CreateWindowExW(0, klass, label, WS_CHILD | visibility | style, 0, 0, 0, 0,
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
-        if (_wcsicmp(klass, L"Edit") == 0 && !(style & ES_MULTILINE))
+        if (singleLineEdit) {
+            styleChromeButton(child);
             SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
+        }
         auto& controls = dynamic ? pageControls : fixed;
         controls.push_back({child, {x, y, x + w, y + h}});
         place(controls.back());
@@ -395,6 +411,12 @@ private:
     static LRESULT CALLBACK editProcedure(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
                                            UINT_PTR id, DWORD_PTR data) {
         auto& settings = *reinterpret_cast<SettingsWindow*>(data);
+        if (message == WM_NCPAINT) {
+            settings.drawEditFrame(edit);
+            return 0;
+        }
+        const bool trackHover = message == WM_MOUSEMOVE || message == WM_MOUSELEAVE;
+        const bool wasHovered = trackHover && chromeButtonHovered(edit);
         if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, editProcedure, id);
         const auto result = DefSubclassProc(edit, message, wparam, lparam);
         if (message == WM_NCCALCSIZE) {
@@ -405,19 +427,24 @@ private:
                 const auto previous = font ? SelectObject(dc, font) : nullptr;
                 TEXTMETRICW metrics{};
                 if (GetTextMetricsW(dc, &metrics)) {
-                    const auto inset = std::max(0L, (client.bottom - client.top - metrics.tmHeight - 2) / 2);
+                    const auto inset = std::max(1L, (client.bottom - client.top - metrics.tmHeight) / 2);
                     client.top += inset;
                     client.bottom -= inset;
                 }
                 if (previous) SelectObject(dc, previous);
                 ReleaseDC(edit, dc);
             }
-        } else if (message == WM_NCPAINT) {
-            settings.drawEditFrame(edit);
-        } else if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE) {
-            RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
+            ++client.left;
+            --client.right;
+        } else if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE ||
+                   (trackHover && wasHovered != chromeButtonHovered(edit))) {
+            RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME | RDW_ERASE);
         }
         return result;
+    }
+
+    static bool editActive(HWND edit) {
+        return IsWindowEnabled(edit) && (GetFocus() == edit || chromeButtonHovered(edit));
     }
 
     void drawEditFrame(HWND edit) const {
@@ -433,9 +460,11 @@ private:
         FillRect(dc, &frame, brush);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, field);
+        SetDCBrushColor(dc, color(editActive(edit) ? 13 : 7, COLOR_WINDOW));
         const bool focused = GetFocus() == edit;
-        SetDCPenColor(dc, color(focused ? 78 : 25, focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT));
+        const bool enabled = IsWindowEnabled(edit) != FALSE;
+        SetDCPenColor(dc, color(focused ? 78 : enabled ? 25 : 18,
+                               focused ? COLOR_HIGHLIGHT : enabled ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
         RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, scale(8), scale(8));
         ReleaseDC(edit, dc);
     }
@@ -1129,7 +1158,7 @@ private:
     int lastField = -1;
     HWND navigation = nullptr, status = nullptr, heading = nullptr;
     HFONT headingFont = nullptr;
-    HBRUSH brush = nullptr, fieldBrush = nullptr;
+    HBRUSH brush = nullptr, fieldBrush = nullptr, activeFieldBrush = nullptr;
     COLORREF paper{}, field{}, ink{};
     bool dynamic = false, loading = false, highContrast = false, profilesDetected = false, missingFile = false;
 };
