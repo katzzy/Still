@@ -335,16 +335,20 @@ bool testRetainedRendering(Graphics& graphics) {
 }
 
 bool testHardwareScrollRendering(Graphics& graphics) {
-    constexpr RECT area{7, 9, 297, 325};
-    constexpr UINT width = 320, height = 340;
+    constexpr unsigned rows = 12, columns = 18;
     constexpr int padding = 4;
+    constexpr LONG left = 7, top = 9;
+    // The scroll cache requires every row to fit in the pane at the active DPI.
+    const RECT area{left, top, left + static_cast<LONG>(columns) * graphics.cellWidth() + 2 * padding,
+                    top + static_cast<LONG>(rows) * graphics.cellHeight() + 2 * padding};
+    const UINT width = area.right + 23, height = area.bottom + 15;
     constexpr uint32_t outside = 0x314257;
     constexpr UINT_PTR session = 900;
     Frame frame;
     frame.background = 0x111923;
     frame.cursorColor = 0xddeeff;
     const auto row = [&](unsigned index) {
-        std::vector<Cell> cells(18);
+        std::vector<Cell> cells(columns);
         for (auto& cell : cells) {
             cell.text = std::to_wstring(index);
             cell.foreground = 0xe0c38c;
@@ -354,7 +358,7 @@ bool testHardwareScrollRendering(Graphics& graphics) {
         cells[3].underlineColor = 0x80c8e9;
         return cells;
     };
-    for (unsigned i = 1; i <= 12; ++i) {
+    for (unsigned i = 1; i <= rows; ++i) {
         frame.rows.push_back(row(i));
         frame.rowStates.push_back({i});
     }
@@ -390,8 +394,8 @@ bool testHardwareScrollRendering(Graphics& graphics) {
     };
     if (!graphics.begin(width, height, outside) || !graphics.end()) return false;
     if (graphics.software()) return true;
-    if (!compare(12)) return false;
-    for (unsigned i = 13; i <= 15; ++i) {
+    if (!compare(rows)) return false;
+    for (unsigned i = rows + 1; i <= rows + 3; ++i) {
         frame.rows.erase(frame.rows.begin());
         frame.rowStates.erase(frame.rowStates.begin());
         frame.rows.push_back(row(i));
@@ -409,14 +413,14 @@ bool testHardwareScrollRendering(Graphics& graphics) {
         frame.rows[i] = row(30 + i);
         frame.rowStates[i].revision = 30 + i;
     }
-    if (!compare(12) || GraphicsTestAccess::retained(graphics, session)) return false;
+    if (!compare(rows) || GraphicsTestAccess::retained(graphics, session)) return false;
     for (unsigned i = 60; i <= 61; ++i) {
         frame.rows.erase(frame.rows.begin());
         frame.rowStates.erase(frame.rowStates.begin());
         frame.rows.push_back(row(i));
         frame.rowStates.push_back({i});
         --frame.cursor.viewport_y;
-        if (!compare(i == 60 ? 12 : 1)) return false;
+        if (!compare(i == 60 ? rows : 1)) return false;
     }
     return compare(0);
 }
