@@ -837,6 +837,15 @@ bool testSettingsSelector(HWND selector, const Config& config) {
            SendMessageW(selector, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(selector, CB_GETCURSEL, 0, 0) == 0;
 }
 
+bool testSettingsEdit(HWND edit) {
+    RECT frame{}, client{};
+    if (!edit || !GetWindowRect(edit, &frame) || !GetClientRect(edit, &client)) return false;
+    MapWindowPoints(edit, HWND_DESKTOP, reinterpret_cast<POINT*>(&client), 2);
+    return !(GetWindowLongPtrW(edit, GWL_STYLE) & WS_BORDER) &&
+           client.left - frame.left == 1 && frame.right - client.right == 1 &&
+           client.top - frame.top == frame.bottom - client.bottom && client.top > frame.top;
+}
+
 bool testSettingsPreview(HWND dialog, const Config& config) {
     constexpr int Width = 360, Height = 110, Ligatures = 202, PreviewControl = 113;
     BITMAPINFO info{};
@@ -936,9 +945,13 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         GetDlgItemTextW(dialog, 200, font, static_cast<int>(std::size(font)));
         GetDlgItemTextW(dialog, 201, points, static_cast<int>(std::size(points)));
         const auto selector = GetDlgItem(dialog, 202);
+        const bool editFrame = testSettingsEdit(GetDlgItem(dialog, 201)) &&
+                               testSettingsEdit(GetDlgItem(dialog, 204));
+        if (!editFrame) std::fputs("Settings text fields should reserve space for a single centered custom frame.\n", stderr);
         effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
-                            testSettingsSelector(selector, *activeConfig()) && testSettingsPreview(dialog, *activeConfig());
+                            editFrame && testSettingsSelector(selector, *activeConfig()) &&
+                            testSettingsPreview(dialog, *activeConfig());
         const auto navigation = GetDlgItem(dialog, 100);
         SendMessageW(navigation, LB_SETCURSEL, 1, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));

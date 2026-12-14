@@ -143,11 +143,9 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 
 ### Choose settings at installation
 
-The installer lists detected shells on **Default shell**. A fresh installation preselects Windows PowerShell. An upgrade preselects **Keep my current default**. Selecting a shell makes it the default in place of a custom default profile.
+Use **Installation options** to choose a desktop shortcut and the **Open Still here** command in File Explorer. Setup adds a Start menu shortcut automatically.
 
-Use **Keyboard shortcuts** to pick the Still, Windows, or **Terminal apps first** preset. Use **Personalize Still Terminal** to preview three font sizes or browse for a starting folder. With no existing configuration, Setup preselects Still shortcuts, 12 pt, and your home folder. If a configuration already exists, Setup defaults to keeping it, including settings created by the portable build. Custom shortcut bindings retain priority over the preset. A folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation leaves the configuration as it is.
-
-![Installer personalization page showing a 12 pt terminal preview and controls for choosing a default starting folder](installer-preferences.jpg)
+Use **Terminal preferences** to choose a detected shell and shortcut preset, enter or preview a font size, and select a starting folder. A fresh installation defaults to Windows PowerShell when available, the Still shortcut preset, 12 pt, and your home folder. When a configuration already exists, including one from the portable build, each choice starts at **Keep current setting**. Choosing a shell replaces any custom default profile. Custom shortcut bindings take priority over the preset, and a folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation preserves terminal preferences.
 
 ## Keyboard shortcuts
 
