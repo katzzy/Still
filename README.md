@@ -36,7 +36,7 @@ Open **Settings** to set your default shell, font, colors, launch profiles and s
 - Save commands, arguments, working directories, and environment variables as launch profiles. Use the `tui` shortcut preset for apps that need their own key bindings. [Terminal apps](docs/user-guide.md#terminal-apps) · [Example configuration](config.ini.example)
 - Run apps that use Kitty keyboard mode or display graphics through Kitty, Sixel, and iTerm2. [Terminal compatibility](docs/user-guide.md#terminal-compatibility)
 
-Still uses GPU-accelerated rendering with a WARP software fallback. See the historical measurements for startup and rendering. [Performance report](https://github.com/katzzy/Still/blob/HEAD/docs/performance.md)
+Still uses GPU-accelerated rendering with a WARP software fallback. See the measured startup, rendering, and streaming results. [Performance report](https://github.com/katzzy/Still/blob/HEAD/docs/performance.md)
 
 ## Build and contribute
 
