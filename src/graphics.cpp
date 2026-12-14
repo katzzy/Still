@@ -733,22 +733,42 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
 }
 
 void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn,
-                        bool textBlinkOn) {
+                        bool textBlinkOn, std::optional<uint32_t> systemLinkColor) {
     if (IsRectEmpty(&area)) return;
     const auto bounds = D2D1::RectF(static_cast<float>(area.left), static_cast<float>(area.top),
                                    static_cast<float>(area.right), static_cast<float>(area.bottom));
     const float left = bounds.left + padding, top = bounds.top + padding;
     const auto cursor = shapingCursor(frame);
+    const auto columns = frame.rows.empty() ? 0 : frame.rows.front().size();
+    const auto link = frame.hoveredLink;
+    const bool highlight = link && columns && link->last < columns * frame.rows.size();
+    std::vector<std::vector<Cell>> linkRows;
+    if (highlight) linkRows.reserve(link->last / columns - link->first / columns + 1);
     const auto gatherRows = [&] {
         paintRows_.clear();
         for (size_t row = 0; row < frame.rows.size(); ++row) {
-            paintRows_.push_back({&frame.rows[row], top + row * cellHeight_, cursor && cursor->first == row ?
-                                                                           std::optional{cursor->second} : std::nullopt});
+            const auto* cells = &frame.rows[row];
+            if (highlight && row >= link->first / columns && row <= link->last / columns) {
+                auto& colored = linkRows.emplace_back(*cells);
+                const size_t first = row == link->first / columns ? link->first % columns : 0;
+                const size_t last = row == link->last / columns ? link->last % columns + 1 : columns;
+                for (size_t i = first; i < last; ++i) {
+                    auto& cell = colored[i];
+                    if (cell.selected || cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) continue;
+                    const auto bg = cell.background;
+                    const auto brightness = 299 * ((bg >> 16) & 255) + 587 * ((bg >> 8) & 255) + 114 * (bg & 255);
+                    cell.foreground = systemLinkColor.value_or(brightness < 128000 ? 0x69aaff : 0x0059b3);
+                    if (systemLinkColor && !cell.underline) cell.underline = GHOSTTY_SGR_UNDERLINE_SINGLE;
+                    cell.underlineColor = cell.foreground;
+                }
+                cells = &colored;
+            }
+            paintRows_.push_back({cells, top + row * cellHeight_, cursor && cursor->first == row ?
+                                  std::optional{cursor->second} : std::nullopt});
         }
     };
     auto grid = bounds;
     if (!frame.images().empty()) {
-        const auto columns = frame.rows.empty() ? 0 : frame.rows.front().size();
         const auto right = std::min(bounds.right, left + columns * cellWidth_);
         const auto bottom = std::min(bounds.bottom, top + frame.rows.size() * cellHeight_);
         if (left >= right || top >= bottom) {
@@ -770,7 +790,7 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
         // Release the clip before the atlas switches render targets to rasterize new glyphs.
         unclip();
         drawRows(grid, left, std::nullopt, textBlinkOn);
-    } else if (!drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
+    } else if (highlight || !drawPaneSurface(session, frame, bounds, padding, textBlinkOn)) {
         fill(bounds, frame.background);
         gatherRows();
         drawRows(bounds, left, frame.background, textBlinkOn);

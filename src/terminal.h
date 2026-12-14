@@ -31,6 +31,12 @@ struct Cell {
     bool operator==(const Cell&) const = default;
 };
 
+struct LinkRange {
+    // Inclusive cell indices in the viewport, in row-major order.
+    size_t first, last;
+    bool operator==(const LinkRange&) const = default;
+};
+
 struct Frame {
     struct Image {
         using Pixels = still::RasterImage;
@@ -63,6 +69,7 @@ struct Frame {
     uint32_t cursorColor = 0;
     GhosttyRenderStateCursor cursor{};
     GhosttyTerminalScrollbar scrollbar{};
+    std::optional<LinkRange> hoveredLink;
     bool hasBlinkingText = false;
 };
 
@@ -98,6 +105,10 @@ public:
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return bellPending_.exchange(false); }
+    struct DesktopNotification {
+        std::wstring title, body;
+    };
+    std::deque<DesktopNotification> takeDesktopNotifications();
     TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     struct ClipboardWrite {
@@ -121,7 +132,7 @@ public:
     bool needsUpdateDispatch() const { return notification_ == Notification::Fallback; }
     static HANDLE updateFallbackEvent() noexcept;
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
-    const Frame& frame();
+    const Frame& frame(std::optional<POINT> hoverCell = std::nullopt);
     const Frame& publishedFrame() const { return frame_; }
     UINT frameDelay() const;
     std::wstring title();
@@ -161,6 +172,7 @@ private:
     friend class TerminalGraphics;
     void run();
     void notify() noexcept;
+    std::wstring webLinkAtLocked(int column, int row, LinkRange* range = nullptr);
     enum class InputPriority { Bulk, Normal, Control, Reply, Interrupt };
     PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
     PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;
@@ -258,6 +270,8 @@ private:
     inline static std::atomic_uint instances_{0};
     std::atomic_bool visible_{true};
     std::atomic_bool bellPending_{false}, titleChanged_{false};
+    std::mutex desktopNotificationsMutex_;
+    std::deque<DesktopNotification> desktopNotifications_;
     bool bellEnabled_ = true;
     std::mutex clipboardMutex_;
     std::optional<ClipboardWrite> clipboardWrite_;

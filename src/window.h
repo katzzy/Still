@@ -241,6 +241,7 @@ private:
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
     std::wstring webLinkAt(Pane& pane, POINT point) const;
+    std::optional<POINT> linkHoverCell(const Pane& pane) const;
     bool pastDragThreshold(POINT point) const;
     void cancelDrag();
     void wheel(POINT point, int delta, bool horizontal = false);
