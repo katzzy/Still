@@ -904,7 +904,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const UINT_PTR session = terminal.id();
     TerminalTestAccess::output(terminal, "\x1b]11;#202122\x07");
     const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont=\r\nfont-size=15\r\npadding=7\r\n"
-                                    "background=#102030\r\nconfirm-close-surface=always\r\n"
+                                    "background=#102030\r\nforeground=AbCdEf\r\nconfirm-close-surface=always\r\n"
                                     "update-channel=stable\r\n[other]\r\nvalue=keep\r\n") &&
         await([] {
             return activeConfig()->points == 15 && activeConfig()->padding == 7 &&
@@ -915,7 +915,8 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool oscPreserved = oscColor == 0x202122;
     TerminalTestAccess::output(terminal, "\x1b]111\x07");
     const auto defaultColor = terminal.frame().background;
-    const bool palette = defaultColor == 0x102030 && peer.frame().background == 0x102030;
+    const bool palette = defaultColor == 0x102030 && peer.frame().background == 0x102030 &&
+                         terminal.frame().foreground == 0xabcdef && peer.frame().foreground == 0xabcdef;
     const auto warned = [&] {
         wchar_t title[128]{};
         GetWindowTextW(window, title, static_cast<int>(std::size(title)));
@@ -2052,7 +2053,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.config_.shortcutStyle = ShortcutStyle::Mac;
         if (!require(pressed && highlighted && released && cleared,
                      "Pressing and releasing the link modifier repaints under a stationary pointer")) return false;
-        window.terminal()->select(4, 4, true, true);
+        window.terminal()->select(4 * window.graphics_.cellWidth(), 4 * window.graphics_.cellHeight(), true, true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         auto* context = window.popup_.get();
         const PopupMenu shellStyle(window.dpi_, window.config_, ShellChosen);
@@ -2063,7 +2064,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      context->items[1].enabled,
                      "The terminal context menu shares the shell menu palette and enables Copy for selected text")) return false;
         SendMessageW(context->list, WM_KEYDOWN, VK_ESCAPE, 0);
-        window.terminal()->select(4, 4, true);
+        window.terminal()->select(4 * window.graphics_.cellWidth(), 4 * window.graphics_.cellHeight(), true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         context = window.popup_.get();
         if (!context || !context->window || !context->list || context->items.size() != 3)

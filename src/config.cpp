@@ -1,4 +1,5 @@
 #include "config.h"
+#include "terminal_vt.h"
 
 #include <memory>
 
@@ -57,11 +58,13 @@ bool fileExists(const std::wstring& path) {
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-uint32_t color(std::wstring value, uint32_t fallback) {
-    if (value.size() == 7 && value.front() == L'#') value.erase(0, 1);
-    if (value.size() != 6 || value.find_first_not_of(L"0123456789abcdefABCDEF") != value.npos)
-        return fallback;
-    return static_cast<uint32_t>(std::wcstoul(value.c_str(), nullptr, 16));
+uint32_t color(std::wstring_view value, uint32_t fallback) {
+    if (value.starts_with(L'#')) value.remove_prefix(1);
+    if (value.size() != 6) return fallback;
+    const auto hex = "#" + narrow(value);
+    GhosttyColorRgb rgb{};
+    return hex.size() == 7 && ghostty_color_parse(hex.data(), hex.size(), &rgb) == GHOSTTY_SUCCESS
+        ? still::rgb(rgb) : fallback;
 }
 
 }
