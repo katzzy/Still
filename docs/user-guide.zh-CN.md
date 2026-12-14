@@ -82,6 +82,8 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 ## 更新
 
+要查看当前运行的版本，请打开 **+** 旁的启动菜单并选择 **About Still Terminal…**。
+
 Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示圆点时，表示有新版本。打开菜单并选择 **Update available**，即可查看发布页并选择安装包或便携版 ZIP。
 
 在 **Settings → Startup** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。

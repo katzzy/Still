@@ -634,12 +634,14 @@ bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto
     return scenario.valid;
 }
 
-bool testUpdateNotice(HWND owner, bool hasAction) {
+bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message, bool hasAction,
+                const std::function<void()>& show) {
     struct Scenario {
+        std::wstring_view heading, message;
         bool hasAction;
         bool valid = false;
-    } scenario{hasAction};
-    static constexpr wchar_t property[] = L"Still.Test.UpdateNotice";
+    } scenario{heading, message, hasAction};
+    static constexpr wchar_t property[] = L"Still.Test.Notice";
     if (!SetPropW(owner, property, &scenario)) return false;
     const auto timer = SetTimer(owner, 0x4244, USER_TIMER_MINIMUM, [](HWND owner, UINT, UINT_PTR id, DWORD) {
         const auto dialog = GetWindow(owner, GW_ENABLEDPOPUP);
@@ -649,25 +651,27 @@ bool testUpdateNotice(HWND owner, bool hasAction) {
         const auto accept = GetDlgItem(dialog, IDC_REVIEW_ACCEPT);
         const auto cancel = GetDlgItem(dialog, IDCANCEL);
         const auto focused = scenario.hasAction ? cancel : accept;
-        wchar_t note[64]{};
+        wchar_t actualHeading[64]{}, note[64]{};
+        GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, actualHeading, static_cast<int>(std::size(actualHeading)));
         GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note, static_cast<int>(std::size(note)));
         scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused &&
             (IsWindowVisible(cancel) != FALSE) == scenario.hasAction &&
             (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
             !(GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CAPTION) &&
-            std::wstring_view(note) == L"Update status details";
+            actualHeading == scenario.heading && note == scenario.message;
+        if (!scenario.valid)
+            std::fprintf(stderr, "Notice '%ls' (%ls), owner disabled=%d, default button focused=%d\n",
+                         actualHeading, note, !IsWindowEnabled(owner), GetFocus() == focused);
         MSG key{focused, WM_KEYDOWN, static_cast<WPARAM>(scenario.hasAction ? VK_ESCAPE : VK_RETURN), 1};
         if (!IsDialogMessageW(dialog, &key)) DispatchMessageW(&key);
         PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });
-    bool result = false;
     if (timer) {
-        result = showNotice(owner, L"Still Terminal Updates", L"Update status details",
-                            hasAction ? L"&View release" : nullptr);
+        show();
         KillTimer(owner, timer);
     }
     RemovePropW(owner, property);
-    return scenario.valid && result == !hasAction;
+    return scenario.valid;
 }
 
 bool testTerminalFonts(HWND hwnd) {
@@ -1267,8 +1271,29 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(compactHeader(), "A single tab and both new-tab controls share the left side of the header"))
             return false;
         if (!require(testPasteReview(hwnd), "The frameless paste review supports editing, scrolling, and cancellation")) return false;
-        if (!require(testUpdateNotice(hwnd, false) && testUpdateNotice(hwnd, true),
+        const auto testUpdateNotice = [&](bool hasAction) {
+            bool accepted = false;
+            const bool shown = testNotice(hwnd, L"Still Terminal Updates", L"Update status details", hasAction, [&] {
+                accepted = showNotice(hwnd, L"Still Terminal Updates", L"Update status details",
+                                      hasAction ? L"&View release" : nullptr);
+            });
+            return shown && accepted == !hasAction;
+        };
+        if (!require(testUpdateNotice(false) && testUpdateNotice(true),
                      "Update and release notices use themed controls, default focus, and keyboard dismissal")) return false;
+        window.openShellMenu();
+        const auto* launchMenu = window.popup_.get();
+        if (!require(launchMenu && launchMenu->list && !launchMenu->items.empty() &&
+                     launchMenu->items.back().label == L"About Still Terminal…" && launchMenu->items.back().enabled,
+                     "The launch menu offers About Still Terminal")) return false;
+        SendMessageW(launchMenu->list, WM_KEYDOWN, VK_END, 0);
+        SendMessageW(launchMenu->list, WM_KEYDOWN, VK_RETURN, 0);
+        MSG about{};
+        if (!require(PeekMessageW(&about, hwnd, ShellChosen, ShellChosen, PM_REMOVE) && about.wParam == ShowAbout,
+                     "The About entry can be opened with the keyboard")) return false;
+        if (!require(testNotice(hwnd, L"About Still Terminal", L"Version " STILL_VERSION, false, [&] {
+            DispatchMessageW(&about);
+        }), "About displays the complete build version with the default button focused")) return false;
         if (!require(testClipboardReview(hwnd, [&](const auto& text) { return window.reviewClipboard(text, true); }),
                      "Clipboard consent displays the entire multiline payload and denies the transfer")) return false;
         if (!require(testDownloadCommit(), "Download commit preserves the old file on denial and replacement failure")) return false;
