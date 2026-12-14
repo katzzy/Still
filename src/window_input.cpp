@@ -433,7 +433,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     if (input_.selectionDrag_) input_.dragStart_ = point;
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse) {
         if (searching()) resetSearch();
-        terminal()->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), true, doubleClick);
+        terminal()->select(x, y, true, doubleClick);
     }
     if (input_.selectionDrag_ || appMouse) SetCapture(window_);
     redraw();
@@ -492,9 +492,8 @@ void Window::move(POINT point) {
         if (input_.selectionDrag_) {
             if (!input_.selectionStarted_ && !pastDragThreshold(point)) return;
             input_.selectionStarted_ = true;
-            if (point.y < selected->area.top) selected->terminal->scroll(-1);
-            if (point.y >= selected->area.bottom) selected->terminal->scroll(1);
-            selected->terminal->select(x / graphics_.cellWidth(), y / graphics_.cellHeight(), false);
+            const int scrollDirection = point.y < selected->area.top ? -1 : point.y >= selected->area.bottom ? 1 : 0;
+            selected->terminal->select(x, y, false, false, scrollDirection);
             redraw();
         } else {
             selected->terminal->mouse(GHOSTTY_MOUSE_ACTION_MOTION,
@@ -560,6 +559,7 @@ void Window::cancelDrag() {
     }
     for (auto button : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
         if (input_.pointerButtons_.test(button)) releaseAppButton(input_.hover_, button);
+    if (input_.selectionDrag_) input_.pointerPane_->terminal->endSelectionGesture();
     input_.dividerDrag_ = input_.pointerPane_ = nullptr;
     input_.pressedLink_.clear();
     input_.pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;

@@ -125,7 +125,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_render_state_row_cells_new(nullptr, &cells_) == GHOSTTY_SUCCESS &&
         keyboard_.initialize() &&
         ghostty_mouse_encoder_new(nullptr, &mouseEncoder_) == GHOSTTY_SUCCESS &&
-        ghostty_mouse_event_new(nullptr, &mouseEvent_) == GHOSTTY_SUCCESS;
+        ghostty_mouse_event_new(nullptr, &mouseEvent_) == GHOSTTY_SUCCESS &&
+        ghostty_selection_gesture_new(nullptr, &selectionGesture_) == GHOSTTY_SUCCESS &&
+        ghostty_selection_gesture_event_new(nullptr, &selectionPress_, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_PRESS)
+            == GHOSTTY_SUCCESS &&
+        ghostty_selection_gesture_event_new(nullptr, &selectionDrag_, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_DRAG)
+            == GHOSTTY_SUCCESS &&
+        ghostty_selection_gesture_event_new(nullptr, &selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_TYPE_AUTOSCROLL_TICK)
+            == GHOSTTY_SUCCESS;
     if (!ready_) {
         done_ = true;
         ++instances_;
@@ -372,7 +379,10 @@ Terminal::~Terminal() {
     stop();
     if (worker_.joinable()) worker_.join();
     if (control_) CloseHandle(control_);
-    if (anchor_) ghostty_tracked_grid_ref_free(anchor_);
+    ghostty_selection_gesture_event_free(selectionScroll_);
+    ghostty_selection_gesture_event_free(selectionDrag_);
+    ghostty_selection_gesture_event_free(selectionPress_);
+    if (selectionGesture_) ghostty_selection_gesture_free(selectionGesture_, terminal_);
     if (search_) ghostty_search_free(search_);
     if (mouseEvent_) ghostty_mouse_event_free(mouseEvent_);
     if (mouseEncoder_) ghostty_mouse_encoder_free(mouseEncoder_);
@@ -606,7 +616,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
 #endif
     terminalGraphics_->write(*this, view({bytes, size}), lock);
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
-    if (reporting && !focusReporting_ && focused_) send("\x1b[I", InputPriority::Control);
+    if (reporting && !focusReporting_ && focused_) sendFocusReport(true);
     focusReporting_ = reporting;
 }
 
@@ -805,7 +815,15 @@ void Terminal::focus(bool focused) {
         }
         if (clipboardWrite_ && clipboardWrite_->policy == ClipboardPolicy::Ask) clipboardWrite_.reset();
     }
-    if (focusReporting_) send(focused ? "\x1b[I" : "\x1b[O", InputPriority::Control);
+    if (focusReporting_) sendFocusReport(focused);
+}
+
+void Terminal::sendFocusReport(bool focused) {
+    std::array<uint8_t, 8> bytes{};
+    size_t length = 0;
+    if (ghostty_focus_encode(focused ? GHOSTTY_FOCUS_GAINED : GHOSTTY_FOCUS_LOST,
+                             bytes.data(), bytes.size(), &length) == GHOSTTY_SUCCESS)
+        send(view({bytes.data(), length}), InputPriority::Control);
 }
 
 bool Terminal::applicationKeypad() {
@@ -991,29 +1009,64 @@ std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
     return url;
 }
 
-void Terminal::select(int column, int row, bool begin, bool word) {
+void Terminal::select(int x, int y, bool begin, bool word, int scrollDirection) {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
-    auto point = viewportPoint(std::clamp(column, 0, appliedSize_.columns - 1),
-                               std::clamp(row, 0, appliedSize_.rows - 1));
+    const GhosttySelectionGestureGeometry geometry{appliedSize_.columns, appliedSize_.width, 0,
+                                                    appliedSize_.rows * appliedSize_.height};
+    const int gridWidth = static_cast<int>(geometry.columns * geometry.cell_width);
+    const int gridHeight = static_cast<int>(geometry.screen_height);
+    x = std::clamp(x, 0, gridWidth - 1);
+    y = std::clamp(y, 0, gridHeight - 1);
+    const auto point = viewportPoint(x / static_cast<int>(appliedSize_.width), y / static_cast<int>(appliedSize_.height));
+    const GhosttySurfacePosition position{static_cast<double>(x),
+        static_cast<double>(scrollDirection < 0 ? -1 : scrollDirection > 0 ? gridHeight : y)};
     if (begin) {
-        if (anchor_) ghostty_tracked_grid_ref_free(std::exchange(anchor_, nullptr));
-        ghostty_terminal_grid_ref_track(terminal_, point, &anchor_);
+        ghostty_selection_gesture_reset(selectionGesture_, terminal_);
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
         searchSelection_ = false;
-        if (!word) return;
     }
+    GhosttyGridRef ref{};
+    if (ghostty_terminal_grid_ref(terminal_, point, &ref) != GHOSTTY_SUCCESS) return;
+    const auto event = begin ? selectionPress_ : selectionDrag_;
+    if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_REF, &ref) != GHOSTTY_SUCCESS ||
+        ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position)
+            != GHOSTTY_SUCCESS) return;
+    if (begin) {
+        // Win32 has already classified the click. Use an untimed press with its selected granularity.
+        const auto behavior = word ? GHOSTTY_SELECTION_GESTURE_BEHAVIOR_WORD : GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL;
+        const GhosttySelectionGestureBehaviors behaviors{behavior, behavior, behavior};
+        if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS, &behaviors)
+            != GHOSTTY_SUCCESS) return;
+    } else if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry)
+               != GHOSTTY_SUCCESS) return;
+
     GhosttySelection selection{};
-    if (!anchor_ || ghostty_tracked_grid_ref_snapshot(anchor_, &selection.start) != GHOSTTY_SUCCESS ||
-        ghostty_terminal_grid_ref(terminal_, point, &selection.end) != GHOSTTY_SUCCESS) return;
-    if (word) {
-        GhosttyTerminalSelectWordOptions options{};
-        options.size = sizeof(options);
-        options.ref = selection.end;
-        if (ghostty_terminal_select_word(terminal_, &options, &selection) != GHOSTTY_SUCCESS) return;
+    auto result = ghostty_selection_gesture_event(selectionGesture_, terminal_, event, &selection);
+    if (!begin && scrollDirection && (result == GHOSTTY_SUCCESS || result == GHOSTTY_NO_VALUE)) {
+        if (ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT,
+                                                &point.value.coordinate) != GHOSTTY_SUCCESS ||
+            ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry)
+                != GHOSTTY_SUCCESS ||
+            ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_POSITION, &position)
+                != GHOSTTY_SUCCESS) return;
+        result = ghostty_selection_gesture_event(selectionGesture_, terminal_, selectionScroll_, &selection);
     }
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
-    searchSelection_ = false;
+    if (result == GHOSTTY_SUCCESS) {
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, &selection);
+        searchSelection_ = false;
+    } else if (!begin && !scrollDirection && result == GHOSTTY_NO_VALUE &&
+               ghostty_selection_gesture_get(selectionGesture_, terminal_, GHOSTTY_SELECTION_GESTURE_DATA_ANCHOR, &ref)
+                   == GHOSTTY_SUCCESS) {
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
+        searchSelection_ = false;
+    }
+}
+
+void Terminal::endSelectionGesture() {
+    if (!ready_) return;
+    std::lock_guard lock(terminalMutex_);
+    ghostty_selection_gesture_reset(selectionGesture_, terminal_);
 }
 
 void Terminal::clearSearch() {
@@ -1037,7 +1090,7 @@ void Terminal::clearScreen() {
 }
 
 void Terminal::clearScreenLocked() {
-    if (anchor_) ghostty_tracked_grid_ref_free(std::exchange(anchor_, nullptr));
+    ghostty_selection_gesture_reset(selectionGesture_, terminal_);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
     searchSelection_ = false;
     terminalGraphics_->clearScreen(terminal_);

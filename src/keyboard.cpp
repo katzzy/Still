@@ -81,9 +81,6 @@ std::optional<std::string_view> SessionKeyboard::encode(GhosttyTerminal terminal
         } else {
             // Plain VT cannot preserve modified Enter. Sending CR instead could submit the user's input.
             if (modifiedEnter(key, chord)) return std::string_view{};
-            if (key == GHOSTTY_KEY_ESCAPE && !chord) return release ? std::string_view{} : std::string_view("\x1b");
-            if (key == GHOSTTY_KEY_TAB && chord == GHOSTTY_MODS_SHIFT)
-                return release ? std::string_view{} : std::string_view("\x1b[Z");
         }
     }
 
