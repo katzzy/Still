@@ -2,18 +2,9 @@
 
 [简体中文](README.zh-CN.md) · [Download](https://github.com/katzzy/Still/releases) · [User guide](docs/user-guide.md)
 
-**A native Windows terminal for everyday shells and interactive command-line tools.**
-
-Keep a build running next to the shell you’re working in. Still brings PowerShell, Command Prompt, Git Bash, and tools like Codex CLI and Claude Code together in a compact Windows window.
+Still is a native Windows terminal for PowerShell, Command Prompt, Git Bash, and interactive tools such as Codex CLI and Claude Code. Use tabs and split panes to keep several sessions in one window.
 
 ![Still Terminal with PowerShell and Command Prompt tabs, and side-by-side panes showing Git status and CTest results](docs/still-terminal.jpg)
-
-## Why Still?
-
-- **Quick to open and responsive as output scrolls.** Still starts shell sessions off the UI thread and uses GPU acceleration, cached glyphs, and incremental row redraws to keep rendering work down. It falls back to WARP software rendering if hardware initialization fails. [Startup and rendering performance report](docs/performance.md)
-- **Close a session and move on.** Still cleans up the session’s process tree in the background when you close its pane, tab, or window. If cleanup stalls after the last window closes, a timeout lets Still exit. [Session lifecycle](docs/user-guide.md#close-a-session)
-- **Find the command or output you need.** Keep tasks visible in independent panes, search one pane’s scrollback, and jump between prompts in supported shells. New sessions can pick up the current directory, and multiline paste gives you a chance to edit before sending. [User guide](docs/user-guide.md)
-- **Set up terminal apps once.** Launch profiles save the command, arguments, working directory, and environment. The `tui` preset leaves common shortcuts to the running app. Still supports Kitty keyboard input and displays graphics sent through Kitty, Sixel, and iTerm2. [Codex CLI and Claude Code examples](config.ini.example)
 
 ## Install
 
@@ -26,6 +17,8 @@ Still supports **Windows 10 22H2 and Windows 11 (x64)**. Choose a package from [
 
 Windows PowerShell is the built-in default. Use the arrow next to **+** to choose a different shell or launch profile. To use Git Bash, install Git for Windows. If Git Bash is missing from the menu, choose **Add Git Bash…** and select its `bin\bash.exe`.
 
+[Installer preferences](docs/user-guide.md#choose-settings-at-installation) · [Version and updates](docs/user-guide.md#updates)
+
 ## Quick start
 
 | Action | Default shortcut |
@@ -37,6 +30,14 @@ Windows PowerShell is the built-in default. Use the arrow next to **+** to choos
 
 Open **Settings** to set your default shell, font, colors, launch profiles and shortcuts. You can also edit `config.ini`. Still reloads it when saved. [Configuration guide](docs/user-guide.md#configuration-file)
 
+## What you can do
+
+- Search a pane’s scrollback, jump between prompts in supported shells, and edit multiline text before pasting. [Sessions and folders](docs/user-guide.md#sessions-and-folders) · [Search, copy, and paste](docs/user-guide.md#search-copy-and-paste)
+- Save commands, arguments, working directories, and environment variables as launch profiles. Use the `tui` shortcut preset for apps that need their own key bindings. [Terminal apps](docs/user-guide.md#terminal-apps) · [Example configuration](config.ini.example)
+- Run apps that use Kitty keyboard mode or display graphics through Kitty, Sixel, and iTerm2. [Terminal compatibility](docs/user-guide.md#terminal-compatibility)
+
+Still uses GPU-accelerated rendering with a WARP software fallback. See the historical measurements for startup and rendering. [Performance report](https://github.com/katzzy/Still/blob/HEAD/docs/performance.md)
+
 ## Build and contribute
 
 Build on Windows x64 with Visual Studio’s **Desktop development with C++** workload and CMake. From the repository root, run the following in PowerShell. The build script verifies the pinned runtime dependencies, builds `Still.exe`, and runs CTest.
@@ -46,6 +47,6 @@ Build on Windows x64 with Visual Studio’s **Desktop development with C++** wor
 .\build\Release\Still.exe
 ```
 
-When reporting a terminal issue, include your Windows version, the shell or application involved, and steps to reproduce it. The development guide covers build requirements, regression tests, packaging, and how to measure startup and rendering. [Development guide](https://github.com/katzzy/Still/blob/HEAD/docs/development.md)
+The developer guide covers build requirements, testing, packaging, and publishing. When reporting an issue, include your Still and Windows versions, the shell or application involved, and steps to reproduce it. [Developer guide](https://github.com/katzzy/Still/blob/HEAD/docs/development.md) · [Troubleshooting](docs/user-guide.md#troubleshooting)
 
 Still Terminal is open source under the MIT License. Release packages include third-party notices in `THIRD-PARTY-LICENSES.txt`. [License](LICENSE) · [Third-party notice template](https://github.com/katzzy/Still/blob/HEAD/THIRD-PARTY-LICENSES.txt.in)

@@ -2,7 +2,7 @@
 
 [English](user-guide.md) · [项目首页](../README.zh-CN.md)
 
-[会话与目录](#会话与目录) · [搜索、复制和粘贴](#搜索复制和粘贴) · [终端应用](#终端应用) · [配置文件](#配置文件) · [快捷键](#快捷键) · [终端兼容性](#终端兼容性) · [排查问题](#排查问题)
+[会话与目录](#会话与目录) · [搜索、复制和粘贴](#搜索复制和粘贴) · [终端应用](#终端应用) · [配置文件](#配置文件) · [快捷键](#快捷键) · [更新](#更新) · [终端兼容性](#终端兼容性) · [排查问题](#排查问题)
 
 ## 会话与目录
 
@@ -34,6 +34,8 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 在 `[terminal]` 中设置 `shell-integration=off` 可以关闭自动加载。设置 `shell-integration-cursor=off` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
 
 ### 关闭会话
+
+默认情况下，如果要关闭的活跃会话未处于可识别的 Shell 提示符，或没有提示符标记，Still 会先弹出确认。可通过 [`confirm-close-surface`](#终端设置) 调整此行为。
 
 关闭分屏、标签页或窗口时，对应的 Shell 及它在会话中启动的进程也会停止。Still 在后台清理这些进程，其他会话可以继续使用。如果最后一个窗口关闭时清理卡住，Still 会在等待五秒后退出。
 
@@ -70,6 +72,8 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 1. 将截图复制到 Windows 剪贴板。
 2. 在 Windows 原生 Codex CLI 中按 **Ctrl+Alt+V**。如果剪贴板里只有图片，也可以按 Still 的粘贴快捷键，由 Still 把请求交给应用。`mac` 预设用 **左 Alt+V**，`windows` 和 `tui` 用 **Ctrl+Shift+V**。
 
+### 显示内联图像和视频
+
 Still 可以显示通过 Kitty、Sixel 或 iTerm2 内联图像协议发送的图像。应用可在终端会话内主动探测。Windows 子进程也可以通过 `TERM_FEATURES` 识别 Sixel 和 iTerm2。开启 Kitty 预览时，依赖环境变量的本地应用可以读取 `KITTY_WINDOW_ID`。
 
 Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时文件传输可以删除 Windows 临时目录中符合条件的文件。SSH 或 WSL 中的应用可使用直接传输。Windows 不支持 Kitty 共享内存传输。内联视频在终端的图像大小和播放限制内静音播放，支持的格式取决于 Windows Media Foundation。
@@ -78,21 +82,7 @@ Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时�
 
 OSC 52 默认允许写入 Unicode 文本。焦点分屏中的程序请求读取时，Still 会预览文本，并在用户确认后将内容发送给该分屏。可在 `[terminal]` 中将 `clipboard-read` 和 `clipboard-write` 设为 `ask`、`allow` 或 `deny`，也可在启动配置中覆盖。显式设为 `allow` 的操作也适用于后台分屏。剪贴板权限修改对新会话生效。旧值 `clipboard-write=on` 等同于 `allow`，`clipboard-read=on` 等同于 `ask`，两项的 `off` 都等同于 `deny`。
 
-Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生应用仍可直接使用 Windows 剪贴板附加图片。CSI 21 t 的窗口标题回报默认关闭，可通过 `title-report=on` 开启。
-
-## 更新
-
-要查看当前运行的版本，请打开 **+** 旁的启动菜单并选择 **About Still Terminal…**。
-
-Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示圆点时，表示有新版本。打开菜单并选择 **Update available**，即可查看发布页并选择安装包或便携版 ZIP。
-
-在 **Settings → Startup** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
-
-- **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel=auto`）。
-- **Stable only** 只检查正式发布（`update-channel=stable`）。
-- **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
-
-自动检查每天运行一次，遇到网络故障时会在四小时后重试。也可以在启动菜单中选择 **Check for updates…** 立即检查。要关闭自动检查，请将 **Check for updates** 设为 **Off**，或在 `[terminal]` 下设置 `check-for-updates=off`。
+Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生应用仍可直接使用 Windows 剪贴板附加图片。
 
 ## 配置文件
 
@@ -108,13 +98,23 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 
 同一 Windows 用户的安装版和便携版共用这个文件。仓库提供了 PowerShell 7、Codex CLI 和 Claude Code 的启动配置示例。 [配置示例](../config.ini.example)
 
-### 在安装时选择偏好
+### 启动配置
 
-安装器的 **Default shell** 页面会列出检测到的 Shell。全新安装预选 Windows PowerShell，升级时预选 **Keep my current default**。如果在这一步选定了 Shell，它会取代原先的默认启动配置。
+在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
 
-在 **Keyboard shortcuts** 页面可选 Still、Windows 或 **Terminal apps first** 预设。在 **Personalize Still Terminal** 页面可以预览三种字号并选择启动目录。没有配置文件时，安装器预选 Still 快捷键、12 pt 和用户主目录。已有配置时，安装器默认保留设置，包括便携版创建的设置。自定义快捷键优先于预设。命令行或资源管理器指定的文件夹优先于配置中的启动目录。静默安装保留现有配置。
+Still 会在 `PATH` 和常见的 Windows 安装位置查找 **Codex CLI** 和 **Claude Code**，包括原生安装器目录、WinGet 链接和 npm 启动器。检测到哪个，菜单就显示哪个。点击后会在当前终端所在目录新开标签页。也可以用 `--profile "Codex CLI"` 或 `--profile "Claude Code"` 从命令行启动，或将相同名称设为 `default-profile`。手动配置了 **Codex**、**Codex CLI** 或 **Claude Code** 时，Still 会优先使用对应的手动配置。安装在 WSL 内的 CLI 可以通过调用 `wsl.exe` 的自定义配置启动。
 
-![安装器的个性化设置页显示 12 pt 字号预览和默认启动目录选择控件](installer-preferences.jpg)
+```ini
+[profile:PowerShell 7 (custom)]
+executable=pwsh.exe
+arguments=-NoLogo
+directory=%USERPROFILE%
+
+[environment:PowerShell 7 (custom)]
+EDITOR=notepad.exe
+```
+
+`executable` 可填写绝对路径或 `PATH` 中的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。要运行批处理文件，将 `executable` 设为 `cmd.exe`，再通过 `arguments` 调用批处理文件。使用同名的 `[environment:名称]` 为该配置的子进程设定环境变量。
 
 ### 终端设置
 
@@ -138,24 +138,17 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 | `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。 |
 | `shell-integration-cursor` | `on` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `off` 可沿用 Shell 的光标样式。 |
 | `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
+| `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
+| `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |
+| `check-for-updates` / `update-channel` | `on` / `auto` | [后台更新检查与发布渠道](#更新) |
 
-### 启动配置
+### 在安装时选择偏好
 
-在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
+安装器的 **Default shell** 页面会列出检测到的 Shell。全新安装预选 Windows PowerShell，升级时预选 **Keep my current default**。如果在这一步选定了 Shell，它会取代原先的默认启动配置。
 
-Still 会在 `PATH` 和常见的 Windows 安装位置查找 **Codex CLI** 和 **Claude Code**，包括原生安装器目录、WinGet 链接和 npm 启动器。检测到哪个，菜单就显示哪个。点击后会在当前终端所在目录新开标签页。也可以用 `--profile "Codex CLI"` 或 `--profile "Claude Code"` 从命令行启动，或将相同名称设为 `default-profile`。手动配置了 **Codex**、**Codex CLI** 或 **Claude Code** 时，Still 会优先使用对应的手动配置。安装在 WSL 内的 CLI 可以通过调用 `wsl.exe` 的自定义配置启动。
+在 **Keyboard shortcuts** 页面可选 Still、Windows 或 **Terminal apps first** 预设。在 **Personalize Still Terminal** 页面可以预览三种字号并选择启动目录。没有配置文件时，安装器预选 Still 快捷键、12 pt 和用户主目录。已有配置时，安装器默认保留设置，包括便携版创建的设置。自定义快捷键优先于预设。命令行或资源管理器指定的文件夹优先于配置中的启动目录。静默安装保留现有配置。
 
-```ini
-[profile:PowerShell 7 (custom)]
-executable=pwsh.exe
-arguments=-NoLogo
-directory=%USERPROFILE%
-
-[environment:PowerShell 7 (custom)]
-EDITOR=notepad.exe
-```
-
-`executable` 可填写绝对路径或 `PATH` 中的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。要运行批处理文件，将 `executable` 设为 `cmd.exe`，再通过 `arguments` 调用批处理文件。使用同名的 `[environment:名称]` 为该配置的子进程设定环境变量。
+![安装器的个性化设置页显示 12 pt 字号预览和默认启动目录选择控件](installer-preferences.jpg)
 
 ## 快捷键
 
@@ -186,6 +179,24 @@ search=Ctrl+Shift+F
 paste=none
 ```
 
+## 更新
+
+### 查看版本与检查更新
+
+要查看当前运行的版本，请打开 **+** 旁的启动菜单并选择 **About Still Terminal…**。
+
+Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示圆点时，表示有新版本。在启动菜单中选择 **Update available** 可打开发布页并下载安装版或便携版 ZIP。选择 **Check for updates…** 可立即检查。
+
+### 选择更新渠道
+
+在 **Settings → Startup** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
+
+- **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel=auto`）。
+- **Stable only** 只检查正式发布（`update-channel=stable`）。
+- **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
+
+要关闭后台检查，在 **Settings → Startup** 中将 **Check for updates** 设为 **Off**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
+
 ## 终端兼容性
 
 Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY 和 OpenConsole 负责 Shell 输入输出。渲染使用 Direct3D 11 和 Direct2D，通过 DirectWrite 绘制文本，并提供 WARP 软件渲染回退。会话收到 `TERM=xterm-256color`、`COLORTERM=truecolor` 和 `TERM_PROGRAM=Still`。
@@ -210,6 +221,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 启动时提示缺少依赖 | 重新安装或完整解压软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。 |
 | 会话在其他文件夹启动 | 检查启动配置的 `directory`、可能切换目录的 Shell 启动脚本，以及上一会话是否通过 OSC 7 报告过当前目录。 |
 | 应用快捷键触发了 Still 的操作 | 切换到 `tui` 预设，或在 `[shortcuts]` 中修改冲突的绑定。 |
+| 修改配置后没有生效 | 打开 **Settings** 查看加载错误。Shell、回滚容量等设置在新建会话时生效。见[打开并编辑配置](#打开并编辑配置)。 |
 
 复制诊断摘要时，`mac` 预设用 **左 Alt+Shift+F12**，`windows` 和 `tui` 用 **Ctrl+Shift+F12**。摘要包含 Still 版本、依赖版本和近期错误码。如果 Still 无法启动，可将依赖报告重定向到文本文件。
 
