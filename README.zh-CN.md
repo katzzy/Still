@@ -40,6 +40,8 @@ Still 使用 GPU 加速，硬件渲染不可用时切换到 WARP 软件渲染。
 
 ## 从源码构建与参与贡献
 
+Still Terminal 自身的代码主要由 AI 生成。
+
 在 Windows x64 上安装带有 **使用 C++ 的桌面开发** 工作负载的 Visual Studio 和 CMake，然后在仓库根目录用 PowerShell 执行以下命令。构建脚本会校验锁定版本的运行时依赖、编译 `Still.exe` 并运行 CTest。
 
 ```powershell
