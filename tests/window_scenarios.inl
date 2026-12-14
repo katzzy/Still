@@ -1283,11 +1283,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Update and release notices use themed controls, default focus, and keyboard dismissal")) return false;
         window.openShellMenu();
         const auto* launchMenu = window.popup_.get();
-        if (!require(launchMenu && launchMenu->list && !launchMenu->items.empty() &&
-                     launchMenu->items.back().label == L"About Still Terminal…" && launchMenu->items.back().enabled,
-                     "The launch menu offers About Still Terminal")) return false;
-        SendMessageW(launchMenu->list, WM_KEYDOWN, VK_END, 0);
-        SendMessageW(launchMenu->list, WM_KEYDOWN, VK_RETURN, 0);
+        if (!launchMenu || !launchMenu->list || launchMenu->items.empty() ||
+            launchMenu->items.back().label != L"About Still Terminal…" || !launchMenu->items.back().enabled)
+            return require(false, "The launch menu offers About Still Terminal");
+        const auto list = launchMenu->list;
+        SendMessageW(list, WM_KEYDOWN, VK_END, 0);
+        SendMessageW(list, WM_KEYDOWN, VK_RETURN, 0);
         MSG about{};
         if (!require(PeekMessageW(&about, hwnd, ShellChosen, ShellChosen, PM_REMOVE) && about.wParam == ShowAbout,
                      "The About entry can be opened with the keyboard")) return false;
