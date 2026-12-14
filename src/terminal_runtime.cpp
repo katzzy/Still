@@ -140,7 +140,8 @@ bool checkVt() {
     }
     for (auto feature : {GHOSTTY_BUILD_INFO_FEATURE_RENDER_STATE, GHOSTTY_BUILD_INFO_FEATURE_INPUT_ENCODE,
                          GHOSTTY_BUILD_INFO_FEATURE_SELECTION, GHOSTTY_BUILD_INFO_FEATURE_SEARCH,
-                         GHOSTTY_BUILD_INFO_FEATURE_FORMATTER, GHOSTTY_BUILD_INFO_FEATURE_GRID_INTROSPECTION}) {
+                         GHOSTTY_BUILD_INFO_FEATURE_FORMATTER, GHOSTTY_BUILD_INFO_FEATURE_GRID_INTROSPECTION,
+                         GHOSTTY_BUILD_INFO_FEATURE_COLOR}) {
         bool enabled = false;
         if (ghostty_build_info(feature, &enabled) != GHOSTTY_SUCCESS || !enabled) {
             diagnose(DiagnosticOperation::Ghostty, DiagnosticDomain::Version, static_cast<uint32_t>(feature));

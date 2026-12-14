@@ -99,6 +99,12 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         return 0;
     }
     if (benchmarkEnabled()) benchmarkEvent(L"entry");
+    if (!checkVt()) {
+        const auto report = L"Restore ghostty-vt.dll from the Still Terminal package.\r\n\r\n" + diagnosticSummary();
+        MessageBoxW(nullptr, report.c_str(),
+                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        return 1;
+    }
     std::wstring configError;
     auto config = readStartupConfig(configError);
     error = resolveLaunchTarget(*options, config);
@@ -106,12 +112,6 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         if (!configError.empty()) error += L"\r\n\r\n" + configError;
         showCommandLineMessage(error, true);
         return 2;
-    }
-    if (!checkVt()) {
-        const auto report = L"Restore ghostty-vt.dll from the Still Terminal package.\r\n\r\n" + diagnosticSummary();
-        MessageBoxW(nullptr, report.c_str(),
-                    L"Still Terminal", MB_OK | MB_ICONERROR);
-        return 1;
     }
     if (!checkConpty()) {
         const auto report = L"Restore conpty.dll and OpenConsole.exe from the Still Terminal package.\r\n\r\n" + diagnosticSummary();
