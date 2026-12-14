@@ -94,41 +94,28 @@ std::vector<Line> lines(std::wstring_view text) {
     return result;
 }
 
-int inputModePriority(std::wstring_view value, bool strict) {
-    // In existing profiles an empty override has always left the previous mode in effect.
-    if (value.empty()) return 0;
-    return strict || equals(value, L"native") || equals(value, L"vt") ? 2 : 1;
-}
-
 const Line* effectiveLine(const std::vector<Line>& entries, std::wstring_view section, std::wstring_view key) {
     const bool last = lastWins(section);
-    const bool inputMode = profileSection(section) && equals(key, L"input-mode");
     const bool environment = environmentSection(section);
     const Line* match = nullptr;
     for (const auto& line : entries) {
         if (line.key.empty() || !equals(line.section, section) || !keyMatches(line.key, key, environment)) continue;
         if (!last) return &line;
-        if (!inputMode || !match || inputModePriority(line.value, true) >= inputModePriority(match->value, true))
-            match = &line;
+        match = &line;
     }
     return match;
 }
 
-void keepEffective(Settings& values, std::wstring_view section, bool strict) {
-    const bool profile = profileSection(section);
+void keepEffective(Settings& values, std::wstring_view section) {
     const bool environment = environmentSection(section);
-    const bool last = profile || environment;
+    const bool last = profileSection(section) || environment;
     std::map<std::wstring_view, size_t, ConfigNameLess> positions{ConfigNameLess{environment}};
     std::vector<bool> keep(values.size(), true);
     for (size_t i = 0; i < values.size(); ++i) {
         const auto [it, inserted] = positions.try_emplace(values[i].first, i);
         if (inserted) continue;
-        // Tolerant startup also keeps the previous valid mode over a malformed override.
-        const bool inputMode = profile && equals(values[i].first, L"input-mode");
-        const bool replace = last && (!inputMode ||
-            inputModePriority(values[i].second, strict) >= inputModePriority(values[it->second].second, strict));
-        keep[replace ? it->second : i] = false;
-        if (replace) it->second = i;
+        keep[last ? it->second : i] = false;
+        if (last) it->second = i;
     }
     size_t i = 0;
     std::erase_if(values, [&](const auto&) { return !keep[i++]; });
@@ -175,7 +162,7 @@ Settings ConfigDocument::section(std::wstring_view name) const {
     Settings values;
     for (const auto& line : lines(text))
         if (!line.key.empty() && equals(line.section, name)) values.emplace_back(line.key, line.value);
-    if (lastWins(name)) keepEffective(values, name, true);
+    if (lastWins(name)) keepEffective(values, name);
     return values;
 }
 
@@ -196,7 +183,7 @@ std::vector<std::pair<std::wstring, Settings>> ConfigDocument::readSections(std:
     }
     for (auto& [name, values] : sections) {
         if (lastWins(name) || equals(name, L"terminal"))
-            keepEffective(values, name, strict);
+            keepEffective(values, name);
     }
     return sections;
 }

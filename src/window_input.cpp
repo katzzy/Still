@@ -662,12 +662,17 @@ void Window::insertText(std::wstring_view text, unsigned repeat) {
 }
 
 void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
-                     uint32_t codepoint, std::string_view text, unsigned repeat) {
+                     uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32) {
     auto* current = terminal();
     if (!current) return;
     if (action == GHOSTTY_KEY_ACTION_REPEAT && input_.pressedKeys_[slot].key == GHOSTTY_KEY_UNIDENTIFIED) return;
-    if (current->key(key, mods, action, text, codepoint, repeat) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS)
-        input_.pressedKeys_[slot] = {key, mods, codepoint};
+    if (current->key(key, mods, action, text, codepoint, repeat, win32) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS) {
+        if (IS_HIGH_SURROGATE(win32.unicode_char)) {
+            win32.has_unicode_char = true;
+            win32.unicode_char = 0;
+        }
+        input_.pressedKeys_[slot] = {key, mods, codepoint, win32};
+    }
     if (action != GHOSTTY_KEY_ACTION_RELEASE) resetCursorBlink();
     redraw();
 }
@@ -684,7 +689,7 @@ void Window::releaseKeys() {
     for (auto& entry : input_.pressedKeys_) {
         const auto pressed = std::exchange(entry, {});
         if (current && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
-            current->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint);
+            current->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint, 1, pressed.win32);
     }
 }
 
@@ -796,6 +801,8 @@ bool Window::pretranslate(const MSG& message) try {
     input_.textPhysical_ = physicalKey(key, message.lParam);
     input_.textMods_ = mods;
     input_.textBase_ = input_.textPhysical_ == GHOSTTY_KEY_UNIDENTIFIED ? 0 : baseCodepoint(key);
+    input_.textWin32_ = {static_cast<uint16_t>(key), static_cast<uint16_t>((message.lParam >> 16) & 0xff),
+                         (message.lParam & (1 << 24)) != 0};
     input_.textAction_ = repeat ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
     const bool keypad = input_.textPhysical_ >= GHOSTTY_KEY_NUMPAD_0 && input_.textPhysical_ <= GHOSTTY_KEY_NUMPAD_PAGE_DOWN;
     const bool appKeypad = keypad && terminal() && terminal()->applicationKeypad();
@@ -809,7 +816,7 @@ bool Window::pretranslate(const MSG& message) try {
     }
     if (terminal() && input_.textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED) {
         sendKey(keySlot(key, message.lParam), input_.textPhysical_, mods, input_.textAction_, input_.textBase_,
-                {}, std::max<unsigned>(1, LOWORD(message.lParam)));
+                {}, std::max<unsigned>(1, LOWORD(message.lParam)), input_.textWin32_);
         return true;
     }
     return false;
@@ -870,7 +877,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         const auto pressed = std::exchange(input_.pressedKeys_[slot], {});
         if (input_.pendingTextKey_ == slot) input_.pendingTextKey_.reset();
         if (terminal() && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
-            terminal()->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint);
+            terminal()->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint, 1, pressed.win32);
         break;
     }
     case WM_CHAR: case WM_SYSCHAR: {
@@ -895,7 +902,11 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
             repeat = std::min(repeat, input_.surrogateRepeat_);
         }
         if (input_.pendingTextKey_ && (!scan || scan == *input_.pendingTextKey_)) {
-            sendKey(*input_.pendingTextKey_, input_.textPhysical_, input_.textMods_, input_.textAction_, input_.textBase_, narrow({text, length}), repeat);
+            auto win32 = input_.textWin32_;
+            win32.has_unicode_char = true;
+            win32.unicode_char = text[0];
+            sendKey(*input_.pendingTextKey_, input_.textPhysical_, input_.textMods_, input_.textAction_,
+                    input_.textBase_, narrow({text, length}), repeat, win32);
             return 0;
         }
         if (!scan && message == WM_CHAR) insertText({text, length}, repeat);

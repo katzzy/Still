@@ -93,10 +93,12 @@ struct WindowInputState {
     GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
     GhosttyMods textMods_ = 0;
     uint32_t textBase_ = 0;
+    GhosttyKeyEventWin32 textWin32_{};
     struct PressedKey {
         GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
         GhosttyMods mods = 0;
         uint32_t codepoint = 0;
+        GhosttyKeyEventWin32 win32{};
     };
     std::array<PressedKey, 768> pressedKeys_{};
     std::optional<size_t> pendingTextKey_;
@@ -248,7 +250,7 @@ private:
     void updateIme();
     void insertText(std::wstring_view text, unsigned repeat = 1);
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
-                 uint32_t codepoint, std::string_view text = {}, unsigned repeat = 1);
+                 uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32);
     void releaseKeys();
     void copy();
     void paste();

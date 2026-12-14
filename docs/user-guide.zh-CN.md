@@ -61,9 +61,9 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 ### 使用应用自己的快捷键
 
-如果应用需要 Alt 加字母、Ctrl+Tab 或 Shift+PageUp/PageDown，选择 `tui` 快捷键预设。如果应用用 Ctrl+J 换行，可以在它的启动配置中设置 `shift-enter=ctrl-j`。
+如果应用需要 Alt 加字母、Ctrl+Tab 或 Shift+PageUp/PageDown，选择 `tui` 快捷键预设。
 
-应用协商 Kitty 键盘模式后，Still 会使用该协议编码。在 `input-mode=vt` 模式下，Shift+Tab 和 Esc 使用标准 VT 序列。没有显式映射的 Shift+Enter 和 Ctrl+Enter 会被忽略，避免按普通 Enter 提交命令。
+应用协商 Kitty 键盘模式后，Still 会使用该协议。ConPTY 启用 9001 模式时使用 Win32 键记录，其余情况使用标准 VT 序列。旧配置中的 `input-mode` 和 `shift-enter` 会被忽略。如果应用用 Ctrl+J 插入换行，可以直接按 Ctrl+J。
 
 应用启用鼠标报告后，`tui` 预设会把 **Ctrl+滚轮** 交给应用。用 **Shift+滚轮** 浏览终端历史。应用占用备用屏幕时，请使用应用自己的历史浏览操作。
 
@@ -94,7 +94,7 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 设置页保存时会检查冲突。使用外部编辑器时，请先完成文件保存，再在 Still 中应用改动。
 
-外观、快捷键、铃声、键入后滚动和全局输入模式会更新到已打开的窗口。启动配置显式指定的输入模式优先。Shell、启动目录、环境变量、回滚容量和 Shell 集成设置在新建会话时生效。
+外观、快捷键、铃声和键入后滚动会更新到已打开的窗口。Shell、启动目录、环境变量、回滚容量和 Shell 集成设置在新建会话时生效。
 
 同一 Windows 用户的安装版和便携版共用这个文件。仓库提供了 PowerShell 7、Codex CLI 和 Claude Code 的启动配置示例。 [配置示例](../config.ini.example)
 
@@ -132,7 +132,6 @@ EDITOR=notepad.exe
 | `shortcut-style` | `mac` | `mac`、`windows` 或 `tui` |
 | `bell` | `on` | 设为 `off` 可关闭后台标签页的提示标记。 |
 | `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
-| `input-mode` | `native` | 设为 `vt` 使用标准 VT 兼容路径，也可在启动配置中单独设置。 |
 | `default-profile` | 空 | 默认使用的启动配置名称 |
 | `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
 | `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。 |
