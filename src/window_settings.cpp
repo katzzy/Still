@@ -350,7 +350,8 @@ private:
     }
 
     HWND control(const wchar_t* klass, const wchar_t* label, int id, DWORD style, int x, int y, int w, int h) {
-        const auto child = CreateWindowExW(0, klass, label, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
+        const auto visibility = dynamic ? 0 : WS_VISIBLE;
+        const auto child = CreateWindowExW(0, klass, label, WS_CHILD | visibility | style, 0, 0, 0, 0,
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
         if (_wcsicmp(klass, L"Edit") == 0 && !(style & ES_MULTILINE))
@@ -379,6 +380,7 @@ private:
     static LRESULT CALLBACK selectorProcedure(HWND combo, UINT message, WPARAM wparam, LPARAM lparam,
                                                UINT_PTR id, DWORD_PTR data) {
         auto& settings = *reinterpret_cast<SettingsWindow*>(data);
+        if (message == WM_ERASEBKGND) return TRUE; // drawSelector paints the entire client area.
         if (message == WM_PAINT) {
             PAINTSTRUCT paint{};
             const auto dc = BeginPaint(combo, &paint);
@@ -647,12 +649,13 @@ private:
             EnableWindow(button(L"&Create defaults", CreateDefaults, 331, 68, 106), missingFile);
         }
         dynamic = false;
+        updateActions();
+        // Show the page after its controls are styled, populated, and positioned.
         auto after = navigation;
         for (const auto& child : pageControls) {
-            SetWindowPos(child.window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            SetWindowPos(child.window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             after = child.window;
         }
-        updateActions();
         loading = false;
     }
 
