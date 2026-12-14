@@ -32,11 +32,13 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         return;
     }
     if (pane.terminal->valid()) {
-        const auto& frame = &pane == backgroundPane && backgroundFrame ? *backgroundFrame : pane.terminal->frame();
+        const auto& frame = &pane == backgroundPane && backgroundFrame ? *backgroundFrame :
+            pane.terminal->frame(linkHoverCell(pane));
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), &pane == focus() &&
-                           activated_ && GetFocus() == window_, blink_, textBlink_);
+                           activated_ && GetFocus() == window_, blink_, textBlink_,
+                           highContrast_ ? std::optional{systemColor(COLOR_HOTLIGHT)} : std::nullopt);
         paintScrollbar(pane, frame);
         if (const auto delay = pane.terminal->frameDelay())
             frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;
@@ -316,7 +318,7 @@ void Window::paint(HDC dc) {
     BenchmarkPaint timing;
     if (trace) timing.snapshotStart = benchmarkTick();
     const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
-        ? &backgroundPane->terminal->frame() : nullptr;
+        ? &backgroundPane->terminal->frame(linkHoverCell(*backgroundPane)) : nullptr;
     const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
     const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
     if (benchmarking) timing.drawStart = benchmarkTick();
