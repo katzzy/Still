@@ -127,7 +127,8 @@ std::optional<std::wstring> defaultConfigText();
 Config readLegacyConfig();
 bool saveBashPath(const std::wstring& path);
 bool saveDefaultShell(Shell shell);
-bool saveInstallerPreference(std::wstring_view key, const std::wstring& value);
+bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcuts,
+                              std::wstring_view fontSize, std::wstring_view directory);
 bool isWindowsExecutable(const std::wstring& path);
 bool isAppExecutionAlias(const std::wstring& path);
 std::optional<Shell> parseShell(std::wstring_view value);
