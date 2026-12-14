@@ -104,6 +104,7 @@ constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
 constexpr WPARAM ShowSettings = static_cast<WPARAM>(-4);
 constexpr WPARAM CheckUpdates = static_cast<WPARAM>(-6);
 constexpr WPARAM OpenUpdate = static_cast<WPARAM>(-7);
+constexpr WPARAM ShowAbout = static_cast<WPARAM>(-8);
 static LPARAM configGeneration = 0;
 static std::wstring configWarning;
 HINSTANCE instance;
@@ -516,6 +517,7 @@ void Window::openShellMenu() {
         popup->append(L"Update available · " + std::wstring(version), OpenUpdate);
     if (updateCheckInProgress()) popup->append(L"Checking for updates…", CheckUpdates, false, false);
     else popup->append(L"Check for updates…", CheckUpdates);
+    popup->append(L"About Still Terminal…", ShowAbout);
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
     if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) popup_ = std::move(popup);
@@ -874,6 +876,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (wparam == ShowSettings) openConfig();
         else if (wparam == CheckUpdates && !updateCheckInProgress()) checkForUpdates(window_);
         else if (wparam == OpenUpdate) openUpdateRelease(window_);
+        else if (wparam == ShowAbout) showNotice(window_, L"About Still Terminal", L"Version " STILL_VERSION);
         else if (wparam == AddGitBash) {
             if (locateBash()) newTab({}, Shell::Bash);
         } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
