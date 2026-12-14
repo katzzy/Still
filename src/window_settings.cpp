@@ -20,16 +20,12 @@ constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Sh
 constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
 constexpr const wchar_t* updateChannels[] = {updateChannelKey(UpdateChannel::Automatic),
     updateChannelKey(UpdateChannel::Stable), updateChannelKey(UpdateChannel::Prerelease), nullptr};
-constexpr const wchar_t* keyboard[] = {L"native", L"vt", nullptr};
-constexpr const wchar_t* profileKeyboard[] = {L"", L"native", L"vt", nullptr};
 const wchar_t* const shells[] = {shellKey(Shell::PowerShell), shellKey(Shell::PowerShell7),
                                  shellKey(Shell::Cmd), shellKey(Shell::Bash), nullptr};
 constexpr const wchar_t* presets[] = {L"mac", L"windows", L"tui", nullptr};
-constexpr const wchar_t* shiftEnter[] = {L"", L"ctrl-j", nullptr};
 constexpr const wchar_t* clipboardPolicies[] = {L"ask", L"allow", L"deny", nullptr};
 constexpr const wchar_t* confirmCloseModes[] = {L"true", L"false", L"always", nullptr};
 constexpr const wchar_t* profileClipboardPolicies[] = {L"", L"ask", L"allow", L"deny", nullptr};
-constexpr size_t ProfileEnvironment = 8;
 constexpr std::wstring_view TerminalSection = L"terminal";
 constexpr int ContentLeft = 135, LabelWidth = 104, FieldLeft = 240, FieldWidth = 197, FieldHeight = 17;
 
@@ -52,7 +48,7 @@ constexpr Field startup[] = {
     {L"update-channel", L"Update &channel", updateChannels[0], updateChannels},
 };
 constexpr Field terminal[] = {
-    {L"input-mode", L"&Input mode", L"native", keyboard}, {L"bell", L"&Bell", L"on", toggle},
+    {L"bell", L"&Bell", L"on", toggle},
     {L"scroll-on-input", L"&Scroll on input", L"on", toggle}, {L"scrollback-mib", L"Scroll&back (MiB)", L"16"},
     {L"shell-integration", L"Shell inte&gration", L"on", toggle},
     {L"shell-integration-cursor", L"Integration &cursor", L"on", toggle},
@@ -63,12 +59,11 @@ constexpr Field terminal[] = {
 };
 constexpr Field profile[] = {
     {L"", L"&Name"}, {L"executable", L"&Executable"}, {L"arguments", L"&Arguments"}, {L"directory", L"&Folder"},
-    {L"input-mode", L"&Input mode (optional)", L"", profileKeyboard},
-    {L"shift-enter", L"Shift+Enter", L"", shiftEnter},
     {L"clipboard-write", L"Clipboard &write", L"", profileClipboardPolicies},
     {L"clipboard-read", L"Clipboard &read", L"", profileClipboardPolicies},
     {L"", L"En&vironment (KEY=value)"},
 };
+constexpr size_t ProfileEnvironment = std::size(profile) - 1;
 constexpr Field shortcut[] = {{L"shortcut-style", L"&Preset", L"mac", presets}, {L"", L"&Binding (optional)"}};
 
 Text getText(HWND control) {
@@ -100,7 +95,6 @@ Text terminalValue(const Config& config, std::wstring_view key) {
         if (config.shortcutStyle == ShortcutStyle::Windows) return L"windows";
         return config.shortcutStyle == ShortcutStyle::Tui ? L"tui" : L"mac";
     }
-    if (key == L"input-mode") return config.keyboardMode == KeyboardMode::Vt ? L"vt" : L"native";
     if (key == L"bell") return toggleValue(config.bell);
     if (key == L"confirm-close-surface") {
         switch (config.confirmCloseSurface) {
@@ -132,13 +126,10 @@ const wchar_t* choiceLabel(std::wstring_view value) {
     if (value == L"true") return L"When a command may be running";
     if (value == L"false") return L"Never";
     if (value == L"always") return L"Always for active sessions";
-    if (value == L"native") return L"Native";
-    if (value == L"vt") return L"VT";
     if (value == L"mac") return L"Still";
     if (value == L"windows") return L"Windows";
     if (value == L"tui") return L"Terminal apps first";
     if (const auto shell = parseShell(value)) return shellName(*shell);
-    if (value == L"ctrl-j") return L"Send Ctrl+J";
     return value.data();
 }
 
@@ -714,11 +705,8 @@ private:
             if (index == 1) return current->executable;
             if (index == 2) return current->arguments;
             if (index == 3) return current->directory;
-            if (index == 4 && current->keyboardMode)
-                return *current->keyboardMode == KeyboardMode::Vt ? L"vt" : L"native";
-            if (index == 5 && current->shiftEnterAsCtrlJ) return L"ctrl-j";
-            if (index == 6 && current->clipboardWrite) return clipboardPolicyName(*current->clipboardWrite);
-            if (index == 7 && current->clipboardRead) return clipboardPolicyName(*current->clipboardRead);
+            if (index == 4 && current->clipboardWrite) return clipboardPolicyName(*current->clipboardWrite);
+            if (index == 5 && current->clipboardRead) return clipboardPolicyName(*current->clipboardRead);
             return spec.fallback;
         }
         if (page == Page::Shortcuts && index == 1) {
@@ -790,9 +778,6 @@ private:
                 for (int option = 0; spec.options[option]; ++option) {
                     const auto* text = spec.options[option];
                     const auto* label = choiceLabel(text);
-                    if (page == Page::Profiles && !*text && (index == 4 || index == 5))
-                        label = index == 5 ? L"Send Enter" : theme.keyboardMode == KeyboardMode::Vt ?
-                                L"Inherit VT" : L"Inherit Native";
                     SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
                     if (same(value, text)) SendMessageW(entry, CB_SETCURSEL, option, 0);
                 }
@@ -929,9 +914,6 @@ private:
                     editValue(section, L"clipboard-write", clipboardPolicyName(*detected->clipboardWrite));
                 if (detected->clipboardRead)
                     editValue(section, L"clipboard-read", clipboardPolicyName(*detected->clipboardRead));
-                if (detected->shiftEnterAsCtrlJ) editValue(section, L"shift-enter", L"ctrl-j");
-                if (detected->keyboardMode)
-                    editValue(section, L"input-mode", *detected->keyboardMode == KeyboardMode::Vt ? L"vt" : L"native");
                 for (const auto& [key, value] : detected->environment) editValue(L"environment:" + name, key, value);
             }
         }
