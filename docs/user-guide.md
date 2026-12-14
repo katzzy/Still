@@ -82,6 +82,8 @@ The Paste shortcut continues to offer multiline confirmation. Native Windows app
 
 ## Updates
 
+To see the version you are running, open the launch menu beside **+** and choose **About Still Terminal…**.
+
 Still checks its GitHub releases in the background when the terminal is open. A dot beside **+** means an update is available. Open the launch menu and select **Update available** to view the release and choose the installer or portable ZIP.
 
 In **Settings → Startup**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
