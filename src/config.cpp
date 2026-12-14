@@ -261,25 +261,40 @@ bool saveBashPath(const std::wstring& path) {
     return saveConfigEdits({{L"terminal", L"bash", {}, path}}, error, ConfigSave::Legacy);
 }
 
-bool saveDefaultShell(Shell shell) {
-    std::wstring error;
-    return saveConfigEdits({{L"terminal", L"shell", {}, shellKey(shell)},
-                            {L"terminal", L"default-profile", {}, L""}}, error, ConfigSave::Legacy);
+static std::vector<ConfigEdit> defaultShellEdits(Shell shell) {
+    return {{L"terminal", L"shell", {}, shellKey(shell)}, {L"terminal", L"default-profile", {}, L""}};
 }
 
-bool saveInstallerPreference(std::wstring_view key, const std::wstring& value) {
-    if (key == L"shortcut-style") {
-        if (value != L"mac" && value != L"windows" && value != L"tui") return false;
-    } else if (key == L"font-size") {
-        if (value != L"12" && value != L"14" && value != L"16") return false;
-    } else if (key == L"directory") {
-        if (value.find_first_of(L"\r\n\"") != value.npos ||
-            !std::filesystem::path(value).is_absolute() || !directoryExists(value)) return false;
-    } else {
-        return false;
+bool saveDefaultShell(Shell shell) {
+    std::wstring error;
+    return saveConfigEdits(defaultShellEdits(shell), error, ConfigSave::Legacy);
+}
+
+bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcuts,
+                              std::wstring_view fontSize, std::wstring_view directory) {
+    std::vector<ConfigEdit> edits;
+    if (shell != L"-") {
+        const auto selected = parseShell(shell);
+        if (!selected || !availableShellPath(*selected, readLegacyConfig())) return false;
+        edits = defaultShellEdits(*selected);
+    }
+    if (shortcuts != L"-") {
+        if (shortcuts != L"mac" && shortcuts != L"windows" && shortcuts != L"tui") return false;
+        edits.push_back({L"terminal", L"shortcut-style", {}, std::wstring(shortcuts)});
+    }
+    if (fontSize != L"-") {
+        const auto points = number(std::wstring(fontSize), -1, LONG_MIN, LONG_MAX);
+        if (points < MinFontPoints || points > MaxFontPoints) return false;
+        edits.push_back({L"terminal", L"font-size", {}, std::to_wstring(points)});
+    }
+    if (directory != L"-") {
+        const std::wstring path(directory);
+        if (path != L"%USERPROFILE%" && (path.find_first_of(L"\r\n\"") != path.npos ||
+            !std::filesystem::path(path).is_absolute() || !directoryExists(path))) return false;
+        edits.push_back({L"terminal", L"directory", {}, path});
     }
     std::wstring error;
-    return saveConfigEdits({{L"terminal", std::wstring(key), {}, value}}, error, ConfigSave::Legacy);
+    return edits.empty() || saveConfigEdits(edits, error, ConfigSave::Legacy);
 }
 
 bool isWindowsExecutable(const std::wstring& path) {
