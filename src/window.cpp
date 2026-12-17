@@ -125,7 +125,7 @@ static void showDesktopNotification(HWND window, const Terminal::DesktopNotifica
         if (!SetTimer(window, DesktopNotificationTimer, 30000, nullptr)) clearDesktopNotification(window);
     }
 }
-enum class TerminalMenuAction : WPARAM { Paste, Copy, ClearScreen };
+enum class TerminalMenuAction : WPARAM { Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
 constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
@@ -528,6 +528,50 @@ void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
         MessageBoxW(owner, L"Could not save the terminal download.", L"Still Terminal", MB_OK | MB_ICONERROR);
 }
 
+void Window::saveTerminalOutput(OutputRange range) {
+    if (!terminal()) return;
+    const auto session = terminal()->id();
+    DialogApartment apartment;
+    const auto save = [&]() -> HRESULT {
+        if (FAILED(apartment.result)) return apartment.result;
+        Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
+        auto result = CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        if (FAILED(result)) return result;
+        constexpr COMDLG_FILTERSPEC types[]{
+            {L"Plain text (*.txt)", L"*.txt"}, {L"HTML (*.html)", L"*.html"}, {L"VT sequences (*.vt)", L"*.vt"},
+        };
+        constexpr GhosttyFormatterFormat formats[]{
+            GHOSTTY_FORMATTER_FORMAT_PLAIN, GHOSTTY_FORMATTER_FORMAT_HTML, GHOSTTY_FORMATTER_FORMAT_VT,
+        };
+        if (FAILED(result = dialog->SetFileTypes(static_cast<UINT>(std::size(types)), types)) ||
+            FAILED(result = dialog->SetDefaultExtension(L"txt")) ||
+            FAILED(result = dialog->SetTitle(L"Save terminal output")) ||
+            FAILED(result = dialog->SetFileName(L"terminal-output")) ||
+            FAILED(result = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
+                                               FOS_NOREADONLYRETURN)) ||
+            FAILED(result = dialog->Show(window_))) return result;
+        UINT index = 0;
+        if (FAILED(result = dialog->GetFileTypeIndex(&index))) return result;
+        if (index == 0 || index > std::size(formats)) return E_INVALIDARG;
+        std::wstring path;
+        if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
+        if (!terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        auto bytes = terminal()->exportOutput(range, formats[index - 1]);
+        if (bytes.empty()) return HRESULT_FROM_WIN32(ERROR_NO_DATA);
+        if (formats[index - 1] == GHOSTTY_FORMATTER_FORMAT_HTML)
+            bytes = "<!doctype html><meta charset=\"utf-8\"><title>Terminal output</title>" + bytes;
+        return commitTerminalDownload(path,
+            {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, [&] {
+                const auto message = L"Replace the existing file?\n\n" + path;
+                return MessageBoxW(window_, message.c_str(), L"Save terminal output",
+                                   MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+            });
+    };
+    const auto result = save();
+    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        MessageBoxW(window_, L"Could not save the requested terminal output.", L"Still Terminal", MB_OK | MB_ICONERROR);
+}
+
 void Window::openShellMenu() {
     if (popup_ && popup_->window) {
         const bool shellMenu = popup_->commandMessage == ShellChosen;
@@ -583,6 +627,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
 void Window::openTerminalMenu(POINT screenPoint) {
     if (destroyed_ || sessions_.tabs_.empty()) return;
     auto* pane = focus();
+    POINT cell{-1, -1};
     if (screenPoint.x == -1 && screenPoint.y == -1) {
         if (!pane || IsRectEmpty(&pane->area)) return;
         screenPoint = {pane->area.left + padding(), pane->area.top + padding()};
@@ -594,6 +639,9 @@ void Window::openTerminalMenu(POINT screenPoint) {
         if (pane) {
             const auto bar = scrollbarLayout(*pane);
             if (PtInRect(&bar.track, point)) return;
+            const auto [x, y] = contentPoint(*pane, point);
+            if (x >= 0 && y >= 0 && graphics_.cellWidth() && graphics_.cellHeight())
+                cell = {x / graphics_.cellWidth(), y / graphics_.cellHeight()};
         }
     }
     if (!pane || !pane->terminal) return;
@@ -604,6 +652,13 @@ void Window::openTerminalMenu(POINT screenPoint) {
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(pane->terminal->id()));
     popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste));
     popup->append(L"Copy", static_cast<WPARAM>(TerminalMenuAction::Copy), false, pane->terminal->hasSelection());
+    popup->append(L"Select All", static_cast<WPARAM>(TerminalMenuAction::SelectAll));
+    popup->append(L"Copy This Command's Output", static_cast<WPARAM>(TerminalMenuAction::CopyCommand),
+                  false, pane->terminal->trackCommandOutput(cell));
+    popup->append(L"Save Screen…", static_cast<WPARAM>(TerminalMenuAction::SaveScreen));
+    popup->append(L"Save Selection…", static_cast<WPARAM>(TerminalMenuAction::SaveSelection),
+                  false, pane->terminal->hasSelection());
+    popup->append(L"Save History…", static_cast<WPARAM>(TerminalMenuAction::SaveHistory));
     popup->append(L"Clear Screen", static_cast<WPARAM>(TerminalMenuAction::ClearScreen));
     if (popup->show(window_, screenPoint, L"Terminal Context Menu")) popup_ = std::move(popup);
 }
@@ -929,6 +984,15 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (static_cast<TerminalMenuAction>(wparam)) {
         case TerminalMenuAction::Paste: paste(); break;
         case TerminalMenuAction::Copy: copy(); break;
+        case TerminalMenuAction::SelectAll:
+            resetSearch();
+            terminal()->selectAll();
+            redraw();
+            break;
+        case TerminalMenuAction::CopyCommand: copy(true); break;
+        case TerminalMenuAction::SaveScreen: saveTerminalOutput(OutputRange::Viewport); break;
+        case TerminalMenuAction::SaveSelection: saveTerminalOutput(OutputRange::Selection); break;
+        case TerminalMenuAction::SaveHistory: saveTerminalOutput(OutputRange::History); break;
         case TerminalMenuAction::ClearScreen:
             resetSearch();
             terminal()->clearScreen();

@@ -13,10 +13,10 @@
 namespace still {
 namespace { constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024; }
 
-void Window::copy() {
+void Window::copy(bool commandOutput) {
     if (terminal()) {
         std::string html;
-        const auto text = terminal()->copy(&html);
+        const auto text = terminal()->copy(&html, commandOutput);
         if (!text.empty()) writeClipboard(window_, text, html);
     }
 }
