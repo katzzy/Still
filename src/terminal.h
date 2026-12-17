@@ -82,7 +82,7 @@ struct TerminalProgress {
 
 enum class PasteResult {
     Queued, NeedsConfirmation, QueueFull, Unavailable,
-    ClipboardBusy, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
+    ClipboardBusy, ClipboardTimeout, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
 };
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };

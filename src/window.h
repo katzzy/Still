@@ -281,6 +281,7 @@ private:
         UINT_PTR session;
         ULONGLONG deadline;
         bool timerFallback;
+        DWORD sequence = 0;
     };
     PendingClipboardRead takeClipboardRead();
     static bool ownsWindow(HWND owner, const Window* expected);

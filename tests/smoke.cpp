@@ -1261,6 +1261,17 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
         require(request->result == still::ClipboardRead::Success && request->text == DelayedClipboardText &&
                 request->sequence == GetClipboardSequenceNumber(),
                 "Delayed rendering returns the text and its current clipboard sequence");
+        const auto previousSequence = request->sequence;
+        require(still::writeClipboard(window, L"new clipboard text"), "Replace the delayed clipboard contents");
+        waitUntil([&] {
+            request = still::readClipboardAsync(32, false, previousSequence);
+            return request != nullptr;
+        }, "Reclaim the worker after delayed rendering");
+        waitUntil([&] { return request->completedAt.load() != 0; }, "Finish the read for the earlier clipboard sequence");
+        require(request->result == still::ClipboardRead::Unavailable && request->text.empty(),
+                "A paste waiting for a worker cannot read from a newer clipboard sequence");
+        require(readClipboard(32)->text == L"new clipboard text",
+                "A fresh paste can read the new clipboard contents after the delayed owner");
         return;
     }
     const auto executable = environment(L"STILL_TEST_CODEX");
