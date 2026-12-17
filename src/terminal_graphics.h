@@ -83,7 +83,8 @@ private:
                      std::string& storage, bool multipart, std::unique_lock<std::mutex>& lock);
     enum class ImageJobStatus { Complete, Busy, Cancelled, TimedOut, Failed };
     template<class Work>
-    static auto runImageJob(Terminal& session, std::unique_lock<std::mutex>& lock, Work work)
+    static auto runImageJob(Terminal& session, std::unique_lock<std::mutex>& lock, Work work,
+                            std::chrono::milliseconds budget = std::chrono::seconds(4))
         -> std::pair<ImageJobStatus, std::invoke_result_t<Work, const std::atomic_bool&>> {
         using Result = std::invoke_result_t<Work, const std::atomic_bool&>;
         const auto generation = session.gridGeneration_.load(std::memory_order_relaxed);
@@ -114,7 +115,7 @@ private:
             diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
             return {ImageJobStatus::Failed, {}};
         }
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+        const auto deadline = std::chrono::steady_clock::now() + budget;
         // The output reader retains its place in the stream while the window
         // and resize worker can use the terminal independently.
         lock.unlock();
