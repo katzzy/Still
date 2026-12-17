@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <chrono>
 #include <cstdio>
+#include <cstring>
 
 struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view text) {
@@ -46,6 +47,14 @@ struct TerminalTestAccess {
         const auto& operator[](size_t index) const { return queue[index].bytes; }
     };
     static InputView input(Terminal& terminal) { return {terminal.input_}; }
+    static std::string takeInput(Terminal& terminal) {
+        std::lock_guard lock(terminal.queueMutex_);
+        if (terminal.input_.empty()) return {};
+        auto bytes = std::move(terminal.input_.front().bytes);
+        terminal.input_.pop_front();
+        terminal.inputBytes_ -= bytes.size();
+        return bytes;
+    }
     static size_t pendingInputBytes(Terminal& terminal) {
         std::lock_guard lock(terminal.queueMutex_);
         return terminal.inputBytes_ + terminal.writingBytes_;
@@ -385,6 +394,43 @@ int runInputProbe() {
                << static_cast<unsigned>(key.uChar.UnicodeChar) << " 1 " << key.wRepeatCount << '\n';
     }
     return 6;
+}
+
+int runKittyPasteProbe() {
+    const auto input = GetStdHandle(STD_INPUT_HANDLE);
+    const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_VIRTUAL_TERMINAL_INPUT) ||
+        !SetConsoleMode(output, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING)) return 2;
+    constexpr std::string_view ready = "\x1b[?5522hSTILL_KITTY_PASTE_READY";
+    DWORD count = 0;
+    if (!WriteFile(output, ready.data(), static_cast<DWORD>(ready.size()), &count, nullptr)) return 3;
+    std::string received;
+    bool requested = false;
+    for (INPUT_RECORD record{}; ReadConsoleInputW(input, &record, 1, &count);) {
+        if (!count || record.EventType != KEY_EVENT || !record.Event.KeyEvent.bKeyDown) continue;
+        const auto character = record.Event.KeyEvent.uChar.UnicodeChar;
+        if (!character || character > 127) continue;
+        received.push_back(static_cast<char>(character));
+        if (received.size() > 4096) return 4;
+        if (!received.ends_with("\x1b\\")) continue;
+        if (!requested) {
+            if (received.find("status=DONE") == received.npos) continue;
+            const auto begin = received.find("pw=");
+            if (begin == received.npos) return 5;
+            const auto end = received.find_first_of(":;\x1b", begin + 3);
+            if (end == received.npos) return 5;
+            const auto request = "\x1b]5522;type=read:name=UGFzdGUgZXZlbnQ=:pw=" +
+                received.substr(begin + 3, end - begin - 3) + ";dGV4dC9wbGFpbg==\x1b\\";
+            if (!WriteFile(output, request.data(), static_cast<DWORD>(request.size()), &count, nullptr)) return 6;
+            requested = true;
+            received.clear();
+        } else if (received.find("status=DONE") != received.npos) {
+            return received.find(";5Lit5paH\x1b\\") != received.npos ? 0 : 7;
+        } else if (received.find("status=EPERM") != received.npos) {
+            return 8;
+        }
+    }
+    return 9;
 }
 
 constexpr std::string_view GraphicsQueries =
@@ -896,16 +942,16 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
     const Config pasteConfig;
     Terminal pasteTarget(window, 1, pasteConfig, L"", Shell::Cmd);
     std::wstring text;
-    const auto readClipboard = [](size_t limit) {
+    const auto readClipboard = [](size_t limit, bool includePng = false) {
         std::shared_ptr<still::ClipboardReadRequest> request;
-        waitUntil([&] { return (request = still::readClipboardAsync(limit)) != nullptr; },
+        waitUntil([&] { return (request = still::readClipboardAsync(limit, includePng)) != nullptr; },
                   "Start the private clipboard read on a worker");
         waitUntil([&] { return request->completedAt.load() != 0; }, "Complete the asynchronous clipboard read");
         return request;
     };
     const auto paste = [&](size_t limit) {
         const auto request = readClipboard(limit);
-        return pasteTarget.pasteClipboard(request->result, request->text);
+        return pasteTarget.pasteClipboard(*request);
     };
     const bool opened = OpenClipboard(window);
     const DWORD clipboardError = opened ? ERROR_SUCCESS : GetLastError();
@@ -940,6 +986,70 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
             payload.find(offsets) != payload.npos, "CF_HTML offsets designate the formatted fragment");
 
     if (mode == L"--clipboard-paste") {
+        constexpr std::string_view pngBase64 =
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbdwAAAABJRU5ErkJggg==";
+        DWORD pngSize = 0;
+        require(CryptStringToBinaryA(pngBase64.data(), static_cast<DWORD>(pngBase64.size()),
+                                    CRYPT_STRING_BASE64, nullptr, &pngSize, nullptr, nullptr),
+                "Measure the clipboard PNG fixture");
+        std::string png(pngSize, '\0');
+        require(CryptStringToBinaryA(pngBase64.data(), static_cast<DWORD>(pngBase64.size()),
+                                    CRYPT_STRING_BASE64, reinterpret_cast<BYTE*>(png.data()),
+                                    &pngSize, nullptr, nullptr), "Decode the clipboard PNG fixture");
+        const auto image = GlobalAlloc(GMEM_MOVEABLE, png.size() + 8);
+        require(image != nullptr, "Allocate the clipboard PNG fixture with padding");
+        auto* imageBytes = static_cast<char*>(GlobalLock(image));
+        require(imageBytes != nullptr, "Lock the clipboard PNG fixture");
+        std::memcpy(imageBytes, png.data(), png.size());
+        std::memset(imageBytes + png.size(), 0xff, 8);
+        GlobalUnlock(image);
+        const UINT pngFormat = RegisterClipboardFormatW(L"PNG");
+        require(pngFormat && OpenClipboard(window), "Open the private clipboard for the PNG fixture");
+        const bool stored = SetClipboardData(pngFormat, image) != nullptr;
+        CloseClipboard();
+        if (!stored) GlobalFree(image);
+        require(stored, "Add a PNG representation to the Unicode clipboard fixture");
+
+        pasteTarget.focus(true);
+        TerminalTestAccess::output(pasteTarget, "\x1b[?5522h");
+        const auto clipboard = readClipboard(32, pasteTarget.usesKittyPasteEvents());
+        require(clipboard->png == png && clipboard->text == L"中文", "Read PNG and Unicode without PNG padding");
+        constexpr std::string_view readTypes = "dGV4dC9wbGFpbiBpbWFnZS9wbmc=";
+        TerminalTestAccess::output(pasteTarget, "\x1b]5522;type=read;" + std::string(readTypes) + "\x1b\\");
+        require(TerminalTestAccess::takeInput(pasteTarget).find("status=EPERM") != std::string::npos,
+                "Reject ungranted Kitty clipboard data reads");
+        const auto pastePassword = [&] {
+            require(pasteTarget.pasteClipboard(*clipboard) == PasteResult::Queued, "Queue the Kitty paste event");
+            const auto event = TerminalTestAccess::takeInput(pasteTarget);
+            const auto password = event.find("pw=");
+            require(event.starts_with("\x1b]5522;") && password != event.npos &&
+                    event.find(pngBase64) == event.npos && event.find("5Lit5paH") == event.npos,
+                    "Send a paste authorization and MIME types without clipboard data");
+            return event.substr(password + 3, event.find_first_of(":;\x1b", password + 3) - password - 3);
+        };
+        const auto requestData = [&](std::string_view password) {
+            TerminalTestAccess::output(pasteTarget, "\x1b]5522;type=read:name=UGFzdGUgZXZlbnQ=:pw=" +
+                std::string(password) + ";" + std::string(readTypes) + "\x1b\\");
+            return TerminalTestAccess::takeInput(pasteTarget);
+        };
+        const auto password = pastePassword();
+        const auto reply = requestData(password);
+        require(reply.find("status=DONE") != std::string::npos &&
+                reply.find(pngBase64) != std::string::npos &&
+                reply.find("5Lit5paH") != std::string::npos,
+                "The authorized Kitty read returns PNG and Unicode in one queued reply");
+        require(requestData(password).find("status=EPERM") != std::string::npos,
+                "Reject a replay of the paste password");
+        const auto unfocusedPassword = pastePassword();
+        pasteTarget.focus(false);
+        require(requestData(unfocusedPassword).find("status=EPERM") != std::string::npos,
+                "Reject the paste authorization after the pane loses focus");
+        pasteTarget.focus(true);
+        const auto stalePassword = pastePassword();
+        require(still::writeClipboard(window, L"changed"), "Change the clipboard after the paste event");
+        require(requestData(stalePassword).find("status=EPERM") != std::string::npos,
+                "Reject a stale Kitty paste authorization");
+
         std::shared_ptr<still::ClipboardReadRequest> request;
         require(OpenClipboard(window), "Open the private clipboard for delayed rendering");
         const bool cleared = EmptyClipboard() != FALSE;
@@ -1011,8 +1121,8 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
         auto request = still::readClipboardAsync(limit);
         require(request != nullptr, "Start the clipboard read for the Codex Paste action");
         waitUntil([&] { return request->completedAt.load() != 0; }, "Complete the clipboard read for Codex");
-        text = std::move(request->text);
-        return codex.pasteClipboard(request->result, text);
+        text = request->text;
+        return codex.pasteClipboard(*request);
     };
     TerminalTestAccess::useDesktop(codex, std::wstring(name.data()) + L"\\Default");
     codex.resize(110, 28, 8, 16);
@@ -1122,6 +1232,30 @@ void testInputInterrupt(HWND window, const Config& config, const std::filesystem
             std::string_view(received).substr(begin, ctrlC - begin).ends_with("\x1b[201~") &&
             std::ranges::count(received, 'x') < std::ssize(text),
             "The slow child receives the closing paste marker and Ctrl+C before the original payload ends");
+}
+
+void testKittyPasteTransport(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    std::wstring executable(32768, L'\0');
+    const auto size = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    require(size && size < executable.size(), "Resolve the Kitty paste probe executable");
+    executable.resize(size);
+    const LaunchProfile profile{L"Kitty paste probe", std::move(executable),
+                                L"--kitty-paste-probe", scratch.wstring()};
+    Terminal probe(window, 93, config, profile.directory, std::nullopt, &profile);
+    probe.focus(true);
+    probe.start();
+    waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_KITTY_PASTE_READY") != std::wstring::npos; },
+              "The ConPTY child enables Kitty paste events");
+    require(!probe.finished() && probe.usesKittyPasteEvents(), "ConPTY forwards the Kitty paste mode change");
+    still::ClipboardReadRequest request;
+    request.result = still::ClipboardRead::Success;
+    request.text = L"中文";
+    request.sequence = GetClipboardSequenceNumber();
+    require(probe.pasteClipboard(request) == PasteResult::Queued, "Queue the paste event for the ConPTY child");
+    waitUntil([&] { return probe.finished(); }, "The ConPTY child requests and receives its paste data");
+    if (probe.status() != L"Kitty paste probe exited (0).") std::cerr << narrow(probe.status()) << '\n';
+    require(probe.status() == L"Kitty paste probe exited (0).",
+            "The ConPTY child receives the authorized Unicode clipboard reply");
 }
 
 void testInputProbes(HWND window, const Config& config, const std::filesystem::path& scratch) {
@@ -1519,7 +1653,7 @@ void testTerminalProtocols(HWND window, const Config& config) {
                 "OSC 52 replies with base64 Unicode text for an opted-in pane");
         TerminalTestAccess::output(reader, "\x1b[?5522h");
         require(reader.paste(L"unicode 中文", false) == PasteResult::Queued && replies.back() == "unicode 中文",
-                "Kitty paste-event mode still sends text without an asynchronous clipboard read");
+                "Direct text insertion still sends text in Kitty paste-event mode");
     }
     {
         auto titleConfig = config;
@@ -1860,6 +1994,7 @@ int wmain(int argc, wchar_t** argv) {
             written == download.size() ? 0 : 1;
     }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--input-probe") return runInputProbe();
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--kitty-paste-probe") return runKittyPasteProbe();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--graphics-probe") return runGraphicsProbe();
     SmokeDeadline deadline;
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
@@ -2009,6 +2144,7 @@ int wmain(int argc, wchar_t** argv) {
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
         testInputProbes(window, config, scratch);
+        testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);
         testTerminalState(window, config);
         testTerminalProtocols(window, config);

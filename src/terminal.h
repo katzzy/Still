@@ -161,7 +161,8 @@ public:
     void clearScreen();
     bool hasSelection();
     std::wstring copy(std::string* html = nullptr);
-    PasteResult pasteClipboard(still::ClipboardRead result, std::wstring_view text);
+    bool usesKittyPasteEvents();
+    PasteResult pasteClipboard(const still::ClipboardReadRequest& clipboard);
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
     std::optional<std::wstring> find(std::wstring_view text, bool backward);
     std::optional<std::wstring> advanceSearch();
@@ -195,6 +196,8 @@ private:
     static void convertImages(const std::vector<ImageDecode>& decodes);
     void requestClipboardRead();
     void sendClipboardRead(std::wstring_view text);
+    void replyKittyClipboardRead(const GhosttyClipboardRead& request);
+    PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
     void clearSearchSelectionLocked();
     void clearScreenLocked();
@@ -261,6 +264,11 @@ private:
     std::atomic_uint64_t pasteInterrupt_{0};
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
+    struct KittyPaste {
+        std::string text, png;
+        DWORD sequence;
+    };
+    std::optional<KittyPaste> kittyPaste_;
     std::atomic_bool stopping_{false}, done_{false};
     enum class Notification { Idle, Posted, Fallback };
     std::atomic<Notification> notification_{Notification::Idle};
