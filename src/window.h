@@ -16,6 +16,7 @@ inline constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, Startup
 inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTimer = 7;
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
+inline constexpr UINT_PTR SnapshotTimer = 11;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -258,6 +259,9 @@ private:
     void releaseKeys();
     void copy(bool commandOutput = false);
     void saveTerminalOutput(OutputRange range);
+    void saveTerminalSnapshot();
+    void openTerminalSnapshot();
+    void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
     std::wstring tabLabel(const Tab& tab) const;
     void paste();

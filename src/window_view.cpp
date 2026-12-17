@@ -36,7 +36,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
             pane.terminal->frame(linkHoverCell(pane));
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
-        graphics_.terminal(pane.terminal->id(), frame, content, padding(), &pane == focus() &&
+        graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
                            activated_ && GetFocus() == window_, blink_, textBlink_,
                            highContrast_ ? std::optional{systemColor(COLOR_HOTLIGHT)} : std::nullopt);
         paintScrollbar(pane, frame);

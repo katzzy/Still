@@ -495,6 +495,7 @@ Terminal::~Terminal() {
     if (images_) ghostty_render_state_image_iterator_free(images_);
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
+    if (snapshotRestore_) snapshotRestore_->decoder.reset();
     terminalGraphics_.reset();
     if (commandCell_) ghostty_tracked_grid_ref_free(commandCell_);
     if (terminal_) ghostty_terminal_free(terminal_);
@@ -758,6 +759,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     if (reporting && !focusReporting_ && focused_) sendFocusReport(true);
     focusReporting_ = reporting;
     reportColorSchemeLocked();
+    wakeScrollbackCompressionLocked();
 }
 
 void Terminal::reportColorSchemeLocked() {
@@ -833,7 +835,7 @@ Terminal::ProgramSummary Terminal::programSummary() {
     ProgramSummary summary;
     if (commandExitCode_ && *commandExitCode_ != 0)
         summary = {4, L"Command exited " + std::to_wstring(*commandExitCode_)};
-    else if (commandStage_ == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END && commandExitCode_)
+    else if (commandExitCode_)
         summary = {1, L"Command completed"};
     else if (!done_ && commandStage_ == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START)
         summary = {1, L"Command running"};
@@ -870,6 +872,11 @@ Terminal::ProgramSummary Terminal::programSummary() {
 
 std::wstring Terminal::title() {
     std::lock_guard lock(terminalMutex_);
+    if (readOnly_) {
+        if (snapshotLoading()) return L"Loading snapshot · " + snapshotName_;
+        if (snapshotIncomplete_) return L"Incomplete snapshot · " + snapshotName_;
+        return L"Snapshot · " + snapshotName_;
+    }
     GhosttyString title{};
     if (terminal_) ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_TITLE, &title);
     auto result = widen(view(title).substr(0, 256));
@@ -883,6 +890,7 @@ std::wstring Terminal::title() {
 }
 
 std::wstring Terminal::reportedDirectory() {
+    if (readOnly_) return {};
     std::string pwd;
     {
         std::lock_guard lock(terminalMutex_);
@@ -1382,7 +1390,7 @@ void Terminal::clearSearchSelectionLocked() {
 }
 
 void Terminal::clearScreen() {
-    if (!ready_) return;
+    if (!ready_ || readOnly_) return;
     std::lock_guard lock(terminalMutex_);
     terminalGraphics_->requestClear(*this);
 }

@@ -118,7 +118,7 @@ function(configure_still_target target)
   target_sources(${target} PRIVATE src/clipboard.cpp src/inline_media.cpp src/kitty_image.cpp
     src/kitty_protocol.cpp src/png.cpp src/sixel.cpp
     src/terminal.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
-    src/terminal_runtime.cpp src/terminal_session.cpp)
+    src/terminal_runtime.cpp src/terminal_session.cpp src/terminal_snapshot.cpp)
   target_sources(${target} PRIVATE third_party/puff/puff.c)
   target_include_directories(${target} PRIVATE third_party/puff)
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
