@@ -659,6 +659,13 @@ HRESULT Window::startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes
         });
 }
 
+HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged) {
+    return startSnapshotFileJob(window_, snapshotWrite_,
+        [path = std::move(path), staged = std::move(staged)]() -> SnapshotWrite {
+            return {moveTerminalDownload(*staged, path, MOVEFILE_REPLACE_EXISTING), {}, {}};
+        });
+}
+
 HRESULT Window::finishSnapshotWrite() {
     const auto owner = window_;
     try {
@@ -669,7 +676,7 @@ HRESULT Window::finishSnapshotWrite() {
                         MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES ||
             !ownsWindow(owner, this) || destroyed_)
             return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        return moveTerminalDownload(*result.staged, result.target, MOVEFILE_REPLACE_EXISTING);
+        return startSnapshotReplace(std::move(result.target), std::move(result.staged));
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, 0);
         return E_FAIL;
@@ -704,7 +711,8 @@ void Window::openTerminalSnapshot() {
 HRESULT Window::startSnapshotRead(std::wstring path) {
     if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
-    return startSnapshotFileJob(window_, snapshotRead_, [path = std::move(path)]() -> SnapshotFile {
+    return startSnapshotFileJob(window_, snapshotRead_,
+        [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
         Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
         if (!file) return {HRESULT_FROM_WIN32(GetLastError()), {}, {}};
@@ -721,7 +729,9 @@ HRESULT Window::startSnapshotRead(std::wstring path) {
             if (!count) return {HRESULT_FROM_WIN32(ERROR_HANDLE_EOF), {}, {}};
             offset += count;
         }
-        return {S_OK, path.substr(path.find_last_of(L"\\/") + 1), std::move(bytes)};
+        auto restore = Terminal::prepareSnapshot(std::move(bytes), compressHistory);
+        if (!restore) return {HRESULT_FROM_WIN32(ERROR_INVALID_DATA), {}, {}};
+        return {S_OK, path.substr(path.find_last_of(L"\\/") + 1), std::move(restore)};
     });
 }
 
@@ -734,7 +744,7 @@ HRESULT Window::finishSnapshotRead() {
         auto root = pane(config_.directory, config_.shell);
         auto* leaf = root.get();
         auto& session = *leaf->terminal;
-        if (!session.openSnapshot(std::move(file.bytes), std::move(file.name)))
+        if (!session.openSnapshot(std::move(file.restore), std::move(file.name)))
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
         sessions_.tabs_.reserve(sessions_.tabs_.size() + 1);
         beginSessionSwitch();
@@ -792,7 +802,8 @@ void Window::advanceTerminalSnapshots() {
         const auto written = finishSnapshotWrite();
         if (FAILED(written) && written != HRESULT_FROM_WIN32(ERROR_CANCELLED) && ownsWindow(owner, this) && !destroyed_)
             MessageBoxW(owner, L"Could not save the terminal snapshot.", L"Still Terminal", MB_OK | MB_ICONERROR);
-        if (ownsWindow(owner, this) && std::exchange(closeAfterSnapshotWrite_, false)) closeWindowSessions();
+        if (ownsWindow(owner, this) && !snapshotWrite_.valid() && std::exchange(closeAfterSnapshotWrite_, false))
+            closeWindowSessions();
     }
 }
 

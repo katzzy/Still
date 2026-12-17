@@ -82,14 +82,17 @@ std::vector<uint8_t> Terminal::saveSnapshot() {
 }
 
 bool Terminal::openSnapshot(std::vector<uint8_t> bytes, std::wstring name) {
-    if (!ready_ || readOnly_ || worker_.joinable() || !snapshotsAvailable() || bytes.size() > SnapshotFileLimit ||
+    return openSnapshot(prepareSnapshot(std::move(bytes), config_.scrollbackCompression), std::move(name));
+}
+
+Terminal::PreparedSnapshot Terminal::prepareSnapshot(std::vector<uint8_t> bytes, bool compressHistory) {
+    if (!snapshotsAvailable() || bytes.size() > SnapshotFileLimit ||
         bytes.size() < SnapshotSignature.size() ||
-        !std::equal(SnapshotSignature.begin(), SnapshotSignature.end(), bytes.begin())) return false;
-    std::lock_guard lock(terminalMutex_);
+        !std::equal(SnapshotSignature.begin(), SnapshotSignature.end(), bytes.begin())) return {};
     auto body = std::span<const uint8_t>(bytes).subspan(SnapshotSignature.size());
     uint32_t vtLength = 0;
     if (!takeNumber(body, vtLength) || !vtLength || body.size() < sizeof(uint32_t) ||
-        vtLength > body.size() - sizeof(uint32_t)) return false;
+        vtLength > body.size() - sizeof(uint32_t)) return {};
     try {
         auto restore = std::make_unique<SnapshotRestore>();
         restore->offset = bytes.size() - body.size();
@@ -107,51 +110,50 @@ bool Terminal::openSnapshot(std::vector<uint8_t> bytes, std::wstring name) {
             restore.get(),
         };
         GhosttySnapshotDecoder decoder{};
-        if (ghostty_snapshot_decoder_new(&restore->allocator, &decoder, reader) != GHOSTTY_SUCCESS) return false;
+        if (ghostty_snapshot_decoder_new(&restore->allocator, &decoder, reader) != GHOSTTY_SUCCESS) return {};
         restore->decoder.reset(decoder);
         const uint64_t imageLimit = still::ImageBytesPerSession;
         if (ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT,
-                                        &imageLimit) != GHOSTTY_SUCCESS) return false;
-        if (config_.scrollbackCompression &&
+                                        &imageLimit) != GHOSTTY_SUCCESS) return {};
+        if (compressHistory &&
             ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_COMPRESS_HISTORY,
-                                        &config_.scrollbackCompression) != GHOSTTY_SUCCESS) return false;
+                                        &compressHistory) != GHOSTTY_SUCCESS) return {};
 
         GhosttyTerminal decoded{};
-        if (ghostty_snapshot_decoder_ready(decoder, &decoded) != GHOSTTY_SUCCESS) return false;
-        std::unique_ptr<std::remove_pointer_t<GhosttyTerminal>, decltype(&ghostty_terminal_free)>
-            candidate(decoded, ghostty_terminal_free);
+        if (ghostty_snapshot_decoder_ready(decoder, &decoded) != GHOSTTY_SUCCESS) return {};
+        restore->candidate.reset(decoded);
         using still::graphics_protocol::data;
         const auto cols = data<uint16_t>(decoded, GHOSTTY_TERMINAL_DATA_COLS);
         const auto rows = data<uint16_t>(decoded, GHOSTTY_TERMINAL_DATA_ROWS);
-        if (!cols || !rows || cols > 1000 || rows > 1000) {
-            restore->decoder.reset();
-            return false;
-        }
+        if (!cols || !rows || cols > 1000 || rows > 1000) return {};
         const auto width = data<uint32_t>(decoded, GHOSTTY_TERMINAL_DATA_WIDTH_PX) / cols;
         const auto height = data<uint32_t>(decoded, GHOSTTY_TERMINAL_DATA_HEIGHT_PX) / rows;
-        if (!width || !height || width > 512 || height > 512) {
-            restore->decoder.reset();
-            return false;
-        }
-        // The pane takes ownership of the decoder, its allocator, and the restored terminal together.
-        if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
-        if (search_) ghostty_search_free(std::exchange(search_, nullptr));
-        ghostty_selection_gesture_reset(selectionGesture_, terminal_);
-        ghostty_terminal_free(terminal_);
-        releaseScrollbackReservation();
-        terminal_ = candidate.release();
-        snapshotRestore_ = std::move(restore);
-        appliedSize_ = desiredSize_ = {cols, rows, width, height};
-        ++gridGeneration_;
-        snapshotName_ = std::move(name);
-        status_.clear();
-        readOnly_ = true;
-        done_ = true;
-        return true;
+        if (!width || !height || width > 512 || height > 512) return {};
+        restore->size = {cols, rows, width, height};
+        return restore;
     } catch (...) {
-        diagnoseException(DiagnosticOperation::Snapshot, id_);
-        return false;
+        diagnoseException(DiagnosticOperation::Snapshot, 0);
+        return {};
     }
+}
+
+bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
+    if (!restore || !ready_ || readOnly_ || worker_.joinable()) return false;
+    std::lock_guard lock(terminalMutex_);
+    if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
+    if (search_) ghostty_search_free(std::exchange(search_, nullptr));
+    ghostty_selection_gesture_reset(selectionGesture_, terminal_);
+    ghostty_terminal_free(terminal_);
+    releaseScrollbackReservation();
+    terminal_ = restore->candidate.release();
+    appliedSize_ = desiredSize_ = restore->size;
+    snapshotRestore_ = std::move(restore);
+    ++gridGeneration_;
+    snapshotName_ = std::move(name);
+    status_.clear();
+    readOnly_ = true;
+    done_ = true;
+    return true;
 }
 
 bool Terminal::loadSnapshotStep() {
