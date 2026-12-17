@@ -76,6 +76,7 @@ const
   MinFontSize = 8;
   MaxFontSize = 36;
   FR_PRIVATE = $10;
+  PowerShell7Bit = 8;
 
 var
   PreferencesPage: TWizardPage;
@@ -135,6 +136,19 @@ begin
   ShellKeys[Index] := Key;
 end;
 
+function DetectShells(const FileName: String): Integer;
+var
+  Detected: Integer;
+begin
+  Result := 0;
+  if not Exec(FileName, '--installer-detect-shells', '', SW_HIDE, ewWaitUntilTerminated, Detected) then
+    Log('Could not start shell detection: ' + SysErrorMessage(Detected))
+  else if (Detected < $101) or (Detected > $10F) then
+    Log('Shell detection returned no choices or failed (exit code ' + IntToStr(Detected) + ').')
+  else
+    Result := Detected and $F;
+end;
+
 procedure LoadShellChoices;
 var
   Detected: Integer;
@@ -143,11 +157,9 @@ begin
     AddShellChoice(KeepCaption, KeepValue);
 
   ExtractTemporaryFile('Still.exe');
-  if not Exec(ExpandConstant('{tmp}\Still.exe'), '--installer-detect-shells', '',
-              SW_HIDE, ewWaitUntilTerminated, Detected) or
-     ((Detected and $FFFFFFF0) <> $100) or ((Detected and $F) = 0) then
+  Detected := DetectShells(ExpandConstant('{tmp}\Still.exe'));
+  if Detected = 0 then
   begin
-    Log('Could not detect available shells.');
     if not HasConfig then
       AddShellChoice('Use Still default', KeepValue);
     ShellChoice.Enabled := False;
@@ -155,10 +167,10 @@ begin
   else
   begin
     // The low four bits follow BuiltinShells in src/config.h.
-    if (Detected and 4) <> 0 then
-      AddShellChoice('Windows PowerShell (default)', 'powershell');
-    if (Detected and 8) <> 0 then
+    if (Detected and PowerShell7Bit) <> 0 then
       AddShellChoice('PowerShell 7', 'pwsh');
+    if (Detected and 4) <> 0 then
+      AddShellChoice('Windows PowerShell', 'powershell');
     if (Detected and 2) <> 0 then
       AddShellChoice('Command Prompt', 'cmd');
     if (Detected and 1) <> 0 then
@@ -236,10 +248,10 @@ procedure InitializeWizard;
 var
   BrowseWidth: Integer;
 begin
+  HasConfig := FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini'));
   if WizardSilent then
     Exit;
 
-  HasConfig := FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini'));
   PreferencesPage := CreateCustomPage(wpSelectTasks, 'Terminal preferences',
     'Choose how Still Terminal starts. You can change these preferences in Settings.');
   ShellChoice := AddChoice('Default &shell:', 0, False);
@@ -358,13 +370,40 @@ begin
     Space + 'Font size: ' + FontText + NewLine + Space + 'Starting folder: ' + FolderText;
 end;
 
+procedure ApplyPreferences(const ShellKey, ShortcutKey, Points, Folder: String);
+var
+  ResultCode: Integer;
+begin
+  if (ShellKey = KeepValue) and (ShortcutKey = KeepValue) and
+     (Points = KeepValue) and (Folder = KeepValue) then
+    Exit;
+  if not Exec(ExpandConstant('{app}\Still.exe'),
+      '--installer-preferences ' + ShellKey + ' ' + ShortcutKey + ' ' + Points + ' ' + Folder,
+      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+  begin
+    Log('Could not save terminal preferences.');
+    SuppressibleMsgBox('Still Terminal was installed, but Setup could not save the terminal preferences. ' +
+      'You can set them in Still Terminal under Settings.', mbError, MB_OK, IDOK);
+  end;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ShellKey, ShortcutKey, Points, Folder: String;
-  ShortcutIndex, ResultCode: Integer;
+  ShortcutIndex: Integer;
 begin
-  if (CurStep <> ssPostInstall) or WizardSilent then
+  if CurStep <> ssPostInstall then
     Exit;
+
+  if WizardSilent then
+  begin
+    if not HasConfig and not FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini')) then
+    begin
+      if (DetectShells(ExpandConstant('{app}\Still.exe')) and PowerShell7Bit) <> 0 then
+        ApplyPreferences('pwsh', KeepValue, KeepValue, KeepValue);
+    end;
+    Exit;
+  end;
 
   ShellKey := ShellKeys[ShellChoice.ItemIndex];
   ShortcutKey := KeepValue;
@@ -394,15 +433,5 @@ begin
     if Folder = DefaultHome then Folder := KeepValue;
   end;
 
-  if (ShellKey = KeepValue) and (ShortcutKey = KeepValue) and
-     (Points = KeepValue) and (Folder = KeepValue) then
-    Exit;
-  if not Exec(ExpandConstant('{app}\Still.exe'),
-      '--installer-preferences ' + ShellKey + ' ' + ShortcutKey + ' ' + Points + ' ' + Folder,
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
-  begin
-    Log('Could not save terminal preferences.');
-    SuppressibleMsgBox('Still Terminal was installed, but Setup could not save the terminal preferences. ' +
-      'You can set them in Still Terminal under Settings.', mbError, MB_OK, IDOK);
-  end;
+  ApplyPreferences(ShellKey, ShortcutKey, Points, Folder);
 end;
