@@ -349,7 +349,9 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             return false;
         }
     }
-    const auto originalLines = mode == ConfigSave::CheckConflicts ? lines(original->text) : std::vector<Line>{};
+    // Shell recovery and installer choices can update their own keys in older configurations.
+    const bool checkConflicts = mode == ConfigSave::CheckConflicts;
+    const auto originalLines = checkConflicts ? lines(original->text) : std::vector<Line>{};
     for (size_t index = 0; index < edits.size(); ++index) {
         const auto& edit = edits[index];
         if (edit.section.empty() || edit.key.empty() || edit.section.find_first_of(L"\r\n[]") != edit.section.npos ||
@@ -360,14 +362,14 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
         }
         const auto* line = effectiveLine(originalLines, edit.section, edit.key);
         const auto current = line ? std::optional(std::wstring(line->value)) : std::nullopt;
-        if (mode == ConfigSave::CheckConflicts && current != edit.before && current != edit.after) {
+        if (checkConflicts && current != edit.before && current != edit.after) {
             error = L"Config conflict in [" + edit.section + L"] " + edit.key + L".";
             if (conflict) *conflict = {index, current};
             return false;
         }
         document.set(edit);
     }
-    if (mode != ConfigSave::Legacy) {
+    if (checkConflicts) {
         const auto config = parseConfig(document, error);
         if (!config) return false;
         if (validate && !(error = validate(*config)).empty()) return false;

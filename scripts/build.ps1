@@ -224,6 +224,7 @@ if ($Package) {
 $Phase.Restart()
 Invoke-CMake @('--build', $Build, '--config', 'Release')
 Write-Host ('Build took {0:F1}s with up to {1} MSVC compile jobs per target' -f $Phase.Elapsed.TotalSeconds, $CompilerJobs)
+$CTestStatus = 'skipped'
 if (!$SkipTests) {
     if ($env:STILL_TEST_BASH) {
         & $env:STILL_TEST_BASH --version
@@ -235,7 +236,7 @@ if (!$SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw 'Git for Windows is required by the integration tests.' }
     $CTest = Join-Path (Split-Path -Parent $CMake) 'ctest.exe'
     $Phase.Restart()
-    & $CTest --test-dir $Build --build-config Release --output-on-failure
+    & $CTest --test-dir $Build --build-config Release --output-on-failure --no-tests=error
     $TestExit = $LASTEXITCODE
     Write-Host ('CTest took {0:F1}s' -f $Phase.Elapsed.TotalSeconds)
     if ($TestExit -ne 0) {
@@ -243,6 +244,7 @@ if (!$SkipTests) {
         if (Test-Path -LiteralPath $TestLog -PathType Leaf) { Get-Content -LiteralPath $TestLog -Tail 180 }
         throw "Tests failed ($TestExit)."
     }
+    $CTestStatus = 'passed'
 }
 if (!$Package) { return }
 
@@ -300,9 +302,10 @@ try {
         version = $AppVersion
         sourceCommit = $Source.Commit
         sourceDirty = $Source.Dirty
+        ctest = $CTestStatus
         compiler = (Get-Content -LiteralPath (Join-Path $Build 'still-compiler.txt') -Raw).Trim()
         inno = [ordered]@{
-            banner = (& $InnoCompiler '/?' 2>&1 | Select-Object -First 1).ToString()
+            banner = [string](& $InnoCompiler '/?' 2>$null | Select-Object -First 1)
             fileVersion = (Get-Item -LiteralPath $InnoCompiler).VersionInfo.FileVersion
             sha256 = (Get-FileHash -LiteralPath $InnoCompiler).Hash.ToLowerInvariant()
         }

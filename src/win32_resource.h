@@ -59,6 +59,7 @@ public:
     }
 
     bool created() const noexcept { return owned_; }
+    const std::wstring& path() const noexcept { return path_; }
     void committed() noexcept { owned_ = false; }
 
 private:
