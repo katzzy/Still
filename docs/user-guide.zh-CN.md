@@ -157,7 +157,7 @@ EDITOR=notepad.exe
 
 在 **Installation options** 页面，可以选择创建桌面快捷方式，并在文件资源管理器中添加 **Open Still here** 命令。安装器会自动创建开始菜单快捷方式。
 
-在 **Terminal preferences** 页面，可以从检测到的 Shell 中选择默认项、选择快捷键预设、输入或预览字号，以及选择启动目录。全新安装默认使用 Windows PowerShell（如果可用）、Still 快捷键预设、12 pt 和用户主目录。已有配置时，每一项都默认选择 **Keep current setting**，包括便携版创建的配置。明确选择一个 Shell 会替换自定义默认启动配置。自定义快捷键优先于预设，命令行或资源管理器传入的文件夹优先于配置中的启动目录。静默安装保留终端偏好。
+在 **Terminal preferences** 页面，可以从检测到的 Shell 中选择默认项、选择快捷键预设、输入或预览字号，以及选择启动目录。全新安装检测到 PowerShell 7 时默认使用它，否则使用 Windows PowerShell。其他默认值为 Still 快捷键预设、12 pt 和用户主目录。已有配置时，每一项都默认选择 **Keep current setting**，包括便携版创建的配置。明确选择一个 Shell 会替换自定义默认启动配置。自定义快捷键优先于预设，命令行或资源管理器传入的文件夹优先于配置中的启动目录。静默全新安装采用相同的默认 Shell，已有配置时则保留终端偏好。
 
 ## 快捷键
 

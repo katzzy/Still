@@ -157,7 +157,7 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 
 Use **Installation options** to choose a desktop shortcut and the **Open Still here** command in File Explorer. Setup adds a Start menu shortcut automatically.
 
-Use **Terminal preferences** to choose a detected shell and shortcut preset, enter or preview a font size, and select a starting folder. A fresh installation defaults to Windows PowerShell when available, the Still shortcut preset, 12 pt, and your home folder. When a configuration already exists, including one from the portable build, each choice starts at **Keep current setting**. Choosing a shell replaces any custom default profile. Custom shortcut bindings take priority over the preset, and a folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation preserves terminal preferences.
+Use **Terminal preferences** to choose a detected shell and shortcut preset, enter or preview a font size, and select a starting folder. A fresh installation defaults to PowerShell 7 when detected and Windows PowerShell otherwise. It also defaults to the Still shortcut preset, 12 pt, and your home folder. When a configuration already exists, including one from the portable build, each choice starts at **Keep current setting**. Choosing a shell replaces any custom default profile. Custom shortcut bindings take priority over the preset, and a folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation uses the same shell default for a fresh installation and preserves existing terminal preferences.
 
 ## Keyboard shortcuts
 
