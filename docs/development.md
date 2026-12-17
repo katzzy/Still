@@ -100,11 +100,11 @@ For signed packages, pass `-SigningThumbprint`, `-SignTool`, `-TimestampUrl`, an
 
 Update the numeric version or `STILL_VERSION_SUFFIX` in [CMakeLists.txt](../CMakeLists.txt) in the PR you want to ship, or open a version PR after the changes have merged. Use `-alpha.N`, `-beta.N`, or `-rc.N` for prereleases and an empty suffix for a stable release. Merge one version bump at a time and let its publish job finish before merging the next.
 
-After the bump merges into `main`, Windows CI builds, tests, and verifies packages on Windows 2022 and Windows 2025. After both jobs pass, Actions tags the verified commit as `v<version>` and publishes the Windows 2025 artifacts. Stable releases wait for approval in **release-stable**. Approve from **Review deployments** in the workflow run.
+On each push to `main`, Windows CI builds, tests, and verifies packages on Windows 2022 and Windows 2025. When the configured version is newer than the release tags on origin, Actions tags the verified commit as `v<version>` and publishes the Windows 2025 artifacts after both jobs pass. Stable releases wait for approval in **release-stable**. Approve from **Review deployments** in the workflow run.
 
 For initial setup, create **release-stable** under **Settings → Environments**, restrict deployments to `main`, configure required reviewers, and set the environment variable `STILL_STABLE_RELEASE_ENABLED` to `true`. With a single eligible maintainer, leave **Prevent self-review** off so they can approve. [GitHub environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)
 
-If publication fails, use **Re-run failed jobs** on the original workflow run. If the fix requires a new source commit, include it and a higher version in a new PR. Preserve public tags and release attachments.
+If CI fails before the release tag is created, the next push to `main` can publish the same version after its own Windows checks pass. If publication fails after creating the tag, use **Re-run failed jobs** on the original workflow run to resume publication for the tagged commit. Use a higher version when shipping a source fix for an already tagged version. Preserve public tags and release attachments.
 
 ## Validate a dependency update
 
