@@ -98,6 +98,23 @@ bool hasMode(GhosttyTerminal terminal, GhosttyMode mode) {
            config.value;
 }
 
+std::string formatOutput(GhosttyTerminal terminal, const GhosttySelection& selection, GhosttyFormatterFormat emit) {
+    GhosttyFormatter formatter{};
+    if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal) != GHOSTTY_SUCCESS) return {};
+    const std::unique_ptr<std::remove_pointer_t<GhosttyFormatter>, decltype(&ghostty_formatter_free)>
+        ownedFormatter(formatter, ghostty_formatter_free);
+    const bool unwrap = true;
+    if (ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection) != GHOSTTY_SUCCESS ||
+        ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap) != GHOSTTY_SUCCESS ||
+        ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit) != GHOSTTY_SUCCESS) return {};
+    uint8_t* output = nullptr;
+    size_t size = 0;
+    const auto result = ghostty_formatter_format_alloc(formatter, nullptr, &output, &size);
+    const auto freeOutput = [size](uint8_t* bytes) { ghostty_free(nullptr, bytes, size); };
+    const std::unique_ptr<uint8_t, decltype(freeOutput)> owned(output, freeOutput);
+    return result == GHOSTTY_SUCCESS ? std::string(view({output, size})) : std::string{};
+}
+
 bool reportsMouse(GhosttyTerminal terminal) {
     return hasMode(terminal, GHOSTTY_MODE_MOUSE_EVENT_X10) ||
            hasMode(terminal, GHOSTTY_MODE_MOUSE_EVENT_NORMAL) ||
@@ -399,6 +416,7 @@ Terminal::~Terminal() {
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
     terminalGraphics_.reset();
+    if (commandCell_) ghostty_tracked_grid_ref_free(commandCell_);
     if (terminal_) ghostty_terminal_free(terminal_);
     extraScrollbackUsed -= extraScrollback_;
     --instances_;
@@ -1044,7 +1062,7 @@ std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
     return url;
 }
 
-void Terminal::select(int x, int y, bool begin, bool word, int scrollDirection) {
+void Terminal::select(int x, int y, bool begin, bool word, int scrollDirection, bool line, bool rectangle) {
     if (!ready_) return;
     std::lock_guard lock(terminalMutex_);
     const GhosttySelectionGestureGeometry geometry{appliedSize_.columns, appliedSize_.width, 0,
@@ -1069,17 +1087,25 @@ void Terminal::select(int x, int y, bool begin, bool word, int scrollDirection) 
             != GHOSTTY_SUCCESS) return;
     if (begin) {
         // Win32 has already classified the click. Use an untimed press with its selected granularity.
-        const auto behavior = word ? GHOSTTY_SELECTION_GESTURE_BEHAVIOR_WORD : GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL;
+        auto behavior = GHOSTTY_SELECTION_GESTURE_BEHAVIOR_CELL;
+        if (line) behavior = GHOSTTY_SELECTION_GESTURE_BEHAVIOR_LINE;
+        else if (word) behavior = GHOSTTY_SELECTION_GESTURE_BEHAVIOR_WORD;
         const GhosttySelectionGestureBehaviors behaviors{behavior, behavior, behavior};
         if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_BEHAVIORS, &behaviors)
             != GHOSTTY_SUCCESS) return;
-    } else if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry)
-               != GHOSTTY_SUCCESS) return;
+    } else {
+        if (ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry)
+                != GHOSTTY_SUCCESS ||
+            ghostty_selection_gesture_event_set(event, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE, &rectangle)
+                != GHOSTTY_SUCCESS) return;
+    }
 
     GhosttySelection selection{};
     auto result = ghostty_selection_gesture_event(selectionGesture_, terminal_, event, &selection);
     if (!begin && scrollDirection && (result == GHOSTTY_SUCCESS || result == GHOSTTY_NO_VALUE)) {
-        if (ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT,
+        if (ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_RECTANGLE,
+                                                &rectangle) != GHOSTTY_SUCCESS ||
+            ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_VIEWPORT,
                                                 &point.value.coordinate) != GHOSTTY_SUCCESS ||
             ghostty_selection_gesture_event_set(selectionScroll_, GHOSTTY_SELECTION_GESTURE_EVENT_OPT_GEOMETRY, &geometry)
                 != GHOSTTY_SUCCESS ||
@@ -1096,6 +1122,52 @@ void Terminal::select(int x, int y, bool begin, bool word, int scrollDirection) 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
         searchSelection_ = false;
     }
+}
+
+void Terminal::selectAll() {
+    if (!ready_) return;
+    std::lock_guard lock(terminalMutex_);
+    GhosttySelection selection{};
+    if (ghostty_terminal_select_all(terminal_, &selection) == GHOSTTY_SUCCESS &&
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS)
+        searchSelection_ = false;
+}
+
+bool Terminal::trackCommandOutput(POINT cell) {
+    if (!ready_) return false;
+    std::lock_guard lock(terminalMutex_);
+    if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
+    if (cell.x < 0 || cell.y < 0 || cell.x >= appliedSize_.columns || cell.y >= appliedSize_.rows) return false;
+    if (ghostty_terminal_grid_ref_track(terminal_, viewportPoint(cell.x, cell.y), &commandCell_) != GHOSTTY_SUCCESS)
+        return false;
+    GhosttySelection selection{};
+    return commandSelectionLocked(commandCell_, selection);
+}
+
+bool Terminal::commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection) {
+    GhosttyGridRef ref{};
+    return cell && ghostty_tracked_grid_ref_snapshot(cell, &ref) == GHOSTTY_SUCCESS &&
+        ghostty_terminal_select_output(terminal_, &ref, &selection) == GHOSTTY_SUCCESS;
+}
+
+std::string Terminal::exportOutput(OutputRange range, GhosttyFormatterFormat format) {
+    if (!ready_) return {};
+    std::lock_guard lock(terminalMutex_);
+    GhosttySelection selection{};
+    switch (range) {
+    case OutputRange::Viewport:
+        if (ghostty_terminal_grid_ref(terminal_, viewportPoint(0, 0), &selection.start) != GHOSTTY_SUCCESS ||
+            ghostty_terminal_grid_ref(terminal_, viewportPoint(appliedSize_.columns - 1, appliedSize_.rows - 1),
+                                      &selection.end) != GHOSTTY_SUCCESS) return {};
+        break;
+    case OutputRange::Selection:
+        if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return {};
+        break;
+    case OutputRange::History:
+        if (ghostty_terminal_select_all(terminal_, &selection) != GHOSTTY_SUCCESS) return {};
+        break;
+    }
+    return formatOutput(terminal_, selection, format);
 }
 
 void Terminal::endSelectionGesture() {
@@ -1143,32 +1215,18 @@ bool Terminal::hasSelection() {
     return ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
 }
 
-std::wstring Terminal::copy(std::string* html) {
+std::wstring Terminal::copy(std::string* html, bool commandOutput) {
     if (html) html->clear();
     if (!ready_) return {};
     std::lock_guard lock(terminalMutex_);
     GhosttySelection selection{};
-    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return {};
-    GhosttyFormatter formatter{};
-    if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal_) != GHOSTTY_SUCCESS) return {};
-    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_SELECTION, &selection);
-    bool unwrap = true;
-    ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_UNWRAP, &unwrap);
-    const auto freeFormatter = [](GhosttyFormatter value) { ghostty_formatter_free(value); };
-    const std::unique_ptr<std::remove_pointer_t<GhosttyFormatter>, decltype(freeFormatter)>
-        ownedFormatter(formatter, freeFormatter);
-    const auto format = [&](GhosttyFormatterFormat emit) -> std::string {
-        if (ghostty_formatter_set(formatter, GHOSTTY_FORMATTER_OPT_EMIT, &emit) != GHOSTTY_SUCCESS) return {};
-        uint8_t* output = nullptr;
-        size_t size = 0;
-        const auto result = ghostty_formatter_format_alloc(formatter, nullptr, &output, &size);
-        const auto freeOutput = [size](uint8_t* bytes) { ghostty_free(nullptr, bytes, size); };
-        const std::unique_ptr<uint8_t, decltype(freeOutput)> owned(output, freeOutput);
-        return result == GHOSTTY_SUCCESS ? std::string(view({output, size})) : std::string{};
-    };
-    auto text = widen(format(GHOSTTY_FORMATTER_FORMAT_PLAIN));
+    if (commandOutput) {
+        if (!commandSelectionLocked(commandCell_, selection)) return {};
+    } else if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS)
+        return {};
+    auto text = widen(formatOutput(terminal_, selection, GHOSTTY_FORMATTER_FORMAT_PLAIN));
     if (html && !text.empty()) {
-        *html = format(GHOSTTY_FORMATTER_FORMAT_HTML);
+        *html = formatOutput(terminal_, selection, GHOSTTY_FORMATTER_FORMAT_HTML);
         inlineHtmlPalette(terminal_, *html);
     }
     return text;

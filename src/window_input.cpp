@@ -355,6 +355,7 @@ void Window::repeatScrollbarPage() {
 }
 
 void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
+    const auto previousDoubleClick = std::exchange(input_.doubleClickSession_, 0);
     if (input_.scrollbarPane_) return;
     if (input_.pointerButtons_.any()) {
         const auto [x, y] = contentPoint(*input_.pointerPane_, point);
@@ -429,11 +430,22 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     const bool appMouse = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mods,
                                             static_cast<float>(x), static_cast<float>(y), true);
     if (appMouse) input_.pointerButtons_.set(button);
-    input_.selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse && !doubleClick;
+    const auto now = static_cast<DWORD>(GetMessageTime());
+    const bool line = !doubleClick && previousDoubleClick == terminal()->id() &&
+        now - input_.doubleClickTime_ <= GetDoubleClickTime() &&
+        std::abs(point.x - input_.doubleClickPoint_.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
+        std::abs(point.y - input_.doubleClickPoint_.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+    input_.rectangleSelection_ = (mods & GHOSTTY_MODS_ALT) != 0;
+    input_.selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse && !doubleClick && !line;
     if (input_.selectionDrag_) input_.dragStart_ = point;
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse) {
         if (searching()) resetSearch();
-        terminal()->select(x, y, true, doubleClick);
+        if (doubleClick) {
+            input_.doubleClickSession_ = terminal()->id();
+            input_.doubleClickTime_ = now;
+            input_.doubleClickPoint_ = point;
+        }
+        terminal()->select(x, y, true, doubleClick, 0, line);
     }
     if (input_.selectionDrag_ || appMouse) SetCapture(window_);
     redraw();
@@ -493,7 +505,7 @@ void Window::move(POINT point) {
             if (!input_.selectionStarted_ && !pastDragThreshold(point)) return;
             input_.selectionStarted_ = true;
             const int scrollDirection = point.y < selected->area.top ? -1 : point.y >= selected->area.bottom ? 1 : 0;
-            selected->terminal->select(x, y, false, false, scrollDirection);
+            selected->terminal->select(x, y, false, false, scrollDirection, false, input_.rectangleSelection_);
             redraw();
         } else {
             selected->terminal->mouse(GHOSTTY_MOUSE_ACTION_MOTION,
