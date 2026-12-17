@@ -112,6 +112,14 @@ On the branch containing those changes, run **Windows CI** manually and select `
 
 For the same check locally, use [dependency-candidate.ps1](../scripts/dependency-candidate.ps1) to write a separate candidate manifest. Pass it to `build.ps1 -Package` using `-GhosttyManifest` or `-ConptyManifest` and use fresh build and package directories. Review the results before updating the checked-in pin.
 
+### Application-initiated Kitty clipboard transfers
+
+Still supports user-triggered Kitty paste events in mode 5522. The application can use the event's one-time password to read Unicode text or Windows `PNG` data from the clipboard snapshot taken for that paste. Applications cannot initiate general OSC 5522 reads or writes.
+
+The pinned libghostty-vt clipboard callbacks require a reply before they return. Still holds its terminal lock while feeding VT output, and its clipboard reads run on a worker. Clipboard permission prompts run on the window thread. Waiting in the VT callback would pause output and could deadlock if the window thread needs the terminal lock. An OSC 5522 write also needs to report the result of the actual Windows clipboard update. [Ghostty VT effects](https://lib.ghostty.org/vt/guide-effects.html) · [Kitty clipboard protocol](https://sw.kovidgoyal.net/kitty/clipboard/)
+
+Track a libghostty-vt API that lets hosts complete or cancel clipboard requests after the callback returns. When that API is available, reuse Still's clipboard permission flow and test permission denial, timeout, focus changes, session closure, and clipboard contention.
+
 ## Measure startup and rendering
 
 Build Release and run from the repository root in an interactive Windows desktop session. Keep the terminal on the same monitor and keep the comparison windows unobstructed. [Published measurements in English](performance.md) · [简体中文](performance.zh-CN.md)
