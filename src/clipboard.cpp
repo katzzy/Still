@@ -106,13 +106,14 @@ ClipboardRead readClipboardData(size_t limit, bool includePng, ClipboardReadRequ
 }
 }
 
-std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit, bool includePng) {
+std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit, bool includePng,
+                                                        std::optional<DWORD> expectedSequence) {
     // Windows may wait for a delayed clipboard owner. Bound both UI wait and worker count.
     static constinit std::atomic_flag busy{};
     if (busy.test_and_set()) return {};
     try {
         auto request = std::make_shared<ClipboardReadRequest>();
-        request->sequence = GetClipboardSequenceNumber();
+        request->sequence = expectedSequence ? *expectedSequence : GetClipboardSequenceNumber();
         std::thread([request, limit, includePng] {
             try {
                 request->result = readClipboardData(limit, includePng, *request);

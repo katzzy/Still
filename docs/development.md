@@ -86,6 +86,8 @@ Install Inno Setup 6.3 or newer, or pass the path to `ISCC.exe` with `-InnoCompi
 
 The build script tests the application, produces the installer, portable ZIP, checksum manifest, and provenance file, and verifies the packages before making them available in the output directory. The ZIP and installer use the same [payload manifest](../installer/payload.txt), which includes the configuration example, both user guides, and third-party notices.
 
+The package provenance records the Release CTest run as `passed` or `skipped`. A local build can use `-Package -SkipTests` to produce packages for inspection. Publishing requires `passed` provenance from the packaged commit.
+
 To check Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to check upgrades from an earlier installer.
 
 ```powershell
@@ -119,6 +121,18 @@ Still supports user-triggered Kitty paste events in mode 5522. The application c
 The pinned libghostty-vt clipboard callbacks require a reply before they return. Still holds its terminal lock while feeding VT output, and its clipboard reads run on a worker. Clipboard permission prompts run on the window thread. Waiting in the VT callback would pause output and could deadlock if the window thread needs the terminal lock. An OSC 5522 write also needs to report the result of the actual Windows clipboard update. [Ghostty VT effects](https://lib.ghostty.org/vt/guide-effects.html) · [Kitty clipboard protocol](https://sw.kovidgoyal.net/kitty/clipboard/)
 
 Track a libghostty-vt API that lets hosts complete or cancel clipboard requests after the callback returns. When that API is available, reuse Still's clipboard permission flow and test permission denial, timeout, focus changes, session closure, and clipboard contention.
+
+Windows can delay a read while the clipboard owner renders its data. Still permits one native clipboard read at a time. A user paste can wait briefly for that worker, using the original clipboard sequence and focused session. The window's deadline ends its request while the native worker retains its slot until the Windows call returns.
+
+### Session and snapshot ownership
+
+The session worker owns ConPTY and its pipe threads. The window requests shutdown and retires the session until the worker publishes completion. `terminalMutex_` protects shared VT state, while `queueMutex_` protects queued input. Code that needs both the shared VT and render state acquires `terminalMutex_` before `snapshotMutex_`.
+
+The window owns snapshot tabs and consumes file job results. Snapshot file workers own paths, byte buffers and staging files. The read worker also owns the first decoded screen until the window adopts it. Both the initial save and an approved replacement commit run on workers. Closing a window can abandon a pending read and defers session shutdown while a save is pending. Ghostty serialization runs on the window thread while holding the VT lock. Subsequent restore steps share a time budget per window timer tick. The restored terminal uses the snapshot allocator until teardown, when the decoder and then the terminal are released before the allocator state.
+
+Snapshot restore shares a 768 MiB process budget across pending file buffers, Ghostty allocations and Still-owned image pixel buffers. Reservations follow the allocations through worker handoff and frame publication. The file and per-decoder limits also apply. Live scrollback, snapshot encoding buffers and renderer allocations have their own limits.
+
+The output reader preserves protocol order while a media job is valid. Resizing or stopping a session invalidates the job and lets output continue without waiting for the native decoder to return. A decoder still holds its process-wide slot until it exits.
 
 ## Measure startup and rendering
 

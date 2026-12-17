@@ -165,11 +165,21 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         return;
     }
     if (file) {
-        bytes = runImageJob(session, lock,
+        auto [status, decoded] = runImageJob(session, lock,
             [name = base64(payload), offset = number(keys['O']), size = number(keys['S']), temporary = medium == "t"]
             (const std::atomic_bool& cancelled) {
                 return still::readKittyImage(still::view({name.data(), name.size()}), offset, size, temporary, cancelled);
             });
+        if (status != ImageJobStatus::Complete) {
+            switch (status) {
+            case ImageJobStatus::Busy: reply(kittyId(keys), "EBUSY:Image reader is busy"); break;
+            case ImageJobStatus::Cancelled: reply(kittyId(keys), "ECANCELED:Image read cancelled"); break;
+            case ImageJobStatus::TimedOut: reply(kittyId(keys), "ETIMEDOUT:Image read timed out"); break;
+            default: reply(kittyId(keys), "EBADF:Failed to read image file"); break;
+            }
+            return;
+        }
+        bytes = std::move(decoded);
     } else if (medium.empty() || medium == "d") bytes = base64(payload);
     if (bytes.empty()) {
         reply(kittyId(keys), medium.empty() || medium == "d"
