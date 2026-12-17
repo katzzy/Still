@@ -29,6 +29,7 @@ struct TerminalTestAccess {
         ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
         return rows;
     }
+    static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
         terminal.failResizeAttempts_ = attempts;
@@ -823,8 +824,12 @@ void testTerminalSnapshot(HWND window, const Config& config) {
     auto bytes = source.saveSnapshot();
     require(!bytes.empty(), "A stable terminal produces a bounded snapshot");
     Terminal restored(window, 22, config, config.directory);
+    const auto liveReservation = TerminalTestAccess::extraScrollback(restored);
+    require(liveReservation > 0, "The snapshot fixture initially reserves live scrollback");
     require(restored.openSnapshot(bytes, L"test.stillsnapshot") && restored.readOnly(),
             "Opening a snapshot publishes a read-only terminal");
+    require(!restored.canRecover() && TerminalTestAccess::extraScrollback(restored) == 0,
+            "A snapshot cannot restart or retain a live scrollback reservation");
     require(restored.exportOutput(OutputRange::Viewport, GHOSTTY_FORMATTER_FORMAT_PLAIN).find("visible marker")
             != std::string::npos, "The screen is available before loading historical pages");
     while (restored.loadSnapshotStep()) {}
@@ -844,7 +849,43 @@ void testTerminalSnapshot(HWND window, const Config& config) {
             "A malformed image tail leaves a visible incomplete snapshot");
     bytes[0] = 0;
     Terminal invalid(window, 24, config, config.directory);
-    require(!invalid.openSnapshot(std::move(bytes), L"invalid.stillsnapshot"), "Invalid container signatures are rejected");
+    require(!invalid.openSnapshot(std::move(bytes), L"invalid.stillsnapshot") &&
+            TerminalTestAccess::extraScrollback(invalid) == liveReservation,
+            "Invalid signatures are rejected without changing the live session's reservation");
+}
+
+void testGraphicsOutputChunking(HWND window, const Config& config) {
+    constexpr std::string_view sequence =
+        "\x1b]2;chunk 中\x1b\\"
+        "\x1b[2;3H\x1bP0;1q\"1;1;9;2#2;1;120;50;100!9@\x1b\\"
+        "\x1b[4;1Hafter 語";
+    Terminal whole(window, 25, config, config.directory);
+    TerminalTestAccess::output(whole, sequence);
+    const auto expectedText = screen(whole);
+    const auto expectedImages = whole.frame().images();
+    require(whole.title() == L"chunk 中" && expectedText.find(L"after 語") != std::wstring::npos &&
+            expectedImages.size() == 1, "The chunking fixture produces title, text, and a Sixel image");
+    const auto verify = [&](Terminal& term) {
+        require(term.title() == whole.title() && screen(term) == expectedText,
+                "Chunking output preserves title, UTF-8 and text after the image");
+        const auto images = term.frame().images();
+        require(images.size() == 1 && images.front().column == expectedImages.front().column &&
+                images.front().row == expectedImages.front().row &&
+                images.front().pixels->bgra == expectedImages.front().pixels->bgra,
+                "Chunking output preserves Sixel placement and pixels");
+    };
+    {
+        Terminal bytewise(window, 26, config, config.directory);
+        for (size_t offset = 0; offset < sequence.size(); ++offset)
+            TerminalTestAccess::output(bytewise, sequence.substr(offset, 1));
+        verify(bytewise);
+    }
+    for (size_t offset = 1; offset < sequence.size(); ++offset) {
+        Terminal split(window, 27, config, config.directory);
+        TerminalTestAccess::output(split, sequence.substr(0, offset));
+        TerminalTestAccess::output(split, sequence.substr(offset));
+        verify(split);
+    }
 }
 
 void testKittyExtensions(HWND window, const Config& config, const std::filesystem::path& scratch) {
@@ -2283,6 +2324,7 @@ int wmain(int argc, wchar_t** argv) {
         testProgramStatus(window, config);
         testScrollbackLineLimit(window, config);
         testTerminalSnapshot(window, config);
+        testGraphicsOutputChunking(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);

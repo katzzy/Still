@@ -100,6 +100,7 @@ public:
     void stop();
     bool finished() const { return done_; }
     bool readOnly() const { return readOnly_; }
+    bool canRecover() const { return !readOnly() && finished(); }
     static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
     static bool snapshotsAvailable();
     std::vector<uint8_t> saveSnapshot();
@@ -235,6 +236,7 @@ private:
     bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
     void wakeScrollbackCompressionLocked();
+    void releaseScrollbackReservation();
 
     HWND window_;
     UINT_PTR id_;
@@ -245,9 +247,12 @@ private:
     Shell shell_;
     std::optional<LaunchProfile> profile_;
     std::wstring status_;
+    // Protects the live VT, sizing and session metadata shared with the workers.
+    // When both VT and render state are needed, acquire terminalMutex_ before snapshotMutex_.
     std::mutex terminalMutex_;
     std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
+    // UI-thread-owned restore state. Its allocator must outlive the decoded terminal.
     struct SnapshotRestore {
         GhosttyAllocator allocator{};
         size_t memoryUsed = 0;

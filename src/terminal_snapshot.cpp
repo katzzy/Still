@@ -138,6 +138,7 @@ bool Terminal::openSnapshot(std::vector<uint8_t> bytes, std::wstring name) {
         if (search_) ghostty_search_free(std::exchange(search_, nullptr));
         ghostty_selection_gesture_reset(selectionGesture_, terminal_);
         ghostty_terminal_free(terminal_);
+        releaseScrollbackReservation();
         terminal_ = candidate.release();
         snapshotRestore_ = std::move(restore);
         appliedSize_ = desiredSize_ = {cols, rows, width, height};
