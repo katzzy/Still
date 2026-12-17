@@ -90,7 +90,7 @@ ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
 void Window::layoutChrome(int width) {
     int labelWidth = 0;
     if (sessions_.tabs_.size() == 1) {
-        const auto title = terminal()->title();
+        const auto title = tabLabel(sessions_.tabs_[sessions_.active_]);
         labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
     }
     chrome_ = layoutHeader(width, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);

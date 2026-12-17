@@ -357,13 +357,15 @@ void testUnicodeSelection(HWND window, const Config& config) {
     const auto exported = term.exportOutput(OutputRange::Selection, GHOSTTY_FORMATTER_FORMAT_HTML);
     require(exported.find("&lt;&amp;&gt;") != std::string::npos && exported.find("line 6") != std::string::npos,
             "Export formats the selected history as escaped HTML");
-    term.scroll(100);
-    term.select(0, 0, true);
-    term.select(3 * 8, 16, false, false, 0, false, true);
-    require(term.copy() == L"line\nline", "Rectangular drag copies matching columns from each row");
-    term.endSelectionGesture();
-    term.select(2 * 8, 16, true, false, 0, true);
-    require(term.copy() == L"line 3", "A line gesture selects the full row");
+    Terminal grid(window, 19, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(grid, 10, 5), "Resize grid for selection shape checks");
+    TerminalTestAccess::output(grid, "abcdefgh\r\nABCDEFGH");
+    grid.select(0, 0, true);
+    grid.select(4 * 8 - 1, 16, false, false, 0, false, true);
+    require(grid.copy() == L"abcd\nABCD", "Rectangular drag copies matching columns from each row");
+    grid.endSelectionGesture();
+    grid.select(2 * 8, 16, true, false, 0, true);
+    require(grid.copy() == L"ABCDEFGH", "A line gesture selects the full row");
 }
 
 void testTerminalReports(HWND window, Config config) {
@@ -394,6 +396,22 @@ void testTerminalReports(HWND window, Config config) {
     const auto resize = term.takeWindowResizeRequest();
     require(resize && resize->rows == 36 && resize->columns == 100 && !term.takeWindowResizeRequest(),
             "A focused pane delivers one typed resize request");
+}
+
+void testProgramStatus(HWND window, const Config& config) {
+    Terminal term(window, 20, config, config.directory);
+    const auto feed = [&](std::string_view value) { TerminalTestAccess::output(term, value); };
+    feed("\x1b]133;P;k=i\x07\x1b]133;B\x07\x1b]133;C\x07");
+    require(term.programSummary().label == L"Command running", "Shell output marks a command as running");
+    feed("\x1b]7501;state=working:id=build:progress=40\x07"
+         "\x1b]7501;state=blocked:kind=question:id=build/test:msg=QXBwbHk/\x07");
+    require(term.programSummary().label.find(L"Question pending") == 0, "A blocked task outranks working tasks");
+    feed("\x1b]7501;state=clear:id=build\x07");
+    require(term.programSummary().label == L"Command running", "Clearing a task also clears its descendants");
+    feed("\x1b]133;D;7\x07\x1b]133;P;k=i\x07");
+    require(term.programSummary().label == L"Command exited 7", "A new prompt preserves the last command failure");
+    feed("\x1b" "c");
+    require(term.programSummary().label.empty(), "A full reset removes status from the previous terminal state");
 }
 
 int runInputProbe() {
@@ -2188,6 +2206,7 @@ int wmain(int argc, wchar_t** argv) {
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
         testTerminalReports(window, config);
+        testProgramStatus(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);
