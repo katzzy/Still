@@ -463,22 +463,25 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
     const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
     auto width = dimension(widthValue, size.width, maxWidth), height = dimension(heightValue, size.height, maxHeight);
     const auto offset = static_cast<size_t>(payload.data() - storage.data());
+    // The first PDF or video can initialize a Windows decoder service before rendering begins.
+    constexpr auto inlineMediaBudget = std::chrono::seconds(10);
     auto [status, decoded] = runImageJob(session, lock,
-        [encoded = std::move(storage), offset, multipart](const std::atomic_bool& cancelled) {
+        [encoded = std::move(storage), offset, multipart, sessionId = session.id_](const std::atomic_bool& cancelled) {
         auto bytes = decodeFileParts(std::string_view(encoded).substr(offset), multipart, cancelled);
         if (bytes.empty() || cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
         still::AnimatedRaster animation;
         const auto signature = still::view({bytes.data(), bytes.size()});
         if (signature.starts_with("GIF")) animation = still::decodeAnimation(bytes);
         if (cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
-        auto raster = !animation.frames.empty() ? std::move(animation.frames.front().image) :
-            signature.starts_with("%PDF-") ? still::decodePdf(bytes, cancelled) : still::decodeRaster(bytes);
+        if (signature.starts_with("%PDF-"))
+            return std::pair{still::decodePdf(bytes, cancelled, sessionId), still::AnimatedRaster{}};
+        auto raster = !animation.frames.empty() ? std::move(animation.frames.front().image) : still::decodeRaster(bytes);
         if (raster.bgra.empty() && !cancelled) {
             animation = still::decodeVideo(bytes, cancelled);
             if (!animation.frames.empty()) raster = std::move(animation.frames.front().image);
         }
         return std::pair{std::move(raster), std::move(animation)};
-    });
+    }, inlineMediaBudget);
     auto& [image, animated] = decoded;
     if (status != ImageJobStatus::Complete || image.bgra.empty()) return;
     const auto scaleWidth = [&](unsigned h) {

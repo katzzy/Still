@@ -9,6 +9,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <span>
 #include <stdexcept>
 #include <chrono>
 #include <cstdio>
@@ -71,10 +72,6 @@ struct TerminalTestAccess {
         std::lock_guard lock(terminal.queueMutex_);
         return terminal.inputBytes_ + terminal.writingBytes_;
     }
-    static bool writingInput(Terminal& terminal) {
-        std::lock_guard lock(terminal.queueMutex_);
-        return terminal.writingBytes_ != 0;
-    }
     static PasteResult bulkInput(Terminal& terminal, std::string text) {
         return terminal.queueInput(std::move(text), Terminal::InputPriority::Bulk);
     }
@@ -100,6 +97,8 @@ struct TerminalTestAccess {
 
 namespace {
 constexpr std::wstring_view ProbeEnd = L"STILL-INPUT-PROBE-END";
+constexpr std::wstring_view PasteBegin = L"\x1b[200~";
+constexpr DWORD PowerShellStartupTimeout = 20000;
 
 class SmokeDeadline {
     std::mutex mutex_;
@@ -121,9 +120,9 @@ void require(bool condition, const char* reason) {
     }
 }
 
-template <typename Predicate> void waitUntil(Predicate condition, const char* reason) {
+template <typename Predicate> void waitUntil(Predicate condition, const char* reason, DWORD timeout = 6000) {
     std::cerr << "Checking: " << reason << std::endl;
-    const auto deadline = GetTickCount64() + 6000;
+    const auto deadline = GetTickCount64() + timeout;
     do {
         if (condition()) return;
         Sleep(20);
@@ -173,7 +172,11 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
     const auto atPrompt = [&] {
         return TerminalTestAccess::atPrompt(term) && term.frame().cursor.visual_style == style;
     };
-    waitUntil(atPrompt, "The interactive shell publishes a semantic prompt and respects the prompt cursor setting");
+    waitUntil([&] { return term.finished() || atPrompt(); },
+              "The interactive shell publishes a semantic prompt and respects the prompt cursor setting",
+              shell == Shell::Bash ? 6000 : PowerShellStartupTimeout);
+    if (term.finished()) std::cerr << narrow(term.status()) << '\n';
+    require(!term.finished(), "The interactive shell stays running after startup");
     require(!term.needsCloseConfirmation(ConfirmCloseSurface::Running) &&
              term.needsCloseConfirmation(ConfirmCloseSurface::Always),
             "An idle shell skips the default close confirmation and honors always");
@@ -189,6 +192,7 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
             return atPrompt() && (inlinePrediction || text.find(L"\nSTILL_PREDICTION_DISABLED") != text.npos);
         }, "Check the native PSReadLine prediction settings and seed history");
         if (inlinePrediction) {
+            const auto promptColumn = term.frame().cursor.viewport_x;
             term.key(GHOSTTY_KEY_C, 0, GHOSTTY_KEY_ACTION_PRESS, "c", 'c');
             term.key(GHOSTTY_KEY_D, 0, GHOSTTY_KEY_ACTION_PRESS, "d", 'd');
             waitUntil([&] {
@@ -199,9 +203,12 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
                 for (size_t i = frame.cursor.viewport_x; i < row.size(); ++i) suggestion += row[i].text;
                 return suggestion.starts_with(L" .; # STILL_PREDICTION");
             }, "PowerShell 7 displays a history suggestion after typed cd");
-            const auto drafted = term.frame().cursor.viewport_x;
-            key(term, GHOSTTY_KEY_ESCAPE);
-            waitUntil([&] { return term.frame().cursor.viewport_x < drafted; }, "Clear the predicted draft");
+            key(term, GHOSTTY_KEY_BACKSPACE);
+            key(term, GHOSTTY_KEY_BACKSPACE);
+            waitUntil([&] {
+                const auto cursor = term.frame().cursor;
+                return cursor.viewport_has_value && cursor.viewport_x == promptColumn;
+            }, "Erase the two typed characters from the predicted draft");
         }
     }
     command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
@@ -459,6 +466,7 @@ int runInputProbe() {
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
     const auto requested = environment(L"STILL_PROBE_VT");
+    const bool interrupt = requested == L"interrupt";
     const DWORD mode = requested == L"off" ? 0 : ENABLE_VIRTUAL_TERMINAL_INPUT;
     if (!SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | mode) ||
         !SetConsoleMode(output, ENABLE_PROCESSED_OUTPUT | ENABLE_VIRTUAL_TERMINAL_PROCESSING) ||
@@ -472,29 +480,42 @@ int runInputProbe() {
                              "中e\u0301👩\u200d💻!\r\n";
     DWORD count = 0;
     constexpr char kitty[] = "\x1b[>1u";
+    constexpr char interruptReady[] = "\x1b[?2004hSTILL_INPUT_READY\r\n";
     if (requested == L"kitty" && !WriteFile(output, kitty, sizeof(kitty) - 1, &count, nullptr)) return 4;
-    if (mode && !WriteFile(output, query, sizeof(query) - 1, &count, nullptr)) return 4;
-    if (!WriteFile(output, ready, sizeof(ready) - 1, &count, nullptr)) return 4;
-    if (requested == L"interrupt") {
-        while (!std::filesystem::exists(L"input-read-ready")) Sleep(10);
-    }
+    if (mode && !interrupt && !WriteFile(output, query, sizeof(query) - 1, &count, nullptr)) return 4;
+    const std::string_view greeting = interrupt ? interruptReady : ready;
+    if (!WriteFile(output, greeting.data(), static_cast<DWORD>(greeting.size()), &count, nullptr)) return 4;
     size_t matched = 0;
-    for (INPUT_RECORD record{}; ReadConsoleInputW(input, &record, 1, &count);) {
-        if (!count || record.EventType != KEY_EVENT) continue;
-        const auto& key = record.Event.KeyEvent;
-        if (!key.bKeyDown) {
+    size_t pasteBegin = 0;
+    INPUT_RECORD records[128];
+    while (ReadConsoleInputW(input, records, static_cast<DWORD>(std::size(records)), &count)) {
+        for (const auto& record : std::span(records, count)) {
+            if (record.EventType != KEY_EVENT) continue;
+            const auto& key = record.Event.KeyEvent;
+            const auto character = key.uChar.UnicodeChar;
+            // A console input record can represent more than one press of the same key.
+            for (WORD repeat = 0; key.bKeyDown && repeat < key.wRepeatCount; ++repeat) {
+                if (interrupt && pasteBegin < PasteBegin.size()) {
+                    if (character == PasteBegin[pasteBegin]) {
+                        if (++pasteBegin == PasteBegin.size()) {
+                            constexpr char opened[] = "STILL_PASTE_OPEN\r\n";
+                            DWORD written = 0;
+                            if (!WriteFile(output, opened, sizeof(opened) - 1, &written, nullptr)) return 4;
+                            while (!std::filesystem::exists(L"input-read-ready")) Sleep(10);
+                        }
+                    } else if (character) {
+                        pasteBegin = character == PasteBegin.front() ? 1 : 0;
+                    }
+                }
+                if (character == ProbeEnd[matched]) {
+                    if (++matched == ProbeEnd.size()) return events.good() ? 0 : 5;
+                } else if (character) {
+                    matched = character == ProbeEnd.front() ? 1 : 0;
+                }
+            }
             events << key.wVirtualKeyCode << ' ' << key.dwControlKeyState << ' '
-                   << static_cast<unsigned>(key.uChar.UnicodeChar) << " 0 " << key.wRepeatCount << '\n';
-            continue;
+                   << static_cast<unsigned>(character) << ' ' << (key.bKeyDown != FALSE) << ' ' << key.wRepeatCount << '\n';
         }
-        const auto character = key.uChar.UnicodeChar;
-        if (character == ProbeEnd[matched]) {
-            if (++matched == ProbeEnd.size()) return events.good() ? 0 : 5;
-        } else if (character) {
-            matched = character == ProbeEnd.front() ? 1 : 0;
-        }
-        events << key.wVirtualKeyCode << ' ' << key.dwControlKeyState << ' '
-               << static_cast<unsigned>(key.uChar.UnicodeChar) << " 1 " << key.wRepeatCount << '\n';
     }
     return 6;
 }
@@ -1413,17 +1434,25 @@ void testInputInterrupt(HWND window, const Config& config, const std::filesystem
                           {{L"STILL_PROBE_PROFILE", L"active"}, {L"STILL_PROBE_VT", L"interrupt"}}};
     Terminal probe(window, 92, config, profile.directory, std::nullopt, &profile);
     probe.start();
-    waitUntil([&] { return screen(probe).find(L"STILL_INPUT_READY") != std::wstring::npos; },
-              "Slow reader waits at the gate after enabling bracketed paste");
-    TerminalTestAccess::output(probe, "\x1b[?2004h");
+    waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_INPUT_READY") != std::wstring::npos; },
+              "Slow reader enables bracketed paste");
+    require(!probe.finished(), "Slow input probe starts successfully");
     const std::wstring text(4 * 1024 * 1024, L'x');
     require(probe.paste(text, false) == PasteResult::Queued, "Queue a large paste for the slow reader");
-    waitUntil([&] { return TerminalTestAccess::writingInput(probe); }, "The writer has started the large paste");
+    waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_PASTE_OPEN") != std::wstring::npos; },
+              "Slow reader receives the opening bracketed-paste marker and pauses");
+    require(!probe.finished(), "Slow input probe is still waiting at the paste gate");
     require(probe.key(GHOSTTY_KEY_C, GHOSTTY_MODS_CTRL, GHOSTTY_KEY_ACTION_PRESS) == PasteResult::Queued &&
             probe.commitText(narrow(ProbeEnd)) == PasteResult::Queued, "Queue the interrupt and later input");
     const auto gate = scratch / L"input-read-ready";
     require(static_cast<bool>(std::ofstream(gate)), "Release the slow reader");
-    waitUntil([&] { return probe.finished(); }, "The interrupted child receives the following input");
+    try {
+        waitUntil([&] { return probe.finished(); }, "The interrupted child receives the following input");
+    } catch (...) {
+        std::cerr << "Slow input probe still active with " << TerminalTestAccess::pendingInputBytes(probe)
+                  << " bytes queued or in flight.\n" << narrow(screen(probe)) << std::endl;
+        throw;
+    }
     require(probe.status() == L"Slow input probe exited (0)." && !TerminalTestAccess::pendingInputBytes(probe),
             "Child exit releases all queued and in-flight bytes");
     std::ifstream events(scratch / L"input-events.txt");
@@ -1596,11 +1625,15 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         Terminal native(window, 9, nativeConfig, config.directory, shell, nullptr, std::move(executable));
         require(native.title() == shellName(shell), "The new session displays its shell name");
         native.resize(132, 24, 8, 16);
+        std::cerr << "Starting native shell: " << narrow(shellName(shell)) << std::endl;
         native.start();
         const auto directoryTail = L"100% " + std::to_wstring(GetCurrentProcessId());
         try {
-            waitUntil([&] { return screen(native).find(directoryTail) != std::wstring::npos; },
-                      "Native shell prompt appears in the starting directory");
+            // Cold PowerShell startup can load profile code and modules before printing its first prompt.
+            waitUntil([&] { return native.finished() || screen(native).find(directoryTail) != std::wstring::npos; },
+                      "Native shell prompt appears in the starting directory",
+                      shell == Shell::Cmd ? 6000 : PowerShellStartupTimeout);
+            require(!native.finished(), "Native shell stays running after startup");
         } catch (...) {
             std::cerr << narrow(native.status()) << '\n' << narrow(screen(native)) << std::endl;
             throw;
@@ -2333,8 +2366,10 @@ int wmain(int argc, wchar_t** argv) {
                 config.shellIntegration = false;
                 Terminal plain(window, 28, config, integrationDir.wstring(), Shell::PowerShell);
                 plain.start();
-                waitUntil([&] { return screen(plain).find(L"PS ") != std::wstring::npos; },
-                          "PowerShell prompts normally with automatic integration disabled");
+                waitUntil([&] { return plain.finished() || screen(plain).find(L"PS ") != std::wstring::npos; },
+                          "PowerShell prompts normally with automatic integration disabled", PowerShellStartupTimeout);
+                if (plain.finished()) std::cerr << narrow(plain.status()) << '\n';
+                require(!plain.finished(), "PowerShell stays running with automatic integration disabled");
                 require(!TerminalTestAccess::atPrompt(plain) && plain.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK,
                         "Disabling shell integration leaves the default block cursor and omits semantic markers");
                 command(plain, L"exit");
@@ -2370,7 +2405,7 @@ int wmain(int argc, wchar_t** argv) {
         testSessionOutputFailure(window, config, shellRc);
         testGitBashSession(window, config, scratch, shellRc, gridReport);
     } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
+        std::cerr << error.what() << '\n' << narrow(diagnosticSummary()) << std::endl;
         result = 1;
     }
     if (window) DestroyWindow(window);
