@@ -486,8 +486,37 @@ void Terminal::run() {
         }
         notify();
         HANDLE events[]{process.get(), control_};
+        constexpr DWORD compressionStepInterval = 250;
+        constexpr DWORD compressionIdleInterval = 1500;
+        compressionScheduled_ = config_.scrollbackCompression;
+        ULONGLONG compressionIdleSince = 0;
         while (!stopping_ && !ioFailed_) {
-            const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            const auto result = WaitForMultipleObjects(2, events, FALSE,
+                compressionScheduled_ ? compressionStepInterval : INFINITE);
+            if (result == WAIT_TIMEOUT) {
+                std::unique_lock lock(terminalMutex_, std::try_to_lock);
+                if (!lock || stopping_ || snapshotBlocked_) continue;
+                uint64_t activity = 0;
+                if (ghostty_terminal_compression_activity(terminal_, &activity) != GHOSTTY_SUCCESS) {
+                    compressionUnavailable_ = true;
+                    compressionScheduled_ = false;
+                    continue;
+                }
+                const auto now = GetTickCount64();
+                if (compressionActivity_ != activity) {
+                    compressionActivity_ = activity;
+                    compressionIdleSince = now;
+                } else if (now - compressionIdleSince >= compressionIdleInterval) {
+                    GhosttyTerminalCompressionResult step{};
+                    const auto compressed = ghostty_terminal_compress(terminal_,
+                        GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL, &step);
+                    compressionUnavailable_ = compressed != GHOSTTY_SUCCESS ||
+                        step == GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
+                    if (compressionUnavailable_ || step == GHOSTTY_TERMINAL_COMPRESSION_RESULT_COMPLETE)
+                        compressionScheduled_ = false;
+                }
+                continue;
+            }
             if (result == WAIT_FAILED) {
                 const auto waitError = GetLastError();
                 waitError_ = waitError;
@@ -544,10 +573,28 @@ void Terminal::run() {
     else finish(name + L" ended. Its exit code is unavailable.");
 }
 
+void Terminal::wakeScrollbackCompressionLocked() {
+    if (!config_.scrollbackCompression || compressionUnavailable_ || compressionScheduled_ || done_) return;
+    uint64_t activity = 0;
+    if (ghostty_terminal_compression_activity(terminal_, &activity) != GHOSTTY_SUCCESS ||
+        compressionActivity_ == activity) return;
+    compressionScheduled_ = true;
+    SetEvent(control_);
+}
+
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
-    if (!ready_ || stopping_ || done_ || !columns || !rows || !width || !height) return;
+    if (!ready_ || stopping_ || (done_ && !readOnly_) || !columns || !rows || !width || !height) return;
     std::lock_guard lock(terminalMutex_);
     const Size next{columns, rows, width, height};
+    if (readOnly_) {
+        desiredSize_ = next;
+        if (snapshotLoading() || appliedSize_ == next) return;
+        if (ghostty_terminal_resize(terminal_, columns, rows, width, height) == GHOSTTY_SUCCESS) {
+            appliedSize_ = next;
+            ++gridGeneration_;
+        }
+        return;
+    }
     if (desiredSize_ == next && !resizeFailed_) return;
     desiredSize_ = next;
     ++resizeGeneration_;
@@ -561,6 +608,7 @@ bool Terminal::resizeGrid(Size size) {
         return false;
     appliedSize_ = size;
     ++gridGeneration_;
+    wakeScrollbackCompressionLocked();
     return true;
 }
 

@@ -43,11 +43,15 @@ Closing a pane, tab, or window stops its shell and the processes it started in t
 
 Programs can send `OSC 9;4` to display progress along the bottom of their tab. The Windows taskbar mirrors the current tab. For a split tab, errors and pauses take priority, followed by determinate and indeterminate progress. The focused pane wins ties. Progress clears when the program sends `OSC 9;4;0` or the terminal session exits.
 
+The tab label can also show command activity and failures from shell integration, or program status from OSC 7501. If several panes report status, errors and requests for input take priority. The focused pane wins ties.
+
 ## Search, copy, and paste
 
 - **Browse terminal history.** Each pane displays a scrollbar when it has history. Drag the thumb to browse, or click the track to move by one screen. The bottom of the track returns to live output.
 - **Find earlier output.** Open search in the active pane. Press **Enter** for the next match, **Shift+Enter** for the previous one, and **Esc** to close search.
 - **Select and copy output.** Drag over text and use the Copy shortcut. Still puts Unicode text and formatted HTML on the clipboard. If an app such as Vim has captured the mouse, hold **Shift** while dragging to select or while using the wheel to scroll terminal history.
+- **Select more precisely.** Triple-click to select a line, or hold **Alt** while dragging for a rectangular selection. The terminal context menu offers **Select All** and **Copy This Command's Output**. Right-click inside a command's output to copy it when the shell provides command markers.
+- **Save text or formatted output.** Open the terminal context menu and choose **Save Screen**, **Save Selection**, or **Save History**. The save dialog offers plain text, HTML, or styled VT sequences.
 - **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
 - **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
 
@@ -56,6 +60,10 @@ Programs can send `OSC 9;4` to display progress along the bottom of their tab. T
 The match counter belongs to the active pane. Here, Still highlights the matching test name in the CTest output on the right.
 
 ![Review paste dialog with two editable PowerShell commands and the Cancel and Paste into terminal buttons](paste-review.jpg)
+
+### Terminal snapshots
+
+Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. A snapshot opens in a read-only tab with the saved screen and scrollback. Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
 
 ## Terminal apps
 
@@ -129,6 +137,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 | `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | Hex RGB colors |
 | `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
+| `scrollback-lines` | `0` | Additional history limit per session, with `0` meaning no line limit. Old history is removed by whole pages. |
+| `scrollback-compression` | `off` | Set to `on` to compress eligible history while new sessions are idle. |
 | `shortcut-style` | `mac` | `mac`, `windows`, or `tui` |
 | `bell` | `on` | Set to `off` to disable the background-tab marker. |
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
@@ -139,6 +149,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
 | `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
 | `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
+| `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
+| `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
 
 ### Choose settings at installation

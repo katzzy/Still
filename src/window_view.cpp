@@ -36,7 +36,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
             pane.terminal->frame(linkHoverCell(pane));
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
-        graphics_.terminal(pane.terminal->id(), frame, content, padding(), &pane == focus() &&
+        graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
                            activated_ && GetFocus() == window_, blink_, textBlink_,
                            highContrast_ ? std::optional{systemColor(COLOR_HOTLIGHT)} : std::nullopt);
         paintScrollbar(pane, frame);
@@ -151,6 +151,22 @@ void Window::graphicsFailure() {
     scheduleFrameDeadline(delay);
 }
 
+std::wstring Window::tabLabel(const Tab& tab) const {
+    auto* source = tab.focus->terminal.get();
+    auto summary = source->programSummary();
+    visitLeaves(*tab.root, [&](Pane& pane) {
+        if (pane.terminal.get() == tab.focus->terminal.get()) return;
+        auto candidate = pane.terminal->programSummary();
+        if (candidate.priority > summary.priority) {
+            source = pane.terminal.get();
+            summary = std::move(candidate);
+        }
+    });
+    auto title = source->title();
+    if (summary.label.empty()) return title;
+    return summary.label + L" · " + title;
+}
+
 void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
     const auto chromeBackground = highContrast_ ? systemColor(COLOR_WINDOW) : background;
     const auto chromeText = highContrast_ ? systemColor(COLOR_WINDOWTEXT) : foreground;
@@ -205,7 +221,7 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
                             static_cast<float>(scale(3)), highContrast_ ? tabText : foreground);
             rect.left += scale(10);
         }
-        graphics_.label(tab.focus->terminal->title(), rect, tabText);
+        graphics_.label(tabLabel(tab), rect, tabText);
         paintTabProgress(geometry.hit, tab.progress, background, foreground, now);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             const bool closeHovered = PtInRect(&geometry.close, input_.hover_) != FALSE;
@@ -406,7 +422,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Tab;
         item.id = tab.id;
-        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.focus->terminal->title();
+        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tabLabel(tab);
         item.status = progressStatus(tab.progress);
         if (tab.attention) item.name += L", attention requested";
         item.selected = index == sessions_.active_;

@@ -96,7 +96,8 @@ endif()
 function(configure_still_compiler target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${STILL_RELEASE_VERSION}")
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${STILL_RELEASE_VERSION}"
+    STILL_VERSION_UTF8="${STILL_RELEASE_VERSION}")
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:/W4>
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>
@@ -117,7 +118,7 @@ function(configure_still_target target)
   target_sources(${target} PRIVATE src/clipboard.cpp src/inline_media.cpp src/kitty_image.cpp
     src/kitty_protocol.cpp src/png.cpp src/sixel.cpp
     src/terminal.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
-    src/terminal_runtime.cpp src/terminal_session.cpp)
+    src/terminal_runtime.cpp src/terminal_session.cpp src/terminal_snapshot.cpp)
   target_sources(${target} PRIVATE third_party/puff/puff.c)
   target_include_directories(${target} PRIVATE third_party/puff)
   target_link_libraries(${target} PRIVATE "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
