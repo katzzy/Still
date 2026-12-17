@@ -127,7 +127,7 @@ void Window::layout() {
 }
 
 RECT Window::recoveryButtonRect(const Pane& pane) const {
-    if (!pane.terminal || !pane.terminal->finished()) return {};
+    if (!pane.terminal || !pane.terminal->canRecover()) return {};
     const LONG left = pane.area.left + scale(19);
     const LONG top = pane.area.top + scale(16) + scale(31);
     const RECT button{left, top, std::min(pane.area.right - scale(10), left + scale(153)),

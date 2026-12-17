@@ -24,7 +24,7 @@ struct AccessibleText {
     };
     std::wstring value;
     std::vector<Row> rows;
-    std::optional<std::pair<size_t, size_t>> selection;
+    std::vector<std::pair<size_t, size_t>> selection;
     std::optional<size_t> caret;
     RECT viewport{};
     POINT origin{};

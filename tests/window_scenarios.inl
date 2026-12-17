@@ -1031,6 +1031,26 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool startup = invalidEncoding && startupError.empty() && restarted.padding == 11 &&
                          restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
     if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
+    constexpr std::string_view external = "; external save\r\n[terminal]\r\npadding=15\r\nshell=cmd\r\n";
+    const bool prepared = write(replacement, external);
+    setConfigReplaceTestHook([](const std::wstring& target) {
+        const auto next = std::filesystem::path(target).parent_path() / L"config.next";
+        MoveFileExW(next.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
+    });
+    const bool wrote = prepared && saveConfigEdits({{L"terminal", L"padding", L"11", L"13"}}, writeError);
+    setConfigReplaceTestHook(nullptr);
+    const auto warning = writeError;
+    const auto committed = readConfigDocument(configPath(), writeError);
+    bool preservedRace = false;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const auto backup = entry.path().wstring();
+        if (!backup.ends_with(L".conflict.bak")) continue;
+        const auto displaced = readConfigDocument(backup, writeError);
+        preservedRace |= displaced && displaced->bytes == external && warning.find(backup) != warning.npos;
+        std::filesystem::remove(entry.path(), error);
+    }
+    const bool concurrentSave = wrote && committed && committed->value(L"terminal", L"padding") == L"13" && preservedRace;
+    if (!concurrentSave) std::fputs("An editor replacement during commit must be preserved in a reported backup.\n", stderr);
     stopConfigMonitor();
     Window::showConfigStatus(L"");
     const bool restored = Window::applyConfig(original);
@@ -1047,7 +1067,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      deleted, recreated, restored);
     return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
-           deleted && recreated && restored && terminal.id() == session;
+           deleted && recreated && concurrentSave && restored && terminal.id() == session;
 }
 
 bool testUpdateReleaseSelection() {
@@ -1235,8 +1255,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             ShowWindow(owner, SW_MAXIMIZE);
             const bool maximized = IsZoomed(owner) &&
                 testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
-            const bool closed = windowed && maximized &&
-                testCloseReview(owner, L"Close this window?", true, [&] { state.closeTab(0); });
+            std::promise<Window::SnapshotWrite> pendingSave;
+            state.snapshotWrite_ = pendingSave.get_future();
+            state.closeTab(0);
+            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.closeAfterSnapshotWrite_;
+            pendingSave.set_value({S_OK, {}, {}});
+            const bool closed = IsWindow(owner) &&
+                testCloseReview(owner, L"Close this window?", true, [&] { state.advanceTerminalSnapshots(); });
             if (IsWindow(owner) && !state.destroyed_) {
                 state.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
                 close();
@@ -1248,8 +1273,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             }
             const bool splitPassed = require(split, "Split close confirmation preserves or removes only the focused pane");
             const bool tabPassed = require(tab, "Tab close confirmation can cancel or close an inactive tab");
-            const bool windowPassed = require(closed && !IsWindow(owner),
-                                              "Close confirmation precedes shutdown of the last tab");
+            const bool windowPassed = require(windowed && maximized && deferred && closed && !IsWindow(owner),
+                "Closing the last tab waits for snapshot saving and then runs close confirmation");
             return splitPassed && tabPassed && windowPassed;
         };
         if (!closeConfirmation()) return false;
@@ -1577,6 +1602,103 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(recoveryEdges && accessibleEdges && window.terminal()->id() == originalSession &&
                      window.framePending_ == pendingBeforeStale,
                      "Recovery bounds match UIA, DPI scaling, padding and clipped hit edges")) return false;
+
+        const auto testSnapshotWindow = [&] {
+            if (!Terminal::snapshotsAvailable()) return true;
+            const auto path = (std::filesystem::current_path() /
+                (L"snapshot-window-" + std::to_wstring(GetCurrentProcessId()) + L".stillsnapshot")).wstring();
+            struct RemoveFixture {
+                const std::wstring& path;
+                ~RemoveFixture() { DeleteFileW(path.c_str()); }
+            } cleanup{path};
+            auto source = window.newTerminal(config.directory, Shell::Cmd, nullptr);
+            TerminalTestAccess::output(*source, "a中bXYZ\r\nc語dUVW\r\nthird row for the former recovery button");
+            auto bytes = source->saveSnapshot();
+            if (bytes.empty() || FAILED(window.startSnapshotWrite(path, std::move(bytes))) ||
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
+                FAILED(window.finishSnapshotWrite())) return false;
+            if (FAILED(window.startSnapshotWrite(path, {0})) ||
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            {
+                auto collision = window.snapshotWrite_.get();
+                if (!downloadTargetExists(collision.status) || !collision.staged) return false;
+                // Closing the staged result without approval leaves the original file available to open.
+            }
+            if (FAILED(window.startSnapshotWrite(path, source->saveSnapshot())) ||
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            auto approved = window.snapshotWrite_.get();
+            if (!downloadTargetExists(approved.status) || !approved.staged ||
+                FAILED(window.startSnapshotReplace(std::move(approved.target), std::move(approved.staged))) ||
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
+                FAILED(window.finishSnapshotWrite())) return false;
+            if (FAILED(window.startSnapshotRead(path)) ||
+                window.startSnapshotRead(path) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
+                window.snapshotRead_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            window.advanceTerminalSnapshots();
+            auto* snapshot = window.terminal();
+            if (!snapshot || !snapshot->readOnly()) return false;
+            while (snapshot->snapshotLoading()) window.advanceTerminalSnapshots();
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            const auto id = snapshot->id();
+            const auto area = window.focus()->area;
+            const auto emptyRecovery = window.recoveryButtonRect(*window.focus());
+            const POINT previousButton{area.left + window.scale(21), area.top + window.scale(48)};
+            SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Recovery, id);
+            window.recover();
+            window.retry();
+            window.click(previousButton, GHOSTTY_MOUSE_BUTTON_LEFT, false);
+            const POINT drag{previousButton.x + window.scale(54), previousButton.y};
+            window.move(drag);
+            window.release(drag, GHOSTTY_MOUSE_BUTTON_LEFT);
+            if (window.terminal() != snapshot || !snapshot->readOnly() || !snapshot->hasSelection() ||
+                !IsRectEmpty(&emptyRecovery)) return false;
+
+            const auto width = window.graphics_.cellWidth(), height = window.graphics_.cellHeight();
+            const auto readSelection = [&](bool rectangle) {
+                snapshot->select(width + 1, 1, true);
+                snapshot->select(4 * width - 1, height + 1, false, false, 0, false, rectangle);
+                snapshot->endSelectionGesture();
+                snapshot->frame();
+                window.updateAccessibility();
+                Microsoft::WRL::ComPtr<IRawElementProviderSimple> pane;
+                Microsoft::WRL::ComPtr<IUnknown> pattern;
+                Microsoft::WRL::ComPtr<ITextProvider> text;
+                SupportedTextSelection supported{};
+                SAFEARRAY* raw = nullptr;
+                std::vector<std::wstring> spans;
+                if (FAILED(accessiblePaneProvider(window.accessibility_, id, pane.GetAddressOf())) ||
+                    FAILED(pane->GetPatternProvider(UIA_TextPatternId, pattern.GetAddressOf())) ||
+                    FAILED(pattern.As(&text)) || FAILED(text->get_SupportedTextSelection(&supported)) ||
+                    supported != SupportedTextSelection_Multiple || FAILED(text->GetSelection(&raw)) || !raw)
+                    return spans;
+                const std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)> ranges(raw, SafeArrayDestroy);
+                LONG last = 0;
+                if (FAILED(SafeArrayGetUBound(raw, 1, &last))) return spans;
+                for (LONG index = 0; index <= last; ++index) {
+                    Microsoft::WRL::ComPtr<IUnknown> entry;
+                    Microsoft::WRL::ComPtr<ITextRangeProvider> range;
+                    BSTR value = nullptr;
+                    if (FAILED(SafeArrayGetElement(raw, &index, entry.GetAddressOf())) ||
+                        FAILED(entry.As(&range)) || FAILED(range->GetText(-1, &value))) return std::vector<std::wstring>{};
+                    const std::unique_ptr<wchar_t, decltype(&SysFreeString)> textValue(value, SysFreeString);
+                    spans.emplace_back(value, SysStringLen(value));
+                }
+                return spans;
+            };
+            const auto rectangle = readSelection(true);
+            const auto linear = readSelection(false);
+            const auto accessibility = window.accessibility_->snapshot.load();
+            const bool hasRecovery = std::ranges::any_of(accessibility->items, [id](const auto& item) {
+                return item.kind == AccessibleItem::Recovery && item.id == id;
+            });
+            ShowWindow(hwnd, SW_HIDE);
+            window.closeTab(window.sessions_.active_);
+            return !hasRecovery && rectangle == std::vector<std::wstring>{L"中b", L"語d"} && linear.size() == 1 &&
+                linear.front().starts_with(L"中bXYZ") && linear.front().ends_with(L"\r\nc語d") &&
+                window.terminal()->id() == originalSession;
+        };
+        if (!require(testSnapshotWindow(), "Snapshot file jobs preserve read-only selection and expose accurate UIA ranges"))
+            return false;
 
         constexpr LPARAM keypadUp = 0x48LL << 16;
         constexpr LPARAM extended = 1LL << 24;

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -17,6 +18,7 @@ struct ClipboardReadRequest {
     DWORD sequence = 0;
     std::atomic<ULONGLONG> completedAt{0};
 };
-std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit, bool includePng = false);
+std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit, bool includePng = false,
+                                                        std::optional<DWORD> expectedSequence = std::nullopt);
 bool writeClipboard(HWND window, std::wstring_view text, std::string_view html = {});
 }

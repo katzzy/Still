@@ -239,7 +239,7 @@ void Window::cyclePane(int direction) {
 
 void Window::retry(std::wstring directory) {
     auto* selected = focus();
-    if (!selected || !selected->terminal->finished()) return;
+    if (!selected || !selected->terminal->canRecover()) return;
     if (directory.empty()) directory = selected->terminal->retryDirectory();
     auto replacement = newTerminal(std::move(directory), selected->terminal->shell(), selected->terminal->profile());
     beginSessionSwitch();
@@ -251,6 +251,10 @@ void Window::retry(std::wstring directory) {
 
 void Window::closeWindowSessions() {
     if (destroyed_ || closeReviewActive_) return;
+    if (snapshotWrite_.valid()) {
+        closeAfterSnapshotWrite_ = true;
+        return;
+    }
     if (std::ranges::any_of(sessions_.tabs_, [&](Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
         !reviewClose(L"Close this window?")) return;
     destroyed_ = true;

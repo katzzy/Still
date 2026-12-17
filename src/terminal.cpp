@@ -499,8 +499,12 @@ Terminal::~Terminal() {
     terminalGraphics_.reset();
     if (commandCell_) ghostty_tracked_grid_ref_free(commandCell_);
     if (terminal_) ghostty_terminal_free(terminal_);
-    extraScrollbackUsed -= extraScrollback_;
+    releaseScrollbackReservation();
     --instances_;
+}
+
+void Terminal::releaseScrollbackReservation() {
+    if (const auto reservation = std::exchange(extraScrollback_, 0)) extraScrollbackUsed -= reservation;
 }
 
 std::deque<Terminal::DesktopNotification> Terminal::takeDesktopNotifications() {

@@ -82,13 +82,33 @@ struct TerminalProgress {
 
 enum class PasteResult {
     Queued, NeedsConfirmation, QueueFull, Unavailable,
-    ClipboardBusy, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
+    ClipboardBusy, ClipboardTimeout, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
 };
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
+    struct SnapshotRestore;
+    class SnapshotMemory {
+    public:
+        SnapshotMemory() = default;
+        SnapshotMemory(const SnapshotMemory&) = delete;
+        SnapshotMemory& operator=(const SnapshotMemory&) = delete;
+        SnapshotMemory(SnapshotMemory&& other) noexcept : bytes_(std::exchange(other.bytes_, 0)) {}
+        ~SnapshotMemory() { release(bytes_); }
+        bool reserve(size_t length);
+        void release(size_t length);
+        size_t size() const { return bytes_; }
+    private:
+        size_t bytes_ = 0;
+    };
+
 public:
+    using PreparedSnapshot = std::unique_ptr<SnapshotRestore>;
+    struct SnapshotBuffer {
+        SnapshotMemory memory;
+        std::vector<uint8_t> bytes;
+    };
     Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
              std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr,
              std::optional<std::wstring> executable = std::nullopt);
@@ -100,10 +120,15 @@ public:
     void stop();
     bool finished() const { return done_; }
     bool readOnly() const { return readOnly_; }
+    bool canRecover() const { return !readOnly() && finished(); }
     static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
+    static constexpr size_t SnapshotProcessLimit = 768 * 1024 * 1024;
     static bool snapshotsAvailable();
     std::vector<uint8_t> saveSnapshot();
     bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
+    static std::optional<SnapshotBuffer> allocateSnapshotBuffer(size_t length);
+    static PreparedSnapshot prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status);
+    bool openSnapshot(PreparedSnapshot restore, std::wstring name);
     bool loadSnapshotStep();
     bool snapshotLoading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
     bool snapshotIncomplete() const { return snapshotIncomplete_; }
@@ -235,6 +260,7 @@ private:
     bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
     void wakeScrollbackCompressionLocked();
+    void releaseScrollbackReservation();
 
     HWND window_;
     UINT_PTR id_;
@@ -245,19 +271,27 @@ private:
     Shell shell_;
     std::optional<LaunchProfile> profile_;
     std::wstring status_;
+    // Protects the live VT, sizing and session metadata shared with the workers.
+    // When both VT and render state are needed, acquire terminalMutex_ before snapshotMutex_.
     std::mutex terminalMutex_;
     std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
+    // UI-thread-owned restore state. Its allocator must outlive the decoded terminal.
     struct SnapshotRestore {
+        explicit SnapshotRestore(SnapshotBuffer buffer) : input(std::move(buffer)) {}
         GhosttyAllocator allocator{};
-        size_t memoryUsed = 0;
-        std::vector<uint8_t> bytes;
+        SnapshotMemory memory;
+        SnapshotBuffer input;
+        bool budgetExceeded = false;
         size_t offset = 0;
         size_t vtEnd = 0;
+        Size size;
+        std::unique_ptr<std::remove_pointer_t<GhosttyTerminal>, decltype(&ghostty_terminal_free)>
+            candidate{nullptr, ghostty_terminal_free};
         std::unique_ptr<std::remove_pointer_t<GhosttySnapshotDecoder>, decltype(&ghostty_snapshot_decoder_free)>
             decoder{nullptr, ghostty_snapshot_decoder_free};
     };
-    std::unique_ptr<SnapshotRestore> snapshotRestore_;
+    PreparedSnapshot snapshotRestore_;
     std::wstring snapshotName_;
     bool readOnly_ = false, snapshotIncomplete_ = false;
     GhosttyTerminal terminal_{};
@@ -281,7 +315,8 @@ private:
     Frame frame_;
     uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
-    uint64_t resizeGeneration_ = 0, gridGeneration_ = 0;
+    uint64_t resizeGeneration_ = 0;
+    std::atomic_uint64_t gridGeneration_{0};
     bool resizeMismatch_ = false;
     bool focused_ = false, focusReporting_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;

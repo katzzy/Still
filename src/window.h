@@ -5,8 +5,10 @@
 #include "graphics.h"
 #include "accessibility.h"
 #include "window_layout.h"
+#include "win32_resource.h"
 
 #include <bitset>
+#include <future>
 #include <memory>
 #include <shobjidl.h>
 #include <wrl/client.h>
@@ -261,6 +263,11 @@ private:
     void saveTerminalOutput(OutputRange range);
     void saveTerminalSnapshot();
     void openTerminalSnapshot();
+    HRESULT startSnapshotRead(std::wstring path);
+    HRESULT finishSnapshotRead();
+    HRESULT startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes);
+    HRESULT startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged);
+    HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
     std::wstring tabLabel(const Tab& tab) const;
@@ -274,6 +281,7 @@ private:
         UINT_PTR session;
         ULONGLONG deadline;
         bool timerFallback;
+        DWORD sequence = 0;
     };
     PendingClipboardRead takeClipboardRead();
     static bool ownsWindow(HWND owner, const Window* expected);
@@ -309,6 +317,20 @@ private:
     float points_;
     float zoomOffset_ = 0;
     WindowSessions sessions_;
+    struct SnapshotFile {
+        HRESULT status;
+        std::wstring name;
+        Terminal::PreparedSnapshot restore;
+    };
+    std::future<SnapshotFile> snapshotRead_;
+    struct SnapshotWrite {
+        HRESULT status;
+        std::wstring target;
+        std::unique_ptr<StagedFile> staged;
+    };
+    std::future<SnapshotWrite> snapshotWrite_;
+    bool closeAfterSnapshotWrite_ = false;
+    size_t nextSnapshotRestore_ = 0;
     WindowInputState input_;
     HeaderLayout chrome_;
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();

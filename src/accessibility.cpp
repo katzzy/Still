@@ -241,16 +241,27 @@ public:
         *result = nullptr;
         const auto text = currentText();
         if (!text) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (!text->selection && !text->caret) return arrayForRange(nullptr, result);
-        const auto range = text->selection.value_or(std::pair{text->caret.value_or(0), text->caret.value_or(0)});
-        Microsoft::WRL::ComPtr<ITextRangeProvider> provider;
-        const auto status = accessibleTextRange(window_, id_, text, range.first, range.second,
-                                                provider.GetAddressOf());
-        return FAILED(status) ? status : arrayForRange(provider.Get(), result);
+        if (text->selection.empty() && !text->caret) return S_OK;
+        const auto count = text->selection.empty() ? 1 : static_cast<LONG>(text->selection.size());
+        auto array = SafeArrayCreateVector(VT_UNKNOWN, 0, count);
+        if (!array) return E_OUTOFMEMORY;
+        const auto caret = text->caret.value_or(0);
+        for (LONG index = 0; index < count; ++index) {
+            const auto [start, end] = text->selection.empty() ? std::pair{caret, caret} : text->selection[index];
+            Microsoft::WRL::ComPtr<ITextRangeProvider> provider;
+            auto status = accessibleTextRange(window_, id_, text, start, end, provider.GetAddressOf());
+            if (SUCCEEDED(status)) status = SafeArrayPutElement(array, &index, static_cast<IUnknown*>(provider.Get()));
+            if (FAILED(status)) {
+                SafeArrayDestroy(array);
+                return status;
+            }
+        }
+        *result = array;
+        return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_SupportedTextSelection(SupportedTextSelection* result) noexcept override {
         if (!result) return E_POINTER;
-        *result = SupportedTextSelection_None;
+        *result = SupportedTextSelection_Multiple;
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE RangeFromChild(IRawElementProviderSimple*, ITextRangeProvider** result) noexcept override {
@@ -371,7 +382,7 @@ void publishAccessibility(AccessibleWindow window, std::shared_ptr<Accessibility
         const auto text = item.text;
         const bool changed = text && (!oldText || text->value != oldText->value);
         const bool selection = text && (oldText ? text->selection != oldText->selection || text->caret != oldText->caret
-                                                : text->selection.has_value() || text->caret.has_value());
+                                                : !text->selection.empty() || text->caret.has_value());
         if (oldText && text && !changed && !selection && text->sameLayout(*oldText)) item.text = oldText;
         const bool focused = item.focused && (!old || !old->focused);
         if (listening && (changed || selection || focused)) changes.push_back({item.id, changed, selection, focused});

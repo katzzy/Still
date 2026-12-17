@@ -15,6 +15,7 @@
 #include <cstring>
 
 struct TerminalTestAccess {
+    using ImageJobStatus = TerminalGraphics::ImageJobStatus;
     static void output(Terminal& terminal, std::string_view text) {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
     }
@@ -28,6 +29,12 @@ struct TerminalTestAccess {
         uint64_t rows = 0;
         ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
         return rows;
+    }
+    static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
+    static auto reserveSnapshotMemory(size_t length) {
+        Terminal::SnapshotMemory memory;
+        if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
+        return memory;
     }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
@@ -641,7 +648,7 @@ void testSlowImageJobs(HWND window, const Config& config) {
         auto job = std::async(std::launch::async, [&term, fixture, end] {
             return TerminalTestAccess::imageJob(term, [fixture, end](const std::atomic_bool& cancelled) {
                 fixture->entered = true;
-                while (!fixture->released && (end == End::Timeout || !cancelled)) Sleep(1);
+                while (!fixture->released && (end != End::Stop || !cancelled)) Sleep(1);
                 fixture->finished = true;
                 return std::vector<uint8_t>{42};
             });
@@ -655,16 +662,20 @@ void testSlowImageJobs(HWND window, const Config& config) {
         if (end == End::Resize)
             require(TerminalTestAccess::resizeGrid(term, 40, 8), "Resize while image work is active");
         require(GetTickCount64() - start < 1000, "A slow image job does not hold the terminal lock");
-        if (end == End::Resize) fixture->released = true;
         const auto wait = std::chrono::seconds(end == End::Timeout ? 5 : 1);
-        require(job.wait_for(wait) == std::future_status::ready && job.get().empty(),
+        require(job.wait_for(wait) == std::future_status::ready,
+                "Invalidated image work releases the reader without waiting for the decoder");
+        const auto [status, bytes] = job.get();
+        require(bytes.empty() && status == (end == End::Timeout ? TerminalTestAccess::ImageJobStatus::TimedOut :
+                                                                TerminalTestAccess::ImageJobStatus::Cancelled),
                 "Image jobs cannot commit after resize, timeout or session stop");
-        if (end == End::Timeout) {
+        if (end != End::Stop) {
             require(!fixture->finished && TerminalTestAccess::activeImageJobs() == 1,
                     "A noncooperative decoder keeps its slot until the native call returns");
-            TerminalTestAccess::output(term, "STILL_MEDIA_TIMEOUT");
-            require(screen(term).find(L"STILL_MEDIA_TIMEOUT") != std::wstring::npos,
-                    "Text output resumes while a timed-out decoder is still running");
+            TerminalTestAccess::output(term, end == End::Timeout ? "MEDIA_TIMEOUT" : "MEDIA_RESIZE");
+            const auto marker = end == End::Timeout ? L"MEDIA_TIMEOUT" : L"MEDIA_RESIZE";
+            require(screen(term).find(marker) != std::wstring::npos,
+                    "Text output resumes while the abandoned decoder is still running");
             fixture->released = true;
         }
         waitUntil([] { return TerminalTestAccess::activeImageJobs() == 0; },
@@ -822,9 +833,25 @@ void testTerminalSnapshot(HWND window, const Config& config) {
     require(before.size() == 1 && before.front().inlineImage, "The snapshot fixture has a Still-owned Sixel image");
     auto bytes = source.saveSnapshot();
     require(!bytes.empty(), "A stable terminal produces a bounded snapshot");
+    {
+        auto existing = TerminalTestAccess::reserveSnapshotMemory(Terminal::SnapshotProcessLimit - bytes.size());
+        auto pending = Terminal::allocateSnapshotBuffer(bytes.size());
+        require(pending && !Terminal::allocateSnapshotBuffer(1),
+                "A pending file and the existing snapshots share the process budget");
+        std::ranges::copy(bytes, pending->bytes.begin());
+        HRESULT status = S_OK;
+        require(!Terminal::prepareSnapshot(std::move(*pending), config.scrollbackCompression, status) &&
+                status == E_OUTOFMEMORY, "The decoder reports a full shared budget");
+        require(Terminal::allocateSnapshotBuffer(bytes.size()).has_value(),
+                "A failed restore releases its file reservation");
+    }
     Terminal restored(window, 22, config, config.directory);
+    const auto liveReservation = TerminalTestAccess::extraScrollback(restored);
+    require(liveReservation > 0, "The snapshot fixture initially reserves live scrollback");
     require(restored.openSnapshot(bytes, L"test.stillsnapshot") && restored.readOnly(),
             "Opening a snapshot publishes a read-only terminal");
+    require(!restored.canRecover() && TerminalTestAccess::extraScrollback(restored) == 0,
+            "A snapshot cannot restart or retain a live scrollback reservation");
     require(restored.exportOutput(OutputRange::Viewport, GHOSTTY_FORMATTER_FORMAT_PLAIN).find("visible marker")
             != std::string::npos, "The screen is available before loading historical pages");
     while (restored.loadSnapshotStep()) {}
@@ -844,7 +871,43 @@ void testTerminalSnapshot(HWND window, const Config& config) {
             "A malformed image tail leaves a visible incomplete snapshot");
     bytes[0] = 0;
     Terminal invalid(window, 24, config, config.directory);
-    require(!invalid.openSnapshot(std::move(bytes), L"invalid.stillsnapshot"), "Invalid container signatures are rejected");
+    require(!invalid.openSnapshot(std::move(bytes), L"invalid.stillsnapshot") &&
+            TerminalTestAccess::extraScrollback(invalid) == liveReservation,
+            "Invalid signatures are rejected without changing the live session's reservation");
+}
+
+void testGraphicsOutputChunking(HWND window, const Config& config) {
+    constexpr std::string_view sequence =
+        "\x1b]2;chunk 中\x1b\\"
+        "\x1b[2;3H\x1bP0;1q\"1;1;9;2#2;1;120;50;100!9@\x1b\\"
+        "\x1b[4;1Hafter 語";
+    Terminal whole(window, 25, config, config.directory);
+    TerminalTestAccess::output(whole, sequence);
+    const auto expectedText = screen(whole);
+    const auto expectedImages = whole.frame().images();
+    require(whole.title() == L"chunk 中" && expectedText.find(L"after 語") != std::wstring::npos &&
+            expectedImages.size() == 1, "The chunking fixture produces title, text, and a Sixel image");
+    const auto verify = [&](Terminal& term) {
+        require(term.title() == whole.title() && screen(term) == expectedText,
+                "Chunking output preserves title, UTF-8 and text after the image");
+        const auto images = term.frame().images();
+        require(images.size() == 1 && images.front().column == expectedImages.front().column &&
+                images.front().row == expectedImages.front().row &&
+                images.front().pixels->bgra == expectedImages.front().pixels->bgra,
+                "Chunking output preserves Sixel placement and pixels");
+    };
+    {
+        Terminal bytewise(window, 26, config, config.directory);
+        for (size_t offset = 0; offset < sequence.size(); ++offset)
+            TerminalTestAccess::output(bytewise, sequence.substr(offset, 1));
+        verify(bytewise);
+    }
+    for (size_t offset = 1; offset < sequence.size(); ++offset) {
+        Terminal split(window, 27, config, config.directory);
+        TerminalTestAccess::output(split, sequence.substr(0, offset));
+        TerminalTestAccess::output(split, sequence.substr(offset));
+        verify(split);
+    }
 }
 
 void testKittyExtensions(HWND window, const Config& config, const std::filesystem::path& scratch) {
@@ -1203,6 +1266,17 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
         require(request->result == still::ClipboardRead::Success && request->text == DelayedClipboardText &&
                 request->sequence == GetClipboardSequenceNumber(),
                 "Delayed rendering returns the text and its current clipboard sequence");
+        const auto previousSequence = request->sequence;
+        require(still::writeClipboard(window, L"new clipboard text"), "Replace the delayed clipboard contents");
+        waitUntil([&] {
+            request = still::readClipboardAsync(32, false, previousSequence);
+            return request != nullptr;
+        }, "Reclaim the worker after delayed rendering");
+        waitUntil([&] { return request->completedAt.load() != 0; }, "Finish the read for the earlier clipboard sequence");
+        require(request->result == still::ClipboardRead::Unavailable && request->text.empty(),
+                "A paste waiting for a worker cannot read from a newer clipboard sequence");
+        require(readClipboard(32)->text == L"new clipboard text",
+                "A fresh paste can read the new clipboard contents after the delayed owner");
         return;
     }
     const auto executable = environment(L"STILL_TEST_CODEX");
@@ -2283,6 +2357,7 @@ int wmain(int argc, wchar_t** argv) {
         testProgramStatus(window, config);
         testScrollbackLineLimit(window, config);
         testTerminalSnapshot(window, config);
+        testGraphicsOutputChunking(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);

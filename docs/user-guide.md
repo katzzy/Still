@@ -63,7 +63,7 @@ The match counter belongs to the active pane. Here, Still highlights the matchin
 
 ### Terminal snapshots
 
-Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. A snapshot opens in a read-only tab with the saved screen and scrollback. Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
+Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. Still reads and writes snapshot data in the background. A snapshot opens in a read-only tab with the saved screen, and Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
 
 ## Terminal apps
 
@@ -100,7 +100,7 @@ Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows o
 
 The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
 
-Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still.
+Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still. If an external save reaches the file during the final replacement, Still keeps the displaced version in a `config.ini.*.conflict.bak` file and shows its path so you can review and merge the changes.
 
 Appearance, shortcuts, bell, and scroll-on-input update in open windows. Launch targets, working directories, profile environments, scrollback limits, and shell integration settings apply when creating a session.
 

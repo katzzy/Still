@@ -119,7 +119,7 @@ if ($ChecksumLines.Count -ne 2 -or
 }
 $Provenance = Get-Content -LiteralPath (Join-Path $Directory $Names[3]) -Raw | ConvertFrom-Json
 if ($Provenance.version -cne $ReleaseVersion -or $Provenance.sourceCommit -cne $Commit -or
-    $Provenance.sourceDirty -isnot [bool] -or $Provenance.sourceDirty) {
+    $Provenance.sourceDirty -isnot [bool] -or $Provenance.sourceDirty -or $Provenance.ctest -cne 'passed') {
     throw 'Package provenance does not identify the clean, tested release commit.'
 }
 

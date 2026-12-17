@@ -106,10 +106,14 @@ struct ConfigConflict {
     std::optional<std::wstring> onDisk;
 };
 
-enum class ConfigSave { CheckConflicts, Legacy };
+enum class ConfigSave { CheckConflicts, PreserveUnvalidatedSettings };
+// A successful write can carry a warning when a displaced version was preserved.
 bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
                      ConfigSave mode = ConfigSave::CheckConflicts, ConfigConflict* conflict = nullptr,
                      std::wstring (*validate)(const Config&) = nullptr);
+#ifdef STILL_WINDOW_TESTS
+void setConfigReplaceTestHook(void (*hook)(const std::wstring&));
+#endif
 
 struct LaunchOptions {
     std::wstring directory;
