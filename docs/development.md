@@ -128,6 +128,8 @@ The session worker owns ConPTY and its pipe threads. The window requests shutdow
 
 The window owns snapshot tabs and consumes file job results. Snapshot file workers own paths, byte buffers and staging files. The read worker also owns the first decoded screen until the window adopts it. Both the initial save and an approved replacement commit run on workers. Closing a window can abandon a pending read and defers session shutdown while a save is pending. Ghostty serialization runs on the window thread while holding the VT lock. Subsequent restore steps share a time budget per window timer tick. The restored terminal uses the snapshot allocator until teardown, when the decoder and then the terminal are released before the allocator state.
 
+Snapshot restore shares a 768 MiB process budget across pending file buffers, Ghostty allocations and Still-owned image pixel buffers. Reservations follow the allocations through worker handoff and frame publication. The file and per-decoder limits also apply. Live scrollback, snapshot encoding buffers and renderer allocations have their own limits.
+
 ## Measure startup and rendering
 
 Build Release and run from the repository root in an interactive Windows desktop session. Keep the terminal on the same monitor and keep the comparison windows unobstructed. [Published measurements in English](performance.md) · [简体中文](performance.zh-CN.md)

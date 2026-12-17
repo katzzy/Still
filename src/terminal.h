@@ -89,9 +89,26 @@ enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
     struct SnapshotRestore;
+    class SnapshotMemory {
+    public:
+        SnapshotMemory() = default;
+        SnapshotMemory(const SnapshotMemory&) = delete;
+        SnapshotMemory& operator=(const SnapshotMemory&) = delete;
+        SnapshotMemory(SnapshotMemory&& other) noexcept : bytes_(std::exchange(other.bytes_, 0)) {}
+        ~SnapshotMemory() { release(bytes_); }
+        bool reserve(size_t length);
+        void release(size_t length);
+        size_t size() const { return bytes_; }
+    private:
+        size_t bytes_ = 0;
+    };
 
 public:
     using PreparedSnapshot = std::unique_ptr<SnapshotRestore>;
+    struct SnapshotBuffer {
+        SnapshotMemory memory;
+        std::vector<uint8_t> bytes;
+    };
     Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
              std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr,
              std::optional<std::wstring> executable = std::nullopt);
@@ -105,10 +122,12 @@ public:
     bool readOnly() const { return readOnly_; }
     bool canRecover() const { return !readOnly() && finished(); }
     static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
+    static constexpr size_t SnapshotProcessLimit = 768 * 1024 * 1024;
     static bool snapshotsAvailable();
     std::vector<uint8_t> saveSnapshot();
     bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
-    static PreparedSnapshot prepareSnapshot(std::vector<uint8_t> bytes, bool compressHistory);
+    static std::optional<SnapshotBuffer> allocateSnapshotBuffer(size_t length);
+    static PreparedSnapshot prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status);
     bool openSnapshot(PreparedSnapshot restore, std::wstring name);
     bool loadSnapshotStep();
     bool snapshotLoading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
@@ -259,9 +278,11 @@ private:
     std::mutex snapshotMutex_;
     // UI-thread-owned restore state. Its allocator must outlive the decoded terminal.
     struct SnapshotRestore {
+        explicit SnapshotRestore(SnapshotBuffer buffer) : input(std::move(buffer)) {}
         GhosttyAllocator allocator{};
-        size_t memoryUsed = 0;
-        std::vector<uint8_t> bytes;
+        SnapshotMemory memory;
+        SnapshotBuffer input;
+        bool budgetExceeded = false;
         size_t offset = 0;
         size_t vtEnd = 0;
         Size size;

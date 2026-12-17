@@ -9,6 +9,7 @@
 namespace {
 constexpr std::string_view SnapshotSignature = "StillSnapshot1:" GHOSTTY_EXPECTED_VERSION "\n";
 constexpr size_t SnapshotMemoryLimit = 224 * 1024 * 1024;
+std::atomic_size_t snapshotBytesUsed{0};
 constexpr uint32_t MaxImageDimension = 131072;
 constexpr uint32_t MaxPlacements = 4096;
 constexpr uint32_t MaxStrips = 65536;
@@ -33,22 +34,30 @@ void storeNumber(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
         bytes[offset + index] = static_cast<uint8_t>(value >> (index * 8));
 }
 
-const GhosttyAllocatorVtable SnapshotAllocator{
-    .alloc = [](void* data, size_t length, uint8_t alignment, uintptr_t) -> void* {
-        auto& used = *static_cast<size_t*>(data);
-        if (!length || length > SnapshotMemoryLimit - used || alignment >= 32) return nullptr;
-        auto* memory = _aligned_malloc(length, std::max(sizeof(void*), size_t{1} << alignment));
-        if (memory) used += length;
-        return memory;
-    },
-    .resize = nullptr,
-    .remap = nullptr,
-    .free = [](void* data, void* memory, size_t length, uint8_t, uintptr_t) {
-        _aligned_free(memory);
-        *static_cast<size_t*>(data) -= length;
-    },
-    .reserved = {},
-};
+}
+
+bool Terminal::SnapshotMemory::reserve(size_t length) {
+    if (!length) return true;
+    auto used = snapshotBytesUsed.load(std::memory_order_relaxed);
+    do {
+        if (length > SnapshotProcessLimit - used) return false;
+    } while (!snapshotBytesUsed.compare_exchange_weak(used, used + length, std::memory_order_relaxed));
+    bytes_ += length;
+    return true;
+}
+
+void Terminal::SnapshotMemory::release(size_t length) {
+    if (!length) return;
+    bytes_ -= length;
+    snapshotBytesUsed.fetch_sub(length, std::memory_order_relaxed);
+}
+
+std::optional<Terminal::SnapshotBuffer> Terminal::allocateSnapshotBuffer(size_t length) {
+    SnapshotBuffer buffer;
+    if (length > SnapshotFileLimit || !buffer.memory.reserve(length)) return std::nullopt;
+    buffer.bytes.resize(length);
+    if (!buffer.memory.reserve(buffer.bytes.capacity() - length)) return std::nullopt;
+    return buffer;
 }
 
 bool Terminal::snapshotsAvailable() {
@@ -82,10 +91,16 @@ std::vector<uint8_t> Terminal::saveSnapshot() {
 }
 
 bool Terminal::openSnapshot(std::vector<uint8_t> bytes, std::wstring name) {
-    return openSnapshot(prepareSnapshot(std::move(bytes), config_.scrollbackCompression), std::move(name));
+    SnapshotBuffer buffer;
+    if (!buffer.memory.reserve(bytes.capacity())) return false;
+    buffer.bytes = std::move(bytes);
+    HRESULT status = S_OK;
+    return openSnapshot(prepareSnapshot(std::move(buffer), config_.scrollbackCompression, status), std::move(name));
 }
 
-Terminal::PreparedSnapshot Terminal::prepareSnapshot(std::vector<uint8_t> bytes, bool compressHistory) {
+Terminal::PreparedSnapshot Terminal::prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status) {
+    status = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+    const auto& bytes = buffer.bytes;
     if (!snapshotsAvailable() || bytes.size() > SnapshotFileLimit ||
         bytes.size() < SnapshotSignature.size() ||
         !std::equal(SnapshotSignature.begin(), SnapshotSignature.end(), bytes.begin())) return {};
@@ -94,23 +109,52 @@ Terminal::PreparedSnapshot Terminal::prepareSnapshot(std::vector<uint8_t> bytes,
     if (!takeNumber(body, vtLength) || !vtLength || body.size() < sizeof(uint32_t) ||
         vtLength > body.size() - sizeof(uint32_t)) return {};
     try {
-        auto restore = std::make_unique<SnapshotRestore>();
-        restore->offset = bytes.size() - body.size();
+        const auto offset = bytes.size() - body.size();
+        auto restore = std::make_unique<SnapshotRestore>(std::move(buffer));
+        restore->offset = offset;
         restore->vtEnd = restore->offset + vtLength;
-        restore->bytes = std::move(bytes);
-        restore->allocator = {&restore->memoryUsed, &SnapshotAllocator};
+        static const GhosttyAllocatorVtable allocator{
+            .alloc = [](void* data, size_t length, uint8_t alignment, uintptr_t) -> void* {
+                auto& state = *static_cast<SnapshotRestore*>(data);
+                if (!length || alignment >= 32) return nullptr;
+                if (length > SnapshotMemoryLimit - state.memory.size() || !state.memory.reserve(length)) {
+                    state.budgetExceeded = true;
+                    return nullptr;
+                }
+                auto* memory = _aligned_malloc(length, std::max(sizeof(void*), size_t{1} << alignment));
+                if (!memory) {
+                    state.memory.release(length);
+                    state.budgetExceeded = true;
+                }
+                return memory;
+            },
+            .resize = nullptr,
+            .remap = nullptr,
+            .free = [](void* data, void* memory, size_t length, uint8_t, uintptr_t) {
+                _aligned_free(memory);
+                static_cast<SnapshotRestore*>(data)->memory.release(length);
+            },
+            .reserved = {},
+        };
+        restore->allocator = {restore.get(), &allocator};
         const GhosttyReader reader{
             [](void* data, uint8_t* dest, size_t capacity, size_t* read) {
                 auto& state = *static_cast<SnapshotRestore*>(data);
                 *read = std::min(capacity, state.vtEnd - state.offset);
-                std::memcpy(dest, state.bytes.data() + state.offset, *read);
+                std::memcpy(dest, state.input.bytes.data() + state.offset, *read);
                 state.offset += *read;
                 return true;
             },
             restore.get(),
         };
         GhosttySnapshotDecoder decoder{};
-        if (ghostty_snapshot_decoder_new(&restore->allocator, &decoder, reader) != GHOSTTY_SUCCESS) return {};
+        const auto reportAllocationFailure = [&] {
+            if (restore->budgetExceeded) status = E_OUTOFMEMORY;
+        };
+        if (ghostty_snapshot_decoder_new(&restore->allocator, &decoder, reader) != GHOSTTY_SUCCESS) {
+            reportAllocationFailure();
+            return {};
+        }
         restore->decoder.reset(decoder);
         const uint64_t imageLimit = still::ImageBytesPerSession;
         if (ghostty_snapshot_decoder_set(decoder, GHOSTTY_SNAPSHOT_DECODER_OPT_KITTY_IMAGE_STORAGE_LIMIT,
@@ -120,7 +164,10 @@ Terminal::PreparedSnapshot Terminal::prepareSnapshot(std::vector<uint8_t> bytes,
                                         &compressHistory) != GHOSTTY_SUCCESS) return {};
 
         GhosttyTerminal decoded{};
-        if (ghostty_snapshot_decoder_ready(decoder, &decoded) != GHOSTTY_SUCCESS) return {};
+        if (ghostty_snapshot_decoder_ready(decoder, &decoded) != GHOSTTY_SUCCESS) {
+            reportAllocationFailure();
+            return {};
+        }
         restore->candidate.reset(decoded);
         using still::graphics_protocol::data;
         const auto cols = data<uint16_t>(decoded, GHOSTTY_TERMINAL_DATA_COLS);
@@ -130,7 +177,11 @@ Terminal::PreparedSnapshot Terminal::prepareSnapshot(std::vector<uint8_t> bytes,
         const auto height = data<uint32_t>(decoded, GHOSTTY_TERMINAL_DATA_HEIGHT_PX) / rows;
         if (!width || !height || width > 512 || height > 512) return {};
         restore->size = {cols, rows, width, height};
+        status = S_OK;
         return restore;
+    } catch (const std::bad_alloc&) {
+        status = E_OUTOFMEMORY;
+        return {};
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, 0);
         return {};
@@ -167,12 +218,15 @@ bool Terminal::loadSnapshotStep() {
     snapshotIncomplete_ = result != GHOSTTY_NO_VALUE || state.offset != state.vtEnd;
     if (!snapshotIncomplete_) try {
         snapshotIncomplete_ = !terminalGraphics_->loadSnapshotImages(terminal_,
-            std::span<const uint8_t>(state.bytes).subspan(state.vtEnd));
+            std::span<const uint8_t>(state.input.bytes).subspan(state.vtEnd));
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, id_);
         snapshotIncomplete_ = true;
     }
-    std::vector<uint8_t>().swap(state.bytes);
+    if (snapshotIncomplete_ && state.budgetExceeded)
+        diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_MEMORY, id_);
+    std::vector<uint8_t>().swap(state.input.bytes);
+    state.input.memory.release(state.input.memory.size());
     const auto next = desiredSize_;
     if (next != appliedSize_ && ghostty_terminal_resize(terminal_, next.columns, next.rows, next.width, next.height)
             == GHOSTTY_SUCCESS) {
@@ -234,7 +288,12 @@ bool TerminalGraphics::loadSnapshotImages(GhosttyTerminal terminal, std::span<co
     if (!takeNumber(bytes, count) || count > MaxPlacements) return false;
     std::deque<Placement> restored;
     for (uint32_t item = 0; item < count; ++item) {
-        auto pixels = std::make_shared<still::RasterImage>();
+        struct SnapshotImage {
+            Terminal::SnapshotMemory memory;
+            still::RasterImage pixels;
+        };
+        auto storage = std::make_shared<SnapshotImage>();
+        auto pixels = std::shared_ptr<still::RasterImage>(storage, &storage->pixels);
         Placement image{.id = uint64_t{item} + 1, .screen = screen, .pixels = pixels, .strips = {}, .frames = {}};
         uint32_t sixel = 0;
         if (!takeNumber(bytes, image.width) || !takeNumber(bytes, image.height) ||
@@ -246,8 +305,13 @@ bool TerminalGraphics::loadSnapshotImages(GhosttyTerminal terminal, std::span<co
         image.sixel = sixel != 0;
         image.bytes = size_t{pixels->width} * pixels->height * 4;
         if (image.bytes > still::ImageBytesPerSession - totalPixels || image.bytes > bytes.size()) return false;
+        if (!storage->memory.reserve(image.bytes)) {
+            diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_MEMORY);
+            return false;
+        }
         totalPixels += image.bytes;
         pixels->bgra.assign(bytes.begin(), bytes.begin() + image.bytes);
+        if (!storage->memory.reserve(pixels->bgra.capacity() - image.bytes)) return false;
         bytes = bytes.subspan(image.bytes);
         uint32_t strips = 0;
         if (!takeNumber(bytes, strips) || !strips || strips > MaxStrips - totalStrips) return false;
