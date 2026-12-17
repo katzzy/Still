@@ -126,7 +126,7 @@ Track a libghostty-vt API that lets hosts complete or cancel clipboard requests 
 
 The session worker owns ConPTY and its pipe threads. The window requests shutdown and retires the session until the worker publishes completion. `terminalMutex_` protects shared VT state, while `queueMutex_` protects queued input. Code that needs both the shared VT and render state acquires `terminalMutex_` before `snapshotMutex_`.
 
-The window owns snapshot tabs and consumes file job results. Snapshot file workers own paths, byte buffers and staging files. Closing a window can abandon a pending read and defers session shutdown while a save is pending. Ghostty serialization and the first decode step run on the window thread. Subsequent restore steps share a time budget per window timer tick. The restored terminal uses the snapshot allocator until teardown, when the decoder and then the terminal are released before the allocator state.
+The window owns snapshot tabs and consumes file job results. Snapshot file workers own paths, byte buffers and staging files. The read worker also owns the first decoded screen until the window adopts it. Both the initial save and an approved replacement commit run on workers. Closing a window can abandon a pending read and defers session shutdown while a save is pending. Ghostty serialization runs on the window thread while holding the VT lock. Subsequent restore steps share a time budget per window timer tick. The restored terminal uses the snapshot allocator until teardown, when the decoder and then the terminal are released before the allocator state.
 
 ## Measure startup and rendering
 

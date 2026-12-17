@@ -1624,6 +1624,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 if (!downloadTargetExists(collision.status) || !collision.staged) return false;
                 // Closing the staged result without approval leaves the original file available to open.
             }
+            if (FAILED(window.startSnapshotWrite(path, source->saveSnapshot())) ||
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            auto approved = window.snapshotWrite_.get();
+            if (!downloadTargetExists(approved.status) || !approved.staged ||
+                FAILED(window.startSnapshotReplace(std::move(approved.target), std::move(approved.staged))) ||
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
+                FAILED(window.finishSnapshotWrite())) return false;
             if (FAILED(window.startSnapshotRead(path)) ||
                 window.startSnapshotRead(path) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
                 window.snapshotRead_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;

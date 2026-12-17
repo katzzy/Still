@@ -88,7 +88,10 @@ enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
+    struct SnapshotRestore;
+
 public:
+    using PreparedSnapshot = std::unique_ptr<SnapshotRestore>;
     Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
              std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr,
              std::optional<std::wstring> executable = std::nullopt);
@@ -105,6 +108,8 @@ public:
     static bool snapshotsAvailable();
     std::vector<uint8_t> saveSnapshot();
     bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
+    static PreparedSnapshot prepareSnapshot(std::vector<uint8_t> bytes, bool compressHistory);
+    bool openSnapshot(PreparedSnapshot restore, std::wstring name);
     bool loadSnapshotStep();
     bool snapshotLoading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
     bool snapshotIncomplete() const { return snapshotIncomplete_; }
@@ -259,10 +264,13 @@ private:
         std::vector<uint8_t> bytes;
         size_t offset = 0;
         size_t vtEnd = 0;
+        Size size;
+        std::unique_ptr<std::remove_pointer_t<GhosttyTerminal>, decltype(&ghostty_terminal_free)>
+            candidate{nullptr, ghostty_terminal_free};
         std::unique_ptr<std::remove_pointer_t<GhosttySnapshotDecoder>, decltype(&ghostty_snapshot_decoder_free)>
             decoder{nullptr, ghostty_snapshot_decoder_free};
     };
-    std::unique_ptr<SnapshotRestore> snapshotRestore_;
+    PreparedSnapshot snapshotRestore_;
     std::wstring snapshotName_;
     bool readOnly_ = false, snapshotIncomplete_ = false;
     GhosttyTerminal terminal_{};
