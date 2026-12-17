@@ -13,10 +13,10 @@
 namespace still {
 namespace { constexpr size_t ClipboardTextLimit = 2 * 1024 * 1024; }
 
-void Window::copy() {
+void Window::copy(bool commandOutput) {
     if (terminal()) {
         std::string html;
-        const auto text = terminal()->copy(&html);
+        const auto text = terminal()->copy(&html, commandOutput);
         if (!text.empty()) writeClipboard(window_, text, html);
     }
 }
@@ -395,7 +395,7 @@ bool Window::reviewClipboard(std::wstring_view text, bool reading) {
 }
 
 void Window::paste() {
-    if (auto* requester = terminal()) startClipboardRead(*requester);
+    if (auto* requester = terminal(); requester && !requester->readOnly()) startClipboardRead(*requester);
 }
 
 void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {

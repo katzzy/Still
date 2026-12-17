@@ -16,6 +16,7 @@ inline constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, Startup
 inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTimer = 7;
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
+inline constexpr UINT_PTR SnapshotTimer = 11;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -78,6 +79,10 @@ struct WindowInputState {
     std::wstring pressedLink_;
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
+    bool rectangleSelection_ = false;
+    UINT_PTR doubleClickSession_ = 0;
+    DWORD doubleClickTime_ = 0;
+    POINT doubleClickPoint_{};
     std::bitset<256> shortcutKeys_;
     bool imeComposing_ = false;
     UINT_PTR imeSession_ = 0;
@@ -252,7 +257,13 @@ private:
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
                  uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32);
     void releaseKeys();
-    void copy();
+    void copy(bool commandOutput = false);
+    void saveTerminalOutput(OutputRange range);
+    void saveTerminalSnapshot();
+    void openTerminalSnapshot();
+    void advanceTerminalSnapshots();
+    void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
+    std::wstring tabLabel(const Tab& tab) const;
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();

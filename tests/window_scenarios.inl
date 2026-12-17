@@ -2065,8 +2065,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         auto* context = window.popup_.get();
         const PopupMenu shellStyle(window.dpi_, window.config_, ShellChosen);
-        if (!context || !context->window || !context->list || context->items.size() != 3)
-            return require(false, "The terminal context menu opens with three entries");
+        if (!context || !context->window || !context->list || context->items.size() < 8)
+            return require(false, "The terminal context menu offers editing and export actions");
         if (!require(context->commandMessage == TerminalMenuChosen && context->surface == shellStyle.surface &&
                      context->highlight == shellStyle.highlight && context->edge == shellStyle.edge &&
                      context->items[1].enabled,
@@ -2075,14 +2075,17 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.terminal()->select(4 * window.graphics_.cellWidth(), 4 * window.graphics_.cellHeight(), true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         context = window.popup_.get();
-        if (!context || !context->window || !context->list || context->items.size() != 3)
-            return require(false, "The terminal context menu reopens with three entries");
+        if (!context || !context->window || !context->list || context->items.size() < 8)
+            return require(false, "The terminal context menu reopens after the selection is cleared");
         if (!require(!context->items[1].enabled,
                      "The context menu disables Copy without a selection")) return false;
         SendMessageW(context->list, LB_SETCURSEL, 1, 0);
         SendMessageW(context->list, WM_KEYDOWN, VK_RETURN, 0);
         if (!require(context->window, "Activating the disabled Copy entry leaves the context menu open")) return false;
-        SendMessageW(context->list, LB_SETCURSEL, 2, 0);
+        const auto clear = std::ranges::find(context->items, static_cast<WPARAM>(TerminalMenuAction::ClearScreen),
+                                             &PopupMenu::Item::command);
+        if (!require(clear != context->items.end(), "The menu contains Clear Screen")) return false;
+        SendMessageW(context->list, LB_SETCURSEL, clear - context->items.begin(), 0);
         SendMessageW(context->list, WM_KEYDOWN, VK_RETURN, 0);
         MSG menuChoice{};
         if (!require(!context->window && GetFocus() == hwnd &&

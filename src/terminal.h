@@ -85,6 +85,7 @@ enum class PasteResult {
     ClipboardBusy, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
 };
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
+enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
 public:
@@ -98,6 +99,14 @@ public:
     void start();
     void stop();
     bool finished() const { return done_; }
+    bool readOnly() const { return readOnly_; }
+    static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
+    static bool snapshotsAvailable();
+    std::vector<uint8_t> saveSnapshot();
+    bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
+    bool loadSnapshotStep();
+    bool snapshotLoading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
+    bool snapshotIncomplete() const { return snapshotIncomplete_; }
     bool needsCloseConfirmation(ConfirmCloseSurface mode);
     bool shutdownOverdue() const;
     bool reportOverdueShutdown();
@@ -110,6 +119,13 @@ public:
     };
     std::deque<DesktopNotification> takeDesktopNotifications();
     TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
+    struct ProgramSummary {
+        unsigned priority = 0;
+        std::wstring label;
+    };
+    ProgramSummary programSummary();
+    bool takeProgramStatusChange() { return programStatusChanged_.exchange(false); }
+    std::optional<GhosttyTerminalResizeWindowGrid> takeWindowResizeRequest();
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     struct ClipboardWrite {
         std::wstring text;
@@ -155,12 +171,16 @@ public:
     void scrollPage(int direction);
     void scrollTo(double fraction);
     std::wstring webLinkAt(int column, int row);
-    void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0);
+    void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0,
+                bool line = false, bool rectangle = false);
+    void selectAll();
+    bool trackCommandOutput(POINT cell);
+    std::string exportOutput(OutputRange range, GhosttyFormatterFormat format);
     void endSelectionGesture();
     void clearSearch();
     void clearScreen();
     bool hasSelection();
-    std::wstring copy(std::string* html = nullptr);
+    std::wstring copy(std::string* html = nullptr, bool commandOutput = false);
     bool usesKittyPasteEvents();
     PasteResult pasteClipboard(const still::ClipboardReadRequest& clipboard);
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
@@ -199,7 +219,13 @@ private:
     void replyKittyClipboardRead(const GhosttyClipboardRead& request);
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
+    void reportColorSchemeLocked();
+    void updateProgramStatus(const GhosttyTerminalProgramStatus& report);
+    void updateCommandStatus(const GhosttyTerminalSemanticPrompt& event);
+    void settleProgramStatusLocked();
+    void programStatusChanged();
     void clearSearchSelectionLocked();
+    bool commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection);
     void clearScreenLocked();
     struct Size {
         uint16_t columns = 80, rows = 24;
@@ -208,6 +234,7 @@ private:
     };
     bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
+    void wakeScrollbackCompressionLocked();
 
     HWND window_;
     UINT_PTR id_;
@@ -221,6 +248,18 @@ private:
     std::mutex terminalMutex_;
     std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
+    struct SnapshotRestore {
+        GhosttyAllocator allocator{};
+        size_t memoryUsed = 0;
+        std::vector<uint8_t> bytes;
+        size_t offset = 0;
+        size_t vtEnd = 0;
+        std::unique_ptr<std::remove_pointer_t<GhosttySnapshotDecoder>, decltype(&ghostty_snapshot_decoder_free)>
+            decoder{nullptr, ghostty_snapshot_decoder_free};
+    };
+    std::unique_ptr<SnapshotRestore> snapshotRestore_;
+    std::wstring snapshotName_;
+    bool readOnly_ = false, snapshotIncomplete_ = false;
     GhosttyTerminal terminal_{};
     GhosttyRenderState snapshot_{};
     GhosttyRenderStateRowIterator rows_{};
@@ -235,6 +274,7 @@ private:
     GhosttyMouseEncoder mouseEncoder_{};
     GhosttyMouseEvent mouseEvent_{};
     GhosttySelectionGesture selectionGesture_{};
+    GhosttyTrackedGridRef commandCell_{};
     GhosttySelectionGestureEvent selectionPress_{}, selectionDrag_{}, selectionScroll_{};
     std::string needle_;
     bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
@@ -244,7 +284,23 @@ private:
     uint64_t resizeGeneration_ = 0, gridGeneration_ = 0;
     bool resizeMismatch_ = false;
     bool focused_ = false, focusReporting_ = false;
+    std::optional<GhosttyColorScheme> lastColorScheme_;
+    std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
+    struct ProgramRecord {
+        std::string id;
+        GhosttyProgramStatusState state;
+        GhosttyProgramStatusKind kind;
+        int progress;
+        std::wstring title, message;
+    };
+    std::deque<ProgramRecord> programRecords_;
+    GhosttySemanticPromptKind commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
+    std::optional<int32_t> commandExitCode_;
+    std::atomic_bool programStatusChanged_{false};
     bool snapshotBlocked_ = false;
+    std::atomic_bool compressionScheduled_{false};
+    bool compressionUnavailable_ = false;
+    std::optional<uint64_t> compressionActivity_;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     ULONGLONG imageDeadline_ = 0;
     bool ready_ = false;
