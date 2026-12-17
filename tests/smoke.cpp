@@ -1699,40 +1699,41 @@ void testTerminalState(HWND window, const Config& config) {
         scroll.scroll(-1000);
         require(screen(scroll).find(L"line 0") != std::wstring::npos, "Clear Screen preserves scrollback");
     }
-    {
-        Terminal links(window, 7, config, config.directory);
-        require(TerminalTestAccess::resizeGrid(links, 24, 4), "Create a grid for link hit testing");
-        TerminalTestAccess::output(links, "(https://example.test/path).\r\n"
-            "https://\r\nexample.test");
-        require(links.webLinkAt(1, 0) == L"https://example.test/path" &&
-                links.webLinkAt(0, 1) == L"https://example.test/path" &&
-                links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
-                links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
-                "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
-        require(links.frame(POINT{0, 1}).hoveredLink == LinkRange{1, 25} &&
-                !links.frame(POINT{2, 1}).hoveredLink && !links.frame().hoveredLink,
-                "Hover spans the wrapped URL and excludes surrounding punctuation");
-        TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
-            "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
-        require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
-                links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
-                "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
-        require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
-        require(links.frame(POINT{2, 3}).hoveredLink == LinkRange{72, 76} &&
-                !links.frame(POINT{6, 3}).hoveredLink,
-                "Hover spans an OSC 8 label and ignores non-web targets");
-        require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
-        links.scroll(-20);
-        require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
-        TerminalTestAccess::output(links, "\x1b[?1049h\x1b[1;23H\x1b]8;;https://example.test/wide\a"
-            "\xe4\xb8\xad" "ab\x1b]8;;\a");
-        require(links.frame(POINT{23, 0}).hoveredLink == LinkRange{22, 25} &&
-                links.frame(POINT{0, 1}).hoveredLink == LinkRange{22, 25},
-                "A wrapped OSC 8 label highlights from either row, including the trailing half of a wide glyph");
-    }
 }
 
-void testTerminalProtocols(HWND window, const Config& config) {
+void testTerminalLinks(HWND window, const Config& config) {
+    Terminal links(window, 7, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(links, 24, 4), "Create a grid for link hit testing");
+    TerminalTestAccess::output(links, "(https://example.test/path).\r\n"
+        "https://\r\nexample.test");
+    require(links.webLinkAt(1, 0) == L"https://example.test/path" &&
+            links.webLinkAt(0, 1) == L"https://example.test/path" &&
+            links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
+            links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
+            "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
+    require(links.frame(POINT{0, 1}).hoveredLink == LinkRange{1, 25} &&
+            !links.frame(POINT{2, 1}).hoveredLink && !links.frame().hoveredLink,
+            "Hover spans the wrapped URL and excludes surrounding punctuation");
+    TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
+        "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
+    require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
+            links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
+            "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
+    require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
+    require(links.frame(POINT{2, 3}).hoveredLink == LinkRange{72, 76} &&
+            !links.frame(POINT{6, 3}).hoveredLink,
+            "Hover spans an OSC 8 label and ignores non-web targets");
+    require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
+    links.scroll(-20);
+    require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
+    TerminalTestAccess::output(links, "\x1b[?1049h\x1b[1;23H\x1b]8;;https://example.test/wide\a"
+        "\xe4\xb8\xad" "ab\x1b]8;;\a");
+    require(links.frame(POINT{23, 0}).hoveredLink == LinkRange{22, 25} &&
+            links.frame(POINT{0, 1}).hoveredLink == LinkRange{22, 25},
+            "A wrapped OSC 8 label highlights from either row, including the trailing half of a wide glyph");
+}
+
+void testTerminalClipboardAndTitle(HWND window, const Config& config) {
     {
         LaunchProfile profile;
         profile.name = L"Clipboard probe";
@@ -1800,6 +1801,9 @@ void testTerminalProtocols(HWND window, const Config& config) {
         require(!replies.empty() && replies.back().find("Fixture title") != std::string::npos,
                 "An explicit title-report setting permits terminal title queries");
     }
+}
+
+void testTerminalProtocols(HWND window, const Config& config) {
     {
         Terminal input(window, 13, config, config.directory);
         TerminalTestAccess::output(input, "\x1b[?1049h\x1b[?1007h\x1b[?1h");
@@ -2283,6 +2287,8 @@ int wmain(int argc, wchar_t** argv) {
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);
         testTerminalState(window, config);
+        testTerminalLinks(window, config);
+        testTerminalClipboardAndTitle(window, config);
         testTerminalProtocols(window, config);
         testSessionRecovery(window, config, scratch, invalidImage);
         testInputQueueCapacity(window, config);
