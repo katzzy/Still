@@ -1194,17 +1194,16 @@ PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboar
             if (snapshot.text.size() > still::KittyClipboardPayloadLimit) snapshot.text.clear();
             if (clipboard.png.size() <= still::KittyClipboardPayloadLimit - snapshot.text.size())
                 snapshot.png = clipboard.png;
-            std::array<GhosttyString, 2> mimes{};
-            size_t mimeCount = 0;
-            if (!snapshot.text.empty()) mimes[mimeCount++] = vtString("text/plain");
-            if (!snapshot.png.empty()) mimes[mimeCount++] = vtString("image/png");
-            if (mimeCount != 0) {
+            const std::array mimes{vtString("text/plain"), vtString("image/png")};
+            const bool hasText = !snapshot.text.empty();
+            const bool hasPng = !snapshot.png.empty();
+            if (hasText || hasPng) {
                 GhosttyPaste paste{};
                 paste.size = sizeof(paste);
                 paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD;
                 paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
-                paste.mimes = mimes.data();
-                paste.mimes_len = mimeCount;
+                paste.mimes = hasText ? mimes.data() : &mimes.back();
+                paste.mimes_len = hasText && hasPng ? mimes.size() : 1;
                 paste.reader = {[](void* data, GhosttyString mime, GhosttyWriter writer) {
                     const auto& source = *static_cast<const KittyPaste*>(data);
                     const auto& bytes = view(mime) == "text/plain" ? source.text : source.png;
