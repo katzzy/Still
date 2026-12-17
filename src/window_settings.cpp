@@ -1018,12 +1018,18 @@ private:
             else if (response == IDNO) changes.erase(changes.begin() + conflict.index);
             else { setStatus(error); return false; }
         }
+        const auto saveWarning = std::move(error);
         edits.clear();
         if (auto latest = readConfigDocument(configPath(), error)) source = std::move(*latest);
         missingFile = !source.exists;
         rebuild();
         setStatus(L"Settings saved. Applying…");
         requestConfigReload();
+        if (!saveWarning.empty()) {
+            const auto settingsWindow = window;
+            MessageBoxW(settingsWindow, saveWarning.c_str(), L"Settings changed on disk", MB_OK | MB_ICONWARNING);
+            if (!IsWindow(settingsWindow)) return false;
+        }
         return true;
     }
 
