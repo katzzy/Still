@@ -259,6 +259,7 @@ private:
     void copy(bool commandOutput = false);
     void saveTerminalOutput(OutputRange range);
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
+    std::wstring tabLabel(const Tab& tab) const;
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();

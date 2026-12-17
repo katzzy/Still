@@ -107,6 +107,31 @@ bool colorScheme(GhosttyTerminal terminal, GhosttyColorScheme& scheme) {
     return true;
 }
 
+std::wstring statusText(GhosttyString value) {
+    auto bytes = view(value);
+    if (bytes.size() > 384) {
+        size_t length = 384;
+        while ((static_cast<unsigned char>(bytes[length]) & 0xc0) == 0x80) --length;
+        bytes = bytes.substr(0, length);
+    }
+    auto text = widen(bytes);
+    std::erase_if(text, [](wchar_t ch) {
+        return ch < 32 || (ch >= 0x7f && ch <= 0x9f) || ch == 0x061c || ch == 0xfeff ||
+            (ch >= 0x200b && ch <= 0x200f) || (ch >= 0x2028 && ch <= 0x202e) || (ch >= 0x2060 && ch <= 0x206f);
+    });
+    return text;
+}
+
+unsigned programPriority(GhosttyProgramStatusState state) {
+    switch (state) {
+    case GHOSTTY_PROGRAM_STATUS_STATE_ERROR: return 6;
+    case GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED: return 5;
+    case GHOSTTY_PROGRAM_STATUS_STATE_WORKING: return 3;
+    case GHOSTTY_PROGRAM_STATUS_STATE_DONE: return 2;
+    default: return 0;
+    }
+}
+
 std::string formatOutput(GhosttyTerminal terminal, const GhosttySelection& selection, GhosttyFormatterFormat emit) {
     GhosttyFormatter formatter{};
     if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal) != GHOSTTY_SUCCESS) return {};
@@ -200,6 +225,27 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     graphemes.value = true;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    GhosttyTerminalProgramStatusFn programStatus = [](GhosttyTerminal, void* data,
+                                                       const GhosttyTerminalProgramStatus* report) noexcept {
+        auto& self = *static_cast<Terminal*>(data);
+        try { self.updateProgramStatus(*report); }
+        catch (...) { diagnoseException(DiagnosticOperation::ReadOutput, self.id_); }
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, reinterpret_cast<const void*>(programStatus));
+    GhosttyTerminalSemanticPromptFn semanticPrompt = [](GhosttyTerminal, void* data,
+                                                         const GhosttyTerminalSemanticPrompt* event) {
+        static_cast<Terminal*>(data)->updateCommandStatus(*event);
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, reinterpret_cast<const void*>(semanticPrompt));
+    GhosttyTerminalResetFn reset = [](GhosttyTerminal, void* data) {
+        auto& self = *static_cast<Terminal*>(data);
+        self.programRecords_.clear();
+        self.commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
+        self.commandExitCode_.reset();
+        self.windowResizeRequest_.reset();
+        self.programStatusChanged();
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void*>(reset));
     GhosttyTerminalColorSchemeFn scheme = [](GhosttyTerminal term, void*, GhosttyColorScheme* reply) {
         return colorScheme(term, *reply);
     };
@@ -575,6 +621,7 @@ void Terminal::finish(std::wstring status, RecoveryAction recovery) {
         std::lock_guard lock(terminalMutex_);
         status_ = std::move(status);
         recovery_ = recovery;
+        settleProgramStatusLocked();
     }
     stopWriter();
 }
@@ -735,6 +782,90 @@ std::optional<GhosttyTerminalResizeWindowGrid> Terminal::takeWindowResizeRequest
     if (!config_.allowWindowResize) return {};
     std::lock_guard lock(terminalMutex_);
     return std::exchange(windowResizeRequest_, std::nullopt);
+}
+
+void Terminal::programStatusChanged() {
+    if (!programStatusChanged_.exchange(true)) notify();
+}
+
+void Terminal::updateProgramStatus(const GhosttyTerminalProgramStatus& report) {
+    constexpr size_t maxRecords = 128;
+    const auto id = view(report.id);
+    if (report.state == GHOSTTY_PROGRAM_STATUS_STATE_CLEAR) {
+        const auto count = std::erase_if(programRecords_, [&](const ProgramRecord& record) {
+            return id.empty() || record.id == id ||
+                (record.id.starts_with(id) && record.id.size() > id.size() && record.id[id.size()] == '/');
+        });
+        if (count) programStatusChanged();
+        return;
+    }
+    ProgramRecord record{std::string(id), report.state, report.kind, report.progress,
+                         statusText(report.title), statusText(report.message)};
+    std::erase_if(programRecords_, [&](const ProgramRecord& old) { return old.id == record.id; });
+    if (programRecords_.size() == maxRecords) programRecords_.pop_front();
+    programRecords_.push_back(std::move(record));
+    programStatusChanged();
+}
+
+void Terminal::settleProgramStatusLocked() {
+    const auto count = std::erase_if(programRecords_, [](const ProgramRecord& record) {
+        return record.state != GHOSTTY_PROGRAM_STATUS_STATE_DONE && record.state != GHOSTTY_PROGRAM_STATUS_STATE_ERROR;
+    });
+    if (count) programStatusChanged();
+}
+
+void Terminal::updateCommandStatus(const GhosttyTerminalSemanticPrompt& event) {
+    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START) {
+        if (event.prompt_kind != GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY) return;
+        settleProgramStatusLocked();
+    }
+    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) commandExitCode_.reset();
+    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END)
+        commandExitCode_ = event.has_exit_code ? std::optional<int32_t>(event.exit_code) : std::nullopt;
+    if (commandStage_ != event.kind || event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+        commandStage_ = event.kind;
+        programStatusChanged();
+    }
+}
+
+Terminal::ProgramSummary Terminal::programSummary() {
+    std::lock_guard lock(terminalMutex_);
+    ProgramSummary summary;
+    if (commandExitCode_ && *commandExitCode_ != 0)
+        summary = {4, L"Command exited " + std::to_wstring(*commandExitCode_)};
+    else if (commandStage_ == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END && commandExitCode_)
+        summary = {1, L"Command completed"};
+    else if (!done_ && commandStage_ == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START)
+        summary = {1, L"Command running"};
+    const ProgramRecord* best = nullptr;
+    auto priority = summary.priority;
+    for (auto iter = programRecords_.rbegin(); iter != programRecords_.rend(); ++iter) {
+        const auto candidate = programPriority(iter->state);
+        if (candidate > priority) {
+            priority = candidate;
+            best = &*iter;
+        }
+    }
+    if (!best) return summary;
+    std::wstring label;
+    switch (best->state) {
+    case GHOSTTY_PROGRAM_STATUS_STATE_ERROR: label = L"Program error"; break;
+    case GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED:
+        switch (best->kind) {
+        case GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION: label = L"Permission requested"; break;
+        case GHOSTTY_PROGRAM_STATUS_KIND_QUESTION: label = L"Question pending"; break;
+        case GHOSTTY_PROGRAM_STATUS_KIND_AUTH: label = L"Authentication requested"; break;
+        default: label = L"Program waiting"; break;
+        }
+        break;
+    case GHOSTTY_PROGRAM_STATUS_STATE_WORKING: label = L"Program working"; break;
+    case GHOSTTY_PROGRAM_STATUS_STATE_DONE: label = L"Program completed"; break;
+    default: break;
+    }
+    if (best->progress >= 0) label += L" " + std::to_wstring(best->progress) + L"%";
+    if (!best->title.empty()) label += L" · " + best->title;
+    if (!best->message.empty()) label += L" · " + best->message;
+    return {priority, std::move(label)};
 }
 
 std::wstring Terminal::title() {
