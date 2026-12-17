@@ -402,7 +402,8 @@ void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPoli
     if (clipboardRead_ || (clipboardReviewActive_ && policy != ClipboardPolicy::Allow)) return;
     std::shared_ptr<ClipboardReadRequest> request;
     try {
-        request = readClipboardAsync(policy ? OscClipboardTextLimit : ClipboardTextLimit);
+        request = readClipboardAsync(policy ? OscClipboardTextLimit : ClipboardTextLimit,
+                                     !policy && requester.usesKittyPasteEvents());
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage, requester.id());
     }
@@ -491,13 +492,12 @@ void Window::completePaste() {
         showPasteResult(PasteResult::ClipboardUnavailable);
         return;
     }
-    auto text = std::move(request.text);
-    auto result = terminal()->pasteClipboard(request.result, text);
+    auto result = terminal()->pasteClipboard(request);
     if (result == PasteResult::NeedsConfirmation) {
-        if (!reviewPaste(owner, text, config_, points_) || !ownsWindow(owner, this)) return;
+        if (!reviewPaste(owner, request.text, config_, points_) || !ownsWindow(owner, this)) return;
         auto* requester = focusedSession(pending.session);
         if (!requester) return;
-        result = requester->paste(text, true);
+        result = requester->paste(request.text, true);
     }
     showPasteResult(result);
 }

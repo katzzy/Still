@@ -51,7 +51,32 @@ std::string clipboardHtml(std::string_view html) {
     return result;
 }
 
-ClipboardRead readText(size_t limit, std::wstring& text, DWORD& sequence) {
+std::string readPng(UINT format) {
+    const auto memory = GetClipboardData(format);
+    if (!memory) return {};
+    const auto size = std::min<size_t>(GlobalSize(memory), KittyClipboardPayloadLimit);
+    const auto* data = static_cast<const char*>(GlobalLock(memory));
+    if (!data) return {};
+    GlobalUnlocker unlock{memory};
+    const std::string_view bytes(data, size);
+    constexpr std::string_view signature = "\x89PNG\r\n\x1a\n";
+    if (!bytes.starts_with(signature)) return {};
+    size_t offset = signature.size();
+    // GlobalSize includes allocator padding. Copy only through the PNG end chunk.
+    while (size - offset >= 12) {
+        size_t length = 0;
+        for (const char byte : bytes.substr(offset, 4))
+            length = (length << 8) | static_cast<unsigned char>(byte);
+        if (length > size - offset - 12) break;
+        const auto type = bytes.substr(offset + 4, 4);
+        offset += length + 12;
+        if (type == "IEND") return length == 0 ? std::string(bytes.substr(0, offset)) : std::string{};
+    }
+    return {};
+}
+
+ClipboardRead readClipboardData(size_t limit, bool includePng, ClipboardReadRequest& request) {
+    auto& sequence = request.sequence;
     if (!OpenClipboard(nullptr)) return ClipboardRead::Busy;
     ClipboardScope clipboard;
     if (sequence != GetClipboardSequenceNumber()) return ClipboardRead::Unavailable;
@@ -59,9 +84,11 @@ ClipboardRead readText(size_t limit, std::wstring& text, DWORD& sequence) {
         DWORD& value;
         ~SaveSequence() { value = GetClipboardSequenceNumber(); }
     } saveSequence{sequence};
-    const auto noText = [] {
+    const UINT pngFormat = RegisterClipboardFormatW(L"PNG");
+    if (includePng && pngFormat && IsClipboardFormatAvailable(pngFormat)) request.png = readPng(pngFormat);
+    const auto noText = [pngFormat] {
         if (IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB) ||
-            IsClipboardFormatAvailable(CF_BITMAP) || IsClipboardFormatAvailable(RegisterClipboardFormatW(L"PNG")))
+            IsClipboardFormatAvailable(CF_BITMAP) || (pngFormat && IsClipboardFormatAvailable(pngFormat)))
             return ClipboardRead::Image;
         return ClipboardRead::Unavailable;
     };
@@ -74,21 +101,21 @@ ClipboardRead readText(size_t limit, std::wstring& text, DWORD& sequence) {
     const auto* end = std::find(buffer, buffer + size, L'\0');
     if (end == buffer + size) return ClipboardRead::TooLarge;
     if (end == buffer) return noText();
-    text.assign(buffer, end);
+    request.text.assign(buffer, end);
     return ClipboardRead::Success;
 }
 }
 
-std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit) {
+std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit, bool includePng) {
     // Windows may wait for a delayed clipboard owner. Bound both UI wait and worker count.
     static constinit std::atomic_flag busy{};
     if (busy.test_and_set()) return {};
     try {
         auto request = std::make_shared<ClipboardReadRequest>();
         request->sequence = GetClipboardSequenceNumber();
-        std::thread([request, limit] {
+        std::thread([request, limit, includePng] {
             try {
-                request->result = readText(limit, request->text, request->sequence);
+                request->result = readClipboardData(limit, includePng, *request);
             } catch (...) {
                 request->result = ClipboardRead::Unavailable;
             }
