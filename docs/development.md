@@ -132,6 +132,8 @@ The window owns snapshot tabs and consumes file job results. Snapshot file worke
 
 Snapshot restore shares a 768 MiB process budget across pending file buffers, Ghostty allocations and Still-owned image pixel buffers. Reservations follow the allocations through worker handoff and frame publication. The file and per-decoder limits also apply. Live scrollback, snapshot encoding buffers and renderer allocations have their own limits.
 
+The output reader preserves protocol order while a media job is valid. Resizing or stopping a session invalidates the job and lets output continue without waiting for the native decoder to return. A decoder still holds its process-wide slot until it exits.
+
 ## Measure startup and rendering
 
 Build Release and run from the repository root in an interactive Windows desktop session. Keep the terminal on the same monitor and keep the comparison windows unobstructed. [Published measurements in English](performance.md) · [简体中文](performance.zh-CN.md)

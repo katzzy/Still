@@ -315,7 +315,8 @@ private:
     Frame frame_;
     uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
-    uint64_t resizeGeneration_ = 0, gridGeneration_ = 0;
+    uint64_t resizeGeneration_ = 0;
+    std::atomic_uint64_t gridGeneration_{0};
     bool resizeMismatch_ = false;
     bool focused_ = false, focusReporting_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;
