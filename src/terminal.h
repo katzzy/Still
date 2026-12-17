@@ -85,6 +85,7 @@ enum class PasteResult {
     ClipboardBusy, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
 };
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
+enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
 public:
@@ -155,12 +156,16 @@ public:
     void scrollPage(int direction);
     void scrollTo(double fraction);
     std::wstring webLinkAt(int column, int row);
-    void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0);
+    void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0,
+                bool line = false, bool rectangle = false);
+    void selectAll();
+    bool trackCommandOutput(POINT cell);
+    std::string exportOutput(OutputRange range, GhosttyFormatterFormat format);
     void endSelectionGesture();
     void clearSearch();
     void clearScreen();
     bool hasSelection();
-    std::wstring copy(std::string* html = nullptr);
+    std::wstring copy(std::string* html = nullptr, bool commandOutput = false);
     bool usesKittyPasteEvents();
     PasteResult pasteClipboard(const still::ClipboardReadRequest& clipboard);
     PasteResult paste(std::wstring_view text, bool allowUnsafe);
@@ -200,6 +205,7 @@ private:
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
     void clearSearchSelectionLocked();
+    bool commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection);
     void clearScreenLocked();
     struct Size {
         uint16_t columns = 80, rows = 24;
@@ -235,6 +241,7 @@ private:
     GhosttyMouseEncoder mouseEncoder_{};
     GhosttyMouseEvent mouseEvent_{};
     GhosttySelectionGesture selectionGesture_{};
+    GhosttyTrackedGridRef commandCell_{};
     GhosttySelectionGestureEvent selectionPress_{}, selectionDrag_{}, selectionScroll_{};
     std::string needle_;
     bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;

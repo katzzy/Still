@@ -350,6 +350,20 @@ void testUnicodeSelection(HWND window, const Config& config) {
     term.select(0, -16, false, false, -1);
     require(term.frame().scrollbar.offset + 1 == bottom && term.copy() == L"line 1\nline 2\nline 3",
             "Dragging above the pane scrolls one row and extends the selection into history");
+    term.endSelectionGesture();
+    term.selectAll();
+    require(term.copy().find(sample) != std::wstring::npos && term.copy().find(L"line 6") != std::wstring::npos,
+            "Select All reaches the retained history and current output");
+    const auto exported = term.exportOutput(OutputRange::Selection, GHOSTTY_FORMATTER_FORMAT_HTML);
+    require(exported.find("&lt;&amp;&gt;") != std::string::npos && exported.find("line 6") != std::string::npos,
+            "Export formats the selected history as escaped HTML");
+    term.scroll(100);
+    term.select(0, 0, true);
+    term.select(3 * 8, 16, false, false, 0, false, true);
+    require(term.copy() == L"line\nline", "Rectangular drag copies matching columns from each row");
+    term.endSelectionGesture();
+    term.select(2 * 8, 16, true, false, 0, true);
+    require(term.copy() == L"line 3", "A line gesture selects the full row");
 }
 
 int runInputProbe() {

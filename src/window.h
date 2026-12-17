@@ -78,6 +78,10 @@ struct WindowInputState {
     std::wstring pressedLink_;
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
+    bool rectangleSelection_ = false;
+    UINT_PTR doubleClickSession_ = 0;
+    DWORD doubleClickTime_ = 0;
+    POINT doubleClickPoint_{};
     std::bitset<256> shortcutKeys_;
     bool imeComposing_ = false;
     UINT_PTR imeSession_ = 0;
@@ -252,7 +256,8 @@ private:
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
                  uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32);
     void releaseKeys();
-    void copy();
+    void copy(bool commandOutput = false);
+    void saveTerminalOutput(OutputRange range);
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
