@@ -486,8 +486,38 @@ void Terminal::run() {
         }
         notify();
         HANDLE events[]{process.get(), control_};
+        constexpr DWORD compressionStepInterval = 250;
+        constexpr DWORD compressionIdleInterval = 1500;
+        bool watchCompression = config_.scrollbackCompression;
+        bool compressionComplete = false;
+        std::optional<uint64_t> compressionActivity;
+        ULONGLONG compressionIdleSince = 0;
         while (!stopping_ && !ioFailed_) {
-            const auto result = WaitForMultipleObjects(2, events, FALSE, INFINITE);
+            const auto result = WaitForMultipleObjects(2, events, FALSE,
+                watchCompression ? compressionStepInterval : INFINITE);
+            if (result == WAIT_TIMEOUT) {
+                std::unique_lock lock(terminalMutex_, std::try_to_lock);
+                if (!lock || stopping_ || snapshotBlocked_) continue;
+                uint64_t activity = 0;
+                if (ghostty_terminal_compression_activity(terminal_, &activity) != GHOSTTY_SUCCESS) {
+                    watchCompression = false;
+                    continue;
+                }
+                const auto now = GetTickCount64();
+                if (compressionActivity != activity) {
+                    compressionActivity = activity;
+                    compressionIdleSince = now;
+                    compressionComplete = false;
+                } else if (!compressionComplete && now - compressionIdleSince >= compressionIdleInterval) {
+                    GhosttyTerminalCompressionResult step{};
+                    const auto compressed = ghostty_terminal_compress(terminal_,
+                        GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL, &step);
+                    watchCompression = compressed == GHOSTTY_SUCCESS &&
+                        step != GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
+                    compressionComplete = step == GHOSTTY_TERMINAL_COMPRESSION_RESULT_COMPLETE;
+                }
+                continue;
+            }
             if (result == WAIT_FAILED) {
                 const auto waitError = GetLastError();
                 waitError_ = waitError;

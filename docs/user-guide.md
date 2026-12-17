@@ -129,6 +129,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 | `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | Hex RGB colors |
 | `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
+| `scrollback-lines` | `0` | Additional history limit per session, with `0` meaning no line limit. Old history is removed by whole pages. |
+| `scrollback-compression` | `off` | Set to `on` to compress eligible history while new sessions are idle. |
 | `shortcut-style` | `mac` | `mac`, `windows`, or `tui` |
 | `bell` | `on` | Set to `off` to disable the background-tab marker. |
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
@@ -139,6 +141,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
 | `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
 | `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
+| `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
+| `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
 
 ### Choose settings at installation

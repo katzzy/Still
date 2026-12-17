@@ -182,6 +182,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     } while (!extraScrollbackUsed.compare_exchange_weak(available, available + extraScrollback_));
     const auto scrollback = MinimumScrollback + extraScrollback_;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
+    if (config.scrollbackLines)
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &config.scrollbackLines);
     const bool defaultCursorBlink = true;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &defaultCursorBlink);
     const GhosttyTerminalModeConfig initialCursorBlink{GHOSTTY_MODE_CURSOR_BLINKING, true};
