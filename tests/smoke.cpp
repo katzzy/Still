@@ -24,6 +24,11 @@ struct TerminalTestAccess {
         return TerminalGraphics::runImageJob(terminal, lock, std::move(work));
     }
     static unsigned activeImageJobs() { return TerminalGraphics::imageJobs_.load(); }
+    static uint64_t historyRows(Terminal& terminal) {
+        uint64_t rows = 0;
+        ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
+        return rows;
+    }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
         terminal.failResizeAttempts_ = attempts;
@@ -366,6 +371,15 @@ void testUnicodeSelection(HWND window, const Config& config) {
     grid.endSelectionGesture();
     grid.select(2 * 8, 16, true, false, 0, true);
     require(grid.copy() == L"ABCDEFGH", "A line gesture selects the full row");
+    Terminal command(window, 25, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(command, 30, 6), "Resize grid for semantic command selection");
+    TerminalTestAccess::output(command, "\x1b]133;P;k=i\x07prompt> \x1b]133;B\x07test-command\r\n"
+        "\x1b]133;C\x07" "first output\r\nsecond output\r\n"
+        "\x1b]133;D;0\x07\x1b]133;P;k=i\x07prompt> \x1b]133;B\x07");
+    require(command.trackCommandOutput({1, 1}), "The clicked cell resolves to a command's output");
+    const auto output = narrow(command.copy(nullptr, true));
+    require(output == "first output\nsecond output",
+            ("Copy This Command's Output omits command text and adjacent prompts. Actual bytes: [" + output + "]").c_str());
 }
 
 void testTerminalReports(HWND window, Config config) {
@@ -410,8 +424,28 @@ void testProgramStatus(HWND window, const Config& config) {
     require(term.programSummary().label == L"Command running", "Clearing a task also clears its descendants");
     feed("\x1b]133;D;7\x07\x1b]133;P;k=i\x07");
     require(term.programSummary().label == L"Command exited 7", "A new prompt preserves the last command failure");
+    feed("\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;P;k=i\x07");
+    require(term.programSummary().label == L"Command completed", "A successful command replaces the previous failure");
     feed("\x1b" "c");
     require(term.programSummary().label.empty(), "A full reset removes status from the previous terminal state");
+}
+
+void testScrollbackLineLimit(HWND window, Config config) {
+    config.scrollback = 64 * 1024 * 1024;
+    config.scrollbackLines = 0;
+    Terminal unlimited(window, 26, config, config.directory);
+    config.scrollbackLines = 100;
+    Terminal limited(window, 27, config, config.directory);
+    const std::string_view line = "The line cap should trim whole pages of terminal history.\r\n";
+    std::string stream;
+    for (unsigned count = 0; count < 4000; ++count) stream += line;
+    TerminalTestAccess::output(unlimited, stream);
+    TerminalTestAccess::output(limited, stream);
+    require(TerminalTestAccess::historyRows(unlimited) > 3000 &&
+            TerminalTestAccess::historyRows(limited) < 2000 &&
+            limited.exportOutput(OutputRange::Viewport, GHOSTTY_FORMATTER_FORMAT_PLAIN).find(line.substr(0, 20))
+                != std::string::npos,
+            "The line limit trims whole historical pages without losing current output");
 }
 
 int runInputProbe() {
@@ -775,6 +809,42 @@ void testInlineMedia(HWND window, const Config& config) {
         const auto images = session.frame().images();
         return !images.empty() && images[0].pixels != first;
     }, "The inline video plays without additional terminal output");
+}
+
+void testTerminalSnapshot(HWND window, const Config& config) {
+    if (!Terminal::snapshotsAvailable()) return;
+    Terminal source(window, 21, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(source, 24, 5), "Resize grid for snapshot fixture");
+    TerminalTestAccess::output(source, "history marker\r\nline one\r\nline two\r\nline three\r\nline four\r\n"
+        "\x1b[2;2H\x90" "0;1q\"1;1;9;2#2;1;120;50;100!9@\x9c"
+        "\x1b[5;1H\x1b[31mvisible marker\x1b[0m");
+    const auto before = source.frame().images();
+    require(before.size() == 1 && before.front().inlineImage, "The snapshot fixture has a Still-owned Sixel image");
+    auto bytes = source.saveSnapshot();
+    require(!bytes.empty(), "A stable terminal produces a bounded snapshot");
+    Terminal restored(window, 22, config, config.directory);
+    require(restored.openSnapshot(bytes, L"test.stillsnapshot") && restored.readOnly(),
+            "Opening a snapshot publishes a read-only terminal");
+    require(restored.exportOutput(OutputRange::Viewport, GHOSTTY_FORMATTER_FORMAT_PLAIN).find("visible marker")
+            != std::string::npos, "The screen is available before loading historical pages");
+    while (restored.loadSnapshotStep()) {}
+    require(!restored.snapshotIncomplete() &&
+            restored.exportOutput(OutputRange::History, GHOSTTY_FORMATTER_FORMAT_PLAIN).find("history marker")
+                != std::string::npos, "Incremental restore completes and preserves scrollback");
+    const auto after = restored.frame().images();
+    require(after.size() == before.size() && after.front().column == before.front().column &&
+            after.front().row == before.front().row && after.front().pixels->bgra == before.front().pixels->bgra,
+            "Snapshot restore preserves Sixel placement and pixels");
+    require(restored.paste(L"text", true) == PasteResult::Unavailable, "A restored snapshot accepts no process input");
+    bytes.pop_back();
+    Terminal incomplete(window, 23, config, config.directory);
+    require(incomplete.openSnapshot(bytes, L"incomplete.stillsnapshot"), "An intact screen can open with a damaged tail");
+    while (incomplete.loadSnapshotStep()) {}
+    require(incomplete.snapshotIncomplete() && incomplete.saveSnapshot().empty(),
+            "A malformed image tail leaves a visible incomplete snapshot");
+    bytes[0] = 0;
+    Terminal invalid(window, 24, config, config.directory);
+    require(!invalid.openSnapshot(std::move(bytes), L"invalid.stillsnapshot"), "Invalid container signatures are rejected");
 }
 
 void testKittyExtensions(HWND window, const Config& config, const std::filesystem::path& scratch) {
@@ -2207,6 +2277,8 @@ int wmain(int argc, wchar_t** argv) {
         testUnicodeSelection(window, config);
         testTerminalReports(window, config);
         testProgramStatus(window, config);
+        testScrollbackLineLimit(window, config);
+        testTerminalSnapshot(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);

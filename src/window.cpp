@@ -125,7 +125,9 @@ static void showDesktopNotification(HWND window, const Terminal::DesktopNotifica
         if (!SetTimer(window, DesktopNotificationTimer, 30000, nullptr)) clearDesktopNotification(window);
     }
 }
-enum class TerminalMenuAction : WPARAM { Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen };
+enum class TerminalMenuAction : WPARAM {
+    Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen, SaveSnapshot, OpenSnapshot,
+};
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
 constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
@@ -572,6 +574,119 @@ void Window::saveTerminalOutput(OutputRange range) {
         MessageBoxW(window_, L"Could not save the requested terminal output.", L"Still Terminal", MB_OK | MB_ICONERROR);
 }
 
+void Window::saveTerminalSnapshot() {
+    if (!terminal()) return;
+    const auto session = terminal()->id();
+    DialogApartment apartment;
+    const auto save = [&]() -> HRESULT {
+        if (FAILED(apartment.result)) return apartment.result;
+        Microsoft::WRL::ComPtr<IFileSaveDialog> dialog;
+        auto result = CoCreateInstance(__uuidof(FileSaveDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        if (FAILED(result)) return result;
+        constexpr COMDLG_FILTERSPEC type{L"Still snapshot (*.stillsnapshot)", L"*.stillsnapshot"};
+        if (FAILED(result = dialog->SetFileTypes(1, &type)) ||
+            FAILED(result = dialog->SetDefaultExtension(L"stillsnapshot")) ||
+            FAILED(result = dialog->SetTitle(L"Save terminal snapshot")) ||
+            FAILED(result = dialog->SetFileName(L"terminal")) ||
+            FAILED(result = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR |
+                                               FOS_NOREADONLYRETURN)) ||
+            FAILED(result = dialog->Show(window_))) return result;
+        std::wstring path;
+        if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
+        if (!terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        const auto bytes = terminal()->saveSnapshot();
+        if (bytes.empty()) return HRESULT_FROM_WIN32(ERROR_NO_DATA);
+        return commitTerminalDownload(path, bytes, [&] {
+            const auto message = L"Replace the existing file?\n\n" + path;
+            return MessageBoxW(window_, message.c_str(), L"Save terminal snapshot",
+                               MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+        });
+    };
+    const auto result = save();
+    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        MessageBoxW(window_, L"Could not save the terminal snapshot.", L"Still Terminal", MB_OK | MB_ICONERROR);
+}
+
+void Window::openTerminalSnapshot() {
+    DialogApartment apartment;
+    const auto open = [&]() -> HRESULT {
+        if (FAILED(apartment.result)) return apartment.result;
+        Microsoft::WRL::ComPtr<IFileOpenDialog> dialog;
+        auto result = CoCreateInstance(__uuidof(FileOpenDialog), nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+        if (FAILED(result)) return result;
+        constexpr COMDLG_FILTERSPEC type{L"Still snapshot (*.stillsnapshot)", L"*.stillsnapshot"};
+        if (FAILED(result = dialog->SetFileTypes(1, &type)) ||
+            FAILED(result = dialog->SetTitle(L"Open terminal snapshot")) ||
+            FAILED(result = dialog->SetOptions(FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_NOCHANGEDIR)) ||
+            FAILED(result = dialog->Show(window_))) return result;
+        std::wstring path;
+        if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
+        if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
+        Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                                    FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
+        if (!file) return HRESULT_FROM_WIN32(GetLastError());
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx(file.get(), &size)) return HRESULT_FROM_WIN32(GetLastError());
+        if (size.QuadPart <= 0 || size.QuadPart > static_cast<LONGLONG>(Terminal::SnapshotFileLimit))
+            return HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE);
+        try {
+            std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
+            size_t offset = 0;
+            while (offset < bytes.size()) {
+                DWORD read = 0;
+                if (!ReadFile(file.get(), bytes.data() + offset,
+                              static_cast<DWORD>(std::min<size_t>(1024 * 1024, bytes.size() - offset)),
+                              &read, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+                if (!read) return HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
+                offset += read;
+            }
+            auto root = pane(config_.directory, config_.shell);
+            auto* leaf = root.get();
+            auto& session = *leaf->terminal;
+            if (!session.openSnapshot(std::move(bytes), path.substr(path.find_last_of(L"\\/") + 1)))
+                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+            if (!SetTimer(window_, SnapshotTimer, 15, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+            beginSessionSwitch();
+            sessions_.tabs_.push_back({std::move(root), leaf, session.id()});
+            sessions_.active_ = sessions_.tabs_.size() - 1;
+            layout();
+            finishSessionSwitch();
+        } catch (...) {
+            diagnoseException(DiagnosticOperation::Snapshot, 0);
+            return E_OUTOFMEMORY;
+        }
+        return S_OK;
+    };
+    const auto result = open();
+    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+        MessageBoxW(window_, L"Could not open the terminal snapshot. Check its size and Still version.",
+                    L"Still Terminal", MB_OK | MB_ICONERROR);
+}
+
+void Window::advanceTerminalSnapshots() {
+    bool pending = false;
+    bool changed = false;
+    bool completed = false;
+    for (auto& tab : sessions_.tabs_) {
+        visitLeaves(*tab.root, [&](Pane& pane) {
+            if (!pane.terminal->snapshotLoading()) return;
+            changed = true;
+            const auto started = GetTickCount64();
+            do {
+                if (!pane.terminal->loadSnapshotStep()) {
+                    completed = true;
+                    return;
+                }
+            } while (GetTickCount64() - started < 4);
+            pending = true;
+        });
+    }
+    if (!pending) KillTimer(window_, SnapshotTimer);
+    if (completed) layout();
+    if (changed) redraw();
+}
+
 void Window::openShellMenu() {
     if (popup_ && popup_->window) {
         const bool shellMenu = popup_->commandMessage == ShellChosen;
@@ -650,7 +765,7 @@ void Window::openTerminalMenu(POINT screenPoint) {
     SetFocus(window_);
 
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(pane->terminal->id()));
-    popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste));
+    popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste), false, !pane->terminal->readOnly());
     popup->append(L"Copy", static_cast<WPARAM>(TerminalMenuAction::Copy), false, pane->terminal->hasSelection());
     popup->append(L"Select All", static_cast<WPARAM>(TerminalMenuAction::SelectAll));
     popup->append(L"Copy This Command's Output", static_cast<WPARAM>(TerminalMenuAction::CopyCommand),
@@ -659,7 +774,12 @@ void Window::openTerminalMenu(POINT screenPoint) {
     popup->append(L"Save Selection…", static_cast<WPARAM>(TerminalMenuAction::SaveSelection),
                   false, pane->terminal->hasSelection());
     popup->append(L"Save History…", static_cast<WPARAM>(TerminalMenuAction::SaveHistory));
-    popup->append(L"Clear Screen", static_cast<WPARAM>(TerminalMenuAction::ClearScreen));
+    popup->append(L"Clear Screen", static_cast<WPARAM>(TerminalMenuAction::ClearScreen), false, !pane->terminal->readOnly());
+    if (Terminal::snapshotsAvailable()) {
+        popup->append(L"Save Snapshot…", static_cast<WPARAM>(TerminalMenuAction::SaveSnapshot),
+                      false, !pane->terminal->snapshotLoading() && !pane->terminal->snapshotIncomplete());
+        popup->append(L"Open Snapshot…", static_cast<WPARAM>(TerminalMenuAction::OpenSnapshot));
+    }
     if (popup->show(window_, screenPoint, L"Terminal Context Menu")) popup_ = std::move(popup);
 }
 
@@ -993,6 +1113,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         case TerminalMenuAction::SaveScreen: saveTerminalOutput(OutputRange::Viewport); break;
         case TerminalMenuAction::SaveSelection: saveTerminalOutput(OutputRange::Selection); break;
         case TerminalMenuAction::SaveHistory: saveTerminalOutput(OutputRange::History); break;
+        case TerminalMenuAction::SaveSnapshot: saveTerminalSnapshot(); break;
+        case TerminalMenuAction::OpenSnapshot: openTerminalSnapshot(); break;
         case TerminalMenuAction::ClearScreen:
             resetSearch();
             terminal()->clearScreen();
@@ -1263,6 +1385,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 if (auto result = terminal()->advanceSearch()) showSearchResult(std::move(result));
             }
             else resetSearch();
+        } else if (wparam == SnapshotTimer) {
+            advanceTerminalSnapshots();
         } else if (wparam == ReapTimer) {
             reapSessions();
         }
