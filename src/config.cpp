@@ -170,6 +170,9 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             } else if (same(key, L"scrollback-mib")) {
                 const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
                 valid = parsed >= 1 && parsed <= 128;
+            } else if (same(key, L"scrollback-lines")) {
+                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
+                valid = parsed >= 0 && parsed <= 1000000;
             } else if (same(key, L"foreground") || same(key, L"background")) valid = color(value, UINT32_MAX) != UINT32_MAX;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
@@ -181,7 +184,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
                      same(key, L"kitty-image-previews") || same(key, L"shell-integration") ||
                      same(key, L"shell-integration-cursor") || same(key, L"title-report") ||
-                     same(key, L"check-for-updates") || same(key, L"allow-window-resize"))
+                     same(key, L"check-for-updates") || same(key, L"allow-window-resize") ||
+                     same(key, L"scrollback-compression"))
                 valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
                 error = L"Invalid value for [terminal] " + key + L".";
@@ -198,6 +202,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     applyAppearance(config, terminal);
     config.scrollback = static_cast<size_t>(number(setting(L"scrollback-mib"),
                                                    static_cast<long>(config.scrollback / MiB), 1, 128)) * MiB;
+    config.scrollbackLines = static_cast<size_t>(number(setting(L"scrollback-lines"), 0, 0, 1000000));
+    config.scrollbackCompression = same(setting(L"scrollback-compression"), L"on");
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
         config.shortcutStyle = ShortcutStyle::Windows;
     if (_wcsicmp(setting(L"shortcut-style").c_str(), L"tui") == 0)

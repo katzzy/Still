@@ -129,6 +129,8 @@ EDITOR=notepad.exe
 | `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
 | `background` / `foreground` | `#15171b` / `#e2e4e9` | 十六进制 RGB 颜色 |
 | `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |
+| `scrollback-lines` | `0` | 每个会话的额外历史行数上限。设为 `0` 时不限制行数。旧历史按整页淘汰。 |
+| `scrollback-compression` | `off` | 设为 `on` 后，新会话空闲时会压缩可压缩的历史。 |
 | `shortcut-style` | `mac` | `mac`、`windows` 或 `tui` |
 | `bell` | `on` | 设为 `off` 可关闭后台标签页的提示标记。 |
 | `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
@@ -139,6 +141,8 @@ EDITOR=notepad.exe
 | `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
 | `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
 | `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |
+| `allow-window-resize` | `off` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
+| `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [后台更新检查与发布渠道](#更新) |
 
 ### 在安装时选择偏好

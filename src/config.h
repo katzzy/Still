@@ -49,6 +49,8 @@ struct SessionConfig {
     std::wstring bash;
     std::wstring directory;
     size_t scrollback = 16 * 1024 * 1024;
+    size_t scrollbackLines = 0;
+    bool scrollbackCompression = false;
     bool scrollOnInput = true;
     bool kittyImagePreviews = true;
     bool shellIntegration = true;
