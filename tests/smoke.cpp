@@ -30,6 +30,11 @@ struct TerminalTestAccess {
         return rows;
     }
     static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
+    static auto reserveSnapshotMemory(size_t length) {
+        Terminal::SnapshotMemory memory;
+        if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
+        return memory;
+    }
     static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
         terminal.failResizeAttempts_ = attempts;
@@ -823,6 +828,18 @@ void testTerminalSnapshot(HWND window, const Config& config) {
     require(before.size() == 1 && before.front().inlineImage, "The snapshot fixture has a Still-owned Sixel image");
     auto bytes = source.saveSnapshot();
     require(!bytes.empty(), "A stable terminal produces a bounded snapshot");
+    {
+        auto existing = TerminalTestAccess::reserveSnapshotMemory(Terminal::SnapshotProcessLimit - bytes.size());
+        auto pending = Terminal::allocateSnapshotBuffer(bytes.size());
+        require(pending && !Terminal::allocateSnapshotBuffer(1),
+                "A pending file and the existing snapshots share the process budget");
+        std::ranges::copy(bytes, pending->bytes.begin());
+        HRESULT status = S_OK;
+        require(!Terminal::prepareSnapshot(std::move(*pending), config.scrollbackCompression, status) &&
+                status == E_OUTOFMEMORY, "The decoder reports a full shared budget");
+        require(Terminal::allocateSnapshotBuffer(bytes.size()).has_value(),
+                "A failed restore releases its file reservation");
+    }
     Terminal restored(window, 22, config, config.directory);
     const auto liveReservation = TerminalTestAccess::extraScrollback(restored);
     require(liveReservation > 0, "The snapshot fixture initially reserves live scrollback");

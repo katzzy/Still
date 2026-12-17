@@ -720,7 +720,9 @@ HRESULT Window::startSnapshotRead(std::wstring path) {
         if (!GetFileSizeEx(file.get(), &size)) return {HRESULT_FROM_WIN32(GetLastError()), {}, {}};
         if (size.QuadPart <= 0 || size.QuadPart > static_cast<LONGLONG>(Terminal::SnapshotFileLimit))
             return {HRESULT_FROM_WIN32(ERROR_FILE_TOO_LARGE), {}, {}};
-        std::vector<uint8_t> bytes(static_cast<size_t>(size.QuadPart));
+        auto buffer = Terminal::allocateSnapshotBuffer(static_cast<size_t>(size.QuadPart));
+        if (!buffer) return {E_OUTOFMEMORY, {}, {}};
+        auto& bytes = buffer->bytes;
         for (size_t offset = 0; offset < bytes.size();) {
             DWORD count = 0;
             if (!ReadFile(file.get(), bytes.data() + offset,
@@ -729,8 +731,9 @@ HRESULT Window::startSnapshotRead(std::wstring path) {
             if (!count) return {HRESULT_FROM_WIN32(ERROR_HANDLE_EOF), {}, {}};
             offset += count;
         }
-        auto restore = Terminal::prepareSnapshot(std::move(bytes), compressHistory);
-        if (!restore) return {HRESULT_FROM_WIN32(ERROR_INVALID_DATA), {}, {}};
+        HRESULT status = S_OK;
+        auto restore = Terminal::prepareSnapshot(std::move(*buffer), compressHistory, status);
+        if (!restore) return {status, {}, {}};
         return {S_OK, path.substr(path.find_last_of(L"\\/") + 1), std::move(restore)};
     });
 }
@@ -753,6 +756,8 @@ HRESULT Window::finishSnapshotRead() {
         layout();
         finishSessionSwitch();
         return S_OK;
+    } catch (const std::bad_alloc&) {
+        return E_OUTOFMEMORY;
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, 0);
         return E_FAIL;
@@ -792,7 +797,10 @@ void Window::advanceTerminalSnapshots() {
     if (completed) layout();
     if (changed) redraw();
     if (FAILED(opened)) {
-        MessageBoxW(window_, L"Could not open the terminal snapshot. Check its size and Still version.",
+        const auto* message = opened == E_OUTOFMEMORY
+            ? L"Could not open the terminal snapshot. Close other snapshot tabs to free memory, then try again."
+            : L"Could not open the terminal snapshot. Check its size and Still version.";
+        MessageBoxW(window_, message,
                     L"Still Terminal", MB_OK | MB_ICONERROR);
         return;
     }
