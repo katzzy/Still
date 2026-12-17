@@ -335,6 +335,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                              reinterpret_cast<const void*>(clipboard));
     }
+    GhosttyTerminalClipboardReadFn clipboardRead = [](GhosttyTerminal, void* data,
+                                                        const GhosttyClipboardRead* request) noexcept {
+        auto& self = *static_cast<Terminal*>(data);
+        try { self.replyKittyClipboardRead(*request); }
+        catch (...) { diagnoseException(DiagnosticOperation::WriteInput, self.id_); }
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+                         reinterpret_cast<const void*>(clipboardRead));
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (active && !self.holdDeadline_) try {
@@ -456,6 +464,38 @@ void Terminal::sendClipboardRead(std::wstring_view text) {
     }
     response += '\a';
     sendOwned(std::move(response), InputPriority::Reply);
+}
+
+void Terminal::replyKittyClipboardRead(const GhosttyClipboardRead& request) {
+    GhosttyClipboardReadReply reply{};
+    reply.size = sizeof(reply);
+    reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_DENIED;
+    if (request.location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) {
+        reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_UNSUPPORTED;
+    } else if (focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny &&
+               request.granted && kittyPaste_) {
+        const auto& snapshot = *kittyPaste_;
+        if (snapshot.sequence == GetClipboardSequenceNumber()) {
+            std::array<GhosttyString, 2> available{};
+            std::array<GhosttyClipboardContent, 2> contents{};
+            const auto add = [&](std::string_view mime, const std::string& bytes) {
+                if (bytes.empty()) return;
+                if (request.list) available[reply.available_len++] = vtString(mime);
+                const auto requested = std::span(request.mimes, request.mimes_len);
+                if (std::ranges::any_of(requested, [mime](GhosttyString value) { return view(value) == mime; }))
+                    contents[reply.contents_len++] = {vtString(mime), vtString(bytes)};
+            };
+            add("text/plain", snapshot.text);
+            add("image/png", snapshot.png);
+            reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_SUCCESS;
+            if (reply.contents_len) reply.contents = contents.data();
+            if (reply.available_len) reply.available = available.data();
+            request.reply(&request, &reply);
+            return;
+        }
+        kittyPaste_.reset();
+    }
+    request.reply(&request, &reply);
 }
 
 void Terminal::notifyPendingDownload() {
@@ -801,6 +841,7 @@ void Terminal::focus(bool focused) {
     std::lock_guard lock(terminalMutex_);
     if (std::exchange(focused_, focused) == focused) return;
     if (!focused) {
+        kittyPaste_.reset();
         std::lock_guard clipboardLock(clipboardMutex_);
         if (clipboardReadRequested_ == ClipboardPolicy::Ask) {
             clipboardReadRequested_.reset();
@@ -1133,10 +1174,51 @@ std::wstring Terminal::copy(std::string* html) {
     return text;
 }
 
-PasteResult Terminal::pasteClipboard(still::ClipboardRead clipboardResult, std::wstring_view text) {
-    switch (clipboardResult) {
+bool Terminal::usesKittyPasteEvents() {
+    if (!ready_ || done_) return false;
+    std::lock_guard lock(terminalMutex_);
+    return focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny &&
+           hasMode(terminal_, GHOSTTY_MODE_KITTY_PASTE_EVENTS);
+}
+
+PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboard) {
+    if (!ready_ || done_) return PasteResult::Unavailable;
+    if (clipboard.result == still::ClipboardRead::Success ||
+        clipboard.result == still::ClipboardRead::Image ||
+        clipboard.result == still::ClipboardRead::TooLarge) {
+        std::lock_guard lock(terminalMutex_);
+        if (focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny &&
+            hasMode(terminal_, GHOSTTY_MODE_KITTY_PASTE_EVENTS)) {
+            if (clipboard.sequence != GetClipboardSequenceNumber()) return PasteResult::ClipboardUnavailable;
+            KittyPaste snapshot{narrow(clipboard.text), {}, clipboard.sequence};
+            if (snapshot.text.size() > still::KittyClipboardPayloadLimit) snapshot.text.clear();
+            if (clipboard.png.size() <= still::KittyClipboardPayloadLimit - snapshot.text.size())
+                snapshot.png = clipboard.png;
+            const std::array mimes{vtString("text/plain"), vtString("image/png")};
+            const bool hasText = !snapshot.text.empty();
+            const bool hasPng = !snapshot.png.empty();
+            if (hasText || hasPng) {
+                GhosttyPaste paste{};
+                paste.size = sizeof(paste);
+                paste.source = GHOSTTY_PASTE_SOURCE_CLIPBOARD;
+                paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
+                paste.mimes = hasText ? mimes.data() : &mimes.back();
+                paste.mimes_len = hasText && hasPng ? mimes.size() : 1;
+                paste.reader = {[](void* data, GhosttyString mime, GhosttyWriter writer) {
+                    const auto& source = *static_cast<const KittyPaste*>(data);
+                    const auto& bytes = view(mime) == "text/plain" ? source.text : source.png;
+                    return writer.write(writer.userdata, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+                }, &snapshot};
+                kittyPaste_.reset();
+                const auto result = encodePaste(paste);
+                if (result == PasteResult::Queued) kittyPaste_.emplace(std::move(snapshot));
+                return result;
+            }
+        }
+    }
+    switch (clipboard.result) {
     case still::ClipboardRead::Success:
-        return paste(text, false);
+        return paste(clipboard.text, false);
     case still::ClipboardRead::Image: {
         constexpr auto mods = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT;
         const auto result = key(GHOSTTY_KEY_V, mods, GHOSTTY_KEY_ACTION_PRESS);
@@ -1182,7 +1264,6 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
     auto mime = vtString("text/plain");
     GhosttyPaste paste{};
     paste.size = sizeof(paste);
-    // The fixed Ghostty API cannot defer the Kitty paste-event clipboard read.
     paste.source = GHOSTTY_PASTE_SOURCE_TEXT;
     paste.location = GHOSTTY_CLIPBOARD_LOCATION_STANDARD;
     paste.mimes = &mime;
@@ -1192,6 +1273,10 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
         return writer.write(writer.userdata, reinterpret_cast<const uint8_t*>(value.data()), value.size());
     }, &bytes};
     paste.allow_unsafe = allowUnsafe;
+    return encodePaste(paste);
+}
+
+PasteResult Terminal::encodePaste(const GhosttyPaste& paste) {
     std::string encoded;
     pasteOverflow_ = false;
     pasteBuffer_ = &encoded;
