@@ -1181,6 +1181,15 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             updated->acknowledge();
             for (const auto& notice : updated->takeDesktopNotifications()) showDesktopNotification(window_, notice);
             updateTabProgress(i);
+            if (updated->takeProgramStatusChange()) {
+                RECT client{};
+                if (GetClientRect(window_, &client) && !IsIconic(window_)) {
+                    if (sessions_.tabs_.size() == 1) layoutChrome(client.right);
+                    client.bottom = header();
+                    InvalidateRect(window_, &client, FALSE);
+                }
+                queueAccessibility();
+            }
             if (updated->takeTitleChange() && sessions_.tabs_[i].focus->terminal.get() == updated) {
                 if (sessions_.tabs_.size() == 1 && !IsIconic(window_)) {
                     RECT client{};

@@ -111,6 +111,12 @@ public:
     };
     std::deque<DesktopNotification> takeDesktopNotifications();
     TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
+    struct ProgramSummary {
+        unsigned priority = 0;
+        std::wstring label;
+    };
+    ProgramSummary programSummary();
+    bool takeProgramStatusChange() { return programStatusChanged_.exchange(false); }
     std::optional<GhosttyTerminalResizeWindowGrid> takeWindowResizeRequest();
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     struct ClipboardWrite {
@@ -206,6 +212,10 @@ private:
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
     void reportColorSchemeLocked();
+    void updateProgramStatus(const GhosttyTerminalProgramStatus& report);
+    void updateCommandStatus(const GhosttyTerminalSemanticPrompt& event);
+    void settleProgramStatusLocked();
+    void programStatusChanged();
     void clearSearchSelectionLocked();
     bool commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection);
     void clearScreenLocked();
@@ -255,6 +265,17 @@ private:
     bool focused_ = false, focusReporting_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
+    struct ProgramRecord {
+        std::string id;
+        GhosttyProgramStatusState state;
+        GhosttyProgramStatusKind kind;
+        int progress;
+        std::wstring title, message;
+    };
+    std::deque<ProgramRecord> programRecords_;
+    GhosttySemanticPromptKind commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
+    std::optional<int32_t> commandExitCode_;
+    std::atomic_bool programStatusChanged_{false};
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     ULONGLONG imageDeadline_ = 0;
