@@ -50,7 +50,8 @@ if ($installerInfo.ProductVersion.TrimEnd() -cne $portableDigest) {
     throw 'The installer was built for a different portable package.'
 }
 
-function Invoke-Checked([string]$File, [string[]]$Arguments, [string]$WorkingDirectory = $Directory) {
+function Invoke-Checked([string]$File, [string[]]$Arguments, [string]$WorkingDirectory = $Directory,
+                        [int[]]$ExpectedExitCodes = @(0), [string]$LocalAppData) {
     $start = New-Object System.Diagnostics.ProcessStartInfo
     $start.FileName = $File
     $start.Arguments = $Arguments -join ' '
@@ -58,13 +59,14 @@ function Invoke-Checked([string]$File, [string[]]$Arguments, [string]$WorkingDir
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
+    if ($LocalAppData) { $start.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppData }
     $process = [Diagnostics.Process]::Start($start)
     try {
         if (!$process.WaitForExit(60000)) {
             $process.Kill()
             throw "Timed out: $File"
         }
-        if ($process.ExitCode -ne 0) { throw "Exit $($process.ExitCode): $File" }
+        if ($process.ExitCode -notin $ExpectedExitCodes) { throw "Exit $($process.ExitCode): $File $Arguments" }
     } finally { $process.Dispose() }
 }
 
@@ -113,6 +115,21 @@ try {
         throw "Application version text does not match $version."
     }
     Invoke-Checked $app @('--check-dependencies')
+
+    # Setup extracts only Still.exe. Existing color settings must work without Ghostty.
+    $probe = (New-Item -ItemType Directory -Path (Join-Path $work 'shell-probe')).FullName
+    $probeApp = Join-Path $probe 'Still.exe'
+    Copy-Item -LiteralPath $app -Destination $probeApp
+    $probeConfig = (New-Item -ItemType Directory -Path (Join-Path $probe 'Still Terminal')).FullName
+    $probeConfig = Join-Path $probeConfig 'config.ini'
+    Set-Content -LiteralPath $probeConfig -Value @('[terminal]', 'foreground=#e2e4e9') -Encoding Unicode
+    Invoke-Checked $probeApp @('--installer-detect-shells') -WorkingDirectory $probe -LocalAppData $probe `
+        -ExpectedExitCodes @(0x106, 0x107, 0x10e, 0x10f)
+    Invoke-Checked $probeApp @('--installer-preferences', 'cmd', '-', '-', '-') -WorkingDirectory $probe -LocalAppData $probe
+    $probeSettings = Get-Content -LiteralPath $probeConfig
+    if ('shell=cmd' -notin $probeSettings -or 'foreground=#e2e4e9' -notin $probeSettings) {
+        throw 'Setup could not update the default shell while preserving the existing color setting.'
+    }
     foreach ($file in @($app, $packages['.exe'])) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file
         Write-Output "$(Split-Path -Leaf $file): $($signature.Status)"
@@ -135,15 +152,11 @@ try {
     $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorercontext', ('/DIR="{0}"' -f $install))
     $sentinel = 'padding=23'
     $uninstall = Join-Path $install 'unins000.exe'
-    $configCreated = $false
     $uninstallStarted = $false
     try {
         $firstInstall = if ($PreviousInstaller) { (Resolve-Path -LiteralPath $PreviousInstaller).Path } else { $packages['.exe'] }
         Invoke-Inno $firstInstall $setupArgs (Join-Path $work 'install.log')
         New-Item -ItemType Directory -Path $configFolder -Force | Out-Null
-        $fixture = [IO.File]::Open($config, [IO.FileMode]::CreateNew)
-        $configCreated = $true
-        $fixture.Dispose()
         Set-Content -LiteralPath $config -Value @('[terminal]', $sentinel) -Encoding Unicode
         Invoke-Inno $packages['.exe'] $setupArgs (Join-Path $work 'reinstall.log')
         $installedApp = Join-Path $install 'Still.exe'
@@ -182,7 +195,7 @@ try {
                 Write-Warning "Cleanup uninstall failed: $($_.Exception.Message)"
             }
         }
-        if ($configCreated -and (Test-Path -LiteralPath $config)) { Remove-Item -LiteralPath $config }
+        if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config }
     }
 } finally {
     $resolvedWork = (Resolve-Path -LiteralPath $work).Path

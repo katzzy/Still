@@ -133,6 +133,7 @@ std::wstring configFilePath(const std::wstring& path);
 bool ensureConfigFile(const std::wstring& path);
 std::optional<std::wstring> defaultConfigText();
 Config readLegacyConfig();
+SessionConfig readInstallerShellConfig();
 bool saveBashPath(const std::wstring& path);
 bool saveDefaultShell(Shell shell);
 bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcuts,

@@ -259,6 +259,17 @@ Config readLegacyConfig() {
     return parseConfig(document.value_or(ConfigDocument{}), error, false).value_or(Config{});
 }
 
+SessionConfig readInstallerShellConfig() {
+    SessionConfig config;
+    std::wstring error;
+    const auto document = readConfigDocument(configFilePath(configPath()), error);
+    // Setup runs before the terminal dependencies are loaded. Only Git Bash needs a setting.
+    if (document) {
+        if (const auto bash = document->value(L"terminal", L"bash")) config.bash = expand(*bash);
+    }
+    return config;
+}
+
 std::optional<std::wstring> defaultConfigText() {
     const auto resource = FindResourceW(nullptr, L"STILL_DEFAULT_CONFIG", RT_RCDATA);
     if (!resource) return std::nullopt;
@@ -289,7 +300,7 @@ bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcu
     std::vector<ConfigEdit> edits;
     if (shell != L"-") {
         const auto selected = parseShell(shell);
-        if (!selected || !availableShellPath(*selected, readLegacyConfig())) return false;
+        if (!selected || !availableShellPath(*selected, readInstallerShellConfig(), true)) return false;
         edits = defaultShellEdits(*selected);
     }
     if (shortcuts != L"-") {
