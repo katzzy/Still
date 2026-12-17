@@ -53,6 +53,20 @@ function Read-ReleaseVersion([string]$Revision) {
     return $Parsed
 }
 
+function Get-RemoteTags {
+    $Refs = & git -C $Project ls-remote --refs --tags origin
+    if ($LASTEXITCODE -ne 0) { throw 'Could not read release tags from origin.' }
+    return $Refs
+}
+
+function Get-ReleaseTagVersions([string[]]$Refs) {
+    foreach ($Ref in $Refs) {
+        if ($Ref -cmatch '\trefs/tags/v(.+)\z') {
+            ConvertTo-ReleaseVersion $Matches[1]
+        }
+    }
+}
+
 $Current = Read-ReleaseVersion $Commit
 if ($PSCmdlet.ParameterSetName -eq 'Plan') {
     if ($Before -eq ('0' * 40)) {
@@ -63,15 +77,17 @@ if ($PSCmdlet.ParameterSetName -eq 'Plan') {
     if ($LASTEXITCODE -ne 0) { throw 'Release detection requires a fast-forward push with both commits available.' }
     $Previous = Read-ReleaseVersion $Before
     $Order = Compare-ReleaseVersion $Current $Previous
-    if ($Order -lt 0) {
-        $RemoteTags = & git -C $Project ls-remote --refs --tags origin
-        if ($LASTEXITCODE -ne 0) { throw 'Could not check origin for tags before resetting the release version.' }
-        if ($RemoteTags) { throw "Version decreased from $($Previous.Text) to $($Current.Text) while origin still has tags." }
+    $RemoteTags = @(Get-RemoteTags)
+    if ($Order -lt 0 -and $RemoteTags.Count) {
+        throw "Version decreased from $($Previous.Text) to $($Current.Text) while origin still has tags."
     }
-    if ($Order -eq 0) {
-        Write-Host "Version is still $($Current.Text)."
+    $RemoteVersions = @(Get-ReleaseTagVersions $RemoteTags)
+    if ($Current.Tag -cin $RemoteVersions.Tag) {
+        Write-Host "$($Current.Tag) already exists on origin."
         return
     }
+    $Newer = $RemoteVersions | Where-Object { (Compare-ReleaseVersion $_ $Current) -gt 0 } | Select-Object -First 1
+    if ($Newer) { throw "A newer tag ($($Newer.Tag)) already exists. $($Current.Tag) will not be published out of order." }
     $Prerelease = $Current.Prerelease.ToString().ToLowerInvariant()
     if ($env:GITHUB_OUTPUT) {
         "version=$($Current.Text)", "prerelease=$Prerelease" >> $env:GITHUB_OUTPUT
@@ -123,39 +139,41 @@ if ($Provenance.version -cne $ReleaseVersion -or $Provenance.sourceCommit -cne $
     throw 'Package provenance does not identify the clean, tested release commit.'
 }
 
-function Get-VerifiedReleaseAssets($ReleaseId) {
+function Get-VerifiedReleaseAssets($ReleaseId, [switch]$PublishedFromAnotherCommit) {
     $Assets = @(Invoke-Gh @('api', '--paginate', "$Api/releases/$ReleaseId/assets?per_page=100", '--jq', '.[]') |
         ForEach-Object { $_ | ConvertFrom-Json })
     foreach ($Asset in $Assets) {
         if (!$Hashes.ContainsKey($Asset.name) -or $Asset.state -cne 'uploaded' -or
-            $Asset.digest -cne "sha256:$($Hashes[$Asset.name])") {
-            throw "Release asset '$($Asset.name)' differs from the tested artifact. Resolve the conflict before retrying."
+            $Asset.digest -cnotmatch '\Asha256:[0-9a-f]{64}\z' -or
+            (!$PublishedFromAnotherCommit -and $Asset.digest -cne "sha256:$($Hashes[$Asset.name])")) {
+            throw "Release asset '$($Asset.name)' has unexpected metadata or a mismatched digest."
         }
         $Asset.name
     }
 }
 
 $TagCommit = Get-TagCommit
-if ($TagCommit -and $TagCommit -cne $Commit) { throw "$Tag already points to $TagCommit, expected $Commit." }
 $Releases = @(Invoke-Gh @('api', '--paginate', "$Api/releases?per_page=100", '--jq', '.[] | {id, tag_name, draft, prerelease}') |
     ForEach-Object { $_ | ConvertFrom-Json })
 $MatchingReleases = @($Releases | Where-Object { $_.tag_name -ceq $Tag })
 if ($MatchingReleases.Count -gt 1) { throw "Multiple releases already exist for $Tag." }
 $Release = $MatchingReleases | Select-Object -First 1
+$SameCommit = $TagCommit -ceq $Commit
+if ($TagCommit -and !$SameCommit -and (!$Release -or $Release.draft)) {
+    throw "$Tag already points to $TagCommit. Recover its unfinished release from the original run."
+}
 $Uploaded = @()
 if ($Release) {
     if (!$TagCommit -or $Release.prerelease -ne $Current.Prerelease) { throw "Existing release metadata conflicts with $Tag." }
-    $Uploaded = @(Get-VerifiedReleaseAssets $Release.id)
+    $Uploaded = @(Get-VerifiedReleaseAssets $Release.id -PublishedFromAnotherCommit:(!$SameCommit))
     if (!$Release.draft) {
         if ($Uploaded.Count -ne $Names.Count) { throw "Published release $Tag is missing assets." }
-        Write-Host "$Tag is already published with the expected assets."
+        Write-Host "$Tag is already published from $TagCommit."
         return
     }
 }
 
-$RemoteTags = & git -C $Project ls-remote --refs --tags origin 'refs/tags/v*'
-if ($LASTEXITCODE -ne 0) { throw 'Could not check existing release tags.' }
-$RemoteVersions = @($RemoteTags | ForEach-Object { ConvertTo-ReleaseVersion (($_ -split "`trefs/tags/v", 2)[1]) })
+$RemoteVersions = @(Get-ReleaseTagVersions @(Get-RemoteTags))
 $Newer = $RemoteVersions | Where-Object { (Compare-ReleaseVersion $_ $Current) -gt 0 } | Select-Object -First 1
 if ($Newer) { throw "A newer tag ($($Newer.Tag)) already exists. $Tag will not be published out of order." }
 
