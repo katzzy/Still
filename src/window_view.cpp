@@ -468,18 +468,26 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
                     } else if (output.columns.size() > 1 && row[x - 1].width == 2) {
                         output.columns.back() = output.columns[output.columns.size() - 2];
                     }
-                    if (cell.selected) {
-                        if (!text->selection) text->selection = {output.columns.back(), text->value.size()};
-                        else text->selection->second = text->value.size();
+                    const auto begin = output.columns.back();
+                    const auto end = text->value.size();
+                    if (cell.selected && begin < end) {
+                        // A line break belongs to the selection only when both sides are selected.
+                        if (!text->selection.empty() && (begin <= text->selection.back().second ||
+                            (y && begin == output.start && text->selection.back().second == begin - 2))) {
+                            text->selection.back().second = end;
+                        } else {
+                            text->selection.emplace_back(begin, end);
+                        }
                     }
                 }
                 output.columns.push_back(text->value.size());
-                if (!text->selection && item.focused && frame.cursor.viewport_has_value &&
+                if (item.focused && frame.cursor.viewport_has_value &&
                     frame.cursor.viewport_y == y) {
                     const auto caret = output.columns[std::min<size_t>(frame.cursor.viewport_x, output.columns.size() - 1)];
                     text->caret = caret;
                 }
             }
+            if (!text->selection.empty()) text->caret.reset();
             item.text = std::move(text);
         }
         const auto recovery = screenRect(recoveryButtonRect(pane));

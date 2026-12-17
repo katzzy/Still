@@ -63,7 +63,7 @@ The match counter belongs to the active pane. Here, Still highlights the matchin
 
 ### Terminal snapshots
 
-Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. A snapshot opens in a read-only tab with the saved screen and scrollback. Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
+Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. Still reads and writes snapshot data in the background. A snapshot opens in a read-only tab with the saved screen, and Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
 
 ## Terminal apps
 

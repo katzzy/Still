@@ -63,7 +63,7 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 ### 终端快照
 
-通过终端右键菜单的 **Save Snapshot** 和 **Open Snapshot** 保存及打开快照。快照在只读标签页中打开，先显示保存的画面，再分步加载旧历史，可继续搜索和复制。Still 自己管理的当前屏幕内嵌图像以静态帧保存。快照文件绑定保存时使用的 libghostty-vt 版本。运行中的进程不属于快照。
+通过终端右键菜单的 **Save Snapshot** 和 **Open Snapshot** 保存及打开快照。Still 在后台读写快照数据。快照在只读标签页中打开，先显示保存的画面，再分步加载旧历史，可继续搜索和复制。Still 自己管理的当前屏幕内嵌图像以静态帧保存。快照文件绑定保存时使用的 libghostty-vt 版本。运行中的进程不属于快照。
 
 ## 终端应用
 

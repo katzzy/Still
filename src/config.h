@@ -106,7 +106,7 @@ struct ConfigConflict {
     std::optional<std::wstring> onDisk;
 };
 
-enum class ConfigSave { CheckConflicts, Legacy };
+enum class ConfigSave { CheckConflicts, PreserveUnvalidatedSettings };
 bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
                      ConfigSave mode = ConfigSave::CheckConflicts, ConfigConflict* conflict = nullptr,
                      std::wstring (*validate)(const Config&) = nullptr);

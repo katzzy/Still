@@ -272,7 +272,7 @@ std::optional<std::wstring> defaultConfigText() {
 
 bool saveBashPath(const std::wstring& path) {
     std::wstring error;
-    return saveConfigEdits({{L"terminal", L"bash", {}, path}}, error, ConfigSave::Legacy);
+    return saveConfigEdits({{L"terminal", L"bash", {}, path}}, error, ConfigSave::PreserveUnvalidatedSettings);
 }
 
 static std::vector<ConfigEdit> defaultShellEdits(Shell shell) {
@@ -281,7 +281,7 @@ static std::vector<ConfigEdit> defaultShellEdits(Shell shell) {
 
 bool saveDefaultShell(Shell shell) {
     std::wstring error;
-    return saveConfigEdits(defaultShellEdits(shell), error, ConfigSave::Legacy);
+    return saveConfigEdits(defaultShellEdits(shell), error, ConfigSave::PreserveUnvalidatedSettings);
 }
 
 bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcuts,
@@ -308,7 +308,7 @@ bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcu
         edits.push_back({L"terminal", L"directory", {}, path});
     }
     std::wstring error;
-    return edits.empty() || saveConfigEdits(edits, error, ConfigSave::Legacy);
+    return edits.empty() || saveConfigEdits(edits, error, ConfigSave::PreserveUnvalidatedSettings);
 }
 
 bool isWindowsExecutable(const std::wstring& path) {

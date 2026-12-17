@@ -98,7 +98,7 @@ std::wstring powerShellIntegrationArguments() {
 }
 
 void Terminal::start() {
-    if (!ready_ || worker_.joinable()) return;
+    if (!ready_ || readOnly() || worker_.joinable()) return;
     try {
         worker_ = std::thread([this] {
             try { run(); }
