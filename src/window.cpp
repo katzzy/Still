@@ -1195,6 +1195,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 queueAccessibility();
             }
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
+            if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
+                applyTerminalResize(*request);
             if (updated->takeBell() && !foreground) {
                 sessions_.tabs_[i].attention = true;
                 redraw();

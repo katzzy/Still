@@ -98,6 +98,15 @@ bool hasMode(GhosttyTerminal terminal, GhosttyMode mode) {
            config.value;
 }
 
+bool colorScheme(GhosttyTerminal terminal, GhosttyColorScheme& scheme) {
+    GhosttyColorRgb background{};
+    if (ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND, &background) != GHOSTTY_SUCCESS)
+        return false;
+    scheme = ghostty_color_luminance(&background) >= 0.179
+        ? GHOSTTY_COLOR_SCHEME_LIGHT : GHOSTTY_COLOR_SCHEME_DARK;
+    return true;
+}
+
 std::string formatOutput(GhosttyTerminal terminal, const GhosttySelection& selection, GhosttyFormatterFormat emit) {
     GhosttyFormatter formatter{};
     if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal) != GHOSTTY_SUCCESS) return {};
@@ -189,6 +198,29 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     graphemes.value = true;
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    GhosttyTerminalColorSchemeFn scheme = [](GhosttyTerminal term, void*, GhosttyColorScheme* reply) {
+        return colorScheme(term, *reply);
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, reinterpret_cast<const void*>(scheme));
+    GhosttyTerminalXtversionFn version = [](GhosttyTerminal, void*) {
+        return vtString("Still Terminal " STILL_VERSION_UTF8);
+    };
+    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_XTVERSION, reinterpret_cast<const void*>(version));
+    if (!config.answerback.empty()) {
+        GhosttyTerminalEnquiryFn enquiry = [](GhosttyTerminal, void* data) {
+            return vtString(static_cast<Terminal*>(data)->config_.answerback);
+        };
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_ENQUIRY, reinterpret_cast<const void*>(enquiry));
+    }
+    if (config.allowWindowResize) {
+        GhosttyTerminalResizeWindowFn resize = [](GhosttyTerminal, void* data, const GhosttyTerminalResizeWindow* request) {
+            auto& self = *static_cast<Terminal*>(data);
+            if (!self.focused_ || request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID) return;
+            self.windowResizeRequest_ = request->value.grid;
+            self.notify();
+        };
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW, reinterpret_cast<const void*>(resize));
+    }
     GhosttyTerminalTitleChangedFn titleChanged = [](GhosttyTerminal, void* data) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         self.titleChanged_ = true;
@@ -676,6 +708,31 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
     if (reporting && !focusReporting_ && focused_) sendFocusReport(true);
     focusReporting_ = reporting;
+    reportColorSchemeLocked();
+}
+
+void Terminal::reportColorSchemeLocked() {
+    if (!hasMode(terminal_, GHOSTTY_MODE_REPORT_COLOR_SCHEME)) {
+        lastColorScheme_.reset();
+        return;
+    }
+    GhosttyColorScheme scheme{};
+    if (!colorScheme(terminal_, scheme) || lastColorScheme_ == scheme) return;
+    if (!lastColorScheme_) {
+        lastColorScheme_ = scheme;
+        return;
+    }
+    uint8_t buffer[32]{};
+    size_t length = 0;
+    if (ghostty_color_scheme_report_encode(scheme, buffer, sizeof(buffer), &length) == GHOSTTY_SUCCESS &&
+        send(view({buffer, length}), InputPriority::Reply) == PasteResult::Queued)
+        lastColorScheme_ = scheme;
+}
+
+std::optional<GhosttyTerminalResizeWindowGrid> Terminal::takeWindowResizeRequest() {
+    if (!config_.allowWindowResize) return {};
+    std::lock_guard lock(terminalMutex_);
+    return std::exchange(windowResizeRequest_, std::nullopt);
 }
 
 std::wstring Terminal::title() {
@@ -740,6 +797,7 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcep
         auto background = rgb(config.background);
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
+        reportColorSchemeLocked();
     }
 }
 
