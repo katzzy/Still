@@ -81,17 +81,22 @@ private:
     bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes);
     void inlineImage(Terminal& session, std::string_view args, std::string_view payload,
                      std::string& storage, bool multipart, std::unique_lock<std::mutex>& lock);
+    enum class ImageJobStatus { Complete, Busy, Cancelled, TimedOut, Failed };
     template<class Work>
     static auto runImageJob(Terminal& session, std::unique_lock<std::mutex>& lock, Work work)
-        -> std::invoke_result_t<Work, const std::atomic_bool&> {
+        -> std::pair<ImageJobStatus, std::invoke_result_t<Work, const std::atomic_bool&>> {
         using Result = std::invoke_result_t<Work, const std::atomic_bool&>;
-        const auto abandoned = [&] { return session.stopping_ || session.abortOutput_; };
-        if (abandoned()) return {};
+        const auto generation = session.gridGeneration_.load(std::memory_order_relaxed);
+        const auto abandoned = [&] {
+            return session.stopping_ || session.abortOutput_ ||
+                   session.gridGeneration_.load(std::memory_order_relaxed) != generation;
+        };
+        if (abandoned()) return {ImageJobStatus::Cancelled, {}};
         if (imageJobs_.fetch_add(1) >= MaxImageJobs) {
             --imageJobs_;
             diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_BUSY,
                      session.id_, L"Decoder slots occupied");
-            return {};
+            return {ImageJobStatus::Busy, {}};
         }
         std::thread worker;
         std::future<Result> result;
@@ -106,17 +111,18 @@ private:
             });
         } catch (...) {
             --imageJobs_;
-            diagnoseException(DiagnosticOperation::ReadOutput, session.id_);
-            return {};
+            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
+            return {ImageJobStatus::Failed, {}};
         }
-        const auto generation = session.gridGeneration_;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
         // The output reader retains its place in the stream while the window
         // and resize worker can use the terminal independently.
         lock.unlock();
         bool completed = false;
-        while (!abandoned() && std::chrono::steady_clock::now() < deadline) {
-            if (result.wait_for(std::chrono::milliseconds(20)) == std::future_status::ready) {
+        while (!abandoned()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline) break;
+            if (result.wait_until(std::min(deadline, now + std::chrono::milliseconds(20))) == std::future_status::ready) {
                 completed = true;
                 break;
             }
@@ -126,15 +132,17 @@ private:
             *cancelled = true;
             CancelSynchronousIo(worker.native_handle());
             worker.detach();
-            if (!abandoned())
-                diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, session.id_);
         }
         lock.lock();
-        if (!completed || abandoned() || generation != session.gridGeneration_) return {};
-        try { return result.get(); }
+        if (abandoned()) return {ImageJobStatus::Cancelled, {}};
+        if (!completed) {
+            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, session.id_);
+            return {ImageJobStatus::TimedOut, {}};
+        }
+        try { return {ImageJobStatus::Complete, result.get()}; }
         catch (...) {
-            diagnoseException(DiagnosticOperation::ReadOutput, session.id_);
-            return {};
+            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
+            return {ImageJobStatus::Failed, {}};
         }
     }
     static constexpr unsigned MaxImageJobs = 2;

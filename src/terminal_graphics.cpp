@@ -463,7 +463,7 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
     const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
     auto width = dimension(widthValue, size.width, maxWidth), height = dimension(heightValue, size.height, maxHeight);
     const auto offset = static_cast<size_t>(payload.data() - storage.data());
-    auto [image, animated] = runImageJob(session, lock,
+    auto [status, decoded] = runImageJob(session, lock,
         [encoded = std::move(storage), offset, multipart](const std::atomic_bool& cancelled) {
         auto bytes = decodeFileParts(std::string_view(encoded).substr(offset), multipart, cancelled);
         if (bytes.empty() || cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
@@ -479,7 +479,8 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         }
         return std::pair{std::move(raster), std::move(animation)};
     });
-    if (image.bgra.empty()) return;
+    auto& [image, animated] = decoded;
+    if (status != ImageJobStatus::Complete || image.bgra.empty()) return;
     const auto scaleWidth = [&](unsigned h) {
         return static_cast<unsigned>(std::max<uint64_t>(1, uint64_t{h} * image.width / image.height));
     };
