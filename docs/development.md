@@ -122,6 +122,8 @@ The pinned libghostty-vt clipboard callbacks require a reply before they return.
 
 Track a libghostty-vt API that lets hosts complete or cancel clipboard requests after the callback returns. When that API is available, reuse Still's clipboard permission flow and test permission denial, timeout, focus changes, session closure, and clipboard contention.
 
+Windows can delay a read while the clipboard owner renders its data. Still permits one native clipboard read at a time. A user paste can wait briefly for that worker, using the original clipboard sequence and focused session. The window's deadline ends its request while the native worker retains its slot until the Windows call returns.
+
 ### Session and snapshot ownership
 
 The session worker owns ConPTY and its pipe threads. The window requests shutdown and retires the session until the worker publishes completion. `terminalMutex_` protects shared VT state, while `queueMutex_` protects queued input. Code that needs both the shared VT and render state acquires `terminalMutex_` before `snapshotMutex_`.

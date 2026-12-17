@@ -400,21 +400,24 @@ void Window::paste() {
 
 void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
     if (clipboardRead_ || (clipboardReviewActive_ && policy != ClipboardPolicy::Allow)) return;
+    const auto sequence = GetClipboardSequenceNumber();
     std::shared_ptr<ClipboardReadRequest> request;
     try {
         request = readClipboardAsync(policy ? OscClipboardTextLimit : ClipboardTextLimit,
-                                     !policy && requester.usesKittyPasteEvents());
+                                     !policy && requester.usesKittyPasteEvents(), sequence);
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage, requester.id());
-    }
-    if (!request) {
         if (policy) requester.replyClipboardRead();
-        else showPasteResult(PasteResult::ClipboardBusy);
+        else showPasteResult(PasteResult::ClipboardUnavailable);
+        return;
+    }
+    if (!request && policy) {
+        requester.replyClipboardRead();
         return;
     }
     const auto deadline = GetTickCount64() + 1000;
     const bool fallback = !SetTimer(window_, ClipboardTimer, 20, nullptr);
-    clipboardRead_.emplace(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback});
+    clipboardRead_.emplace(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback, sequence});
     timerFallback |= fallback;
 }
 
@@ -462,9 +465,31 @@ void Window::cancelPaste() {
 
 void Window::completePaste() {
     if (!clipboardRead_) return;
-    if (clipboardRead_->policy != ClipboardPolicy::Allow && !focusedSession(clipboardRead_->session)) {
+    auto* requester = focusedSession(clipboardRead_->session);
+    if (clipboardRead_->policy != ClipboardPolicy::Allow && !requester) {
         cancelPaste();
         return;
+    }
+    if (!clipboardRead_->request) {
+        // A user paste can wait briefly for the previous worker without starting a second read.
+        auto failure = PasteResult::ClipboardBusy;
+        if (clipboardRead_->sequence != GetClipboardSequenceNumber()) {
+            failure = PasteResult::ClipboardUnavailable;
+        } else if (GetTickCount64() < clipboardRead_->deadline) {
+            try {
+                clipboardRead_->request = readClipboardAsync(ClipboardTextLimit, requester->usesKittyPasteEvents(),
+                                                             clipboardRead_->sequence);
+                if (!clipboardRead_->request) return;
+            } catch (...) {
+                diagnoseException(DiagnosticOperation::WindowMessage, requester->id());
+                failure = PasteResult::ClipboardUnavailable;
+            }
+        }
+        if (!clipboardRead_->request) {
+            takeClipboardRead();
+            showPasteResult(failure);
+            return;
+        }
     }
     const auto completed = clipboardRead_->request->completedAt.load();
     if (!completed && GetTickCount64() < clipboardRead_->deadline) return;
@@ -485,7 +510,7 @@ void Window::completePaste() {
         return;
     }
     if (!timely) {
-        showPasteResult(PasteResult::ClipboardBusy);
+        showPasteResult(PasteResult::ClipboardTimeout);
         return;
     }
     if (!currentSequence()) {
@@ -495,7 +520,7 @@ void Window::completePaste() {
     auto result = terminal()->pasteClipboard(request);
     if (result == PasteResult::NeedsConfirmation) {
         if (!reviewPaste(owner, request.text, config_, points_) || !ownsWindow(owner, this)) return;
-        auto* requester = focusedSession(pending.session);
+        requester = focusedSession(pending.session);
         if (!requester) return;
         result = requester->paste(request.text, true);
     }
@@ -511,7 +536,10 @@ void Window::showPasteResult(PasteResult result) {
         message = L"The text does not fit in the terminal input queue. Try a smaller paste or wait for the shell to catch up.";
         break;
     case PasteResult::ClipboardBusy:
-        message = L"Could not open the clipboard. If another app is using it, try again in a moment.";
+        message = L"The clipboard is busy. Try again when the app providing it is ready.";
+        break;
+    case PasteResult::ClipboardTimeout:
+        message = L"The app providing the clipboard data did not respond in time. Try again when it is ready.";
         break;
     case PasteResult::ClipboardDenied:
         message = L"Clipboard access was denied.";
