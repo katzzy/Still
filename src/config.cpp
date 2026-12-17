@@ -120,6 +120,10 @@ void applyAppearance(Config& config, const Settings& values) {
     config.foreground = color(settingValue(values, L"foreground"), config.foreground);
 }
 
+static bool validAnswerback(std::wstring_view value) {
+    return value.size() <= 128 && std::ranges::all_of(value, [](wchar_t ch) { return ch >= 32 && ch <= 126; });
+}
+
 std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict) {
     error.clear();
     Config config;
@@ -171,12 +175,13 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
             else if (same(key, L"update-channel")) valid = updateChannel(value).has_value();
+            else if (same(key, L"answerback")) valid = validAnswerback(value);
             else if (same(key, L"clipboard-read") || same(key, L"clipboard-write"))
                 valid = clipboardPolicy(value, same(key, L"clipboard-read")).has_value();
             else if (same(key, L"bell") || same(key, L"scroll-on-input") || same(key, L"font-ligatures") ||
                      same(key, L"kitty-image-previews") || same(key, L"shell-integration") ||
                      same(key, L"shell-integration-cursor") || same(key, L"title-report") ||
-                     same(key, L"check-for-updates"))
+                     same(key, L"check-for-updates") || same(key, L"allow-window-resize"))
                 valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
                 error = L"Invalid value for [terminal] " + key + L".";
@@ -210,6 +215,9 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.clipboardRead = clipboardPolicy(setting(L"clipboard-read"), true).value_or(config.clipboardRead);
     config.clipboardWrite = clipboardPolicy(setting(L"clipboard-write"), false).value_or(config.clipboardWrite);
     config.titleReport = same(setting(L"title-report"), L"on");
+    config.allowWindowResize = same(setting(L"allow-window-resize"), L"on");
+    const auto answerback = setting(L"answerback");
+    if (validAnswerback(answerback)) config.answerback = narrow(answerback);
 
     constexpr std::wstring_view prefix = L"profile:";
     for (const auto& [section, values] : sections) {

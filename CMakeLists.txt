@@ -96,7 +96,8 @@ endif()
 function(configure_still_compiler target)
   target_compile_features(${target} PRIVATE cxx_std_20)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${STILL_RELEASE_VERSION}")
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${STILL_RELEASE_VERSION}"
+    STILL_VERSION_UTF8="${STILL_RELEASE_VERSION}")
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:/W4>
     $<$<COMPILE_LANGUAGE:CXX>:/utf-8>

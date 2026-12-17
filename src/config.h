@@ -56,6 +56,8 @@ struct SessionConfig {
     ClipboardPolicy clipboardRead = ClipboardPolicy::Ask;
     ClipboardPolicy clipboardWrite = ClipboardPolicy::Allow;
     bool titleReport = false;
+    bool allowWindowResize = false;
+    std::string answerback;
 };
 
 struct Config : SessionConfig {

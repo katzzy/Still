@@ -10,6 +10,39 @@ Pane* paneAt(Pane& pane, POINT point) {
     return paneAt(*pane.second, point);
 }
 
+void Window::applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request) {
+    if (IsZoomed(window_) || IsIconic(window_) || sizingWindow_ || !graphicsReady_ ||
+        sessions_.tabs_.empty() || !sessions_.tabs_[sessions_.active_].root->terminal) return;
+    const auto& pane = *sessions_.tabs_[sessions_.active_].root;
+    RECT window{};
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetWindowRect(window_, &window) ||
+        !GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const auto content = paneContent(pane);
+    const LONG currentWidth = window.right - window.left;
+    const LONG currentHeight = window.bottom - window.top;
+    LONG width = currentWidth;
+    LONG height = currentHeight;
+    if (request.columns != 0) {
+        width += std::min<int>(request.columns, 1000) * graphics_.cellWidth()
+            + padding() + std::max(0, padding() - scale(12)) - (content.right - content.left);
+    }
+    if (request.rows != 0)
+        height += std::min<int>(request.rows, 1000) * graphics_.cellHeight() + 2 * padding()
+            - (content.bottom - content.top);
+    MINMAXINFO limits{};
+    SendMessageW(window_, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&limits));
+    const auto& work = monitor.rcWork;
+    const LONG maxWidth = work.right - work.left;
+    const LONG maxHeight = work.bottom - work.top;
+    width = std::clamp(width, std::clamp(limits.ptMinTrackSize.x, 1L, maxWidth), maxWidth);
+    height = std::clamp(height, std::clamp(limits.ptMinTrackSize.y, 1L, maxHeight), maxHeight);
+    if (width == currentWidth && height == currentHeight) return;
+    SetWindowPos(window_, nullptr, std::clamp(window.left, work.left, work.right - width),
+                 std::clamp(window.top, work.top, work.bottom - height),
+                 width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
 void Window::layoutPane(Pane& pane, RECT area) {
     pane.area = area;
     if (pane.terminal) {
