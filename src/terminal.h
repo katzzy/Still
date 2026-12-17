@@ -99,6 +99,14 @@ public:
     void start();
     void stop();
     bool finished() const { return done_; }
+    bool readOnly() const { return readOnly_; }
+    static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
+    static bool snapshotsAvailable();
+    std::vector<uint8_t> saveSnapshot();
+    bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
+    bool loadSnapshotStep();
+    bool snapshotLoading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
+    bool snapshotIncomplete() const { return snapshotIncomplete_; }
     bool needsCloseConfirmation(ConfirmCloseSurface mode);
     bool shutdownOverdue() const;
     bool reportOverdueShutdown();
@@ -226,6 +234,7 @@ private:
     };
     bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
+    void wakeScrollbackCompressionLocked();
 
     HWND window_;
     UINT_PTR id_;
@@ -239,6 +248,18 @@ private:
     std::mutex terminalMutex_;
     std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
+    struct SnapshotRestore {
+        GhosttyAllocator allocator{};
+        size_t memoryUsed = 0;
+        std::vector<uint8_t> bytes;
+        size_t offset = 0;
+        size_t vtEnd = 0;
+        std::unique_ptr<std::remove_pointer_t<GhosttySnapshotDecoder>, decltype(&ghostty_snapshot_decoder_free)>
+            decoder{nullptr, ghostty_snapshot_decoder_free};
+    };
+    std::unique_ptr<SnapshotRestore> snapshotRestore_;
+    std::wstring snapshotName_;
+    bool readOnly_ = false, snapshotIncomplete_ = false;
     GhosttyTerminal terminal_{};
     GhosttyRenderState snapshot_{};
     GhosttyRenderStateRowIterator rows_{};
@@ -277,6 +298,9 @@ private:
     std::optional<int32_t> commandExitCode_;
     std::atomic_bool programStatusChanged_{false};
     bool snapshotBlocked_ = false;
+    std::atomic_bool compressionScheduled_{false};
+    bool compressionUnavailable_ = false;
+    std::optional<uint64_t> compressionActivity_;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     ULONGLONG imageDeadline_ = 0;
     bool ready_ = false;

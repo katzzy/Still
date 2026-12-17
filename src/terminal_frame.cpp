@@ -205,6 +205,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         // Grid references and Kitty pixel buffers belong to the terminal.
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
+        if (update) wakeScrollbackCompressionLocked();
         std::optional<LinkRange> hoveredLink;
         if (update && hoverCell) {
             LinkRange range{};

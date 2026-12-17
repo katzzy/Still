@@ -395,7 +395,7 @@ bool Window::reviewClipboard(std::wstring_view text, bool reading) {
 }
 
 void Window::paste() {
-    if (auto* requester = terminal()) startClipboardRead(*requester);
+    if (auto* requester = terminal(); requester && !requester->readOnly()) startClipboardRead(*requester);
 }
 
 void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
