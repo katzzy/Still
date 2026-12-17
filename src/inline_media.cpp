@@ -1,4 +1,5 @@
 #include "inline_media.h"
+#include "diagnostics.h"
 
 #include <algorithm>
 #include <cmath>
@@ -74,10 +75,14 @@ RasterImage videoFrame(IMFSample* sample, UINT width, UINT height, UINT outputWi
 
 }
 
-RasterImage decodePdf(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled) {
+RasterImage decodePdf(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled, std::uintptr_t session) {
     if (cancelled) return {};
     const Apartment apartment;
-    if (FAILED(apartment.result)) return {};
+    if (FAILED(apartment.result)) {
+        diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::HResult, static_cast<uint32_t>(apartment.result),
+                 session, L"Initialize PDF decoder COM");
+        return {};
+    }
     try {
         using namespace winrt::Windows::Data::Pdf;
         using namespace winrt::Windows::Storage::Streams;
@@ -108,7 +113,10 @@ RasterImage decodePdf(std::span<const uint8_t> bytes, const std::atomic_bool& ca
         std::vector<uint8_t> png(length);
         reader.ReadBytes(png);
         return decodeRaster(png);
-    } catch (const winrt::hresult_error&) {
+    } catch (const winrt::hresult_error& error) {
+        if (!cancelled)
+            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::HResult, static_cast<uint32_t>(error.code()),
+                     session, L"Windows PDF renderer");
         return {};
     }
 }
