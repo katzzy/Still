@@ -366,6 +366,36 @@ void testUnicodeSelection(HWND window, const Config& config) {
     require(term.copy() == L"line 3", "A line gesture selects the full row");
 }
 
+void testTerminalReports(HWND window, Config config) {
+    config.background = 0x15171b;
+    config.answerback = "Still test";
+    config.allowWindowResize = true;
+    Terminal term(window, 18, config, config.directory);
+    const auto feed = [&](std::string_view value) { TerminalTestAccess::output(term, value); };
+    const auto reply = [&] { return TerminalTestAccess::takeInput(term); };
+    feed("\x1b[?996n\x1b[>q\x05");
+    require(reply() == "\x1b[?997;1n", "The terminal reports its dark background");
+    require(reply().find("Still Terminal ") != std::string::npos, "XTVERSION reports the host application");
+    require(reply() == "Still test", "ENQ returns the configured printable answerback");
+    config.background = 0xffffff;
+    term.applyLiveConfig(config, true);
+    require(reply().empty(), "Unsubscribed terminals receive no unsolicited scheme reports");
+    feed("\x1b[?2031h");
+    static_cast<void>(reply());
+    config.background = 0;
+    term.applyLiveConfig(config, true);
+    require(reply() == "\x1b[?997;1n", "Subscribed applications receive the changed scheme");
+    term.applyLiveConfig(config, true);
+    require(reply().empty(), "Repeated settings do not duplicate a scheme report");
+    feed("\x1b[8;36;100t");
+    require(!term.takeWindowResizeRequest(), "An unfocused pane cannot request a window resize");
+    term.focus(true);
+    feed("\x1b[8;36;100t");
+    const auto resize = term.takeWindowResizeRequest();
+    require(resize && resize->rows == 36 && resize->columns == 100 && !term.takeWindowResizeRequest(),
+            "A focused pane delivers one typed resize request");
+}
+
 int runInputProbe() {
     const auto input = GetStdHandle(STD_INPUT_HANDLE);
     const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
@@ -2157,6 +2187,7 @@ int wmain(int argc, wchar_t** argv) {
         checkInstalledCodex(window, config, scratch / L"codex-home");
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
+        testTerminalReports(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);

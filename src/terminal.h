@@ -111,6 +111,7 @@ public:
     };
     std::deque<DesktopNotification> takeDesktopNotifications();
     TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
+    std::optional<GhosttyTerminalResizeWindowGrid> takeWindowResizeRequest();
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     struct ClipboardWrite {
         std::wstring text;
@@ -204,6 +205,7 @@ private:
     void replyKittyClipboardRead(const GhosttyClipboardRead& request);
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
+    void reportColorSchemeLocked();
     void clearSearchSelectionLocked();
     bool commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection);
     void clearScreenLocked();
@@ -251,6 +253,8 @@ private:
     uint64_t resizeGeneration_ = 0, gridGeneration_ = 0;
     bool resizeMismatch_ = false;
     bool focused_ = false, focusReporting_ = false;
+    std::optional<GhosttyColorScheme> lastColorScheme_;
+    std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
     bool snapshotBlocked_ = false;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     ULONGLONG imageDeadline_ = 0;

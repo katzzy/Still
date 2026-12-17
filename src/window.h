@@ -258,6 +258,7 @@ private:
     void releaseKeys();
     void copy(bool commandOutput = false);
     void saveTerminalOutput(OutputRange range);
+    void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
