@@ -1031,6 +1031,26 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool startup = invalidEncoding && startupError.empty() && restarted.padding == 11 &&
                          restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
     if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
+    constexpr std::string_view external = "; external save\r\n[terminal]\r\npadding=15\r\nshell=cmd\r\n";
+    const bool prepared = write(replacement, external);
+    setConfigReplaceTestHook([](const std::wstring& target) {
+        const auto next = std::filesystem::path(target).parent_path() / L"config.next";
+        MoveFileExW(next.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING);
+    });
+    const bool wrote = prepared && saveConfigEdits({{L"terminal", L"padding", L"11", L"13"}}, writeError);
+    setConfigReplaceTestHook(nullptr);
+    const auto warning = writeError;
+    const auto committed = readConfigDocument(configPath(), writeError);
+    bool preservedRace = false;
+    for (const auto& entry : std::filesystem::directory_iterator(folder)) {
+        const auto backup = entry.path().wstring();
+        if (!backup.ends_with(L".conflict.bak")) continue;
+        const auto displaced = readConfigDocument(backup, writeError);
+        preservedRace |= displaced && displaced->bytes == external && warning.find(backup) != warning.npos;
+        std::filesystem::remove(entry.path(), error);
+    }
+    const bool concurrentSave = wrote && committed && committed->value(L"terminal", L"padding") == L"13" && preservedRace;
+    if (!concurrentSave) std::fputs("An editor replacement during commit must be preserved in a reported backup.\n", stderr);
     stopConfigMonitor();
     Window::showConfigStatus(L"");
     const bool restored = Window::applyConfig(original);
@@ -1047,7 +1067,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      deleted, recreated, restored);
     return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
-           deleted && recreated && restored && terminal.id() == session;
+           deleted && recreated && concurrentSave && restored && terminal.id() == session;
 }
 
 bool testUpdateReleaseSelection() {

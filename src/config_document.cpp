@@ -144,12 +144,16 @@ bool fileExists(const std::wstring& path) {
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-std::optional<std::wstring> temporaryConfigPath(const std::wstring& path) {
+std::optional<std::wstring> temporaryConfigPath(const std::wstring& path, std::wstring_view extension = L".tmp") {
     ULONGLONG nonce{};
     if (BCryptGenRandom(nullptr, reinterpret_cast<PUCHAR>(&nonce), sizeof(nonce),
                         BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0) return std::nullopt;
-    return path + L"." + std::to_wstring(nonce) + L".tmp";
+    return configFilePath((path + L"." + std::to_wstring(nonce)).append(extension));
 }
+
+#ifdef STILL_WINDOW_TESTS
+thread_local void (*beforeConfigReplace)(const std::wstring&) = nullptr;
+#endif
 
 struct ConfigMutex {
     still::Win32Handle handle{CreateMutexW(nullptr, FALSE, L"Local\\StillTerminal.ConfigWrite")};
@@ -393,12 +397,44 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
     }
     const auto latest = ready ? readConfigDocument(path, error) : std::nullopt;
     const bool current = latest && latest->exists == original->exists && latest->bytes == original->bytes;
-    if (current && (original->exists ? ReplaceFileW(path.c_str(), temporary->c_str(), nullptr, 0, nullptr, nullptr) :
-                                      MoveFileW(temporary->c_str(), path.c_str()))) {
-        staged.committed();
-        return true;
+    if (current) {
+        if (!original->exists && MoveFileW(temporary->c_str(), path.c_str())) {
+            staged.committed();
+            return true;
+        }
+        if (original->exists) {
+            const auto backup = temporaryConfigPath(path, L".conflict.bak");
+            if (!backup) {
+                error = L"Could not prepare a configuration recovery file.";
+                return false;
+            }
+#ifdef STILL_WINDOW_TESTS
+            if (const auto hook = std::exchange(beforeConfigReplace, nullptr)) hook(path);
+#endif
+            if (!ReplaceFileW(path.c_str(), temporary->c_str(), backup->c_str(), 0, nullptr, nullptr)) {
+                if (fileExists(*backup)) error = L"Could not replace config.ini. The prior file is at:\r\n" + *backup;
+                else error = L"Could not replace config.ini.";
+                return false;
+            }
+            staged.committed();
+            const auto displaced = readConfigDocument(*backup, error);
+            if (displaced && displaced->exists && displaced->bytes == original->bytes) {
+                DeleteFileW(backup->c_str());
+                error.clear();
+            } else {
+                error = L"Still saved your settings. Review the previous file for changes made by another editor:\r\n" +
+                        *backup;
+            }
+            return true;
+        }
     }
     if (error.empty()) error = ready && !current ? L"Config.ini changed during save. Try again." :
                                                    L"Could not replace config.ini.";
     return false;
 }
+
+#ifdef STILL_WINDOW_TESTS
+void setConfigReplaceTestHook(void (*hook)(const std::wstring&)) {
+    beforeConfigReplace = hook;
+}
+#endif
