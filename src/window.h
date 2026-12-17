@@ -266,6 +266,7 @@ private:
     HRESULT startSnapshotRead(std::wstring path);
     HRESULT finishSnapshotRead();
     HRESULT startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes);
+    HRESULT startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged);
     HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
@@ -318,7 +319,7 @@ private:
     struct SnapshotFile {
         HRESULT status;
         std::wstring name;
-        std::vector<uint8_t> bytes;
+        Terminal::PreparedSnapshot restore;
     };
     std::future<SnapshotFile> snapshotRead_;
     struct SnapshotWrite {
