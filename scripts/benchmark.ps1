@@ -6,7 +6,9 @@ param(
     [ValidateSet('Startup', 'Sparse', 'Full', 'Scroll', 'SmallScroll')][string[]]$Scenario = @('Startup', 'Sparse', 'Full', 'Scroll'),
     [ValidateSet('Both', 'Hardware', 'Warp')][string]$Backend = 'Both',
     [switch]$TraceStages,
-    [string]$OutputFile = ''
+    [string]$OutputFile = '',
+    [string]$Shell,
+    [ValidatePattern('^[1-9][0-9]{0,3},[1-9][0-9]{0,3}$')][string]$Size = '160,44'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -14,28 +16,18 @@ $Project = Split-Path -Parent $PSScriptRoot
 if (!$Executable) { $Executable = Join-Path $Project 'build\Release\Still.exe' }
 $Executable = (Resolve-Path -LiteralPath $Executable).Path
 $Frequency = [Diagnostics.Stopwatch]::Frequency
-$Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+. (Join-Path $PSScriptRoot 'benchmark-shell.ps1')
+$Shell = Resolve-BenchmarkShell $Shell
+$ExpectedGrid = $Size.Replace(',', 'x')
 $Workload = Join-Path $PSScriptRoot 'benchmark-workload.ps1'
-if (@($Scenario | Where-Object { $_ -ne 'Startup' }).Count -and !('StillBenchmarkWindow' -as [type])) {
-    Add-Type @'
-using System;
-using System.Runtime.InteropServices;
-
-public static class StillBenchmarkWindow {
-    [DllImport("user32.dll")]
-    public static extern bool ShowWindowAsync(IntPtr window, int command);
-
-    [DllImport("user32.dll")]
-    public static extern bool IsZoomed(IntPtr window);
-}
-'@
-}
 $Work = Join-Path $Project ('build\benchmark-' + [Guid]::NewGuid().ToString('N'))
 $LocalAppData = Join-Path $Work 'localappdata'
 $Config = Join-Path $LocalAppData 'Still Terminal'
 New-Item -ItemType Directory -Path $Config -Force | Out-Null
 @"
 [terminal]
+font=Cascadia Mono
+font-size=12
 confirm-close-surface=false
 
 [profile:Benchmark]
@@ -59,7 +51,8 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
     $Log = "$Run.log"
     $Gate = "$Run.go"
     $RequestFile = "$Run.requests"
-    $Launch = [Diagnostics.ProcessStartInfo]::new($Executable, '--profile Benchmark')
+    $ReadyFile = "$Run.ready"
+    $Launch = [Diagnostics.ProcessStartInfo]::new($Executable, "--profile Benchmark --size $Size")
     $Launch.UseShellExecute = $false
     $Launch.WorkingDirectory = Split-Path -Parent $Executable
     $Launch.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppData
@@ -67,6 +60,7 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
     $Launch.EnvironmentVariables.Remove('STILL_BENCH_STAGES')
     if ($TraceStages -and $Mode -ne 'Startup') { $Launch.EnvironmentVariables['STILL_BENCH_STAGES'] = '1' }
     $Launch.EnvironmentVariables['STILL_BENCH_SCENARIO'] = $Mode
+    $Launch.EnvironmentVariables['STILL_BENCH_READY'] = $ReadyFile
     $Launch.EnvironmentVariables['STILL_BENCH_GATE'] = $Gate
     $Launch.EnvironmentVariables['STILL_BENCH_REQUESTS'] = $RequestFile
     $Launch.EnvironmentVariables['STILL_BENCH_UPDATES'] = [string]$Updates
@@ -85,18 +79,11 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
         if (!$Frame -or !$Ready -or $Frame.Name -ne "frame-$Renderer") {
             throw "Launch $Run did not reach its expected startup milestones and backend. Log: $Log"
         }
+        $ShellReady = Read-BenchmarkReady $ReadyFile
+        if (!$ShellReady -or $ShellReady.Grid -ne $ExpectedGrid) {
+            throw "Launch $Run must start PowerShell 7 at $ExpectedGrid. Actual grid: $($ShellReady.Grid)"
+        }
         if ($Mode -ne 'Startup') {
-            $Process.Refresh()
-            $Window = $Process.MainWindowHandle
-            if (!$Window -or ![StillBenchmarkWindow]::ShowWindowAsync($Window, 3)) {
-                throw "Cannot maximize the benchmark window for $Run."
-            }
-            $Deadline.Restart()
-            do {
-                Start-Sleep -Milliseconds 35
-            } until ([StillBenchmarkWindow]::IsZoomed($Window) -or $Process.HasExited -or $Deadline.Elapsed.TotalSeconds -ge 5)
-            if (![StillBenchmarkWindow]::IsZoomed($Window)) { throw "The benchmark window failed to maximize for $Run." }
-            Start-Sleep -Milliseconds 200
             [IO.File]::WriteAllText($Gate, '')
             $Deadline.Restart()
             do {
@@ -130,6 +117,8 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
         FirstFrameMs = Convert-Ms ($Frame.Tick - $Started)
         EntryToFirstFrameMs = Convert-Ms ($Frame.Tick - $Entry.Tick)
         ShellReadyMs = Convert-Ms ($Ready.Tick - $Started)
+        ShellVersion = $ShellReady.Version
+        ShellHome = $ShellReady.Home
     }
     if ($Mode -eq 'Startup') { return [pscustomobject]$Sample }
 
@@ -220,6 +209,7 @@ function Invoke-Sample([string]$Mode, [string]$Renderer, [int]$Index) {
     $Sample.PaintedRows = [int]($ContentPaints.PaintedRows | Measure-Object -Sum).Sum
     $Sample.PaneRows = [int]($ContentPaints.PaneRows | Measure-Object -Sum).Sum
     $Sample.Grid = "${Columns}x${Rows}"
+    if ($Sample.Grid -ne $ExpectedGrid) { throw "Grid changed during $Run. Actual grid: $($Sample.Grid)" }
     if ($Mode -in 'Scroll', 'SmallScroll') {
         $LinesPerUpdate = if ($Mode -eq 'Scroll') { 120 } else { 3 }
         $Sample.ScrollLinesPerSecond = [math]::Round($LinesPerUpdate * $Updates * $Frequency / ($LastPresent - $FirstRequest), 2)
@@ -293,6 +283,7 @@ $Summary = @(foreach ($Group in ($Samples | Group-Object Scenario,Backend)) {
 
 $Report = [pscustomobject]@{
     Shell = $Shell
+    Grid = $ExpectedGrid
     ShellArguments = '-NoLogo -NoProfile'
     UpdatesPerRun = $Updates
     LogDirectory = $Work

@@ -2285,6 +2285,12 @@ int wmain(int argc, wchar_t** argv) {
         require(shellLaunch && shellLaunch->shell == Shell::Cmd && !shellLaunch->directory.empty() &&
                 profileLaunch && profileLaunch->profile == L"开发 Shell" && profileLaunch->directory == scratch.wstring(),
                 "Shell and quoted profile options combine with working directory in either order");
+        const auto sized = parse(L"Still.exe --size 160,44 --shell cmd");
+        require(sized && sized->windowGrid && sized->windowGrid->columns == 160 && sized->windowGrid->rows == 44 &&
+                sized->shell == Shell::Cmd, "Startup grid combines with shell selection");
+        for (const auto* badSize : {L"--size", L"--size 0,44", L"--size 160,1001", L"--size 160,44,1",
+                                    L"--size 160x44", L"--size 160,44 --size 100,30"})
+            require(!parse(std::wstring(L"Still.exe ") + badSize), "Invalid or repeated startup grid is rejected");
         require(!parse(L"Still.exe --working-directory") && !parse(L"Still.exe --profile \"\""),
                 "Missing option values");
         require(!parse(L"Still.exe --shell unknown") && !parse(L"Still.exe --unknown") &&

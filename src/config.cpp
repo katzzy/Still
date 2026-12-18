@@ -544,7 +544,7 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
             options.help = true;
             break;
         }
-        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile")
+        if (option != L"--working-directory" && option != L"--shell" && option != L"--profile" && option != L"--size")
             return fail(L"Unknown option: " + option);
         if (++i == count || !*args[i])
             return fail(L"Missing value for " + option + L".");
@@ -559,6 +559,16 @@ std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std:
             resolved.resize(written);
             if (!directoryExists(resolved)) return fail(L"Working directory is unavailable: " + resolved);
             options.directory = std::move(resolved);
+        } else if (option == L"--size") {
+            if (options.windowGrid) return fail(L"Specify --size only once.");
+            const auto comma = value.find(L',');
+            if (comma == value.npos || value.find_first_not_of(L"0123456789,", 0) != value.npos)
+                return fail(L"Specify --size as columns,rows (1–1000 each).");
+            const auto columns = number(value.substr(0, comma), 0, LONG_MIN, LONG_MAX);
+            const auto rows = number(value.substr(comma + 1), 0, LONG_MIN, LONG_MAX);
+            if (columns < 1 || columns > 1000 || rows < 1 || rows > 1000)
+                return fail(L"Specify --size as columns,rows (1–1000 each).");
+            options.windowGrid = WindowGrid{static_cast<int>(columns), static_cast<int>(rows)};
         } else {
             if (options.shell || !options.profile.empty()) return fail(L"Specify one --shell or --profile.");
             if (option == L"--shell") {

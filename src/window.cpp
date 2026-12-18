@@ -1304,6 +1304,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         animateProgress_ = animations != FALSE;
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
+        applyStartupSize(sessions_.initialLaunch_.windowGrid);
         BOOL dark = TRUE;
         if (FAILED(DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark))))
             DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
@@ -1708,9 +1709,9 @@ void Window::dispatchPendingSessionUpdates() {
     EnumThreadWindows(GetCurrentThreadId(), dispatchPendingSessionUpdates, 0);
 }
 
-HWND createWindow(LaunchOptions options, Config config) {
+HWND createWindow(LaunchOptions options, Config config, bool rememberSize) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
-    auto state = std::make_unique<Window>(std::move(options), std::move(config));
+    auto state = std::make_unique<Window>(std::move(options), std::move(config), rememberSize);
     UINT dpi = GetDpiForSystem();
     int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
     POINT pointer{};
@@ -1731,7 +1732,7 @@ HWND createWindow(LaunchOptions options, Config config) {
 }
 
 void openWindow(LaunchOptions options, Config config) {
-    if (const HWND window = createWindow(std::move(options), std::move(config))) {
+    if (const HWND window = createWindow(std::move(options), std::move(config), true)) {
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
     }
@@ -1741,8 +1742,9 @@ void openWindow(LaunchOptions options, Config config) {
 #include "window_scenarios.inl"
 #endif
 
-Window::Window(LaunchOptions options, Config config) : config_(std::move(config)), bindings_(readBindings(config_.shortcuts)),
-    points_(config_.points) {
+Window::Window(LaunchOptions options, Config config, bool rememberSize) :
+    config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
+    rememberSize_(rememberSize && !options.windowGrid) {
     sessions_.initialLaunch_ = std::move(options);
     sessions_.tabs_.reserve(SessionLimit);
     sessions_.retired_.reserve(SessionLimit);

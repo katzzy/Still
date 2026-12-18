@@ -8,11 +8,11 @@ using namespace still;
 
 namespace {
 constexpr wchar_t Usage[] =
-    L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>]\r\n"
+    L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>] [--size <columns,rows>]\r\n"
     L"Still.exe --help\r\n\r\n"
     L"Shells: bash, cmd, powershell, pwsh.\r\n"
     L"Profiles include detected Codex CLI and Claude Code installations and [profile:<name>] sections in config.ini.\r\n"
-    L"Launch options apply to the first tab.";
+    L"--size opens the window with the requested terminal grid, within the display's size limits.";
 
 void showCommandLineMessage(const std::wstring& message, bool error) {
     const auto line = message + L"\r\n";
