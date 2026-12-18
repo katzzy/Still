@@ -154,7 +154,7 @@ void stopConfigMonitor();
 void requestConfigReload();
 void openConfigFile(HWND owner);
 const Config* activeConfig();
-HWND createWindow(LaunchOptions options, Config config);
+HWND createWindow(LaunchOptions options, Config config, bool rememberSize = false);
 void openWindow(LaunchOptions options, Config config);
 bool registerWindowClass(HINSTANCE module);
 int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError);
@@ -164,7 +164,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 
 class Window {
 public:
-    Window(LaunchOptions options, Config config);
+    Window(LaunchOptions options, Config config, bool rememberSize);
     ~Window();
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static void maintainWindows();
@@ -189,6 +189,10 @@ private:
     int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
     int padding() const { return scale(config_.padding); }
     int header() const { return scale(34); }
+    int scrollbarWidth() const { return scale(12); }
+    int horizontalTextPadding() const { return padding() + std::max(0, padding() - scrollbarWidth()); }
+    void applyStartupSize(std::optional<WindowGrid> grid);
+    void saveWindowSize() const;
     Pane* focus() { return sessions_.focus(); }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
     std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
@@ -315,6 +319,7 @@ private:
     std::vector<ShortcutBinding> bindings_;
     Graphics graphics_;
     float points_;
+    bool rememberSize_;
     float zoomOffset_ = 0;
     WindowSessions sessions_;
     struct SnapshotFile {

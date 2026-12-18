@@ -115,6 +115,10 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
 void setConfigReplaceTestHook(void (*hook)(const std::wstring&));
 #endif
 
+struct WindowGrid {
+    int columns, rows;
+};
+
 struct LaunchOptions {
     std::wstring directory;
     std::optional<Shell> shell;
@@ -122,6 +126,7 @@ struct LaunchOptions {
     bool help = false;
     std::optional<std::wstring> executable;
     std::optional<LaunchProfile> resolvedProfile;
+    std::optional<WindowGrid> windowGrid;
 };
 
 std::wstring widen(std::string_view text);
