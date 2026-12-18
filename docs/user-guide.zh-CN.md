@@ -20,10 +20,13 @@
 .\Still.exe --working-directory "C:\Projects\My Project"
 .\Still.exe --shell cmd --working-directory "C:\Projects\My Project"
 .\Still.exe --profile "Build Tools"
+.\Still.exe --size 160,44 --shell pwsh
 .\Still.exe --help
 ```
 
 用 `--shell` 或 `--profile` 指定首个标签页的启动方式，两项只能选其一。内置 Shell 名称为 `bash`、`cmd`、`powershell` 和 `pwsh`。
+
+Still 会记住关闭时的普通窗口尺寸。若关闭时窗口处于最大化或最小化状态，下次使用还原后的尺寸。用 `--size 列数,行数` 可指定本次启动的字符网格。实际尺寸受最小窗口尺寸和显示器可用区域限制。关闭以 `--size` 启动的窗口时，原有尺寸记录会保留。
 
 首个会话优先使用命令行指定的目录，其次是启动配置的 `directory`，最后是 `[terminal]` 中的后备目录。Shell 通过 OSC 7 报告当前本地目录后，普通新标签页、分屏和窗口可以沿用该目录。通过启动配置新建标签页时，如果配置指定了目录，则使用该目录。拆分使用启动配置的会话时，还可沿用会话原来的起始目录。
 

@@ -1,10 +1,13 @@
 $ErrorActionPreference = 'Stop'
 $Mode = $env:STILL_BENCH_SCENARIO
 $Esc = [char]27
+if ($env:STILL_BENCH_READY) {
+    $InitialGrid = "$([Console]::WindowWidth)x$([Console]::WindowHeight)"
+    [IO.File]::WriteAllText($env:STILL_BENCH_READY, "$([Diagnostics.Stopwatch]::GetTimestamp()) $($PSVersionTable.PSVersion) $InitialGrid $PSHOME")
+}
 [Console]::WriteLine('STILL:[READY]')
 if ($Mode -eq 'Startup') { return }
 if ($Mode -eq 'Stream') {
-    [IO.File]::WriteAllText($env:STILL_BENCH_READY, "$([Diagnostics.Stopwatch]::GetTimestamp()) $($PSVersionTable.PSVersion)")
     while (![IO.File]::Exists($env:STILL_BENCH_GRID_PROBE)) { Start-Sleep -Milliseconds 15 }
     [IO.File]::WriteAllText($env:STILL_BENCH_GRID_REPORT, "$([Console]::WindowWidth) $([Console]::WindowHeight)")
 }

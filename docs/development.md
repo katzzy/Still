@@ -136,18 +136,22 @@ The output reader preserves protocol order while a media job is valid. Resizing 
 
 ## Measure startup and rendering
 
-Build Release and run from the repository root in an interactive Windows desktop session. Keep the terminal on the same monitor and keep the comparison windows unobstructed. [Published measurements in English](performance.md) · [简体中文](performance.zh-CN.md)
+Build Release and run from the repository root in an interactive Windows desktop session with PowerShell 7 installed. Keep the terminal on the same monitor and keep the comparison windows unobstructed. [Published measurements in English](performance.md) · [简体中文](performance.zh-CN.md)
 
 ```powershell
 .\scripts\benchmark.ps1 -Count 10 -Updates 60 -Scenario Startup,Sparse,Full,Scroll,SmallScroll -OutputFile build\performance.json
-.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -OutputFile build\alacritty-comparison.json
-.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -OutputFile build\alacritty-full-viewport.json
-.\scripts\compare-alacritty.ps1 -Count 10 -Batches 100 -FullViewport -BatchDelayMs 0 -OutputFile build\alacritty-full-viewport-burst.json
+.\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -OutputFile build\comparison-region.json
+.\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -FullViewport -OutputFile build\comparison-viewport.json
+.\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -FullViewport -BatchDelayMs 0 -OutputFile build\comparison-burst.json
 ```
 
 The Still benchmark measures first frame, shell readiness, and rendering updates with hardware and WARP. Use `-Scenario` for specific workloads, `-Backend` for one renderer, or `-TraceStages` for per-stage timings. Pass `-Executable` to select a build.
 
-The comparison requires Alacritty. It matches the text grid and font settings, then records when the final marker appears on screen and captures process CPU cycles and working set. Use `-Still` and `-Alacritty` to select executables. `-FullViewport` switches from a fixed scroll region to the full screen. `-BatchDelayMs 0` removes fixed batch pauses.
+The comparison requires Alacritty and Windows Terminal with the `wt.exe` alias available. Close Windows Terminal and run from another host so its CPU and memory samples cover a dedicated process. Still and Alacritty use 12 pt Cascadia Mono. Use a Windows Terminal profile with the same font and size, which are the defaults. Select a profile with `-WindowsTerminalProfile` if needed. [Windows Terminal command-line options](https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments)
+
+Both scripts launch directly at the grid set by `-Size` (160 columns by 44 rows by default) and verify the grid reported by PowerShell at startup. They prefer a system-wide PowerShell 7 installation, then the Microsoft Store alias. Pass `-Shell` for another installation. The comparison accepts `-Still`, `-Alacritty`, and `-WindowsTerminal` to select terminal executables. It records when the final color marker appears on screen and samples terminal process CPU cycles and working set. `-FullViewport` switches from a fixed scroll region to the full viewport. `-BatchDelayMs 0` removes fixed batch pauses.
+
+`-IncludeSharedConpty` adds an Alacritty run with Still's pinned ConPTY. The script stages a separate Alacritty executable and verified copies of the DLL and host under `build/`, then checks the loaded DLL and running host before timing the stream. The installed Alacritty and Windows Terminal keep their own runtime configuration.
 
 ## Find the code
 
