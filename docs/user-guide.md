@@ -20,10 +20,13 @@ Run these examples from the folder containing `Still.exe`. The `--profile` examp
 .\Still.exe --working-directory "C:\Projects\My Project"
 .\Still.exe --shell cmd --working-directory "C:\Projects\My Project"
 .\Still.exe --profile "Build Tools"
+.\Still.exe --size 160,44 --shell pwsh
 .\Still.exe --help
 ```
 
 Use either `--shell` or `--profile` to choose what opens in the first tab. Built-in shell names are `bash`, `cmd`, `powershell`, and `pwsh`.
+
+Still remembers the normal window size when you close it. If you close it while maximized or minimized, the next window uses the size it would restore to. Pass `--size columns,rows` to choose the starting grid for one launch. The window's minimum size and the display's work area limit the resulting size. Closing a window launched with `--size` preserves the saved size.
 
 The first session uses the folder passed on the command line, then the launch profile's `directory`, then the fallback `directory` under `[terminal]`. When a running shell reports its current local folder through OSC 7, ordinary new tabs, panes, and windows can start there. A profile chosen for a new tab uses its configured directory when present. Splitting a profile session can also reuse its original starting folder.
 
