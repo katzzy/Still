@@ -1,8 +1,76 @@
 #include "window.h"
+#include "win32_resource.h"
 
+#include <charconv>
 #include <cmath>
+#include <filesystem>
 
 namespace still {
+namespace {
+std::wstring windowSizePath() {
+    return configFilePath(std::filesystem::path(configPath()).replace_filename(L"window-size").wstring());
+}
+
+SIZE readWindowSize() {
+    const Win32Handle file(CreateFileW(windowSizePath().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE,
+                                       nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+    char text[32];
+    DWORD length = 0;
+    if (!file || !ReadFile(file.get(), text, sizeof(text), &length, nullptr) || length == sizeof(text)) return {};
+    SIZE size{};
+    const auto end = text + length;
+    const auto width = std::from_chars(text, end, size.cx);
+    if (width.ec != std::errc{} || width.ptr == end || *width.ptr != ' ') return {};
+    const auto height = std::from_chars(width.ptr + 1, end, size.cy);
+    if (height.ec != std::errc{} || height.ptr != end ||
+        size.cx < 1 || size.cy < 1 || size.cx > 32767 || size.cy > 32767) return {};
+    return size;
+}
+}
+
+void Window::applyStartupSize(std::optional<WindowGrid> grid) {
+    SIZE size{};
+    RECT window{}, client{};
+    if (grid && graphicsReady_ && GetWindowRect(window_, &window) && GetClientRect(window_, &client)) {
+        size.cx = grid->columns * graphics_.cellWidth() + horizontalTextPadding() + scrollbarWidth()
+            + (window.right - window.left) - client.right;
+        size.cy = grid->rows * graphics_.cellHeight() + 2 * padding() + header()
+            + (window.bottom - window.top) - client.bottom;
+    } else if (rememberSize_) {
+        const auto saved = readWindowSize();
+        size = {scale(saved.cx), scale(saved.cy)};
+    }
+    if (!size.cx || !size.cy) return;
+    MONITORINFO monitor{sizeof(monitor)};
+    if (!GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) return;
+    const auto& work = monitor.rcWork;
+    const LONG maxWidth = work.right - work.left, maxHeight = work.bottom - work.top;
+    const LONG width = std::clamp(size.cx, std::min<LONG>(scale(400), maxWidth), maxWidth);
+    const LONG height = std::clamp(size.cy, std::min<LONG>(scale(230), maxHeight), maxHeight);
+    SetWindowPos(window_, nullptr, work.left + (maxWidth - width) / 2, work.top + (maxHeight - height) / 2,
+                 width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void Window::saveWindowSize() const {
+    if (!rememberSize_) return;
+    WINDOWPLACEMENT placement{sizeof(placement)};
+    if (!GetWindowPlacement(window_, &placement)) return;
+    const auto& rect = placement.rcNormalPosition;
+    const SIZE size{MulDiv(rect.right - rect.left, 96, dpi_), MulDiv(rect.bottom - rect.top, 96, dpi_)};
+    if (size.cx < 1 || size.cy < 1 || size.cx > 32767 || size.cy > 32767) return;
+    const auto path = windowSizePath();
+    std::error_code error;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
+    if (error) return;
+    GUID id{};
+    wchar_t suffix[40]{};
+    if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, suffix, std::size(suffix))) return;
+    StagedFile staged(path + suffix + L".tmp");
+    const auto text = std::to_string(size.cx) + " " + std::to_string(size.cy);
+    if (SUCCEEDED(staged.write(std::as_bytes(std::span(text)))) &&
+        MoveFileExW(staged.path().c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) staged.committed();
+}
+
 Pane* paneAt(Pane& pane, POINT point) {
     if (!PtInRect(&pane.area, point)) return nullptr;
     if (pane.terminal || PtInRect(&pane.divider, point)) return &pane;
@@ -25,7 +93,7 @@ void Window::applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request)
     LONG height = currentHeight;
     if (request.columns != 0) {
         width += std::min<int>(request.columns, 1000) * graphics_.cellWidth()
-            + padding() + std::max(0, padding() - scale(12)) - (content.right - content.left);
+            + horizontalTextPadding() - (content.right - content.left);
     }
     if (request.rows != 0)
         height += std::min<int>(request.rows, 1000) * graphics_.cellHeight() + 2 * padding()
@@ -49,8 +117,7 @@ void Window::layoutPane(Pane& pane, RECT area) {
         const auto content = paneContent(pane);
         const int width = content.right - content.left, height = content.bottom - content.top;
         if (sizingWindow_ || width <= 0 || height <= 0) return;
-        const auto columns = std::clamp((width - padding() - std::max(0, padding() - scale(12))) /
-                                          graphics_.cellWidth(), 1, 1000);
+        const auto columns = std::clamp((width - horizontalTextPadding()) / graphics_.cellWidth(), 1, 1000);
         const auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
         pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
                               graphics_.cellWidth(), graphics_.cellHeight());
@@ -64,7 +131,7 @@ void Window::layoutPane(Pane& pane, RECT area) {
 
 RECT Window::paneContent(const Pane& pane) const {
     auto area = pane.area;
-    area.right -= std::min<LONG>(scale(12), std::max(0L, (area.right - area.left) / 2));
+    area.right -= std::min<LONG>(scrollbarWidth(), std::max(0L, (area.right - area.left) / 2));
     return area;
 }
 

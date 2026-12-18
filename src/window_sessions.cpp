@@ -257,6 +257,7 @@ void Window::closeWindowSessions() {
     }
     if (std::ranges::any_of(sessions_.tabs_, [&](Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
         !reviewClose(L"Close this window?")) return;
+    saveWindowSize();
     destroyed_ = true;
     ++closingWindows;
     armShutdownDeadline();

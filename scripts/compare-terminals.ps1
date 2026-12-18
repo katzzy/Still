@@ -2,11 +2,16 @@
 param(
     [string]$Still = "$PSScriptRoot\..\build\Release\Still.exe",
     [string]$Alacritty = "$env:ProgramFiles\Alacritty\alacritty.exe",
+    [string]$WindowsTerminal = (Get-Command wt.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source,
+    [string]$WindowsTerminalProfile,
+    [string]$Shell,
+    [ValidatePattern('^[1-9][0-9]{0,3},[1-9][0-9]{0,3}$')][string]$Size = '160,44',
+    [switch]$IncludeSharedConpty,
     [ValidateRange(1, 30)][int]$Count = 10,
     [ValidateRange(10, 200)][int]$Batches = 100,
     [switch]$FullViewport,
     [ValidateRange(0, 100)][int]$BatchDelayMs = 8,
-    [ValidateSet('Clear', 'Row')][string]$Marker = 'Clear',
+    [ValidateSet('Clear', 'Row')][string]$Marker = 'Row',
     [string]$OutputFile = ''
 )
 
@@ -14,7 +19,15 @@ $ErrorActionPreference = 'Stop'
 $Project = Split-Path -Parent $PSScriptRoot
 $Still = (Resolve-Path -LiteralPath $Still).Path
 $Alacritty = (Resolve-Path -LiteralPath $Alacritty).Path
-$Shell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell\v1.0\powershell.exe'
+$WindowsTerminal = (Resolve-Path -LiteralPath $WindowsTerminal).Path
+. (Join-Path $PSScriptRoot 'benchmark-shell.ps1')
+$Shell = Resolve-BenchmarkShell $Shell
+$ExpectedGrid = $Size.Replace(',', 'x')
+$TargetColumns, $TargetRows = $Size.Split(',') | ForEach-Object { [int]$_ }
+if ($TargetColumns -le 96 -or $TargetColumns -gt 1000 -or $TargetRows -gt 1000 -or
+    $TargetRows -lt 3 -or (!$FullViewport -and $TargetRows -le 40)) {
+    throw "The $ExpectedGrid grid is outside the bounds of the streaming workload."
+}
 $Workload = Join-Path $PSScriptRoot 'benchmark-workload.ps1'
 $Work = Join-Path $Project ('build\compare-' + [Guid]::NewGuid().ToString('N'))
 $LocalAppData = Join-Path $Work 'localappdata'
@@ -24,7 +37,7 @@ New-Item -ItemType Directory -Path $StillConfig -Force | Out-Null
 $ShellArguments = '-NoLogo -NoProfile -NoExit -ExecutionPolicy RemoteSigned -File "{0}"' -f $Workload
 @"
 [terminal]
-font=Consolas
+font=Cascadia Mono
 font-size=12
 confirm-close-surface=false
 
@@ -32,12 +45,32 @@ confirm-close-surface=false
 executable=$Shell
 arguments=$ShellArguments
 "@ | Set-Content -LiteralPath (Join-Path $StillConfig 'config.ini') -Encoding Unicode
-@'
+@"
 [font]
-normal = { family = "Consolas", style = "Regular" }
+normal = { family = "Cascadia Mono", style = "Regular" }
 size = 12
-'@ | Set-Content -LiteralPath $AlacrittyConfig -Encoding ASCII
-$Grid = @{ Columns = 0; Rows = 0; Monitor = [IntPtr]::Zero }
+
+[window]
+dimensions = { columns = $TargetColumns, lines = $TargetRows }
+"@ | Set-Content -LiteralPath $AlacrittyConfig -Encoding ASCII
+$Display = @{ Monitor = [IntPtr]::Zero }
+
+if ($IncludeSharedConpty) {
+    $PinnedConpty = Get-Content -LiteralPath (Join-Path $Project 'conpty-dependency.json') -Raw | ConvertFrom-Json
+    $StillDirectory = Split-Path -Parent $Still
+    $SharedDirectory = Join-Path $Work 'alacritty-shared-conpty'
+    New-Item -ItemType Directory -Path $SharedDirectory | Out-Null
+    $SharedAlacritty = Join-Path $SharedDirectory 'alacritty.exe'
+    Copy-Item -LiteralPath $Alacritty -Destination $SharedAlacritty
+    $SharedDll = Join-Path $SharedDirectory 'conpty.dll'
+    $SharedHost = Join-Path $SharedDirectory 'OpenConsole.exe'
+    Copy-Item -LiteralPath (Join-Path $StillDirectory 'conpty.dll') -Destination $SharedDll
+    Copy-Item -LiteralPath (Join-Path $StillDirectory 'OpenConsole.exe') -Destination $SharedHost
+    if ((Get-FileHash -LiteralPath $SharedDll).Hash -ne $PinnedConpty.dllSha256 -or
+        (Get-FileHash -LiteralPath $SharedHost).Hash -ne $PinnedConpty.hostSha256) {
+        throw 'The shared Alacritty ConPTY files did not match the Still dependency pin.'
+    }
+}
 
 if (!('TerminalBenchmarkDisplay' -as [type])) {
     Add-Type @'
@@ -50,10 +83,6 @@ public static class TerminalBenchmarkDisplay {
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
 
-    [DllImport("user32.dll", SetLastError = true)]
-    private static extern bool PostMessageW(IntPtr window, uint message, UIntPtr wparam, IntPtr lparam);
-    [DllImport("user32.dll")]
-    public static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")]
     public static extern IntPtr MonitorFromWindow(IntPtr window, uint flags);
     [DllImport("user32.dll")]
@@ -74,10 +103,6 @@ public static class TerminalBenchmarkDisplay {
     private static extern uint GetPixel(IntPtr dc, int x, int y);
     [DllImport("kernel32.dll", SetLastError = true)]
     private static extern bool QueryProcessCycleTime(IntPtr process, out ulong cycles);
-
-    public static bool Maximize(IntPtr window) {
-        return IsZoomed(window) || PostMessageW(window, 0x0112, new UIntPtr(0xF030), IntPtr.Zero);
-    }
 
     public static bool KeepVisible(IntPtr window) {
         return SetWindowPos(window, new IntPtr(-1), 0, 0, 0, 0, 0x0013);
@@ -117,18 +142,27 @@ function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
     $Probe = "$Run.probe"
     $GridFile = "$Run.grid"
     $Requests = "$Run.requests"
-    $Launch = if ($App -eq 'Alacritty') {
+    $Launch = if ($App -like 'Alacritty*') {
         $Arguments = '--config-file "{0}" --working-directory "{1}" -e "{2}" {3}' -f $AlacrittyConfig, $Work, $Shell, $ShellArguments
-        [Diagnostics.ProcessStartInfo]::new($Alacritty, $Arguments)
+        $Executable = if ($App -eq 'AlacrittySharedConpty') { $SharedAlacritty } else { $Alacritty }
+        [Diagnostics.ProcessStartInfo]::new($Executable, $Arguments)
+    } elseif ($App -eq 'WindowsTerminal') {
+        if (Get-Process -Name WindowsTerminal -ErrorAction SilentlyContinue) {
+            throw 'Close Windows Terminal before benchmarking so its process CPU and memory are isolated.'
+        }
+        $ProfileArgument = if ($WindowsTerminalProfile) { '-p "{0}"' -f $WindowsTerminalProfile }
+        $Arguments = '--window new --size {0} new-tab --inheritEnvironment {1} -d "{2}" "{3}" {4}' -f
+            $Size, $ProfileArgument, $Work, $Shell, $ShellArguments
+        [Diagnostics.ProcessStartInfo]::new($WindowsTerminal, $Arguments)
     } else {
-        [Diagnostics.ProcessStartInfo]::new($Still, ('--profile Benchmark --working-directory "{0}"' -f $Work))
+        [Diagnostics.ProcessStartInfo]::new($Still, ('--size {0} --profile Benchmark --working-directory "{1}"' -f $Size, $Work))
     }
     $Launch.UseShellExecute = $false
     $Launch.WorkingDirectory = $Work
     $Launch.EnvironmentVariables.Remove('STILL_BENCH_LOG')
     $Launch.EnvironmentVariables.Remove('STILL_FORCE_WARP')
     if ($App -eq 'StillWarp') { $Launch.EnvironmentVariables['STILL_FORCE_WARP'] = '1' }
-    $Launch.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppData
+    if ($App -like 'Still*') { $Launch.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppData }
     $Launch.EnvironmentVariables['STILL_BENCH_SCENARIO'] = 'Stream'
     $Launch.EnvironmentVariables['STILL_BENCH_READY'] = $Ready
     $Launch.EnvironmentVariables['STILL_BENCH_GATE'] = $Gate
@@ -140,43 +174,42 @@ function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
     $Launch.EnvironmentVariables['STILL_BENCH_BATCH_DELAY_MS'] = [string]$BatchDelayMs
     $Launch.EnvironmentVariables['STILL_BENCH_MARKER'] = $Marker
     $Start = [Diagnostics.Stopwatch]::GetTimestamp()
-    $Process = [Diagnostics.Process]::Start($Launch)
+    $Launcher = [Diagnostics.Process]::Start($Launch)
+    $Process = if ($App -ne 'WindowsTerminal') { $Launcher }
     try {
         $Deadline = [Diagnostics.Stopwatch]::StartNew()
         $Shown = 0L
-        $ShellReady = 0L
+        $ShellReady = $null
         do {
-            if (!$Shown) {
+            if (!$Process) { $Process = Get-Process -Name WindowsTerminal -ErrorAction SilentlyContinue }
+            if ($Process -and !$Shown) {
                 $Process.Refresh()
                 $Window = $Process.MainWindowHandle
                 if ($Window) { $Shown = [Diagnostics.Stopwatch]::GetTimestamp() }
             }
-            if (!$ShellReady -and [IO.File]::Exists($Ready)) {
-                $ReadyMarker = Get-Content -LiteralPath $Ready -Raw -ErrorAction SilentlyContinue
-                if ($ReadyMarker -match '^(\d+) (5\.1\.[\d.]+)$') {
-                    $ShellReady = [long]$Matches[1]
-                    $ShellVersion = $Matches[2]
-                }
-            }
+            if (!$ShellReady) { $ShellReady = Read-BenchmarkReady $Ready }
             if (!$Shown -or !$ShellReady) { Start-Sleep -Milliseconds 5 }
         } until (($Shown -and $ShellReady) -or $Process.HasExited -or $Deadline.Elapsed.TotalSeconds -ge 15)
-        if (!$Shown -or !$ShellReady) { throw "$App did not open a window and start Windows PowerShell 5.1. Files: $Run" }
+        if (!$Shown -or !$ShellReady) { throw "$App did not open a window and start PowerShell 7. Files: $Run" }
+        if ($ShellReady.Grid -ne $ExpectedGrid) {
+            throw "$App started at $($ShellReady.Grid); expected $ExpectedGrid. Files: $Run"
+        }
         $Process.Refresh()
         $Window = $Process.MainWindowHandle
         if (!$Window) { throw "Could not find the $App window." }
-        if ($App -ne 'Alacritty') {
-            if (![TerminalBenchmarkDisplay]::Maximize($Window)) { throw "Could not maximize $App." }
-            $Deadline.Restart()
-            do { Start-Sleep -Milliseconds 20 }
-            until ([TerminalBenchmarkDisplay]::IsZoomed($Window) -or $Process.HasExited -or $Deadline.Elapsed.TotalSeconds -ge 5)
-            if (![TerminalBenchmarkDisplay]::IsZoomed($Window)) { throw "Could not maximize $App." }
+        if ($App -eq 'AlacrittySharedConpty') {
+            if ($SharedDll -notin @($Process.Modules.FileName) -or
+                $SharedHost -notin @(Get-Process -Name OpenConsole -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Path)) {
+                throw "Alacritty did not load the shared ConPTY DLL and host. Files: $Run"
+            }
         }
         if (![TerminalBenchmarkDisplay]::KeepVisible($Window)) { throw "Could not keep $App visible." }
         Start-Sleep -Milliseconds 250
         $Monitor = [TerminalBenchmarkDisplay]::MonitorFromWindow($Window, 0)
-        if ($Monitor -eq [IntPtr]::Zero -or ($Grid.Columns -and $Monitor -ne $Grid.Monitor)) {
+        if ($Monitor -eq [IntPtr]::Zero -or ($Display.Monitor -ne [IntPtr]::Zero -and $Monitor -ne $Display.Monitor)) {
             throw "$App did not open on the benchmark monitor."
         }
+        $Display.Monitor = $Monitor
         [IO.File]::WriteAllText($Probe, '')
         $Deadline.Restart()
         do {
@@ -186,19 +219,8 @@ function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
         } until ($Process.HasExited -or $Deadline.Elapsed.TotalSeconds -ge 5)
         if ($ActualGrid -notmatch '^(\d+) (\d+)$') { throw "$App did not report its grid. Files: $Run" }
         $Columns, $Rows = [int]$Matches[1], [int]$Matches[2]
-        if ($Columns -le 96 -or $Rows -lt 3 -or (!$FullViewport -and $Rows -lt 40)) {
-            throw "The ${Columns}x${Rows} grid is too small for the streaming workload."
-        }
-        if (!$Grid.Columns) {
-            $Grid.Columns, $Grid.Rows, $Grid.Monitor = $Columns, $Rows, $Monitor
-            Add-Content -LiteralPath $AlacrittyConfig -Encoding ASCII -Value @"
-
-[window]
-dimensions = { columns = $Columns, lines = $Rows }
-"@
-        }
-        if ($Columns -ne $Grid.Columns -or $Rows -ne $Grid.Rows) {
-            throw "$App reported ${Columns}x${Rows}; expected $($Grid.Columns)x$($Grid.Rows). Files: $Run"
+        if ($Columns -ne $TargetColumns -or $Rows -ne $TargetRows) {
+            throw "$App reported ${Columns}x${Rows}; expected $ExpectedGrid. Files: $Run"
         }
         if ([TerminalBenchmarkDisplay]::EndMarkerVisible($Window)) { throw "The end-marker color is already visible in $App." }
 
@@ -237,9 +259,10 @@ dimensions = { columns = $Columns, lines = $Rows }
         [pscustomobject]@{
             App = $App
             Attempt = $Attempt
-            ShellVersion = $ShellVersion
+            ShellVersion = $ShellReady.Version
+            ShellHome = $ShellReady.Home
             WindowHandleMs = Convert-Ms ($Shown - $Start)
-            ShellReadyMs = Convert-Ms ($ShellReady - $Start)
+            ShellReadyMs = Convert-Ms ($ShellReady.Tick - $Start)
             Grid = "${Columns}x${Rows}"
             StreamToVisibleMs = $Elapsed
             ShellOutputMs = Convert-Ms ($MarkerWrite - $StreamStart)
@@ -250,20 +273,22 @@ dimensions = { columns = $Columns, lines = $Rows }
         }
     } finally {
         try {
-            if (!$Process.HasExited) {
+            if ($Process -and !$Process.HasExited) {
                 [void]$Process.CloseMainWindow()
                 if (!$Process.WaitForExit(5000)) {
-                    $Process.Kill()
+                    if ($App -ne 'WindowsTerminal') { $Process.Kill() }
                     throw "$App did not shut down cleanly."
                 }
             }
         } finally {
-            $Process.Dispose()
+            if ($Process -and $Process -ne $Launcher) { $Process.Dispose() }
+            $Launcher.Dispose()
         }
     }
 }
 
-$Apps = 'StillHardware', 'StillWarp', 'Alacritty'
+$Apps = 'StillHardware', 'StillWarp', 'Alacritty', 'WindowsTerminal'
+if ($IncludeSharedConpty) { $Apps += 'AlacrittySharedConpty' }
 $Samples = @(for ($Index = 0; $Index -lt $Count; $Index++) {
     for ($Offset = 0; $Offset -lt $Apps.Count; $Offset++) {
         $App = $Apps[($Index + $Offset) % $Apps.Count]
@@ -295,7 +320,8 @@ $Json = [pscustomobject]@{
     LinesPerRun = 120 * $Batches
     BatchDelayMs = $BatchDelayMs
     Marker = $Marker
-    Grid = "$($Grid.Columns)x$($Grid.Rows)"
+    Grid = $ExpectedGrid
+    SharedConptyVersion = $PinnedConpty.version
     ScrollRegion = if ($FullViewport) { 'Full viewport' } else { '40 rows' }
     ArtifactDirectory = $Work
     Summary = $Summary
