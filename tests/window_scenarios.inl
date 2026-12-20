@@ -2282,16 +2282,16 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                       !window.input_.pressedImage_;
             window.release(point, GHOSTTY_MOUSE_BUTTON_LEFT);
             BYTE keyboard[256]{}, modKeys[256]{};
-            GetKeyboardState(keyboard);
+            if (!GetKeyboardState(keyboard)) return false;
             std::copy(std::begin(keyboard), std::end(keyboard), modKeys);
             modKeys[VK_MENU] = modKeys[VK_LMENU] = 0x80;
             modKeys[VK_RMENU] = modKeys[VK_CONTROL] = modKeys[VK_SHIFT] = 0;
             const auto style = std::exchange(window.config_.shortcutStyle, ShortcutStyle::Mac);
             const bool modified = SetKeyboardState(modKeys) && testImageViewerDialog(hwnd, L"2 × 1", click);
-            SetKeyboardState(keyboard);
+            const bool restored = SetKeyboardState(keyboard) != FALSE;
             window.config_.shortcutStyle = style;
             TerminalTestAccess::output(terminal, "\x1b[?1002l\x1b[?1006l\x1b[?1049l");
-            return appOwnsClick && modified;
+            return appOwnsClick && modified && restored;
         };
         if (!require(testClickImage(), "Clicking a Kitty placement opens its full stored raster and honors application mouse capture"))
             return false;
