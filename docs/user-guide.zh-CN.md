@@ -12,6 +12,10 @@
 - 默认快捷键 **左 Alt+D** 向右分屏，**左 Alt+Shift+D** 向下分屏。新分屏沿用当前分屏的 Shell 或启动配置，运行独立会话。拖动分隔线可调整大小。
 - 如果安装时启用了 **Open Still here**，可在资源管理器中右键单击一个文件夹，从该目录启动 Still。在 Windows 11 上，这项功能位于 **显示更多选项** 中。
 
+![加号旁的启动菜单列出了可用的 Shell、Codex CLI 和 Settings](launch-menu.png)
+
+要搭建三窗格工作区，可以先在 PowerShell 中向右分屏，再把右侧分屏向下拆分。左侧运行 `codex`，右上用来编译，右下运行 Git 等命令。 [查看项目首页的布局截图](../README.zh-CN.md)
+
 ### 从命令行启动
 
 在 `Still.exe` 所在目录运行下列命令。第三条命令使用你在配置文件中定义的 **Build Tools** 启动配置。
@@ -98,6 +102,8 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 ## 配置文件
 
 ### 打开并编辑配置
+
+![Still 设置窗口左侧列出设置分类，右侧 Appearance 页面提供字体、内边距和颜色选项](settings-appearance.png)
 
 默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**Reset field** 会在保存时移除所选字段的覆盖值。
 

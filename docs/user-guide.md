@@ -12,6 +12,10 @@
 - Press **Left Alt+D** to split right or **Left Alt+Shift+D** to split down with the default shortcuts. Each pane runs a separate session using the active pane's shell or profile. Drag the divider to resize the panes.
 - Open a folder in File Explorer and choose **Open Still here** if you enabled the option during installation. On Windows 11, look under **Show more options**.
 
+![The launch menu next to the plus button lists available shells, Codex CLI, and Settings](launch-menu.png)
+
+For a three-pane workspace, start in PowerShell and split right, then split the right pane down. Run `codex` on the left, build in the upper-right pane, and use the lower-right pane for Git and other commands. [See the layout in the project screenshot](../README.md).
+
 ### Launch from another shell
 
 Run these examples from the folder containing `Still.exe`. The `--profile` example uses a profile named **Build Tools** from your configuration.
@@ -98,6 +102,8 @@ The Paste shortcut continues to offer multiline confirmation. Native Windows app
 ## Configuration file
 
 ### Edit settings
+
+![Still Settings with categories on the left and the Appearance controls for font, padding, and colors on the right](settings-appearance.png)
 
 Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
 

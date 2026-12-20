@@ -6,7 +6,7 @@ Still 是原生 Windows 终端，支持 PowerShell、命令提示符、Git Bash�
 
 Still Terminal 自身的代码主要由 AI 生成。
 
-![Still Terminal 中的 PowerShell 和命令提示符标签页，左右分屏分别显示 Git 状态与 CTest 结果](docs/still-terminal.jpg)
+![Still Terminal 左侧窗格运行 Codex CLI，右上窗格编译 Release 版，右下窗格在 PowerShell 中运行 Git 命令](docs/still-terminal.jpg)
 
 ## 安装
 
