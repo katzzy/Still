@@ -91,6 +91,10 @@ When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to t
 
 Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline-image protocol. Applications can discover these capabilities in the terminal session. The Windows child environment also includes `TERM_FEATURES` for Sixel and iTerm2 and, with Kitty previews enabled, `KITTY_WINDOW_ID` for compatible local apps.
 
+![A color fractal image rendered between two PowerShell prompts in Still Terminal](inline-image.png)
+
+A PowerShell helper sends this PNG through the iTerm2 inline-image protocol.
+
 Kitty file and temporary-file transfers access the local Windows filesystem. Temporary transfers can remove a matching file in the Windows temporary directory. Use direct transfers from SSH or WSL. Kitty shared-memory transfers are unavailable on Windows. Inline video plays silently within the terminal's image size and playback limits. Available video formats depend on Windows Media Foundation.
 
 ### Clipboard permissions for terminal programs

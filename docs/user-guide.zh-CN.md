@@ -91,6 +91,10 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 Still 可以显示通过 Kitty、Sixel 或 iTerm2 内联图像协议发送的图像。应用可在终端会话内主动探测。Windows 子进程也可以通过 `TERM_FEATURES` 识别 Sixel 和 iTerm2。开启 Kitty 预览时，依赖环境变量的本地应用可以读取 `KITTY_WINDOW_ID`。
 
+![Still Terminal 在两条 PowerShell 提示符之间显示一张彩色分形图](inline-image.png)
+
+图中的 PNG 由 PowerShell 辅助函数通过 iTerm2 内联图像协议发送。
+
 Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时文件传输可以删除 Windows 临时目录中符合条件的文件。SSH 或 WSL 中的应用可使用直接传输。Windows 不支持 Kitty 共享内存传输。内联视频在终端的图像大小和播放限制内静音播放，支持的格式取决于 Windows Media Foundation。
 
 ### 终端程序的剪贴板权限
