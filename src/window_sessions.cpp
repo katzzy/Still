@@ -35,9 +35,11 @@ void Window::beginSessionSwitch() {
 void Window::finishSessionSwitch() {
     if (auto* current = terminal()) {
         current->focus(activated_ && GetFocus() == window_);
-        if (activated_) current->notifyPendingDownload();
+        if (activated_) {
+            focus()->notificationPending = false;
+            current->notifyPendingDownload();
+        }
     }
-    if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
     resetCursorBlink();
     if (searching()) search(false);
     if (!sessions_.tabs_.empty()) updateTabProgress(sessions_.active_);
@@ -181,6 +183,7 @@ void Window::split(bool stacked) {
     beginSessionSwitch();
     leaf->first = std::move(first);
     leaf->first->terminal = std::move(leaf->terminal);
+    leaf->first->notificationPending = std::exchange(leaf->notificationPending, false);
     leaf->second = std::move(second);
     leaf->stacked = stacked;
     leaf->ratio = 0.5;
@@ -244,6 +247,7 @@ void Window::retry(std::wstring directory) {
     auto replacement = newTerminal(std::move(directory), selected->terminal->shell(), selected->terminal->profile());
     beginSessionSwitch();
     selected->terminal = std::move(replacement);
+    selected->notificationPending = false;
     layout();
     selected->terminal->start();
     finishSessionSwitch();

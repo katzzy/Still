@@ -33,11 +33,11 @@ bool withDecoder(std::span<const uint8_t> bytes, Decode decode) {
 
 template<typename Copy>
 bool decodeFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame,
-                 REFWICPixelFormatGUID format, Copy copy) {
+                 REFWICPixelFormatGUID format, Copy copy, size_t pixelBudget = still::ImageBytesPerSession) {
     ComPtr<IWICFormatConverter> rgba;
     UINT width = 0, height = 0;
     if (FAILED(frame->GetSize(&width, &height)) || !width || !height ||
-        width > 8192 || height > 8192 || size_t{width} * height > still::ImageBytesPerSession / 4 ||
+        width > 8192 || height > 8192 || size_t{width} * height > pixelBudget / 4 ||
         FAILED(factory->CreateFormatConverter(&rgba)) ||
         FAILED(rgba->Initialize(frame, format, WICBitmapDitherTypeNone,
                                 nullptr, 0, WICBitmapPaletteTypeCustom))) return false;
@@ -47,10 +47,11 @@ bool decodeFrame(IWICImagingFactory* factory, IWICBitmapFrameDecode* frame,
 }
 
 template<typename Copy>
-bool decodeBitmap(std::span<const uint8_t> bytes, REFWICPixelFormatGUID format, Copy copy) {
+bool decodeBitmap(std::span<const uint8_t> bytes, REFWICPixelFormatGUID format, Copy copy,
+                  size_t pixelBudget = still::ImageBytesPerSession) {
     return withDecoder(bytes, [&](IWICImagingFactory* factory, IWICBitmapDecoder* decoder) {
         ComPtr<IWICBitmapFrameDecode> frame;
-        return SUCCEEDED(decoder->GetFrame(0, &frame)) && decodeFrame(factory, frame.Get(), format, copy);
+        return SUCCEEDED(decoder->GetFrame(0, &frame)) && decodeFrame(factory, frame.Get(), format, copy, pixelBudget);
     });
 }
 
@@ -84,7 +85,7 @@ void gifLoopCount(IWICMetadataQueryReader* reader, still::AnimatedRaster& result
 }
 }
 
-still::RasterImage still::decodeRaster(std::span<const uint8_t> bytes) {
+still::RasterImage still::decodeRaster(std::span<const uint8_t> bytes, size_t pixelBudget) {
     RasterImage result;
     decodeBitmap(bytes, GUID_WICPixelFormat32bppPBGRA,
                  [&](IWICBitmapSource* bitmap, UINT width, UINT height, UINT stride, UINT size) {
@@ -92,7 +93,7 @@ still::RasterImage still::decodeRaster(std::span<const uint8_t> bytes) {
         if (SUCCEEDED(bitmap->CopyPixels(nullptr, stride, size, result.bgra.data()))) return true;
         result = {};
         return false;
-    });
+    }, pixelBudget);
     return result;
 }
 

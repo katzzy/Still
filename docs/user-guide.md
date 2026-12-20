@@ -61,6 +61,7 @@ The tab label can also show command activity and failures from shell integration
 - **Save text or formatted output.** Open the terminal context menu and choose **Save Screen**, **Save Selection**, or **Save History**. The save dialog offers plain text, HTML, or styled VT sequences.
 - **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
 - **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
+- **Open a local file link.** Use the same modifier to open a printed Windows path or an OSC 8 link to a local file. Relative references use the terminal's working directory. Images open in Still. For source files, Still uses VS Code's registered file handler and passes the line and column when supplied. If VS Code is unavailable, Still opens the file in Notepad. Links with spaces should be emitted as OSC 8 links or URL-encoded file links.
 
 ![Still's search bar highlights the only match for window-regressions in the right pane](pane-search.jpg)
 
@@ -87,6 +88,10 @@ When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to t
 1. Copy the screenshot to the Windows clipboard.
 2. In native Windows Codex CLI, press **Ctrl+Alt+V**. If the clipboard contains only an image, Still's Paste shortcut also passes the request to the app. Use **Left Alt+V** in `mac` or **Ctrl+Shift+V** in `windows` and `tui`.
 
+To see thumbnails of local Markdown images in replies, select **Fullscreen** in Codex's `/tui` menu. Codex CLI 0.179.0 shows the image label in Scrollback mode (`--no-alt-screen`).
+
+When a background Codex pane requests attention, Still marks its tab and the source pane. Focusing the source pane clears its marker. For a Windows notification with text, add `notification_method = "osc777"` under `[tui]` in Codex's `config.toml` and restart Codex. The automatic method can use a terminal bell, which also marks the source pane in Still when bells are enabled.
+
 ### Display inline images and video
 
 Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline-image protocol. Applications can discover these capabilities in the terminal session. The Windows child environment also includes `TERM_FEATURES` for Sixel and iTerm2 and, with Kitty previews enabled, `KITTY_WINDOW_ID` for compatible local apps.
@@ -94,6 +99,10 @@ Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline
 ![A color fractal image rendered between two PowerShell prompts in Still Terminal](inline-image.png)
 
 A PowerShell helper sends this PNG through the iTerm2 inline-image protocol.
+
+Click an inline image to open it in Still's **Image Viewer**. If a terminal app has captured the mouse, use the link modifier for your shortcut preset, or hold **Shift**, right-click the image, and choose **View Image**. The viewer opens fitted to the window. Use **100%** for one image pixel per screen pixel, the wheel to zoom, drag or use the arrow keys to pan, and press **Esc** to return.
+
+A local image file link opens the file in the same viewer. For a Codex reply, ask for an original image link alongside the thumbnail when you need to inspect fine details. The thumbnail opens at the resolution Codex sent, and the file link loads the original. The viewer displays a still frame for animated images.
 
 Kitty file and temporary-file transfers access the local Windows filesystem. Temporary transfers can remove a matching file in the Windows temporary directory. Use direct transfers from SSH or WSL. Kitty shared-memory transfers are unavailable on Windows. Inline video plays silently within the terminal's image size and playback limits. Available video formats depend on Windows Media Foundation.
 

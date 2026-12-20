@@ -1,4 +1,96 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool saveWindowPreview(const std::filesystem::path& path, std::span<const uint32_t> pixels, LONG width, LONG height) {
+    const auto bytes = static_cast<DWORD>(width * height * sizeof(uint32_t));
+    constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    const BITMAPFILEHEADER header{0x4d42, offset + bytes, 0, 0, offset};
+    const BITMAPINFOHEADER info{sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, bytes, 0, 0, 0, 0};
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    file.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    file.write(reinterpret_cast<const char*>(pixels.data()), bytes);
+    return static_cast<bool>(file);
+}
+
+bool captureImageViewer(HWND dialog, const std::filesystem::path& file) {
+    RECT area{};
+    if (!GetClientRect(dialog, &area) || IsRectEmpty(&area)) return false;
+    const auto desktop = GetDC(nullptr);
+    const auto memory = CreateCompatibleDC(desktop);
+    const BITMAPINFO info{{sizeof(BITMAPINFOHEADER), area.right, -area.bottom, 1, 32, BI_RGB}};
+    void* pixels = nullptr;
+    const auto bitmap = CreateDIBSection(desktop, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+    bool saved = false;
+    if (desktop && memory && bitmap) {
+        const auto previous = SelectObject(memory, bitmap);
+        if (PrintWindow(dialog, memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT)) {
+            const auto count = static_cast<size_t>(area.right) * area.bottom;
+            saved = saveWindowPreview(file, {static_cast<uint32_t*>(pixels), count}, area.right, area.bottom);
+        }
+        SelectObject(memory, previous);
+    }
+    if (bitmap) DeleteObject(bitmap);
+    if (memory) DeleteDC(memory);
+    if (desktop) ReleaseDC(nullptr, desktop);
+    return saved;
+}
+
+template<typename Open>
+bool testImageViewerDialog(HWND owner, std::wstring_view dimensions, Open open, std::wstring screenshot = {}) {
+    struct Probe {
+        std::wstring_view dimensions;
+        std::wstring screenshot;
+        ULONGLONG deadline = GetTickCount64() + 5000;
+        int step = 0;
+        bool passed = false;
+    } probe{dimensions, std::move(screenshot)};
+    constexpr UINT_PTR timer = 243;
+    constexpr auto property = L"Still.ImageViewerProbe";
+    if (!SetPropW(owner, property, &probe)) return false;
+    const auto polling = SetTimer(owner, timer, 35, [](HWND hwnd, UINT, UINT_PTR, DWORD) {
+        auto* state = static_cast<Probe*>(GetPropW(hwnd, L"Still.ImageViewerProbe"));
+        const auto dialog = GetLastActivePopup(hwnd);
+        if (!state || dialog == hwnd || !GetDlgItem(dialog, IDC_IMAGE_CANVAS)) return;
+        if (GetTickCount64() >= state->deadline) {
+            state->passed = false;
+            SendMessageW(dialog, WM_CLOSE, 0, 0);
+            return;
+        }
+        wchar_t status[128]{};
+        GetDlgItemTextW(dialog, IDC_IMAGE_STATUS, status, ARRAYSIZE(status));
+        const std::wstring_view label(status);
+        if (state->dimensions == L"Image could not be opened." && label == state->dimensions) {
+            state->passed = !IsWindowEnabled(GetDlgItem(dialog, IDC_IMAGE_FIT)) &&
+                            !IsWindowEnabled(GetDlgItem(dialog, IDC_IMAGE_ACTUAL));
+            SendMessageW(dialog, WM_CLOSE, 0, 0);
+            return;
+        }
+        if (label.find(L'×') == label.npos || !label.starts_with(state->dimensions)) return;
+        const auto canvas = GetDlgItem(dialog, IDC_IMAGE_CANVAS);
+        if (state->step == 0) {
+            SendMessageW(dialog, WM_COMMAND, IDC_IMAGE_ACTUAL, 0);
+        } else if (state->step == 1 && label.ends_with(L"100%")) {
+            POINT anchor{80, 80};
+            ClientToScreen(canvas, &anchor);
+            SendMessageW(canvas, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), MAKELPARAM(anchor.x, anchor.y));
+        } else if (state->step == 2 && label.ends_with(L"120%")) {
+            SendMessageW(canvas, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(80, 80));
+            SendMessageW(canvas, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(52, 54));
+            SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(52, 54));
+            SendMessageW(dialog, WM_COMMAND, IDC_IMAGE_ACTUAL, 0);
+        } else if (state->step == 3 && label.ends_with(L"100%")) {
+            state->passed = state->screenshot.empty() || captureImageViewer(dialog, state->screenshot);
+            if (state->passed) PostMessageW(GetFocus(), WM_KEYDOWN, VK_ESCAPE, 1);
+            else SendMessageW(dialog, WM_CLOSE, 0, 0);
+            return;
+        }
+        ++state->step;
+    });
+    if (polling) open();
+    KillTimer(owner, timer);
+    RemovePropW(owner, property);
+    return polling && probe.passed;
+}
+
 class TestTaskbar final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ITaskbarList3> {
 public:
@@ -1781,7 +1873,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\a");
         TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\x1b]9;4;2;25\a");
         SendMessageW(hwnd, SessionUpdate, original, 0);
-        if (!require(window.sessions_.tabs_[0].attention && !window.sessions_.tabs_[1].attention &&
+        if (!require(hasPendingNotification(*window.sessions_.tabs_[0].root) &&
+                     !hasPendingNotification(*window.sessions_.tabs_[1].root) &&
                      window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
                      window.sessions_.tabs_[1].progress.state == TerminalProgress::None,
                      "A background session updates only its own tab's attention and progress")) return false;
@@ -1940,17 +2033,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     if (!screenshots.empty() && !pressed) {
                         const auto name = contrast ? L"header-high-contrast.bmp" : L"header-dark.bmp";
-                        const auto height = window.header();
-                        const auto bytes = static_cast<DWORD>(client.right * height * sizeof(uint32_t));
-                        constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-                        const BITMAPFILEHEADER fileHeader{0x4d42, offset + bytes, 0, 0, offset};
-                        const BITMAPINFOHEADER bitmapInfo{sizeof(BITMAPINFOHEADER), client.right, -height, 1, 32,
-                                                          BI_RGB, bytes, 0, 0, 0, 0};
-                        std::ofstream file(std::filesystem::path(screenshots) / name, std::ios::binary);
-                        file.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
-                        file.write(reinterpret_cast<const char*>(&bitmapInfo), sizeof(bitmapInfo));
-                        file.write(reinterpret_cast<const char*>(pixels.data()), bytes);
-                        if (!file) return false;
+                        if (!saveWindowPreview(std::filesystem::path(screenshots) / name, pixels, client.right,
+                                               window.header())) return false;
                     }
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
                     const auto highlight = systemRgb(COLOR_HIGHLIGHT);
@@ -2071,6 +2155,65 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
+        const auto testPaneNotifications = [&] {
+            const auto sendNotice = [&](Pane& pane, std::string_view sequence) {
+                TerminalTestAccess::output(*pane.terminal, sequence);
+                SendMessageW(hwnd, SessionUpdate, pane.terminal->id(), 0);
+            };
+            const bool activated = std::exchange(window.activated_, true);
+            sendNotice(*root.first, "\x1b]777;notify;Codex;Task complete\a");
+            const auto taggedSource = root.first->notificationPending && !root.second->notificationPending &&
+                                      hasPendingNotification(root);
+            window.updateAccessibility();
+            AccessibilitySnapshot snapshot;
+            window.readAccessibility(snapshot);
+            const auto accessible = std::ranges::any_of(snapshot.items, [](const AccessibleItem& item) {
+                return item.kind == AccessibleItem::Pane && item.status == L"Attention requested";
+            });
+            auto rendered = true;
+            const bool savedContrast = window.highContrast_;
+            const auto screenshots = environment(L"STILL_TEST_NOTIFICATION_SCREENSHOTS");
+            Frame hoveredLink;
+            if (!screenshots.empty()) {
+                TerminalTestAccess::output(*root.first->terminal,
+                    "\x1b[H\x1b[2JCodex CLI\r\n\r\nTask complete. Review src/window.cpp:42.\r\n");
+                TerminalTestAccess::output(*root.second->terminal, "\x1b[H\x1b[2JPowerShell\r\n\r\nPS> ");
+                hoveredLink = root.first->terminal->frame(POINT{24, 2});
+                rendered &= hoveredLink.hoveredLink.has_value();
+            }
+            for (const bool highContrast : {false, true}) {
+                window.highContrast_ = highContrast;
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                const auto background = window.config_.background, foreground = window.config_.foreground;
+                if (!window.graphics_.begin(client.right, client.bottom, background)) { rendered = false; break; }
+                window.paintHeader(client.right, background, foreground);
+                window.paintPane(root, screenshots.empty() ? nullptr : root.first.get(),
+                                 screenshots.empty() ? nullptr : &hoveredLink);
+                const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
+                if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) { rendered = false; break; }
+                const auto dotX = window.paneContent(*root.first).right - window.scale(4) - window.scale(3);
+                const auto dotY = root.first->area.top + window.scale(4) + window.scale(3);
+                const auto color = GetSysColor(COLOR_HOTLIGHT);
+                const auto marker = highContrast ? (uint32_t(GetRValue(color)) << 16) |
+                    (uint32_t(GetGValue(color)) << 8) | GetBValue(color) : foreground;
+                rendered &= (pixels[dotY * client.right + dotX] & 0xffffff) == marker;
+                if (!screenshots.empty()) {
+                    const auto name = highContrast ? L"codex-notification-high-contrast.bmp" : L"codex-notification-dark.bmp";
+                    rendered &= saveWindowPreview(std::filesystem::path(screenshots) / name, pixels, client.right, client.bottom);
+                }
+            }
+            window.highContrast_ = savedContrast;
+            window.focusPane(root.first.get());
+            const auto cleared = !hasPendingNotification(root);
+            sendNotice(*root.second, "\a");
+            const auto taggedBell = !root.first->notificationPending && root.second->notificationPending;
+            window.focusPane(root.second.get());
+            window.activated_ = activated;
+            return taggedSource && accessible && rendered && cleared && taggedBell && !hasPendingNotification(root);
+        };
+        if (!require(testPaneNotifications(), "Codex OSC notifications and bells mark their source pane until it is focused"))
+            return false;
         auto paneCenter = [](const Pane& pane) {
             return POINT{(pane.area.left + pane.area.right) / 2, (pane.area.top + pane.area.bottom) / 2};
         };
@@ -2117,6 +2260,66 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.sessions_.tabs_[0].root->second && window.sessions_.tabs_[0].root->stacked,
                      "Alt+Shift+D splits down")) return false;
         window.shortcut('W', shortcut);
+
+        const auto testClickImage = [&] {
+            auto* pane = window.focus();
+            auto& terminal = *pane->terminal;
+            TerminalTestAccess::output(terminal,
+                "\x1b[?1049h\x1b[H\x1b_Ga=T,f=32,s=2,v=1,c=4,r=2,q=2;/wAA/wD/AP8=\x1b\\");
+            const auto& frame = terminal.frame();
+            const auto scrollPosition = frame.scrollbar.offset;
+            const POINT point{pane->area.left + window.padding() + 1, pane->area.top + window.padding() + 1};
+            if (frame.images().empty() || !window.imageAt(*pane, point)) return false;
+            const auto click = [&] {
+                window.click(point, GHOSTTY_MOUSE_BUTTON_LEFT, false);
+                window.release(point, GHOSTTY_MOUSE_BUTTON_LEFT);
+            };
+            if (!testImageViewerDialog(hwnd, L"2 × 1", click) || window.focus() != pane ||
+                terminal.frame().scrollbar.offset != scrollPosition) return false;
+            TerminalTestAccess::output(terminal, "\x1b[?1002h\x1b[?1006h");
+            window.click(point, GHOSTTY_MOUSE_BUTTON_LEFT, false);
+            const bool appOwnsClick = window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_LEFT) &&
+                                      !window.input_.pressedImage_;
+            window.release(point, GHOSTTY_MOUSE_BUTTON_LEFT);
+            BYTE keyboard[256]{}, modKeys[256]{};
+            if (!GetKeyboardState(keyboard)) return false;
+            std::copy(std::begin(keyboard), std::end(keyboard), modKeys);
+            modKeys[VK_MENU] = modKeys[VK_LMENU] = 0x80;
+            modKeys[VK_RMENU] = modKeys[VK_CONTROL] = modKeys[VK_SHIFT] = 0;
+            const auto style = std::exchange(window.config_.shortcutStyle, ShortcutStyle::Mac);
+            const bool modified = SetKeyboardState(modKeys) && testImageViewerDialog(hwnd, L"2 × 1", click);
+            const bool restored = SetKeyboardState(keyboard) != FALSE;
+            window.config_.shortcutStyle = style;
+            TerminalTestAccess::output(terminal, "\x1b[?1002l\x1b[?1006l\x1b[?1049l");
+            return appOwnsClick && modified && restored;
+        };
+        if (!require(testClickImage(), "Clicking a Kitty placement opens its full stored raster and honors application mouse capture"))
+            return false;
+        const auto testOriginalImageFile = [&] {
+            const auto file = std::filesystem::current_path() / (L"still image fixture " + std::to_wstring(GetCurrentProcessId()) + L".bmp");
+            struct Cleanup {
+                const std::filesystem::path& file;
+                ~Cleanup() { std::error_code error; std::filesystem::remove(file, error); }
+            } cleanup{file};
+            constexpr int width = 1600, height = 900;
+            const std::vector<uint32_t> pixels(width * height, 0xff386eb4);
+            if (!saveWindowPreview(file, pixels, width, height)) return false;
+            const auto open = [&](const std::wstring& path) { window.openTerminalLink(path, *window.terminal()); };
+            if (!testImageViewerDialog(hwnd, L"1600 × 900", [&] { open(file.wstring()); })) return false;
+            const auto missing = file.wstring() + L"-missing.png";
+            if (!testImageViewerDialog(hwnd, L"Image could not be opened.", [&] { open(missing); })) return false;
+            const auto previewFile = environment(L"STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE");
+            const auto preview = environment(L"STILL_TEST_IMAGE_VIEWER_SCREENSHOT");
+            if (previewFile.empty() || preview.empty()) return true;
+            const bool dark = testImageViewerDialog(hwnd, L"", [&] { open(previewFile); }, preview);
+            const bool savedContrast = std::exchange(window.highContrast_, true);
+            auto contrastPath = std::filesystem::path(preview);
+            contrastPath.replace_filename(contrastPath.stem().wstring() + L"-high-contrast.bmp");
+            const bool contrast = testImageViewerDialog(hwnd, L"", [&] { open(previewFile); }, contrastPath.wstring());
+            window.highContrast_ = savedContrast;
+            return dark && contrast;
+        };
+        if (!require(testOriginalImageFile(), "A local image link opens the original pixels in the Still viewer")) return false;
 
         const auto area = window.focus()->area;
         const int x = area.left + window.padding() + window.graphics_.cellWidth() * 4;

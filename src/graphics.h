@@ -42,6 +42,9 @@ public:
     int labelWidth(std::wstring_view value) const;
     void clip(D2D1_RECT_F rectangle);
     void unclip();
+    bool raster(const std::shared_ptr<const still::RasterImage>& pixels, D2D1_RECT_F destination,
+                D2D1_RECT_F source, D2D1_INTERPOLATION_MODE filter);
+    std::shared_ptr<const still::RasterImage> imageAt(const Frame& frame, RECT area, int padding, POINT point) const;
     void terminal(UINT_PTR session, const Frame& frame, RECT area, int padding, bool active, bool cursorBlinkOn,
                   bool textBlinkOn, std::optional<uint32_t> systemLinkColor = std::nullopt);
 
@@ -98,6 +101,7 @@ private:
     void drawRowBackground(const TextRow& row, float left, uint32_t background);
     void drawRow(const TextRow& row, float left, bool textBlinkOn, std::span<const uint8_t> atlasDrawn);
     void drawImages(const Frame& frame, GhosttyImageLayer layer, float left, float top);
+    D2D1_RECT_F imageBounds(const Frame::Image& image, float left, float top) const;
     void drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn);
 
     HWND window_{};

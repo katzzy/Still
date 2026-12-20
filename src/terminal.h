@@ -37,6 +37,13 @@ struct LinkRange {
     bool operator==(const LinkRange&) const = default;
 };
 
+struct LocalFileLink {
+    std::wstring path;
+    std::wstring location;
+};
+
+std::optional<LocalFileLink> localFileLink(std::wstring_view target);
+
 struct Frame {
     struct Image {
         using Pixels = still::RasterImage;
@@ -195,7 +202,7 @@ public:
     void scroll(int direction, bool byPrompt = false);
     void scrollPage(int direction);
     void scrollTo(double fraction);
-    std::wstring webLinkAt(int column, int row);
+    std::wstring linkAt(int column, int row);
     void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0,
                 bool line = false, bool rectangle = false);
     void selectAll();
@@ -219,7 +226,7 @@ private:
     friend class TerminalGraphics;
     void run();
     void notify() noexcept;
-    std::wstring webLinkAtLocked(int column, int row, LinkRange* range = nullptr);
+    std::wstring linkAtLocked(int column, int row, LinkRange* range = nullptr);
     enum class InputPriority { Bulk, Normal, Control, Reply, Interrupt };
     PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
     PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;

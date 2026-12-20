@@ -1,4 +1,5 @@
 #include "window.h"
+#include "kitty_image.h"
 #include "diagnostics.h"
 #include "win32_resource.h"
 #include "resource.h"
@@ -98,7 +99,6 @@ namespace still {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT ShellChosen = WM_APP + 10;
 constexpr UINT TerminalMenuChosen = WM_APP + 11;
-constexpr UINT_PTR DesktopNotificationTimer = 11;
 
 static void clearDesktopNotification(HWND window) {
     KillTimer(window, DesktopNotificationTimer);
@@ -128,6 +128,7 @@ static void showDesktopNotification(HWND window, const Terminal::DesktopNotifica
 }
 enum class TerminalMenuAction : WPARAM {
     Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen, SaveSnapshot, OpenSnapshot,
+    ViewImage,
 };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
@@ -519,7 +520,7 @@ HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8
 }
 
 template<class Result, class Work>
-HRESULT startSnapshotFileJob(HWND window, std::future<Result>& result, Work work) {
+HRESULT startWindowFileJob(HWND window, UINT_PTR timer, std::future<Result>& result, Work work) {
     if (result.valid()) return HRESULT_FROM_WIN32(ERROR_BUSY);
     try {
         std::packaged_task<Result()> task(std::move(work));
@@ -529,7 +530,7 @@ HRESULT startSnapshotFileJob(HWND window, std::future<Result>& result, Work work
         if (!slots.try_acquire()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         auto release = [](auto* semaphore) { semaphore->release(); };
         std::unique_ptr<decltype(slots), decltype(release)> slot(&slots, release);
-        if (!SetTimer(window, SnapshotTimer, 15, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+        if (!SetTimer(window, timer, 15, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
         // A packaged task's future does not wait for a worker when the window closes.
         std::thread([task = std::move(task), slot = std::move(slot)]() mutable {
             task();
@@ -542,6 +543,17 @@ HRESULT startSnapshotFileJob(HWND window, std::future<Result>& result, Work work
         return E_FAIL;
     }
 }
+}
+
+HRESULT startImageViewerRead(HWND window, UINT_PTR timer, std::future<ViewerImage>& result, std::wstring path,
+                             std::shared_ptr<std::atomic_bool> cancelled) {
+    return startWindowFileJob(window, timer, result, [path = std::move(path), cancelled = std::move(cancelled)]() -> ViewerImage {
+        const auto bytes = readKittyImage(narrow(path), 0, 0, false, *cancelled);
+        if (*cancelled) return {};
+        auto image = decodeRaster(bytes, 64 * 1024 * 1024);
+        if (*cancelled || image.bgra.empty()) return {};
+        return std::make_shared<RasterImage>(std::move(image));
+    });
 }
 
 void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
@@ -648,7 +660,7 @@ void Window::saveTerminalSnapshot() {
 }
 
 HRESULT Window::startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes) {
-    return startSnapshotFileJob(window_, snapshotWrite_,
+    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
         [path = std::move(path), bytes = std::move(bytes)]() mutable -> SnapshotWrite {
             std::unique_ptr<StagedFile> staged;
             const auto status = stageTerminalDownload(path, bytes, staged);
@@ -660,7 +672,7 @@ HRESULT Window::startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes
 }
 
 HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged) {
-    return startSnapshotFileJob(window_, snapshotWrite_,
+    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
         [path = std::move(path), staged = std::move(staged)]() -> SnapshotWrite {
             return {moveTerminalDownload(*staged, path, MOVEFILE_REPLACE_EXISTING), {}, {}};
         });
@@ -711,7 +723,7 @@ void Window::openTerminalSnapshot() {
 HRESULT Window::startSnapshotRead(std::wstring path) {
     if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
-    return startSnapshotFileJob(window_, snapshotRead_,
+    return startWindowFileJob(window_, SnapshotTimer, snapshotRead_,
         [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
         Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
@@ -870,6 +882,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
 void Window::openTerminalMenu(POINT screenPoint) {
     if (destroyed_ || sessions_.tabs_.empty()) return;
     auto* pane = focus();
+    ViewerImage targetImage;
     POINT cell{-1, -1};
     if (screenPoint.x == -1 && screenPoint.y == -1) {
         if (!pane || IsRectEmpty(&pane->area)) return;
@@ -882,6 +895,7 @@ void Window::openTerminalMenu(POINT screenPoint) {
         if (pane) {
             const auto bar = scrollbarLayout(*pane);
             if (PtInRect(&bar.track, point)) return;
+            targetImage = imageAt(*pane, point);
             const auto [x, y] = contentPoint(*pane, point);
             if (x >= 0 && y >= 0 && graphics_.cellWidth() && graphics_.cellHeight())
                 cell = {x / graphics_.cellWidth(), y / graphics_.cellHeight()};
@@ -893,6 +907,8 @@ void Window::openTerminalMenu(POINT screenPoint) {
     SetFocus(window_);
 
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(pane->terminal->id()));
+    menuImage_ = targetImage;
+    if (targetImage) popup->append(L"View Image", static_cast<WPARAM>(TerminalMenuAction::ViewImage));
     popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste), false, !pane->terminal->readOnly());
     popup->append(L"Copy", static_cast<WPARAM>(TerminalMenuAction::Copy), false, pane->terminal->hasSelection());
     popup->append(L"Select All", static_cast<WPARAM>(TerminalMenuAction::SelectAll));
@@ -1007,6 +1023,18 @@ void Window::showSearchResult(std::optional<std::wstring> result) {
     redraw();
 }
 
+bool openInNotepad(HWND owner, const std::wstring& file) {
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (length && length < MAX_PATH) {
+        const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
+        const auto argument = L"\"" + file + L"\"";
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", notepad.c_str(), argument.c_str(),
+                                                      nullptr, SW_SHOWNORMAL)) > 32;
+    }
+    return false;
+}
+
 void openConfigFile(HWND owner) {
     const auto file = configPath();
     if (!ensureConfigFile(file)) {
@@ -1014,15 +1042,7 @@ void openConfigFile(HWND owner) {
         MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
         return;
     }
-
-    wchar_t system[MAX_PATH]{};
-    const auto length = GetSystemDirectoryW(system, MAX_PATH);
-    if (length && length < MAX_PATH) {
-        const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
-        const auto argument = L"\"" + file + L"\"";
-        if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", notepad.c_str(), argument.c_str(),
-                                                   nullptr, SW_SHOWNORMAL)) > 32) return;
-    }
+    if (openInNotepad(owner, file)) return;
     const auto message = L"Could not open the configuration file in Notepad:\n" + file;
     MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
 }
@@ -1243,6 +1263,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         case TerminalMenuAction::SaveHistory: saveTerminalOutput(OutputRange::History); break;
         case TerminalMenuAction::SaveSnapshot: saveTerminalSnapshot(); break;
         case TerminalMenuAction::OpenSnapshot: openTerminalSnapshot(); break;
+        case TerminalMenuAction::ViewImage: openImage(menuImage_.lock()); break;
         case TerminalMenuAction::ClearScreen:
             resetSearch();
             terminal()->clearScreen();
@@ -1427,10 +1448,19 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case SessionUpdate: {
         for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-            auto* updated = findSession(*sessions_.tabs_[i].root, wparam);
-            if (!updated) continue;
+            auto* source = findSessionPane(*sessions_.tabs_[i].root, wparam);
+            if (!source) continue;
+            auto* updated = source->terminal.get();
+            const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             updated->acknowledge();
-            for (const auto& notice : updated->takeDesktopNotifications()) showDesktopNotification(window_, notice);
+            auto notices = updated->takeDesktopNotifications();
+            const bool bell = updated->takeBell();
+            if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
+                source->notificationPending = true;
+                redraw();
+                queueAccessibility();
+            }
+            for (const auto& notice : notices) showDesktopNotification(window_, notice);
             updateTabProgress(i);
             if (updated->takeProgramStatusChange()) {
                 RECT client{};
@@ -1454,13 +1484,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 }
                 queueAccessibility();
             }
-            const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
-            if (updated->takeBell() && !foreground) {
-                sessions_.tabs_[i].attention = true;
-                redraw();
-            }
             if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
                 framePending_ = true;
                 if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
@@ -1527,10 +1552,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             cancelDrag();
             releaseKeys();
         }
-        if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
         if (auto* current = terminal()) {
             current->focus(activated_ && GetFocus() == window_);
-            if (activated_) current->notifyPendingDownload();
+            if (activated_) {
+                focus()->notificationPending = false;
+                current->notifyPendingDownload();
+            }
         }
         resetCursorBlink();
         redraw();

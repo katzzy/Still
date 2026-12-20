@@ -12,7 +12,7 @@ struct RasterImage {
     std::vector<uint8_t> bgra;
 };
 
-RasterImage decodeRaster(std::span<const uint8_t> bytes);
+RasterImage decodeRaster(std::span<const uint8_t> bytes, size_t pixelBudget = ImageBytesPerSession);
 struct AnimatedRaster {
     struct Frame {
         RasterImage image;
