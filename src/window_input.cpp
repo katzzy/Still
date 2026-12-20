@@ -5,6 +5,7 @@
 #include <shellapi.h>
 #include <shlwapi.h>
 #include <windowsx.h>
+#include <algorithm>
 #include <cmath>
 #include <cwctype>
 #include <filesystem>
@@ -18,8 +19,10 @@ struct ImeContext {
     HIMC value;
     ~ImeContext() { if (value) ImmReleaseContext(window, value); }
 };
+}
 
-void openTerminalLink(HWND owner, const std::wstring& target, Terminal& terminal) {
+void Window::openTerminalLink(const std::wstring& target, Terminal& terminal) {
+    const auto owner = window_;
     auto link = localFileLink(target);
     if (!link) {
         ShellExecuteW(owner, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
@@ -30,6 +33,14 @@ void openTerminalLink(HWND owner, const std::wstring& target, Terminal& terminal
         const std::filesystem::path directory(terminal.directory());
         if (!directory.is_absolute()) return;
         link->path = (directory / path).lexically_normal().wstring();
+    }
+    if (link->location.empty()) {
+        const auto extension = std::filesystem::path(link->path).extension().wstring();
+        constexpr const wchar_t* imageExtensions[]{L".png", L".jpg", L".jpeg", L".gif", L".bmp", L".webp", L".tif", L".tiff", L".ico"};
+        if (std::ranges::any_of(imageExtensions, [&](const auto* value) { return _wcsicmp(extension.c_str(), value) == 0; })) {
+            openImage({}, std::move(link->path));
+            return;
+        }
     }
     const auto attributes = GetFileAttributesW(link->path.c_str());
     if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
@@ -53,7 +64,6 @@ void openTerminalLink(HWND owner, const std::wstring& target, Terminal& terminal
         }
     }
     if (!openInNotepad(owner, link->path)) MessageBeep(MB_ICONWARNING);
-}
 }
 
 GhosttyMods modifiers() {
@@ -339,6 +349,18 @@ std::wstring Window::linkAt(Pane& pane, POINT point) const {
     return pane.terminal->linkAt(x / graphics_.cellWidth(), y / graphics_.cellHeight());
 }
 
+ViewerImage Window::imageAt(const Pane& pane, POINT point) const {
+    return graphics_.imageAt(pane.terminal->publishedFrame(), paneContent(pane), padding(), point);
+}
+
+void Window::openImage(ViewerImage image, std::wstring path) {
+    if (!image && path.empty()) return;
+    cancelDrag();
+    cancelPaste();
+    releaseKeys();
+    showImageViewer(window_, config_, highContrast_, std::move(image), std::move(path));
+}
+
 std::optional<POINT> Window::linkHoverCell(const Pane& pane) const {
     const auto content = paneContent(pane);
     if (!activated_ || GetFocus() != window_ || input_.selectionDrag_ || input_.pointerButtons_.any() ||
@@ -451,7 +473,8 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
         return;
     }
     const auto mods = modifiers();
-    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && linkModifiers(config_.shortcutStyle, mods)) {
+    const bool linkClick = linkModifiers(config_.shortcutStyle, mods);
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && linkClick) {
         auto link = linkAt(*selected, point);
         if (!link.empty()) {
             if (!doubleClick) {
@@ -465,6 +488,15 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     }
     input_.pointerPane_ = selected;
     input_.pointerButton_ = button;
+    const bool plainClick = !(mods & (GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER));
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !doubleClick &&
+        (linkClick || (plainClick && !terminal()->mouseReporting()))) {
+        input_.pressedImage_ = imageAt(*selected, point);
+        if (input_.pressedImage_) {
+            input_.dragStart_ = point;
+            if (linkClick) { SetCapture(window_); return; }
+        }
+    }
     const bool appMouse = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mods,
                                             static_cast<float>(x), static_cast<float>(y), true);
     if (appMouse) input_.pointerButtons_.set(button);
@@ -514,6 +546,7 @@ void Window::move(POINT point) {
         if (pastDragThreshold(point)) cancelDrag();
         return;
     }
+    if (input_.pressedImage_ && pastDragThreshold(point)) input_.pressedImage_.reset();
     if (input_.tabDrag_ != SIZE_MAX) {
         if (std::abs(point.x - input_.dragStart_.x) > GetSystemMetrics(SM_CXDRAG)) input_.draggingTab_ = true;
         for (size_t i = 0; input_.draggingTab_ && i < chrome_.tabs.size(); ++i) {
@@ -579,7 +612,12 @@ void Window::release(POINT point, GhosttyMouseButton button) {
         const bool open = !pastDragThreshold(point) && linkAt(*pane, point) == input_.pressedLink_;
         auto link = std::exchange(input_.pressedLink_, {});
         cancelDrag();
-        if (open) openTerminalLink(window_, link, *pane->terminal);
+        if (open) openTerminalLink(link, *pane->terminal);
+        return;
+    }
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && input_.pressedImage_ && !pastDragThreshold(point) &&
+        imageAt(*input_.pointerPane_, point) == input_.pressedImage_) {
+        openImage(input_.pressedImage_);
         return;
     }
     if (input_.pointerButtons_.any()) {
@@ -613,6 +651,7 @@ void Window::cancelDrag() {
     if (input_.selectionDrag_) input_.pointerPane_->terminal->endSelectionGesture();
     input_.dividerDrag_ = input_.pointerPane_ = nullptr;
     input_.pressedLink_.clear();
+    input_.pressedImage_.reset();
     input_.pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     input_.selectionDrag_ = input_.selectionStarted_ = input_.draggingTab_ = false;
     input_.tabDrag_ = SIZE_MAX;
@@ -622,7 +661,7 @@ void Window::cancelDrag() {
 
 void Window::wheel(POINT point, int delta, bool horizontal) {
     if (sessions_.tabs_.empty()) return;
-    if (!input_.pressedLink_.empty()) cancelDrag();
+    if (!input_.pressedLink_.empty() || input_.pressedImage_) cancelDrag();
     ScreenToClient(window_, &point);
     auto mod = modifiers();
     auto* selected = input_.pointerButtons_.any() ? input_.pointerPane_ : paneAt(*sessions_.tabs_[sessions_.active_].root, point);
@@ -878,6 +917,21 @@ bool Window::pretranslate(const MSG& message) try {
 
 std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM& lparam) {
     switch (message) {
+    case WM_SETCURSOR:
+        if (LOWORD(lparam) == HTCLIENT && !sessions_.tabs_.empty() && GetCapture() != window_) {
+            POINT point{};
+            if (GetCursorPos(&point) && ScreenToClient(window_, &point)) {
+                const auto* pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+                const auto mods = modifiers();
+                const bool plain = !(mods & (GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER));
+                if (pane && pane->terminal && (linkModifiers(config_.shortcutStyle, mods) ||
+                    (plain && !pane->terminal->mouseReporting())) && imageAt(*pane, point)) {
+                    SetCursor(LoadCursorW(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+            }
+        }
+        break;
     case WM_MOUSEMOVE:
         if (input_.captionPressed_ >= 0) {
             input_.captionHot_ = chrome_.captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});

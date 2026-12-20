@@ -1,4 +1,5 @@
 #include "window.h"
+#include "kitty_image.h"
 #include "diagnostics.h"
 #include "win32_resource.h"
 #include "resource.h"
@@ -127,6 +128,7 @@ static void showDesktopNotification(HWND window, const Terminal::DesktopNotifica
 }
 enum class TerminalMenuAction : WPARAM {
     Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen, SaveSnapshot, OpenSnapshot,
+    ViewImage,
 };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
@@ -518,7 +520,7 @@ HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8
 }
 
 template<class Result, class Work>
-HRESULT startSnapshotFileJob(HWND window, std::future<Result>& result, Work work) {
+HRESULT startWindowFileJob(HWND window, UINT_PTR timer, std::future<Result>& result, Work work) {
     if (result.valid()) return HRESULT_FROM_WIN32(ERROR_BUSY);
     try {
         std::packaged_task<Result()> task(std::move(work));
@@ -528,7 +530,7 @@ HRESULT startSnapshotFileJob(HWND window, std::future<Result>& result, Work work
         if (!slots.try_acquire()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         auto release = [](auto* semaphore) { semaphore->release(); };
         std::unique_ptr<decltype(slots), decltype(release)> slot(&slots, release);
-        if (!SetTimer(window, SnapshotTimer, 15, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+        if (!SetTimer(window, timer, 15, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
         // A packaged task's future does not wait for a worker when the window closes.
         std::thread([task = std::move(task), slot = std::move(slot)]() mutable {
             task();
@@ -541,6 +543,17 @@ HRESULT startSnapshotFileJob(HWND window, std::future<Result>& result, Work work
         return E_FAIL;
     }
 }
+}
+
+HRESULT startImageViewerRead(HWND window, UINT_PTR timer, std::future<ViewerImage>& result, std::wstring path,
+                             std::shared_ptr<std::atomic_bool> cancelled) {
+    return startWindowFileJob(window, timer, result, [path = std::move(path), cancelled = std::move(cancelled)]() -> ViewerImage {
+        const auto bytes = readKittyImage(narrow(path), 0, 0, false, *cancelled);
+        if (*cancelled) return {};
+        auto image = decodeRaster(bytes, 64 * 1024 * 1024);
+        if (*cancelled || image.bgra.empty()) return {};
+        return std::make_shared<RasterImage>(std::move(image));
+    });
 }
 
 void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
@@ -647,7 +660,7 @@ void Window::saveTerminalSnapshot() {
 }
 
 HRESULT Window::startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes) {
-    return startSnapshotFileJob(window_, snapshotWrite_,
+    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
         [path = std::move(path), bytes = std::move(bytes)]() mutable -> SnapshotWrite {
             std::unique_ptr<StagedFile> staged;
             const auto status = stageTerminalDownload(path, bytes, staged);
@@ -659,7 +672,7 @@ HRESULT Window::startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes
 }
 
 HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged) {
-    return startSnapshotFileJob(window_, snapshotWrite_,
+    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
         [path = std::move(path), staged = std::move(staged)]() -> SnapshotWrite {
             return {moveTerminalDownload(*staged, path, MOVEFILE_REPLACE_EXISTING), {}, {}};
         });
@@ -710,7 +723,7 @@ void Window::openTerminalSnapshot() {
 HRESULT Window::startSnapshotRead(std::wstring path) {
     if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
-    return startSnapshotFileJob(window_, snapshotRead_,
+    return startWindowFileJob(window_, SnapshotTimer, snapshotRead_,
         [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
         Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
@@ -869,6 +882,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
 void Window::openTerminalMenu(POINT screenPoint) {
     if (destroyed_ || sessions_.tabs_.empty()) return;
     auto* pane = focus();
+    ViewerImage targetImage;
     POINT cell{-1, -1};
     if (screenPoint.x == -1 && screenPoint.y == -1) {
         if (!pane || IsRectEmpty(&pane->area)) return;
@@ -881,6 +895,7 @@ void Window::openTerminalMenu(POINT screenPoint) {
         if (pane) {
             const auto bar = scrollbarLayout(*pane);
             if (PtInRect(&bar.track, point)) return;
+            targetImage = imageAt(*pane, point);
             const auto [x, y] = contentPoint(*pane, point);
             if (x >= 0 && y >= 0 && graphics_.cellWidth() && graphics_.cellHeight())
                 cell = {x / graphics_.cellWidth(), y / graphics_.cellHeight()};
@@ -892,6 +907,8 @@ void Window::openTerminalMenu(POINT screenPoint) {
     SetFocus(window_);
 
     auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(pane->terminal->id()));
+    menuImage_ = targetImage;
+    if (targetImage) popup->append(L"View Image", static_cast<WPARAM>(TerminalMenuAction::ViewImage));
     popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste), false, !pane->terminal->readOnly());
     popup->append(L"Copy", static_cast<WPARAM>(TerminalMenuAction::Copy), false, pane->terminal->hasSelection());
     popup->append(L"Select All", static_cast<WPARAM>(TerminalMenuAction::SelectAll));
@@ -1246,6 +1263,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         case TerminalMenuAction::SaveHistory: saveTerminalOutput(OutputRange::History); break;
         case TerminalMenuAction::SaveSnapshot: saveTerminalSnapshot(); break;
         case TerminalMenuAction::OpenSnapshot: openTerminalSnapshot(); break;
+        case TerminalMenuAction::ViewImage: openImage(menuImage_.lock()); break;
         case TerminalMenuAction::ClearScreen:
             resetSearch();
             terminal()->clearScreen();

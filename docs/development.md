@@ -63,6 +63,8 @@ Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark an
 
 Set `STILL_TEST_NOTIFICATION_SCREENSHOTS` to an existing directory to capture the pending notification marker in a split pane in both themes.
 
+Set `STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE` to an absolute local image path and `STILL_TEST_IMAGE_VIEWER_SCREENSHOT` to a `.bmp` path under `build/` to capture the image viewer in both themes during `window-regressions`.
+
 ### Run static analysis and fuzz testing
 
 Windows CI runs the configuration fuzz test on both runners. The Windows 2022 job also runs MSVC static analysis and builds the fuzz test with AddressSanitizer. To reproduce that job locally, install Visual Studio's **C++ AddressSanitizer** component and run the build from an x64 Visual Studio developer shell.

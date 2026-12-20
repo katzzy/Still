@@ -90,6 +90,7 @@ struct WindowInputState {
     int scrollbarPage_ = 0;
     Pane* pointerPane_ = nullptr;
     std::wstring pressedLink_;
+    std::shared_ptr<const RasterImage> pressedImage_;
     GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
     bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
     bool rectangleSelection_ = false;
@@ -152,6 +153,10 @@ bool highContrastEnabled();
 void styleChromeButton(HWND button);
 bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
+using ViewerImage = std::shared_ptr<const RasterImage>;
+HRESULT startImageViewerRead(HWND window, UINT_PTR timer, std::future<ViewerImage>& result, std::wstring path,
+                             std::shared_ptr<std::atomic_bool> cancelled);
+void showImageViewer(HWND owner, const Config& config, bool highContrast, ViewerImage image, std::wstring path);
 const wchar_t* recoveryLabel(RecoveryAction action);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
 bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action = nullptr);
@@ -266,6 +271,9 @@ private:
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
     std::wstring linkAt(Pane& pane, POINT point) const;
+    ViewerImage imageAt(const Pane& pane, POINT point) const;
+    void openTerminalLink(const std::wstring& target, Terminal& terminal);
+    void openImage(ViewerImage image, std::wstring path = {});
     std::optional<POINT> linkHoverCell(const Pane& pane) const;
     bool pastDragThreshold(POINT point) const;
     void cancelDrag();
@@ -367,6 +375,7 @@ private:
     int graphicsFailures_ = 0;
     UINT frameDelay_ = 0;
     std::unique_ptr<PopupMenu> popup_;
+    std::weak_ptr<const RasterImage> menuImage_;
     std::wstring searchStatus_;
     int benchmarkFrame_ = -1;
 };

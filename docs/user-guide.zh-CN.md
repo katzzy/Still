@@ -61,7 +61,7 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 - **选择并复制输出。** 用鼠标拖选文字，再按复制快捷键。Still 会同时提供 Unicode 纯文本和 HTML 富文本。如果 Vim 等应用捕获了鼠标，按住 **Shift** 再拖动可选中文字，按住 **Shift** 滚轮可浏览终端历史。
 - **检查多行粘贴。** 粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
 - **打开网页链接。** 使用 `mac` 预设时按住 **左 Alt**，`windows` 按住 **Ctrl**，`tui` 按住 **Ctrl+Shift**，再点击链接。终端里的 HTTP、HTTPS 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
-- **打开本机文件。** 按住同样的修饰键，点击输出中的 Windows 路径或本机文件的 OSC 8 链接。相对路径以终端工作目录为准。Still 优先使用已注册的 VS Code 文件处理程序，并传入链接里的行号和列号。未注册时用记事本打开。带空格的路径可用 OSC 8 链接或经过 URL 编码的文件链接。
+- **打开本机文件。** 按住同样的修饰键，点击输出中的 Windows 路径或本机文件的 OSC 8 链接。相对路径以终端工作目录为准。图片在 Still 中打开。源文件优先交给已注册的 VS Code 文件处理程序，并传入行号和列号，未注册时用记事本打开。带空格的路径可用 OSC 8 链接或经过 URL 编码的文件链接。
 
 ![Still 的搜索栏在右侧分屏中高亮 window-regressions 的唯一匹配项](pane-search.jpg)
 
@@ -99,6 +99,10 @@ Still 可以显示通过 Kitty、Sixel 或 iTerm2 内联图像协议发送的图
 ![Still Terminal 在两条 PowerShell 提示符之间显示一张彩色分形图](inline-image.png)
 
 图中的 PNG 由 PowerShell 辅助函数通过 iTerm2 内联图像协议发送。
+
+点击内联图片可打开 Still 的 **Image Viewer**。如果终端应用已捕获鼠标，按住当前快捷键预设的链接修饰键再点击，或者按住 **Shift** 右击图片并选择 **View Image**。看图器默认适应窗口。点 **100%** 可按原始像素查看，也可以滚轮缩放、拖动或用方向键平移，按 **Esc** 返回终端。
+
+本机图片文件链接也会在同一个看图器中打开。要看清 Codex 回复中的图片细节，可以请它在缩略图旁附上原图链接。点击缩略图会看到 Codex 发来的像素，点击文件链接会读取原图。看图器以静态画面显示动图。
 
 Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时文件传输可以删除 Windows 临时目录中符合条件的文件。SSH 或 WSL 中的应用可使用直接传输。Windows 不支持 Kitty 共享内存传输。内联视频在终端的图像大小和播放限制内静音播放，支持的格式取决于 Windows Media Foundation。
 

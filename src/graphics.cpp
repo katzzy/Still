@@ -805,22 +805,54 @@ void Graphics::drawImages(const Frame& frame, GhosttyImageLayer layer, float lef
     for (const auto& image : frame.images()) {
         if (image.layer != layer || !image.pixels || !image.width || !image.height ||
             !image.sourceWidth || !image.sourceHeight) continue;
-        auto& entry = imageBitmaps_[image.pixels];
-        if (!entry.bitmap) {
-            const auto& pixels = *image.pixels;
-            const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
-                D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-            if (FAILED(context_->CreateBitmap(D2D1::SizeU(pixels.width, pixels.height), pixels.bgra.data(),
-                                              pixels.width * 4, &properties, &entry.bitmap))) continue;
-        }
-        entry.seen = true;
-        const float x = left + static_cast<float>(image.column) * cellWidth_ + image.offsetX;
-        const float y = top + static_cast<float>(image.row) * cellHeight_ + image.offsetY;
-        const auto destination = D2D1::RectF(x, y, x + image.width, y + image.height);
         const auto source = D2D1::RectF(image.sourceX, image.sourceY,
                                       image.sourceX + image.sourceWidth, image.sourceY + image.sourceHeight);
-        context_->DrawBitmap(entry.bitmap.Get(), destination, 1.f, D2D1_INTERPOLATION_MODE_LINEAR, source);
+        raster(image.pixels, imageBounds(image, left, top), source, D2D1_INTERPOLATION_MODE_LINEAR);
     }
+}
+
+bool Graphics::raster(const std::shared_ptr<const still::RasterImage>& pixels, D2D1_RECT_F destination,
+                      D2D1_RECT_F source, D2D1_INTERPOLATION_MODE filter) {
+    auto& entry = imageBitmaps_[pixels];
+    if (!entry.bitmap) {
+        const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
+        if (FAILED(context_->CreateBitmap(D2D1::SizeU(pixels->width, pixels->height), pixels->bgra.data(),
+                                          pixels->width * 4, &properties, &entry.bitmap))) return false;
+    }
+    entry.seen = true;
+    context_->DrawBitmap(entry.bitmap.Get(), destination, 1.f, filter, source);
+    return true;
+}
+
+D2D1_RECT_F Graphics::imageBounds(const Frame::Image& image, float left, float top) const {
+    const float x = left + static_cast<float>(image.column) * cellWidth_ + image.offsetX;
+    const float y = top + static_cast<float>(image.row) * cellHeight_ + image.offsetY;
+    return D2D1::RectF(x, y, x + image.width, y + image.height);
+}
+
+std::shared_ptr<const still::RasterImage> Graphics::imageAt(const Frame& frame, RECT area, int padding,
+                                                           POINT point) const {
+    if (!PtInRect(&area, point) || frame.rows.empty()) return {};
+    const LONG left = area.left + padding, top = area.top + padding;
+    const auto x = point.x - left, y = point.y - top;
+    if (x < 0 || y < 0 || static_cast<size_t>(y / cellHeight_) >= frame.rows.size() ||
+        static_cast<size_t>(x / cellWidth_) >= frame.rows[y / cellHeight_].size()) return {};
+    const auto& cell = frame.rows[y / cellHeight_][x / cellWidth_];
+    const Frame::Image* hit = nullptr;
+    for (const auto& image : frame.images()) {
+        if (!image.pixels || !image.width || !image.height || !image.sourceWidth || !image.sourceHeight ||
+            (hit && image.layer < hit->layer) ||
+            (image.layer == GHOSTTY_IMAGE_LAYER_BELOW_BACKGROUND && (cell.selected || cell.background != frame.background)))
+            continue;
+        const auto rect = imageBounds(image, static_cast<float>(left), static_cast<float>(top));
+        if (point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom) continue;
+        const auto sx = static_cast<size_t>(image.sourceX + (point.x - rect.left) * image.sourceWidth / image.width);
+        const auto sy = static_cast<size_t>(image.sourceY + (point.y - rect.top) * image.sourceHeight / image.height);
+        const auto& pixels = *image.pixels;
+        if (sx < pixels.width && sy < pixels.height && pixels.bgra[(sy * pixels.width + sx) * 4 + 3]) hit = &image;
+    }
+    return hit ? hit->pixels : nullptr;
 }
 
 void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn) {
