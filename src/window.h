@@ -19,6 +19,7 @@ inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTime
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
 inline constexpr UINT_PTR SnapshotTimer = 11;
+inline constexpr UINT_PTR DesktopNotificationTimer = 12;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -31,13 +32,13 @@ struct Pane {
     RECT area{}, divider{};
     bool stacked = false;
     double ratio = 0.5;
+    bool notificationPending = false;
 };
 
 struct Tab {
     std::unique_ptr<Pane> root;
     Pane* focus = nullptr;
     UINT_PTR id = 0;
-    bool attention = false;
     TerminalProgress progress;
 };
 
@@ -45,10 +46,20 @@ struct ScrollbarLayout {
     RECT track{}, thumb{};
 };
 
-inline Terminal* findSession(const Pane& pane, UINT_PTR id) {
-    if (pane.terminal) return pane.terminal->id() == id ? pane.terminal.get() : nullptr;
-    if (auto* first = findSession(*pane.first, id)) return first;
-    return findSession(*pane.second, id);
+inline Pane* findSessionPane(Pane& pane, UINT_PTR id) {
+    if (pane.terminal) return pane.terminal->id() == id ? &pane : nullptr;
+    if (auto* first = findSessionPane(*pane.first, id)) return first;
+    return findSessionPane(*pane.second, id);
+}
+
+inline Terminal* findSession(Pane& pane, UINT_PTR id) {
+    const auto* found = findSessionPane(pane, id);
+    return found ? found->terminal.get() : nullptr;
+}
+
+inline bool hasPendingNotification(const Pane& pane) {
+    if (pane.terminal) return pane.notificationPending;
+    return hasPendingNotification(*pane.first) || hasPendingNotification(*pane.second);
 }
 
 template <typename Visit>
@@ -153,6 +164,7 @@ void startConfigMonitor(const Config& config);
 void stopConfigMonitor();
 void requestConfigReload();
 void openConfigFile(HWND owner);
+bool openInNotepad(HWND owner, const std::wstring& file);
 const Config* activeConfig();
 HWND createWindow(LaunchOptions options, Config config, bool rememberSize = false);
 void openWindow(LaunchOptions options, Config config);
@@ -253,7 +265,7 @@ private:
     void release(POINT point, GhosttyMouseButton button);
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
-    std::wstring webLinkAt(Pane& pane, POINT point) const;
+    std::wstring linkAt(Pane& pane, POINT point) const;
     std::optional<POINT> linkHoverCell(const Pane& pane) const;
     bool pastDragThreshold(POINT point) const;
     void cancelDrag();

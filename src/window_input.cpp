@@ -3,9 +3,11 @@
 
 #include <imm.h>
 #include <shellapi.h>
+#include <shlwapi.h>
 #include <windowsx.h>
 #include <cmath>
 #include <cwctype>
+#include <filesystem>
 #include <map>
 #include <utility>
 
@@ -16,6 +18,42 @@ struct ImeContext {
     HIMC value;
     ~ImeContext() { if (value) ImmReleaseContext(window, value); }
 };
+
+void openTerminalLink(HWND owner, const std::wstring& target, Terminal& terminal) {
+    auto link = localFileLink(target);
+    if (!link) {
+        ShellExecuteW(owner, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    const std::filesystem::path path(link->path);
+    if (path.is_relative()) {
+        const std::filesystem::path directory(terminal.directory());
+        if (!directory.is_absolute()) return;
+        link->path = (directory / path).lexically_normal().wstring();
+    }
+    const auto attributes = GetFileAttributesW(link->path.c_str());
+    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    std::wstring uri(8192, L'\0');
+    auto size = static_cast<DWORD>(uri.size());
+    if (UrlCreateFromPathW(link->path.c_str(), uri.data(), &size, 0) == S_OK) {
+        uri.resize(size);
+        if (uri.starts_with(L"file:///")) {
+            uri.replace(0, 8, L"vscode://file/");
+            uri += link->location;
+            SHELLEXECUTEINFOW editor{sizeof(editor)};
+            editor.fMask = SEE_MASK_FLAG_NO_UI;
+            editor.hwnd = owner;
+            editor.lpVerb = L"open";
+            editor.lpFile = uri.c_str();
+            editor.nShow = SW_SHOWNORMAL;
+            if (ShellExecuteExW(&editor)) return;
+        }
+    }
+    if (!openInNotepad(owner, link->path)) MessageBeep(MB_ICONWARNING);
+}
 }
 
 GhosttyMods modifiers() {
@@ -294,11 +332,11 @@ POINT Window::contentPoint(const Pane& pane, POINT point) const {
     return {point.x - pane.area.left - padding(), point.y - pane.area.top - padding()};
 }
 
-std::wstring Window::webLinkAt(Pane& pane, POINT point) const {
+std::wstring Window::linkAt(Pane& pane, POINT point) const {
     if (!PtInRect(&pane.area, point)) return {};
     const auto [x, y] = contentPoint(pane, point);
     if (x < 0 || y < 0) return {};
-    return pane.terminal->webLinkAt(x / graphics_.cellWidth(), y / graphics_.cellHeight());
+    return pane.terminal->linkAt(x / graphics_.cellWidth(), y / graphics_.cellHeight());
 }
 
 std::optional<POINT> Window::linkHoverCell(const Pane& pane) const {
@@ -414,7 +452,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     }
     const auto mods = modifiers();
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && linkModifiers(config_.shortcutStyle, mods)) {
-        auto link = webLinkAt(*selected, point);
+        auto link = linkAt(*selected, point);
         if (!link.empty()) {
             if (!doubleClick) {
                 input_.pressedLink_ = std::move(link);
@@ -537,10 +575,11 @@ void Window::release(POINT point, GhosttyMouseButton button) {
     }
     if (!input_.pressedLink_.empty()) {
         if (button != GHOSTTY_MOUSE_BUTTON_LEFT) return;
-        const bool open = !pastDragThreshold(point) && webLinkAt(*input_.pointerPane_, point) == input_.pressedLink_;
+        auto* pane = input_.pointerPane_;
+        const bool open = !pastDragThreshold(point) && linkAt(*pane, point) == input_.pressedLink_;
         auto link = std::exchange(input_.pressedLink_, {});
         cancelDrag();
-        if (open) ShellExecuteW(window_, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if (open) openTerminalLink(window_, link, *pane->terminal);
         return;
     }
     if (input_.pointerButtons_.any()) {

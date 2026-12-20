@@ -98,7 +98,6 @@ namespace still {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT ShellChosen = WM_APP + 10;
 constexpr UINT TerminalMenuChosen = WM_APP + 11;
-constexpr UINT_PTR DesktopNotificationTimer = 11;
 
 static void clearDesktopNotification(HWND window) {
     KillTimer(window, DesktopNotificationTimer);
@@ -1007,6 +1006,18 @@ void Window::showSearchResult(std::optional<std::wstring> result) {
     redraw();
 }
 
+bool openInNotepad(HWND owner, const std::wstring& file) {
+    wchar_t system[MAX_PATH]{};
+    const auto length = GetSystemDirectoryW(system, MAX_PATH);
+    if (length && length < MAX_PATH) {
+        const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
+        const auto argument = L"\"" + file + L"\"";
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", notepad.c_str(), argument.c_str(),
+                                                      nullptr, SW_SHOWNORMAL)) > 32;
+    }
+    return false;
+}
+
 void openConfigFile(HWND owner) {
     const auto file = configPath();
     if (!ensureConfigFile(file)) {
@@ -1014,15 +1025,7 @@ void openConfigFile(HWND owner) {
         MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
         return;
     }
-
-    wchar_t system[MAX_PATH]{};
-    const auto length = GetSystemDirectoryW(system, MAX_PATH);
-    if (length && length < MAX_PATH) {
-        const auto notepad = std::wstring(system, length) + L"\\notepad.exe";
-        const auto argument = L"\"" + file + L"\"";
-        if (reinterpret_cast<INT_PTR>(ShellExecuteW(owner, L"open", notepad.c_str(), argument.c_str(),
-                                                   nullptr, SW_SHOWNORMAL)) > 32) return;
-    }
+    if (openInNotepad(owner, file)) return;
     const auto message = L"Could not open the configuration file in Notepad:\n" + file;
     MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
 }
@@ -1427,10 +1430,19 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case SessionUpdate: {
         for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-            auto* updated = findSession(*sessions_.tabs_[i].root, wparam);
-            if (!updated) continue;
+            auto* source = findSessionPane(*sessions_.tabs_[i].root, wparam);
+            if (!source) continue;
+            auto* updated = source->terminal.get();
+            const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             updated->acknowledge();
-            for (const auto& notice : updated->takeDesktopNotifications()) showDesktopNotification(window_, notice);
+            auto notices = updated->takeDesktopNotifications();
+            const bool bell = updated->takeBell();
+            if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
+                source->notificationPending = true;
+                redraw();
+                queueAccessibility();
+            }
+            for (const auto& notice : notices) showDesktopNotification(window_, notice);
             updateTabProgress(i);
             if (updated->takeProgramStatusChange()) {
                 RECT client{};
@@ -1454,13 +1466,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 }
                 queueAccessibility();
             }
-            const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
-            if (updated->takeBell() && !foreground) {
-                sessions_.tabs_[i].attention = true;
-                redraw();
-            }
             if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
                 framePending_ = true;
                 if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
@@ -1527,10 +1534,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             cancelDrag();
             releaseKeys();
         }
-        if (activated_ && !sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].attention = false;
         if (auto* current = terminal()) {
             current->focus(activated_ && GetFocus() == window_);
-            if (activated_) current->notifyPendingDownload();
+            if (activated_) {
+                focus()->notificationPending = false;
+                current->notifyPendingDownload();
+            }
         }
         resetCursorBlink();
         redraw();

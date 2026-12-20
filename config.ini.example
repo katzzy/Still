@@ -45,7 +45,8 @@ update-channel=auto
 
 ; [profile:Codex]
 ; executable=codex.exe
-; arguments=--no-alt-screen
+; Add arguments=--no-alt-screen if you prefer native scrollback. Codex 0.179.0 shows
+; local Markdown images as labels in that mode. Use its Fullscreen mode for previews.
 ; directory=%USERPROFILE%
 
 ; [profile:Claude Code]

@@ -1,4 +1,16 @@
 // Compiled into a separate executable so the tests drive the real window procedure.
+bool saveWindowPreview(const std::filesystem::path& path, std::span<const uint32_t> pixels, LONG width, LONG height) {
+    const auto bytes = static_cast<DWORD>(width * height * sizeof(uint32_t));
+    constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    const BITMAPFILEHEADER header{0x4d42, offset + bytes, 0, 0, offset};
+    const BITMAPINFOHEADER info{sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB, bytes, 0, 0, 0, 0};
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(&header), sizeof(header));
+    file.write(reinterpret_cast<const char*>(&info), sizeof(info));
+    file.write(reinterpret_cast<const char*>(pixels.data()), bytes);
+    return static_cast<bool>(file);
+}
+
 class TestTaskbar final : public Microsoft::WRL::RuntimeClass<
     Microsoft::WRL::RuntimeClassFlags<Microsoft::WRL::ClassicCom>, ITaskbarList3> {
 public:
@@ -1781,7 +1793,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\a");
         TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\x1b]9;4;2;25\a");
         SendMessageW(hwnd, SessionUpdate, original, 0);
-        if (!require(window.sessions_.tabs_[0].attention && !window.sessions_.tabs_[1].attention &&
+        if (!require(hasPendingNotification(*window.sessions_.tabs_[0].root) &&
+                     !hasPendingNotification(*window.sessions_.tabs_[1].root) &&
                      window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
                      window.sessions_.tabs_[1].progress.state == TerminalProgress::None,
                      "A background session updates only its own tab's attention and progress")) return false;
@@ -1940,17 +1953,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     if (!screenshots.empty() && !pressed) {
                         const auto name = contrast ? L"header-high-contrast.bmp" : L"header-dark.bmp";
-                        const auto height = window.header();
-                        const auto bytes = static_cast<DWORD>(client.right * height * sizeof(uint32_t));
-                        constexpr DWORD offset = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
-                        const BITMAPFILEHEADER fileHeader{0x4d42, offset + bytes, 0, 0, offset};
-                        const BITMAPINFOHEADER bitmapInfo{sizeof(BITMAPINFOHEADER), client.right, -height, 1, 32,
-                                                          BI_RGB, bytes, 0, 0, 0, 0};
-                        std::ofstream file(std::filesystem::path(screenshots) / name, std::ios::binary);
-                        file.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
-                        file.write(reinterpret_cast<const char*>(&bitmapInfo), sizeof(bitmapInfo));
-                        file.write(reinterpret_cast<const char*>(pixels.data()), bytes);
-                        if (!file) return false;
+                        if (!saveWindowPreview(std::filesystem::path(screenshots) / name, pixels, client.right,
+                                               window.header())) return false;
                     }
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
                     const auto highlight = systemRgb(COLOR_HIGHLIGHT);
@@ -2071,6 +2075,65 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
+        const auto testPaneNotifications = [&] {
+            const auto sendNotice = [&](Pane& pane, std::string_view sequence) {
+                TerminalTestAccess::output(*pane.terminal, sequence);
+                SendMessageW(hwnd, SessionUpdate, pane.terminal->id(), 0);
+            };
+            const bool activated = std::exchange(window.activated_, true);
+            sendNotice(*root.first, "\x1b]777;notify;Codex;Task complete\a");
+            const auto taggedSource = root.first->notificationPending && !root.second->notificationPending &&
+                                      hasPendingNotification(root);
+            window.updateAccessibility();
+            AccessibilitySnapshot snapshot;
+            window.readAccessibility(snapshot);
+            const auto accessible = std::ranges::any_of(snapshot.items, [](const AccessibleItem& item) {
+                return item.kind == AccessibleItem::Pane && item.status == L"Attention requested";
+            });
+            auto rendered = true;
+            const bool savedContrast = window.highContrast_;
+            const auto screenshots = environment(L"STILL_TEST_NOTIFICATION_SCREENSHOTS");
+            Frame hoveredLink;
+            if (!screenshots.empty()) {
+                TerminalTestAccess::output(*root.first->terminal,
+                    "\x1b[H\x1b[2JCodex CLI\r\n\r\nTask complete. Review src/window.cpp:42.\r\n");
+                TerminalTestAccess::output(*root.second->terminal, "\x1b[H\x1b[2JPowerShell\r\n\r\nPS> ");
+                hoveredLink = root.first->terminal->frame(POINT{24, 2});
+                rendered &= hoveredLink.hoveredLink.has_value();
+            }
+            for (const bool highContrast : {false, true}) {
+                window.highContrast_ = highContrast;
+                RECT client{};
+                GetClientRect(hwnd, &client);
+                const auto background = window.config_.background, foreground = window.config_.foreground;
+                if (!window.graphics_.begin(client.right, client.bottom, background)) { rendered = false; break; }
+                window.paintHeader(client.right, background, foreground);
+                window.paintPane(root, screenshots.empty() ? nullptr : root.first.get(),
+                                 screenshots.empty() ? nullptr : &hoveredLink);
+                const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
+                if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) { rendered = false; break; }
+                const auto dotX = window.paneContent(*root.first).right - window.scale(4) - window.scale(3);
+                const auto dotY = root.first->area.top + window.scale(4) + window.scale(3);
+                const auto color = GetSysColor(COLOR_HOTLIGHT);
+                const auto marker = highContrast ? (uint32_t(GetRValue(color)) << 16) |
+                    (uint32_t(GetGValue(color)) << 8) | GetBValue(color) : foreground;
+                rendered &= (pixels[dotY * client.right + dotX] & 0xffffff) == marker;
+                if (!screenshots.empty()) {
+                    const auto name = highContrast ? L"codex-notification-high-contrast.bmp" : L"codex-notification-dark.bmp";
+                    rendered &= saveWindowPreview(std::filesystem::path(screenshots) / name, pixels, client.right, client.bottom);
+                }
+            }
+            window.highContrast_ = savedContrast;
+            window.focusPane(root.first.get());
+            const auto cleared = !hasPendingNotification(root);
+            sendNotice(*root.second, "\a");
+            const auto taggedBell = !root.first->notificationPending && root.second->notificationPending;
+            window.focusPane(root.second.get());
+            window.activated_ = activated;
+            return taggedSource && accessible && rendered && cleared && taggedBell && !hasPendingNotification(root);
+        };
+        if (!require(testPaneNotifications(), "Codex OSC notifications and bells mark their source pane until it is focused"))
+            return false;
         auto paneCenter = [](const Pane& pane) {
             return POINT{(pane.area.left + pane.area.right) / 2, (pane.area.top + pane.area.bottom) / 2};
         };

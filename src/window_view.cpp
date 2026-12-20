@@ -66,6 +66,13 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                 graphics_.label(recoveryLabel(pane.terminal->recovery()), label, config_.foreground);
         }
     }
+    if (pane.notificationPending) {
+        const auto area = bounds(paneContent(pane));
+        const float size = static_cast<float>(scale(6));
+        const float right = area.right - scale(4), top = area.top + scale(4);
+        graphics_.round({right - size, top, right, top + size}, size / 2,
+                        highContrast_ ? systemColor(COLOR_HOTLIGHT) : config_.foreground);
+    }
 }
 
 void Window::paintScrollbar(const Pane& pane, const Frame& frame) {
@@ -215,7 +222,7 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
             }
             rect.left += scale(19);
         }
-        if (tab.attention) {
+        if (hasPendingNotification(*tab.root)) {
             const float y = (rect.top + rect.bottom) / 2;
             graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
                             static_cast<float>(scale(3)), highContrast_ ? tabText : foreground);
@@ -424,7 +431,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         item.id = tab.id;
         item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tabLabel(tab);
         item.status = progressStatus(tab.progress);
-        if (tab.attention) item.name += L", attention requested";
+        if (hasPendingNotification(*tab.root)) item.name += L", attention requested";
         item.selected = index == sessions_.active_;
         if (index < chrome_.tabs.size()) item.screen = screenRect(chrome_.tabs[index].hit);
     }
@@ -435,6 +442,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         item.kind = AccessibleItem::Pane;
         item.id = pane.terminal->id();
         item.name = L"Terminal pane " + std::to_wstring(++number);
+        if (pane.notificationPending) item.status = L"Attention requested";
         item.screen = screenRect(pane.area);
         item.focused = &pane == focus() && activated_ && GetFocus() == window_;
         const auto& frame = pane.terminal->publishedFrame();

@@ -1,3 +1,5 @@
+#include <winsock2.h>
+
 #include "terminal.h"
 #include "terminal_graphics.h"
 #include "terminal_graphics_util.h"
@@ -5,10 +7,13 @@
 
 #include <wincrypt.h>
 #include <algorithm>
+#include <cctype>
+#include <charconv>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <span>
 #include <stdexcept>
 #include <chrono>
@@ -1083,6 +1088,188 @@ void checkInstalledCodex(HWND window, const Config& config, const std::filesyste
     }
 }
 
+struct FixtureSocket {
+    SOCKET value = INVALID_SOCKET;
+    ~FixtureSocket() { if (value != INVALID_SOCKET) closesocket(value); }
+};
+
+class CodexResponsesFixture {
+    struct Winsock {
+        Winsock() {
+            WSADATA details{};
+            require(WSAStartup(MAKEWORD(2, 2), &details) == 0, "Initialize the local Codex model fixture");
+        }
+        ~Winsock() { WSACleanup(); }
+    } winsock_;
+    FixtureSocket listener_{socket(AF_INET, SOCK_STREAM, IPPROTO_TCP)};
+    std::atomic_uint turns_{0};
+    std::jthread worker_;
+    unsigned short port_ = 0;
+
+    static std::string requestBody(SOCKET connection) {
+        std::string request;
+        size_t body = 0, length = 0;
+        for (std::array<char, 4096> buffer{}; request.size() < 2 * 1024 * 1024;) {
+            const auto count = recv(connection, buffer.data(), static_cast<int>(buffer.size()), 0);
+            if (count <= 0) break;
+            request.append(buffer.data(), count);
+            if (!body) {
+                const auto end = request.find("\r\n\r\n");
+                if (end == request.npos) continue;
+                if (!request.starts_with("POST /v1/responses ")) return {};
+                auto headers = request.substr(0, end + 2);
+                std::ranges::transform(headers, headers.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                constexpr std::string_view name = "\r\ncontent-length:";
+                const auto field = headers.find(name);
+                if (field == headers.npos) return {};
+                const auto start = headers.find_first_not_of(" \t", field + name.size());
+                if (start == headers.npos ||
+                    std::from_chars(headers.data() + start, headers.data() + headers.size(), length).ec != std::errc{})
+                    return {};
+                body = end + 4;
+            }
+            if (request.size() - body >= length) return request.substr(body, length);
+        }
+        return {};
+    }
+
+    void serve(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            fd_set readable{};
+            FD_SET(listener_.value, &readable);
+            timeval timeout{0, 100000};
+            if (select(0, &readable, nullptr, nullptr, &timeout) <= 0) continue;
+            const FixtureSocket client{accept(listener_.value, nullptr, nullptr)};
+            if (client.value == INVALID_SOCKET) continue;
+            const DWORD deadline = 1000;
+            const auto timeoutValue = reinterpret_cast<const char*>(&deadline);
+            setsockopt(client.value, SOL_SOCKET, SO_RCVTIMEO, timeoutValue, sizeof(deadline));
+            setsockopt(client.value, SOL_SOCKET, SO_SNDTIMEO, timeoutValue, sizeof(deadline));
+            const auto prompt = requestBody(client.value);
+            if (prompt.empty()) continue;
+            ++turns_;
+            const std::string message = prompt.find("first fixture line") != prompt.npos &&
+                prompt.find("second fixture line") != prompt.npos
+                ? "STILL_TRANSCRIPT_TOP\\n\\nFirst paragraph.\\n\\nSecond paragraph.\\n\\nThird paragraph.\\n\\n"
+                  "STILL_TRANSCRIPT_BOTTOM\\n\\n![Still fixture image](preview.png)"
+                : "STILL_INCOMPLETE_PROMPT";
+            const auto item = R"({"id":"msg_fixture","type":"message","role":"assistant","phase":"final_answer","status":"completed","content":[{"type":"output_text","annotations":[],"text":")" + message + R"("}]})";
+            const auto events = "data: {\"type\":\"response.output_item.done\",\"item\":" + item + "}\n\n" +
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\",\"end_turn\":true}}\n\n";
+            const auto response = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n"
+                "Content-Length: " + std::to_string(events.size()) + "\r\n\r\n" + events;
+            for (size_t sent = 0; sent < response.size();) {
+                const auto count = send(client.value, response.data() + sent, static_cast<int>(response.size() - sent), 0);
+                if (count <= 0) break;
+                sent += count;
+            }
+        }
+    }
+
+public:
+    CodexResponsesFixture() {
+        sockaddr_in address{};
+        address.sin_family = AF_INET;
+        address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        int size = sizeof(address);
+        auto* socketAddress = reinterpret_cast<sockaddr*>(&address);
+        require(listener_.value != INVALID_SOCKET && bind(listener_.value, socketAddress, size) == 0 &&
+                getsockname(listener_.value, socketAddress, &size) == 0 && listen(listener_.value, 2) == 0,
+                "Listen on a private loopback port for Codex Responses requests");
+        port_ = ntohs(address.sin_port);
+        worker_ = std::jthread([this](std::stop_token stop) { serve(stop); });
+    }
+
+    unsigned short port() const { return port_; }
+    unsigned turns() const { return turns_; }
+};
+
+void testCodexTranscript(HWND window, const Config& config, const std::filesystem::path& scratch, bool fullscreen) {
+    CodexResponsesFixture fixture;
+    const auto home = scratch / L"codex-home", work = scratch / L"workspace";
+    std::filesystem::create_directories(home);
+    std::filesystem::create_directory(work);
+    std::ofstream(work / L".still-test-root").close();
+    constexpr auto encodedPng =
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAAEElEQVR4AQEFAPr/AAD/AIADggGAMsNPhgAAAABJRU5ErkJggg==";
+    std::array<BYTE, 96> image{};
+    DWORD imageSize = static_cast<DWORD>(image.size());
+    require(CryptStringToBinaryA(encodedPng, 0, CRYPT_STRING_BASE64, image.data(), &imageSize, nullptr, nullptr),
+            "Decode the Codex reply image fixture");
+    require(static_cast<bool>(std::ofstream(work / L"preview.png", std::ios::binary)
+        .write(reinterpret_cast<const char*>(image.data()), imageSize)), "Write the Codex reply image fixture");
+    std::ofstream(home / L"config.toml") <<
+        "check_for_update_on_startup = false\nmodel_provider = 'fixture'\nmodel = 'gpt-5.4'\n"
+        "project_root_markers = ['.still-test-root']\n"
+        "[projects." << std::quoted(narrow(work.wstring())) << "]\ntrust_level = 'trusted'\n"
+        "[model_providers.fixture]\nname = 'Still Responses fixture'\nbase_url = 'http://127.0.0.1:"
+        << fixture.port() << "/v1'\nwire_api = 'responses'\nenv_key = 'STILL_CODEX_FIXTURE_KEY'\n"
+        "[tui]\nnotification_method = 'osc777'\nnotification_condition = 'always'\n";
+    const auto script = scratch / L"codex.ps1";
+    std::ofstream(script) << "& $env:STILL_TEST_CODEX --no-daemon -s read-only -a never"
+                          << (fullscreen ? "" : " --no-alt-screen")
+                          << "\nWrite-Output 'STILL_CODEX_EXITED'\n";
+    const LaunchProfile profile{L"Codex transcript fixture", shellPath(Shell::PowerShell, config),
+        L"-NoLogo -NoProfile -NoExit -ExecutionPolicy Bypass -File \"" + script.wstring() + L"\"", work.wstring(),
+        {{L"CODEX_HOME", home.wstring()}, {L"OPENAI_API_KEY", L""}, {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"},
+         {L"NO_PROXY", L"127.0.0.1"}}};
+    auto tui = config;
+    tui.shortcutStyle = ShortcutStyle::Tui;
+    Terminal codex(window, 21, tui, work.wstring(), std::nullopt, &profile);
+    codex.resize(110, 30, 8, 16);
+    codex.start();
+    try {
+        const auto contains = [&](std::wstring_view text) { return screen(codex).find(text) != std::wstring::npos; };
+        waitUntil([&] { return contains(L"gpt-5.4"); }, "Open the Codex composer through Still's ConPTY");
+        constexpr std::wstring_view draft = L"第一行 first fixture line\r\n第二行 second fixture line\r\n";
+        require(codex.paste(draft, false) == PasteResult::NeedsConfirmation &&
+                codex.paste(draft, true) == PasteResult::Queued &&
+                codex.commitText("输入验证") == PasteResult::Queued,
+                "Send confirmed multiline CJK paste and committed Unicode to Codex");
+        waitUntil([&] { return contains(L"first fixture line") && contains(L"second fixture line") &&
+                               contains(L"输入验证"); },
+                  "Codex keeps both pasted lines and committed text in the draft");
+        require(fixture.turns() == 0, "Codex has not submitted a partial multiline draft");
+        key(codex, GHOSTTY_KEY_ENTER);
+        waitUntil([&] {
+            return contains(L"STILL_TRANSCRIPT_BOTTOM") && (!codex.frame().images().empty() ||
+                   (!fullscreen && contains(L"Still fixture image")));
+        }, fullscreen ? "Codex renders a local Markdown image in its fullscreen reply" :
+                        "Codex shows the image or its label in native scrollback", 10000);
+        waitUntil([&] { return !codex.takeDesktopNotifications().empty(); }, "Codex sends its completed-turn OSC 777 notification");
+        codex.resize(72, 18, 8, 16);
+        waitUntil([&] {
+            return codex.frame().rows.size() == 18 && contains(L"STILL_TRANSCRIPT_BOTTOM") &&
+                   (!fullscreen || !codex.frame().images().empty());
+        }, "Codex retains its reply after a split-sized resize");
+        if (fullscreen) {
+            require(codex.mouseReporting(), "Codex owns mouse reporting in its fullscreen transcript");
+            for (int i = 0; i < 18; ++i) codex.wheel(true, 0, 80, 80, false);
+            waitUntil([&] { return contains(L"STILL_TRANSCRIPT_TOP"); }, "The wheel scrolls the fullscreen Codex transcript");
+        }
+        std::wistringstream lines(screen(codex));
+        const auto marker = fullscreen ? L"STILL_TRANSCRIPT_TOP" : L"STILL_TRANSCRIPT_BOTTOM";
+        std::wstring line;
+        int row = 0;
+        for (; std::getline(lines, line) && line.find(marker) == line.npos; ++row) { }
+        const auto column = line.find(marker);
+        require(column != line.npos, "Find a visible Codex reply line to copy");
+        codex.select(static_cast<int>(column) * 8, row * 16, true, false, 0, true);
+        codex.endSelectionGesture();
+        require(codex.copy().find(marker) != std::wstring::npos,
+                "Still can select and copy output from the real Codex transcript");
+        command(codex, L"/exit");
+        waitUntil([&] { return contains(L"STILL_CODEX_EXITED"); }, "Codex exits back to the same PowerShell session");
+        command(codex, L"[Console]::WriteLine(6 * 7)");
+        waitUntil([&] { return contains(L"\n42 "); }, "PowerShell accepts input after Codex restores console modes");
+        command(codex, L"exit");
+        waitUntil([&] { return codex.finished(); }, "PowerShell exits after the Codex interaction check");
+    } catch (...) {
+        std::cerr << narrow(codex.status()) << '\n' << narrow(screen(codex)) << '\n';
+        throw;
+    }
+}
+
 constexpr wchar_t DelayedClipboardText[] = L"延迟渲染";
 
 LRESULT CALLBACK clipboardProbeWindow(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -1813,31 +2000,46 @@ void testTerminalLinks(HWND window, const Config& config) {
     require(TerminalTestAccess::resizeGrid(links, 24, 4), "Create a grid for link hit testing");
     TerminalTestAccess::output(links, "(https://example.test/path).\r\n"
         "https://\r\nexample.test");
-    require(links.webLinkAt(1, 0) == L"https://example.test/path" &&
-            links.webLinkAt(0, 1) == L"https://example.test/path" &&
-            links.webLinkAt(2, 1).empty() && links.webLinkAt(3, 1).empty() &&
-            links.webLinkAt(0, 2).empty() && links.webLinkAt(0, 3).empty(),
+    require(links.linkAt(1, 0) == L"https://example.test/path" &&
+            links.linkAt(0, 1) == L"https://example.test/path" &&
+            links.linkAt(2, 1).empty() && links.linkAt(3, 1).empty() &&
+            links.linkAt(0, 2).empty() && links.linkAt(0, 3).empty(),
             "Plain web links span soft wraps, exclude punctuation, and stop at hard line breaks");
     require(links.frame(POINT{0, 1}).hoveredLink == LinkRange{1, 25} &&
             !links.frame(POINT{2, 1}).hoveredLink && !links.frame().hoveredLink,
             "Hover spans the wrapped URL and excludes surrounding punctuation");
     TerminalTestAccess::output(links, "\r\n\x1b]8;;https://example.test/target\x1b\\"
-        "label\x1b]8;;\x1b\\ \x1b]8;;file:///C:/test\x1b\\http://a\x1b]8;;\x1b\\");
-    require(links.webLinkAt(2, 3) == L"https://example.test/target" &&
-            links.webLinkAt(3, 4).empty() && links.webLinkAt(24, 0).empty(),
+        "label\x1b]8;;\x1b\\ \x1b]8;;file://remote/C:/test\x1b\\http://a\x1b]8;;\x1b\\");
+    require(links.linkAt(2, 3) == L"https://example.test/target" &&
+            links.linkAt(3, 4).empty() && links.linkAt(24, 0).empty(),
             "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
-    require(links.webLinkAt(6, 3).empty(), "Non-web OSC 8 targets override printed web URLs");
+    require(links.linkAt(6, 3).empty(), "Unsupported OSC 8 targets override printed web URLs");
     require(links.frame(POINT{2, 3}).hoveredLink == LinkRange{72, 76} &&
             !links.frame(POINT{6, 3}).hoveredLink,
-            "Hover spans an OSC 8 label and ignores non-web targets");
-    require(links.webLinkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
+            "Hover spans an OSC 8 label and ignores unsupported targets");
+    require(links.linkAt(0, 0) == L"https://example.test/path", "A link can start above the viewport");
     links.scroll(-20);
-    require(links.webLinkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
+    require(links.linkAt(1, 0) == L"https://example.test/path", "Web links resolve in scrollback");
     TerminalTestAccess::output(links, "\x1b[?1049h\x1b[1;23H\x1b]8;;https://example.test/wide\a"
         "\xe4\xb8\xad" "ab\x1b]8;;\a");
     require(links.frame(POINT{23, 0}).hoveredLink == LinkRange{22, 25} &&
             links.frame(POINT{0, 1}).hoveredLink == LinkRange{22, 25},
             "A wrapped OSC 8 label highlights from either row, including the trailing half of a wide glyph");
+
+    TerminalTestAccess::output(links, "\x1b[H\x1b[2J\x1b]8;;file:///D:/My%20Project/a.cpp#L12C5\a"
+        "a.cpp:12\x1b]8;;\a\r\n(D:\\src\\a.cpp:23:4)");
+    const auto uri = localFileLink(links.linkAt(2, 0));
+    const auto plain = localFileLink(links.linkAt(2, 1));
+    const auto relative = localFileLink(L"src/window.cpp:42");
+    const auto unicode = localFileLink(L"file:///D:/%E4%B8%AD%E6%96%87/a.cpp#L1");
+    require(uri && uri->path == L"D:\\My Project\\a.cpp" && uri->location == L":12:5" &&
+            plain && plain->path == L"D:\\src\\a.cpp" && plain->location == L":23:4" &&
+            relative && relative->path == L"src\\window.cpp" && relative->location == L":42" &&
+            unicode && unicode->path == L"D:\\中文\\a.cpp" && unicode->location == L":1",
+            "OSC 8 and printed Windows file links retain their paths and source positions");
+    require(!localFileLink(L"file://remote/D:/a.cpp") && !localFileLink(L"file:///D:/%00a.cpp") &&
+            !localFileLink(L"vscode://extension/action") && !localFileLink(L"D:/a.cpp:0"),
+            "File links reject unsupported authorities, invalid paths and invalid positions");
 }
 
 void testTerminalClipboardAndTitle(HWND window, const Config& config) {
@@ -2250,9 +2452,13 @@ int wmain(int argc, wchar_t** argv) {
     int result = 0;
     try {
         require(still::checkVt(), "Verified libghostty-vt features");
+        const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (testMode == L"--codex-interaction" && environment(L"STILL_TEST_CODEX").empty()) {
+            std::cout << "Set STILL_TEST_CODEX to the native Codex CLI executable to run interaction checks.\n";
+            return 77;
+        }
         ownsScratch = std::filesystem::create_directory(scratch);
         require(ownsScratch, "Create the smoke fixture directory");
-        const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
         if (testMode == L"--clipboard-paste" || testMode == L"--private-clipboard" ||
             testMode == L"--private-clipboard-preview") {
             testPrivateClipboard(scratch, testMode);
@@ -2329,6 +2535,13 @@ int wmain(int argc, wchar_t** argv) {
         window = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
                                  nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
         if (!window) throw std::runtime_error("Create the Win32 session message sink");
+        if (testMode == L"--codex-interaction") {
+            testCodexTranscript(window, config, scratch / L"fullscreen", true);
+            testCodexTranscript(window, config, scratch / L"scrollback", false);
+            std::filesystem::remove_all(scratch);
+            DestroyWindow(window);
+            return 0;
+        }
         if (testMode == L"--graphics-transport") {
             testKittyGraphics(window, config);
             testKittyExtensions(window, config, scratch);

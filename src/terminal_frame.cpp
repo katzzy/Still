@@ -209,7 +209,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         std::optional<LinkRange> hoveredLink;
         if (update && hoverCell) {
             LinkRange range{};
-            if (!webLinkAtLocked(hoverCell->x, hoverCell->y, &range).empty()) hoveredLink = range;
+            if (!linkAtLocked(hoverCell->x, hoverCell->y, &range).empty()) hoveredLink = range;
         }
         std::vector<ImageDecode> decodes;
         std::shared_ptr<const Frame::ImageBatch> images;

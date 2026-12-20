@@ -39,6 +39,7 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | Shells, launch profiles, and prompt integration | `git-bash-integration`, `cli-profiles`, `shell-integration` |
 | Configuration parsing and reload | `config-fuzz`, `settings-reload` |
 | Clipboard and window interaction | `clipboard-paste`, `window-regressions` |
+| Native Codex CLI interaction | `codex-interaction` |
 | Terminal graphics and window composition | `graphics-transport`, `graphics-window` |
 | Runtime loading and session shutdown | `ghostty-loading`, `shutdown-deadline` |
 
@@ -49,13 +50,18 @@ To check Codex CLI startup and quit, set `STILL_TEST_CODEX` to the full path of 
 ```powershell
 .\build\Release\still-smoke.exe --private-clipboard
 .\build\Release\still-smoke.exe --private-clipboard-preview
+ctest --test-dir build -C Release -R '^codex-interaction$' --output-on-failure
 ```
+
+`codex-interaction` uses a temporary Codex home and a loopback Responses fixture. It checks multiline CJK draft input, committed Unicode text, reply images in Fullscreen, the image or its label in Scrollback, OSC 777 completion notifications, resize, fullscreen wheel scrolling, output selection, and the PowerShell prompt after Codex exits. It skips when `STILL_TEST_CODEX` is unset.
 
 ### Check visible changes
 
 Check the default dark theme, Windows high contrast, keyboard navigation, and applicable hover, focus, and disabled states. For terminal UI, also exercise typing, multiline paste with a trailing newline, and interactive split resizing.
 
 Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark and system-color title bars from `window-regressions`. The Windows 2025 PR job attaches these screenshots to its CI run. For a release candidate, also record a desktop smoke test on Windows 10 22H2 (build 19045), including session shutdown.
+
+Set `STILL_TEST_NOTIFICATION_SCREENSHOTS` to an existing directory to capture the pending notification marker in a split pane in both themes.
 
 ### Run static analysis and fuzz testing
 

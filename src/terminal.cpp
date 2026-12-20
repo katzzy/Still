@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cwctype>
 #include <memory>
+#include <shlwapi.h>
 #include <utility>
 
 namespace {
@@ -91,6 +92,11 @@ std::wstring webLink(std::wstring url) {
     return url;
 }
 
+std::wstring linkTarget(std::wstring target) {
+    if (localFileLink(target)) return target;
+    return webLink(std::move(target));
+}
+
 bool hasMode(GhosttyTerminal terminal, GhosttyMode mode) {
     GhosttyTerminalModeConfig config{};
     config.mode = mode;
@@ -156,6 +162,68 @@ bool reportsMouse(GhosttyTerminal terminal) {
            hasMode(terminal, GHOSTTY_MODE_MOUSE_EVENT_ANY);
 }
 
+}
+
+std::optional<LocalFileLink> localFileLink(std::wstring_view target) {
+    constexpr std::wstring_view filePrefix = L"file:///", editorPrefix = L"vscode://file/";
+    const auto startsWith = [&](std::wstring_view prefix) {
+        return target.size() >= prefix.size() && _wcsnicmp(target.data(), prefix.data(), prefix.size()) == 0;
+    };
+    const bool uri = startsWith(filePrefix) || startsWith(editorPrefix);
+    if (uri) target.remove_prefix(startsWith(filePrefix) ? filePrefix.size() : editorPrefix.size());
+    const auto drivePath = [](std::wstring_view path) {
+        return path.size() > 3 && ((path[0] >= L'A' && path[0] <= L'Z') || (path[0] >= L'a' && path[0] <= L'z')) &&
+               path[1] == L':' && (path[2] == L'/' || path[2] == L'\\') && path[3] != L'/' && path[3] != L'\\';
+    };
+    const bool absolute = drivePath(target);
+    if (target.empty() || (!absolute && (uri || target.front() == L'/' || target.front() == L'\\')))
+        return std::nullopt;
+
+    LocalFileLink link;
+    if (const auto location = target.find_first_of(uri ? L"#:" : L":", absolute ? 2 : 0); location != target.npos) {
+        const bool fragment = target[location] == L'#';
+        auto suffix = target.substr(location + 1);
+        target = target.substr(0, location);
+        if (fragment) {
+            if (!suffix.starts_with(L'L')) return std::nullopt;
+            suffix.remove_prefix(1);
+        }
+        const auto separator = suffix.find(fragment ? L'C' : L':');
+        const auto validPosition = [](std::wstring_view value) {
+            return !value.empty() && value.size() <= 9 && value.find_first_not_of(L"0123456789") == value.npos &&
+                   value.find_first_not_of(L'0') != value.npos;
+        };
+        const auto line = suffix.substr(0, separator);
+        if (!validPosition(line)) return std::nullopt;
+        link.location = L':' + std::wstring(line);
+        if (separator != suffix.npos) {
+            const auto column = suffix.substr(separator + 1);
+            if (!validPosition(column)) return std::nullopt;
+            link.location += L':' + std::wstring(column);
+        }
+    }
+    if (uri) {
+        if (target.find_first_of(L"?\\") != target.npos || target.find(L"%00") != target.npos) return std::nullopt;
+        std::wstring encoded(target);
+        link.path.resize(encoded.size() + 1);
+        auto length = static_cast<DWORD>(link.path.size());
+        if (UrlUnescapeW(encoded.data(), link.path.data(), &length, URL_UNESCAPE_AS_UTF8) != S_OK) return std::nullopt;
+        link.path.resize(length);
+    } else {
+        link.path = target;
+    }
+    if (link.path.empty() || (absolute && !drivePath(link.path)) ||
+        link.path.find_first_of(L":<>\"|?*", absolute ? 2 : 0) != link.path.npos ||
+        std::any_of(link.path.begin(), link.path.end(), [](wchar_t ch) { return ch < L' ' || ch == 0x7f; }))
+        return std::nullopt;
+    if (!absolute) {
+        const auto separator = link.path.find_last_of(L"/\\");
+        const auto filename = std::wstring_view(link.path).substr(separator == link.path.npos ? 0 : separator + 1);
+        if (filename.empty() || filename == L"." || filename == L".." || filename.find(L'.') == filename.npos ||
+            (separator == link.path.npos && link.location.empty())) return std::nullopt;
+    }
+    std::replace(link.path.begin(), link.path.end(), L'/', L'\\');
+    return link;
 }
 
 Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
@@ -1130,13 +1198,13 @@ void Terminal::scrollTo(double fraction) {
     }
     ghostty_terminal_scroll_viewport(terminal_, scroll);
 }
-std::wstring Terminal::webLinkAt(int column, int row) {
+std::wstring Terminal::linkAt(int column, int row) {
     if (!ready_ || column < 0 || row < 0) return {};
     std::lock_guard lock(terminalMutex_);
-    return webLinkAtLocked(column, row);
+    return linkAtLocked(column, row);
 }
 
-std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
+std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
     const int columns = appliedSize_.columns, rows = appliedSize_.rows;
     if (column < 0 || column >= columns || row < 0 || row >= rows) return {};
     const auto index = static_cast<ptrdiff_t>(row) * columns + column;
@@ -1162,7 +1230,7 @@ std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
         std::string uri(size, '\0');
         if (ghostty_grid_ref_hyperlink_uri(&linked, reinterpret_cast<uint8_t*>(uri.data()), uri.size(), &size)
                 != GHOSTTY_SUCCESS) return {};
-        auto url = webLink(widen(std::string_view(uri.data(), size)));
+        auto url = linkTarget(widen(std::string_view(uri.data(), size)));
         if (range && !url.empty()) {
             std::string neighborUri(uri.size(), '\0');
             const auto edge = [&](int step) {
@@ -1195,7 +1263,7 @@ std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
     }
     if (result != GHOSTTY_SUCCESS) return {};
 
-    // Screen coordinates let a soft-wrapped URL extend past the viewport edge.
+    // Screen coordinates let a soft-wrapped link extend past the viewport edge.
     GhosttyPoint point{GHOSTTY_POINT_TAG_SCREEN, {}};
     if (ghostty_terminal_point_from_grid_ref(terminal_, &ref, point.tag, &point.value.coordinate)
             != GHOSTTY_SUCCESS) return {};
@@ -1256,7 +1324,7 @@ std::wstring Terminal::webLinkAtLocked(int column, int row, LinkRange* range) {
         token.pop_back();
     }
     if (hit >= token.size()) return {};
-    auto url = webLink(token.substr(first));
+    auto url = linkTarget(token.substr(first));
     if (range && !url.empty()) {
         range->first = static_cast<size_t>(std::max<ptrdiff_t>(0, index - static_cast<ptrdiff_t>(hit - first)));
         range->last = static_cast<size_t>(std::min(cellCount - 1,
