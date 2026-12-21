@@ -144,6 +144,30 @@ HINSTANCE instance;
 int windows = 0;
 int closingWindows = 0;
 bool timerFallback = false;
+
+// Only the foreground window uses the precise wakeup. Keep its WM_TIMER as a
+// fallback for modal message loops and systems without high-resolution timers.
+static Win32Handle frameWake;
+static HWND frameOwner = nullptr;
+
+static void scheduleFrameWake(HWND window) {
+    if (!frameWake) return;
+    constexpr int delayMs = 7;
+    LARGE_INTEGER due{};
+    due.QuadPart = -10000LL * delayMs;
+    if (SetWaitableTimer(frameWake.get(), &due, 0, nullptr, nullptr, FALSE)) frameOwner = window;
+}
+
+static void cancelFrameWake(HWND window) {
+    if (frameOwner != window) return;
+    frameOwner = nullptr;
+    CancelWaitableTimer(frameWake.get());
+}
+
+static void dispatchFrameWake() {
+    if (auto owner = std::exchange(frameOwner, nullptr)) SendMessageW(owner, WM_TIMER, FrameTimer, 0);
+}
+
 static ULONGLONG shutdownDeadline = 0;
 static SRWLOCK shutdownLock = SRWLOCK_INIT;
 
@@ -1427,6 +1451,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             layout();
             queueAccessibility();
             KillTimer(window_, FrameTimer);
+            cancelFrameWake(window_);
             framePending_ = false;
             lastOutputUpdate_ = 0;
             for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
@@ -1502,12 +1527,18 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 if (interactiveOutput && coalesceOutput_ && foreground && GetFocus() == window_ &&
                     now - lastInteractiveFrame_ >= interactiveFrameIntervalMs) {
                     lastInteractiveFrame_ = now;
+                    // The first batch may be unrelated output. Keep any pending
+                    // frame so the actual echo still has its original deadline.
                     redraw();
                 } else if (!framePending_) {
                     if (!coalesceOutput_) {
                         redraw();
                     } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
                         framePending_ = true;
+                        // Keep batching large writes and leave room for expedited keyboard echoes.
+                        constexpr ULONGLONG typingIdleMs = 250;
+                        if (activated_ && !graphics_.software() && !updated->bulkOutput() &&
+                            now - lastInteractiveFrame_ >= typingIdleMs) scheduleFrameWake(window_);
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw();
@@ -1538,17 +1569,21 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == FrameDeadlineTimer) {
             KillTimer(window_, wparam);
             if (!IsIconic(window_)) redraw();
-        } else if (wparam == FrameTimer || wparam == StartupTimer) {
-            if (wparam == FrameTimer && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
+        } else if (wparam == FrameTimer) {
+            if (!framePending_) return 0;
+            if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
             KillTimer(window_, wparam);
-            if (wparam == FrameTimer) {
-                framePending_ = false;
-                if (!sessions_.tabs_.empty()) {
-                    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
-                        pane.terminal->deferOutputNotification(false);
-                    });
-                }
-            } else layout();
+            cancelFrameWake(window_);
+            framePending_ = false;
+            if (!sessions_.tabs_.empty()) {
+                visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
+                    pane.terminal->deferOutputNotification(false);
+                });
+            }
+            redraw();
+        } else if (wparam == StartupTimer) {
+            KillTimer(window_, wparam);
+            layout();
             redraw();
         } else if (wparam == BlinkTimer) {
             if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {
@@ -1649,6 +1684,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         closeWindowSessions();
         return 0;
     case WM_DESTROY:
+        cancelFrameWake(window_);
         clearDesktopNotification(window_);
         if (destroyed_) --closingWindows;
         if (counted_ && --windows == 0) {
@@ -1838,7 +1874,12 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
     }
     startUpdateChecks(automaticUpdateChecks, updateChannel);
     const auto sessionUpdates = Terminal::updateFallbackEvent();
-    const DWORD handles = sessionUpdates ? 1 : 0;
+    frameWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                           TIMER_MODIFY_STATE | SYNCHRONIZE));
+    HANDLE events[2]{};
+    DWORD handles = 0;
+    if (sessionUpdates) events[handles++] = sessionUpdates;
+    if (frameWake) events[handles++] = frameWake.get();
     constexpr unsigned messagesBetweenEventChecks = 32;
     MSG message{};
     int exitCode = 0;
@@ -1863,7 +1904,7 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
                 const auto now = GetTickCount64();
                 timeout = nextMaintenance > now ? static_cast<DWORD>(nextMaintenance - now) : 0;
             }
-            const auto result = MsgWaitForMultipleObjectsEx(handles, sessionUpdates ? &sessionUpdates : nullptr,
+            const auto result = MsgWaitForMultipleObjectsEx(handles, events,
                                                            timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
             if (result == WAIT_FAILED) {
                 diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError());
@@ -1871,6 +1912,7 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
                 break;
             }
             if (sessionUpdates && result == WAIT_OBJECT_0) Window::dispatchPendingSessionUpdates();
+            else if (result < WAIT_OBJECT_0 + handles) dispatchFrameWake();
             continue;
         }
         ++dispatched;

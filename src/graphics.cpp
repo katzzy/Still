@@ -655,7 +655,7 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
     };
     int changed = sameGrid || (!hardware && pane.revisions.size() == frame.rows.size()) ? countChanges(0) : 0;
     int shift = 0;
-    if (hardware && sameGrid && changed > rows / 2 && padding + rows * cellHeight_ <= static_cast<int>(size.height)) {
+    if (sameGrid && changed > rows / 2 && padding + rows * cellHeight_ <= static_cast<int>(size.height)) {
         // Enough matching rows justify keeping the surface, even when the last frame drew directly.
         for (int delta = 1; delta <= std::min(5, rows - 1); ++delta) {
             for (int candidate : {delta, -delta}) {
@@ -667,9 +667,9 @@ bool Graphics::drawPaneSurface(UINT_PTR session, const Frame& frame, D2D1_RECT_F
             }
         }
     }
-    // Near-full hardware updates cost less when drawn straight into the back buffer.
-    // Keep the allocation so a later sparse update can repopulate it without creating a texture.
-    if (rows > 1 && (changed == rows || (hardware && changed * 10 >= rows * 9))) {
+    // Near-full updates cost less when drawn straight into the back buffer.
+    // Keep hardware textures so a later sparse update can repopulate them.
+    if (rows > 1 && changed * 10 >= rows * 9) {
         if (!hardware || sizeChanged) pane.bitmap.Reset();
         pane.valid = false;
         pane.firstRow = 0;

@@ -15,6 +15,22 @@ constexpr auto StringStarts = static_cast<GhosttyTerminalBoundary>(
     GHOSTTY_TERMINAL_BOUNDARY_APC_START | GHOSTTY_TERMINAL_BOUNDARY_DCS_START | GHOSTTY_TERMINAL_BOUNDARY_OSC_START);
 constexpr auto DelegateBoundaries = static_cast<GhosttyTerminalBoundary>(StringStarts | GHOSTTY_TERMINAL_BOUNDARY_GROUND);
 
+// Complete numeric SGR sequences only affect Ghostty's text attributes. Keep them
+// in the text run. Leave partial sequences and all other controls to the parser.
+size_t textRunLength(std::string_view bytes, bool includeStyles) {
+    size_t offset = 0;
+    while (offset < bytes.size()) {
+        const auto start = bytes.find_first_of("\x1b\x90\x9b\x9d", offset);
+        if (start == bytes.npos) return bytes.size();
+        if (!includeStyles || !bytes.substr(start).starts_with("\x1b[")) return start;
+        const auto sequence = bytes.substr(start, 128);
+        const auto end = sequence.find_first_not_of("0123456789:;", 2);
+        if (end == sequence.npos || sequence[end] != 'm') return start;
+        offset = start + end + 1;
+    }
+    return offset;
+}
+
 GhosttyTerminalWriteStop writeUntil(GhosttyTerminal terminal, std::string_view bytes, GhosttyTerminalBoundary boundaries) {
     GhosttyTerminalWriteStop stop{};
     stop.size = sizeof(stop);
@@ -109,7 +125,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
             continue;
         }
         if (state_ == State::Text) {
-            const auto normal = bytes.substr(0, bytes.find_first_of("\x1b\x90\x9b\x9d"));
+            const auto normal = bytes.substr(0, textRunLength(bytes, placements_.empty() && !clearRequested_));
             if (!normal.empty()) {
                 const auto text = clearRequested_ ? normal.substr(0, 1) : normal;
                 if (placements_.empty()) feed(terminal, text);

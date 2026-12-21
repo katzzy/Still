@@ -187,6 +187,7 @@ public:
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame(std::optional<POINT> hoverCell = std::nullopt);
     const Frame& publishedFrame() const { return frame_; }
+    bool bulkOutput() const { return bulkOutput_; }
     UINT frameDelay() const;
     std::wstring title();
     bool takeTitleChange() { return titleChanged_.exchange(false); }
@@ -287,6 +288,7 @@ private:
     // Protects the live VT, sizing and session metadata shared with the workers.
     // When both VT and render state are needed, acquire terminalMutex_ before snapshotMutex_.
     std::mutex terminalMutex_;
+    size_t bytesSinceFrame_ = 0;
     std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
     // UI-thread-owned restore state. Its allocator must outlive the decoded terminal.
@@ -326,6 +328,7 @@ private:
     std::string needle_;
     bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
     Frame frame_;
+    bool bulkOutput_ = false;
     uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
     uint64_t resizeGeneration_ = 0;
