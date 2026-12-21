@@ -175,7 +175,11 @@ public:
     std::optional<Download> takeDownload();
     void notifyPendingDownload();
     static bool hasCapacity();
-    void setVisible(bool visible) { visible_ = visible; }
+    void setVisible(bool visible) {
+        visible_ = visible;
+        if (!visible) deferOutputNotification(false);
+    }
+    void deferOutputNotification(bool defer) { outputNotificationDeferred_ = defer; }
     void acknowledge() { notification_ = Notification::Idle; }
     bool needsUpdateDispatch() const { return notification_ == Notification::Fallback; }
     static HANDLE updateFallbackEvent() noexcept;
@@ -377,7 +381,7 @@ private:
     std::atomic_bool resizeFailed_{false}, ioFailed_{false};
     std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};
-    std::atomic_bool visible_{true};
+    std::atomic_bool visible_{true}, outputNotificationDeferred_{false};
     std::atomic_bool bellPending_{false}, titleChanged_{false};
     std::mutex desktopNotificationsMutex_;
     std::deque<DesktopNotification> desktopNotifications_;

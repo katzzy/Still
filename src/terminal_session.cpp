@@ -405,7 +405,7 @@ void Terminal::run() {
                     benchmarkEvent(event);
                 }
                 const auto now = GetTickCount64();
-                if (visible_ || now >= nextBackgroundUpdate) {
+                if (!outputNotificationDeferred_ && (visible_ || now >= nextBackgroundUpdate)) {
                     nextBackgroundUpdate = now + 250;
                     notify();
                 }

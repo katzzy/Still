@@ -85,6 +85,7 @@ struct TerminalTestAccess {
     }
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
     static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
+    static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.outputNotificationDeferred_; }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
@@ -1506,6 +1507,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                         redraw();
                     }
                 }
+                // A pending frame already covers more output from this pane.
+                if (framePending_) updated->deferOutputNotification(true);
             }
             const auto owner = window_;
             handleClipboardRequests(*updated, foreground);
@@ -1532,8 +1535,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == FrameTimer || wparam == StartupTimer) {
             if (wparam == FrameTimer && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
             KillTimer(window_, wparam);
-            if (wparam == FrameTimer) framePending_ = false;
-            else layout();
+            if (wparam == FrameTimer) {
+                framePending_ = false;
+                if (!sessions_.tabs_.empty()) {
+                    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
+                        pane.terminal->deferOutputNotification(false);
+                    });
+                }
+            } else layout();
             redraw();
         } else if (wparam == BlinkTimer) {
             if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {

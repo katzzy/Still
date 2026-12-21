@@ -1658,6 +1658,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "Fallback dispatch acknowledges each pending session once")) return false;
         const auto failedSession = window.terminal()->id();
+        window.framePending_ = true;
+        SendMessageW(hwnd, SessionUpdate, failedSession, 0);
+        if (!require(TerminalTestAccess::outputNotificationDeferred(*window.terminal()),
+                     "A pending frame covers further output from the updated pane")) return false;
+        SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
+        if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
+                     GetUpdateRect(hwnd, nullptr, FALSE),
+                     "The frame timer requests a paint and re-enables output notifications")) return false;
         auto* recoveryPane = window.focus();
         const auto originalArea = recoveryPane->area;
         const auto savedDpi = window.dpi_;
