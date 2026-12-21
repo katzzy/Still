@@ -2160,6 +2160,21 @@ void testTerminalProtocols(HWND window, const Config& config) {
         require(!rendering.applicationKeypad(), "VT numeric keypad mode is restored");
         rendering.key(GHOSTTY_KEY_NUMPAD_1, GHOSTTY_MODS_NUM_LOCK, GHOSTTY_KEY_ACTION_PRESS, "1");
         require(focusReports.back() == "1", "Numeric keypad still produces translated text");
+        const std::string styled = "A\x1b[38;2;1;2;3mB\x1b[0me\u0301中\x1b[48;2;4;5;6m \x1b[mZ";
+        for (size_t split = 1; split < styled.size(); ++split) {
+            TerminalTestAccess::output(rendering, "\x1b[H\x1b[2K");
+            TerminalTestAccess::output(rendering, std::string_view(styled).substr(0, split));
+            TerminalTestAccess::output(rendering, std::string_view(styled).substr(split));
+            const auto& frame = rendering.frame();
+            const auto& row = frame.rows.at(0);
+            require(row.at(0).text == L"A" && row.at(1).text == L"B" && row.at(1).foreground == 0x010203 &&
+                    row.at(2).text == L"e\u0301" && row.at(2).foreground == frame.foreground &&
+                    row.at(3).text == L"中" && row.at(3).width == 2 && row.at(4).width == 0 &&
+                    row.at(5).background == 0x040506 && row.at(6).text == L"Z" &&
+                    row.at(6).background == frame.background,
+                    "Styled text, combining marks and wide cells survive every output split");
+        }
+        TerminalTestAccess::output(rendering, "\x1b[H\x1b[2K");
         TerminalTestAccess::output(rendering, "\x1b[4:2;58;2;4;5;6m中\x1b[0m");
         const auto& first = rendering.frame().rows.at(0).at(0);
         require(first.text == L"中" && first.width == 2 &&
@@ -2181,6 +2196,13 @@ void testTerminalProtocols(HWND window, const Config& config) {
         require(screen(rendering).starts_with(L"EARLY") && rendering.frameDelay() > 0,
                 "Failed hold expiry preserves the previous frame and a retry");
         waitUntil([&] { return screen(rendering).starts_with(L"RETRY"); }, "An expired hold retries after release failure");
+        const std::string chunk(4096, 'x');
+        for (int i = 0; i < 8; ++i) TerminalTestAccess::output(rendering, chunk);
+        rendering.frame();
+        require(rendering.bulkOutput(), "Multiple reads in a frame accumulate toward the bulk output budget");
+        TerminalTestAccess::output(rendering, "y");
+        rendering.frame();
+        require(!rendering.bulkOutput(), "A small follow-up frame restores the interactive frame budget");
     }
 }
 

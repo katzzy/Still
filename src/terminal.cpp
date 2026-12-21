@@ -827,6 +827,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     if (outputFixture_) outputFixture_->append(view({bytes, size}));
 #endif
     terminalGraphics_->write(*this, view({bytes, size}), lock);
+    bytesSinceFrame_ += size;
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
     if (reporting && !focusReporting_ && focused_) sendFocusReport(true);
     focusReporting_ = reporting;

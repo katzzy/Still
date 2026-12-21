@@ -219,6 +219,8 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
             ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar);
         }
         if (update) images = captureImages(graphics, storageGeneration, decodes);
+        // One full pipe read buffer between snapshots indicates sustained bulk output.
+        bulkOutput_ = std::exchange(bytesSinceFrame_, 0) >= 32 * 1024;
         capture.unlock();
         convertImages(decodes);
         if (images) snapshotImages_ = std::move(images);
@@ -302,7 +304,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
                 }
                 cell.width = wide == GHOSTTY_CELL_WIDE_NARROW ? 1 : wide == GHOSTTY_CELL_WIDE_WIDE ? 2 : 0;
                 if (!cell.width || (cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE)) continue;
-                std::array<uint8_t, 32> shortText{};
+                std::array<uint8_t, 32> shortText;
                 GhosttyBuffer text{shortText.data(), shortText.size(), 0};
                 auto result = ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &text);
                 if (result == GHOSTTY_OUT_OF_SPACE) {
@@ -310,11 +312,13 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
                     text = {longText.data(), longText.size(), 0};
                     result = ghostty_render_state_row_cells_get(cells_, GHOSTTY_RENDER_STATE_ROW_CELLS_DATA_GRAPHEMES_UTF8, &text);
                     if (result == GHOSTTY_SUCCESS) cell.text = widen(view({text.ptr, text.len}));
-                } else if (result == GHOSTTY_SUCCESS) {
-                    cell.text = widen(view({text.ptr, text.len}));
+                } else if (result == GHOSTTY_SUCCESS && text.len) {
+                    // Ghostty returns complete UTF-8 clusters. A single byte is always ASCII.
+                    if (text.len == 1) cell.text.push_back(static_cast<wchar_t>(text.ptr[0]));
+                    else cell.text = widen(view({text.ptr, text.len}));
                 }
                 if (result != GHOSTTY_SUCCESS) return retry();
-                if (cell.text.starts_with(L"\U0010EEEE")) cell.text.clear();
+                if (text.len >= 4 && cell.text.starts_with(L"\U0010EEEE")) cell.text.clear();
                 change.blinking |= (cell.flags & GHOSTTY_STYLE_FLAG_BLINK) &&
                             (!cell.text.empty() || cell.underline || (cell.flags & GHOSTTY_STYLE_FLAG_STRIKETHROUGH));
             }

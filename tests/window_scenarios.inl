@@ -426,7 +426,7 @@ bool testRetainedRendering(Graphics& graphics) {
     return compare(area, 4, true, true);
 }
 
-bool testHardwareScrollRendering(Graphics& graphics) {
+bool testScrollRendering(Graphics& graphics) {
     constexpr unsigned rows = 12, columns = 18;
     constexpr int padding = 4;
     constexpr LONG left = 7, top = 9;
@@ -469,7 +469,7 @@ bool testHardwareScrollRendering(Graphics& graphics) {
         const auto rendered = GraphicsTestAccess::readFrame(graphics);
         const auto painted = GraphicsTestAccess::paintedRows(graphics);
         if (rendered.empty() || painted != expected || !graphics.begin(width, height, outside)) {
-            std::fprintf(stderr, "Hardware pane rendered %zu rows, expected %zu.\n", painted, expected);
+            std::fprintf(stderr, "Scroll cache rendered %zu rows, expected %zu.\n", painted, expected);
             return false;
         }
         auto direct = frame;
@@ -480,12 +480,11 @@ bool testHardwareScrollRendering(Graphics& graphics) {
         const auto difference = std::mismatch(rendered.begin(), rendered.end(), reference.begin(), samePixel);
         if (difference.first == rendered.end()) return true;
         const auto index = static_cast<size_t>(difference.first - rendered.begin());
-        std::fprintf(stderr, "Hardware pane pixel (%zu,%zu) is %08x, expected %08x after painting %zu rows.\n",
+        std::fprintf(stderr, "Scroll cache pixel (%zu,%zu) is %08x, expected %08x after painting %zu rows.\n",
                      index % width, index / width, *difference.first, *difference.second, expected);
         return false;
     };
     if (!graphics.begin(width, height, outside) || !graphics.end()) return false;
-    if (graphics.software()) return true;
     if (!compare(rows)) return false;
     for (unsigned i = rows + 1; i <= rows + 3; ++i) {
         frame.rows.erase(frame.rows.begin());
@@ -1420,7 +1419,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         if (!require(testRetainedRendering(window.graphics_), "Retained rows match direct rendering after edits and invalidation"))
             return false;
-        if (!require(testHardwareScrollRendering(window.graphics_), "Hardware scroll reuse and redraw match direct pixels"))
+        if (!require(testScrollRendering(window.graphics_), "Scroll reuse and redraw match direct pixels"))
             return false;
         if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))
             return false;
@@ -1666,6 +1665,24 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
                      GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame timer requests a paint and re-enables output notifications")) return false;
+        ValidateRect(hwnd, nullptr);
+        SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
+        if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
+                     "A late fallback timer does not repaint an already dispatched frame")) return false;
+        frameWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
+        window.framePending_ = true;
+        scheduleFrameWake(hwnd);
+        if (!require(frameOwner == hwnd && WaitForSingleObject(frameWake.get(), 1000) == WAIT_OBJECT_0,
+                     "The frame wake signals for the scheduled window")) return false;
+        dispatchFrameWake();
+        if (!require(!frameOwner && !window.framePending_ && GetUpdateRect(hwnd, nullptr, FALSE),
+                     "The frame wake consumes the pending frame exactly once")) return false;
+        ValidateRect(hwnd, nullptr);
+        window.framePending_ = true;
+        scheduleFrameWake(hwnd);
+        SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
+        if (!require(!frameOwner && !window.framePending_, "Fallback dispatch cancels the precise wake")) return false;
+        frameWake.close();
         ValidateRect(hwnd, nullptr);
         window.blink_ = true;
         window.updateAfterKeyboardInput(*window.terminal(), PasteResult::Queued);
@@ -2502,6 +2519,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         repaint();
         if (!require(window.graphicsFailures_ == 0 && window.graphics_.software(),
                      "Recovery presents through WARP and resets the failure count")) return false;
+        if (!require(testScrollRendering(window.graphics_), "WARP scroll reuse and redraw match direct pixels"))
+            return false;
         auto* session = window.terminal();
         const auto originalSize = TerminalTestAccess::requestedSize(*session);
         SendMessageW(hwnd, WM_ENTERSIZEMOVE, 0, 0);
