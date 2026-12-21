@@ -1015,7 +1015,7 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcep
 }
 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,
-                          uint32_t baseCodepoint, unsigned repeat, GhosttyKeyEventWin32 win32) {
+                          uint32_t baseCodepoint, unsigned repeat, GhosttyKeyEventWin32 win32, bool interactive) {
     if (!ready_ || done_) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
     repeat = action == GHOSTTY_KEY_ACTION_RELEASE ? 1 : std::clamp(repeat, 1u, 65535u);
@@ -1048,7 +1048,7 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
         if (bytes.empty()) return PasteResult::Queued;
         queued = sendOwned(std::move(bytes), priority);
     }
-    if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(queued);
+    if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(queued, interactive);
     return queued;
 }
 
@@ -1056,12 +1056,15 @@ PasteResult Terminal::commitText(std::string_view text) {
     if (!ready_ || done_ || text.empty()) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
     const auto result = send(text);
-    followInput(result);
+    followInput(result, true);
     return result;
 }
 
-void Terminal::followInput(PasteResult result) {
-    if (config_.scrollOnInput && result == PasteResult::Queued) {
+void Terminal::followInput(PasteResult result, bool interactive) {
+    if (result != PasteResult::Queued) return;
+    constexpr ULONGLONG interactiveOutputWindowMs = 32;
+    if (interactive) interactiveOutputUntil_ = GetTickCount64() + interactiveOutputWindowMs;
+    if (config_.scrollOnInput) {
         GhosttyTerminalScrollViewport bottom{};
         bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
         ghostty_terminal_scroll_viewport(terminal_, bottom);

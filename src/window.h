@@ -245,6 +245,7 @@ private:
     void queueAccessibility();
     void updateAccessibility();
     void resetCursorBlink();
+    void updateAfterKeyboardInput(const Terminal& terminal, PasteResult result);
     void paint(HDC dc);
     void graphicsFailure();
     void scheduleFrameDeadline(UINT delay);
@@ -363,6 +364,9 @@ private:
     std::optional<TerminalProgress> taskbarProgress_;
     UINT taskbarButtonCreated_ = 0;
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
+    bool coalesceOutput_ = false;
+    ULONGLONG lastOutputUpdate_ = 0;
+    ULONGLONG lastInteractiveFrame_ = 0;
     bool textBlink_ = true, hasBlinkingText_ = false;
     bool highContrast_ = false, animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;

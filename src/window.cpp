@@ -85,6 +85,7 @@ struct TerminalTestAccess {
     }
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
     static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
+    static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.outputNotificationDeferred_; }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
@@ -1427,6 +1428,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             queueAccessibility();
             KillTimer(window_, FrameTimer);
             framePending_ = false;
+            lastOutputUpdate_ = 0;
             for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
             layout();
@@ -1453,6 +1455,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             auto* updated = source->terminal.get();
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             updated->acknowledge();
+            const bool interactiveOutput = updated->takeInteractiveOutput();
             auto notices = updated->takeDesktopNotifications();
             const bool bell = updated->takeBell();
             if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
@@ -1486,13 +1489,32 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
-            if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
-                framePending_ = true;
-                if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
-                if (!SetTimer(window_, FrameTimer, 10, nullptr)) {
-                    framePending_ = false;
+            if (i == sessions_.active_ && !IsIconic(window_)) {
+                constexpr ULONGLONG outputIdleMs = 32;
+                constexpr ULONGLONG burstIdleMs = 100;
+                constexpr ULONGLONG interactiveFrameIntervalMs = 32;
+                const auto now = GetTickCount64();
+                const auto outputGap = now - lastOutputUpdate_;
+                // Keep coalescing across the short pauses between groups of output in a burst.
+                if (!lastOutputUpdate_ || outputGap >= burstIdleMs) coalesceOutput_ = false;
+                else if (outputGap < outputIdleMs) coalesceOutput_ = true;
+                lastOutputUpdate_ = now;
+                if (interactiveOutput && coalesceOutput_ && foreground && GetFocus() == window_ &&
+                    now - lastInteractiveFrame_ >= interactiveFrameIntervalMs) {
+                    lastInteractiveFrame_ = now;
                     redraw();
+                } else if (!framePending_) {
+                    if (!coalesceOutput_) {
+                        redraw();
+                    } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
+                        framePending_ = true;
+                        if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
+                    } else {
+                        redraw();
+                    }
                 }
+                // A pending frame already covers more output from this pane.
+                if (framePending_) updated->deferOutputNotification(true);
             }
             const auto owner = window_;
             handleClipboardRequests(*updated, foreground);
@@ -1519,8 +1541,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == FrameTimer || wparam == StartupTimer) {
             if (wparam == FrameTimer && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
             KillTimer(window_, wparam);
-            framePending_ = false;
-            if (wparam == StartupTimer) layout();
+            if (wparam == FrameTimer) {
+                framePending_ = false;
+                if (!sessions_.tabs_.empty()) {
+                    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
+                        pane.terminal->deferOutputNotification(false);
+                    });
+                }
+            } else layout();
             redraw();
         } else if (wparam == BlinkTimer) {
             if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {

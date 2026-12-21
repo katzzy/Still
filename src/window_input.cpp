@@ -736,19 +736,29 @@ void Window::resetCursorBlink() {
     else KillTimer(window_, BlinkTimer);
 }
 
+void Window::updateAfterKeyboardInput(const Terminal& terminal, PasteResult result) {
+    const bool restoreCursor = !blink_;
+    resetCursorBlink();
+    const auto& scrollbar = terminal.publishedFrame().scrollbar;
+    const bool scrolledBack = scrollbar.total > scrollbar.len && scrollbar.offset < scrollbar.total - scrollbar.len;
+    if (restoreCursor || result == PasteResult::QueueFull ||
+        (result == PasteResult::Queued && config_.scrollOnInput && scrolledBack)) redraw();
+}
+
 void Window::insertText(std::wstring_view text, unsigned repeat) {
-    if (!terminal() || text.empty()) return;
+    auto* current = terminal();
+    if (!current || text.empty()) return;
     const auto unit = narrow(text);
+    PasteResult result;
     if (repeat == 1) {
-        terminal()->commitText(unit);
+        result = current->commitText(unit);
     } else {
         std::string bytes;
         bytes.reserve(unit.size() * repeat);
         for (unsigned index = 0; index < repeat; ++index) bytes += unit;
-        terminal()->commitText(bytes);
+        result = current->commitText(bytes);
     }
-    resetCursorBlink();
-    redraw();
+    updateAfterKeyboardInput(*current, result);
 }
 
 void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
@@ -756,15 +766,16 @@ void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAc
     auto* current = terminal();
     if (!current) return;
     if (action == GHOSTTY_KEY_ACTION_REPEAT && input_.pressedKeys_[slot].key == GHOSTTY_KEY_UNIDENTIFIED) return;
-    if (current->key(key, mods, action, text, codepoint, repeat, win32) == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS) {
+    const auto result = current->key(key, mods, action, text, codepoint, repeat, win32, true);
+    if (result == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS) {
         if (IS_HIGH_SURROGATE(win32.unicode_char)) {
             win32.has_unicode_char = true;
             win32.unicode_char = 0;
         }
         input_.pressedKeys_[slot] = {key, mods, codepoint, win32};
     }
-    if (action != GHOSTTY_KEY_ACTION_RELEASE) resetCursorBlink();
-    redraw();
+    if (action != GHOSTTY_KEY_ACTION_RELEASE) updateAfterKeyboardInput(*current, result);
+    else if (result == PasteResult::QueueFull) redraw();
 }
 
 void Window::releaseKeys() {

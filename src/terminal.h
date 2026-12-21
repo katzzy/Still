@@ -175,7 +175,12 @@ public:
     std::optional<Download> takeDownload();
     void notifyPendingDownload();
     static bool hasCapacity();
-    void setVisible(bool visible) { visible_ = visible; }
+    void setVisible(bool visible) {
+        visible_ = visible;
+        if (!visible) deferOutputNotification(false);
+    }
+    void deferOutputNotification(bool defer) { outputNotificationDeferred_ = defer; }
+    bool takeInteractiveOutput() { return interactiveOutputReady_.exchange(false); }
     void acknowledge() { notification_ = Notification::Idle; }
     bool needsUpdateDispatch() const { return notification_ == Notification::Fallback; }
     static HANDLE updateFallbackEvent() noexcept;
@@ -192,7 +197,8 @@ public:
     bool applicationKeypad();
     RecoveryAction recovery() const { return recovery_; }
     PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {},
-                    uint32_t baseCodepoint = 0, unsigned repeat = 1, GhosttyKeyEventWin32 win32 = {});
+                    uint32_t baseCodepoint = 0, unsigned repeat = 1, GhosttyKeyEventWin32 win32 = {},
+                    bool interactive = false);
     PasteResult commitText(std::string_view text);
     bool mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                float x, float y, bool held);
@@ -232,7 +238,7 @@ private:
     PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;
     PasteResult warnInputFull() noexcept;
     PasteResult queueInput(std::string bytes, InputPriority priority, bool motion = false);
-    void followInput(PasteResult result);
+    void followInput(PasteResult result, bool interactive = false);
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     void stopWriter();
@@ -377,7 +383,9 @@ private:
     std::atomic_bool resizeFailed_{false}, ioFailed_{false};
     std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};
-    std::atomic_bool visible_{true};
+    std::atomic_bool visible_{true}, outputNotificationDeferred_{false};
+    std::atomic<ULONGLONG> interactiveOutputUntil_{0};
+    std::atomic_bool interactiveOutputReady_{false};
     std::atomic_bool bellPending_{false}, titleChanged_{false};
     std::mutex desktopNotificationsMutex_;
     std::deque<DesktopNotification> desktopNotifications_;
