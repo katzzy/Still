@@ -1642,16 +1642,21 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(WaitForSingleObject(Terminal::updateFallbackEvent(), 3000) == WAIT_OBJECT_0 &&
                      window.terminal()->finished() && window.terminal()->needsUpdateDispatch(),
                      "A failed final session notification wakes the UI independently of queued messages")) return false;
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         KillTimer(hwnd, FrameTimer);
         window.framePending_ = false;
+        window.lastOutputUpdate_ = 0;
+        ValidateRect(hwnd, nullptr);
         Window::dispatchPendingSessionUpdates();
-        if (!require(window.framePending_ && !window.terminal()->needsUpdateDispatch() &&
+        RECT pendingPaint{}, client{};
+        if (!require(!window.framePending_ && GetUpdateRect(hwnd, &pendingPaint, FALSE) && GetClientRect(hwnd, &client) &&
+                     EqualRect(&pendingPaint, &client) && !window.terminal()->needsUpdateDispatch() &&
                      window.terminal()->recovery() == RecoveryAction::ChooseFolder && !window.terminal()->status().empty(),
-                     "Fallback dispatch consumes the final update and schedules the recovery frame")) return false;
-        KillTimer(hwnd, FrameTimer);
-        window.framePending_ = false;
+                     "Fallback dispatch consumes the final update and invalidates the entire recovery frame")) return false;
+        ValidateRect(hwnd, nullptr);
         Window::dispatchPendingSessionUpdates();
-        if (!require(!window.framePending_, "Fallback dispatch acknowledges each pending session once")) return false;
+        if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
+                     "Fallback dispatch acknowledges each pending session once")) return false;
         const auto failedSession = window.terminal()->id();
         auto* recoveryPane = window.focus();
         const auto originalArea = recoveryPane->area;
@@ -1675,7 +1680,6 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.dpi_ = savedDpi;
         window.config_.padding = savedPadding;
         recoveryPane->area = originalArea;
-        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         AccessibilitySnapshot recoverySnapshot;
         window.readAccessibility(recoverySnapshot);
         auto expectedButton = window.recoveryButtonRect(*recoveryPane);
@@ -1687,13 +1691,15 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return item.kind == AccessibleItem::Recovery && item.id == recoveryPane->terminal->id() &&
                        EqualRect(&item.screen, &expectedButton);
             });
-        ShowWindow(hwnd, SW_HIDE);
         window.closeTab(window.sessions_.active_);
-        const bool pendingBeforeStale = window.framePending_;
+        ValidateRect(hwnd, nullptr);
         SendMessageW(hwnd, SessionUpdate, failedSession, 0);
-        if (!require(recoveryEdges && accessibleEdges && window.terminal()->id() == originalSession &&
-                     window.framePending_ == pendingBeforeStale,
-                     "Recovery bounds match UIA, DPI scaling, padding and clipped hit edges")) return false;
+        const bool staleUpdateIgnored = !GetUpdateRect(hwnd, nullptr, FALSE);
+        ShowWindow(hwnd, SW_HIDE);
+        if (!require(recoveryEdges && accessibleEdges,
+                     "Recovery bounds match UIA, DPI scaling, padding and clipped hit edges") ||
+            !require(window.terminal()->id() == originalSession && staleUpdateIgnored,
+                     "An update from a closed session leaves the surviving pane unchanged")) return false;
 
         const auto testSnapshotWindow = [&] {
             if (!Terminal::snapshotsAvailable()) return true;

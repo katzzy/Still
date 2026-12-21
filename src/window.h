@@ -363,6 +363,8 @@ private:
     std::optional<TerminalProgress> taskbarProgress_;
     UINT taskbarButtonCreated_ = 0;
     bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
+    bool coalesceOutput_ = false;
+    ULONGLONG lastOutputUpdate_ = 0;
     bool textBlink_ = true, hasBlinkingText_ = false;
     bool highContrast_ = false, animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;

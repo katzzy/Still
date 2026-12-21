@@ -1427,6 +1427,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             queueAccessibility();
             KillTimer(window_, FrameTimer);
             framePending_ = false;
+            lastOutputUpdate_ = 0;
             for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
             layout();
@@ -1486,12 +1487,24 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
-            if (i == sessions_.active_ && !framePending_ && !IsIconic(window_)) {
-                framePending_ = true;
-                if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
-                if (!SetTimer(window_, FrameTimer, 10, nullptr)) {
-                    framePending_ = false;
-                    redraw();
+            if (i == sessions_.active_ && !IsIconic(window_)) {
+                constexpr ULONGLONG outputIdleMs = 32;
+                constexpr ULONGLONG burstIdleMs = 100;
+                const auto now = GetTickCount64();
+                const auto outputGap = now - lastOutputUpdate_;
+                // Keep coalescing across the short pauses between groups of output in a burst.
+                if (!lastOutputUpdate_ || outputGap >= burstIdleMs) coalesceOutput_ = false;
+                else if (outputGap < outputIdleMs) coalesceOutput_ = true;
+                lastOutputUpdate_ = now;
+                if (!framePending_) {
+                    if (!coalesceOutput_) {
+                        redraw();
+                    } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
+                        framePending_ = true;
+                        if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
+                    } else {
+                        redraw();
+                    }
                 }
             }
             const auto owner = window_;
@@ -1519,8 +1532,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == FrameTimer || wparam == StartupTimer) {
             if (wparam == FrameTimer && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
             KillTimer(window_, wparam);
-            framePending_ = false;
-            if (wparam == StartupTimer) layout();
+            if (wparam == FrameTimer) framePending_ = false;
+            else layout();
             redraw();
         } else if (wparam == BlinkTimer) {
             if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {
