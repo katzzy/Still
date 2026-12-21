@@ -405,7 +405,12 @@ void Terminal::run() {
                     benchmarkEvent(event);
                 }
                 const auto now = GetTickCount64();
-                if (!outputNotificationDeferred_ && (visible_ || now >= nextBackgroundUpdate)) {
+                // Give only the first output batch after recent keyboard input priority.
+                auto interactiveUntil = interactiveOutputUntil_.load(std::memory_order_relaxed);
+                const bool interactive = interactiveUntil &&
+                    interactiveOutputUntil_.compare_exchange_strong(interactiveUntil, 0) && now < interactiveUntil;
+                if (interactive) interactiveOutputReady_ = true;
+                if (interactive || (!outputNotificationDeferred_ && (visible_ || now >= nextBackgroundUpdate))) {
                     nextBackgroundUpdate = now + 250;
                     notify();
                 }

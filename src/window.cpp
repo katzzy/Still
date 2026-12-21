@@ -1455,6 +1455,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             auto* updated = source->terminal.get();
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             updated->acknowledge();
+            const bool interactiveOutput = updated->takeInteractiveOutput();
             auto notices = updated->takeDesktopNotifications();
             const bool bell = updated->takeBell();
             if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
@@ -1491,13 +1492,18 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (i == sessions_.active_ && !IsIconic(window_)) {
                 constexpr ULONGLONG outputIdleMs = 32;
                 constexpr ULONGLONG burstIdleMs = 100;
+                constexpr ULONGLONG interactiveFrameIntervalMs = 32;
                 const auto now = GetTickCount64();
                 const auto outputGap = now - lastOutputUpdate_;
                 // Keep coalescing across the short pauses between groups of output in a burst.
                 if (!lastOutputUpdate_ || outputGap >= burstIdleMs) coalesceOutput_ = false;
                 else if (outputGap < outputIdleMs) coalesceOutput_ = true;
                 lastOutputUpdate_ = now;
-                if (!framePending_) {
+                if (interactiveOutput && coalesceOutput_ && foreground && GetFocus() == window_ &&
+                    now - lastInteractiveFrame_ >= interactiveFrameIntervalMs) {
+                    lastInteractiveFrame_ = now;
+                    redraw();
+                } else if (!framePending_) {
                     if (!coalesceOutput_) {
                         redraw();
                     } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {

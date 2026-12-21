@@ -1666,6 +1666,15 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
                      GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame timer requests a paint and re-enables output notifications")) return false;
+        ValidateRect(hwnd, nullptr);
+        window.blink_ = true;
+        window.updateAfterKeyboardInput(*window.terminal(), PasteResult::Queued);
+        if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
+                     "A key with no visible local change waits for terminal output to repaint")) return false;
+        window.blink_ = false;
+        window.updateAfterKeyboardInput(*window.terminal(), PasteResult::Queued);
+        if (!require(window.blink_ && GetUpdateRect(hwnd, nullptr, FALSE),
+                     "Keyboard input still restores and redraws a blinking cursor")) return false;
         auto* recoveryPane = window.focus();
         const auto originalArea = recoveryPane->area;
         const auto savedDpi = window.dpi_;
