@@ -7,7 +7,7 @@ if ($env:STILL_BENCH_READY) {
 }
 [Console]::WriteLine('STILL:[READY]')
 if ($Mode -eq 'Startup') { return }
-if ($Mode -eq 'Stream') {
+if ($Mode -in 'Stream', 'Input') {
     while (![IO.File]::Exists($env:STILL_BENCH_GRID_PROBE)) { Start-Sleep -Milliseconds 15 }
     [IO.File]::WriteAllText($env:STILL_BENCH_GRID_REPORT, "$([Console]::WindowWidth) $([Console]::WindowHeight)")
 }
@@ -18,6 +18,27 @@ $Columns = [Console]::WindowWidth
 $Rows = [Console]::WindowHeight
 if ($Columns -lt 32 -or $Rows -lt 3) { throw "Benchmark grid is too small: ${Columns}x${Rows}." }
 $Updates = [int]$env:STILL_BENCH_UPDATES
+
+if ($Mode -eq 'Input' -or ($Mode -eq 'Stream' -and $env:STILL_BENCH_MARKER -eq 'Row')) {
+    # Cover the client center despite differences in tab bar height.
+    $Middle = [int][math]::Ceiling($Rows / 2.0)
+    $Line = ' ' * ($Columns - 1)
+    $Band = ''
+    for ($Row = [math]::Max(1, $Middle - 2); $Row -le [math]::Min($Rows, $Middle + 2); $Row++) {
+        $Band += "$Esc[${Row};1H$Line"
+    }
+}
+
+if ($Mode -eq 'Input') {
+    $Frames = "$Esc[48;2;17;243;89m$Band$Esc[0m", "$Esc[48;2;243;17;89m$Band$Esc[0m"
+    [Console]::Write("$Esc[?25l$Esc[2J" + $Frames[1])
+    $Next = 0
+    while ($true) {
+        if ([Console]::ReadKey($true).Key -ne [ConsoleKey]::F8) { continue }
+        [Console]::Write($Frames[$Next])
+        $Next = 1 - $Next
+    }
+}
 
 function New-ScrollBatch([int]$Width, [int]$Variant, [int]$Count = 120, [int]$FirstLine = 1) {
     $Batch = [Text.StringBuilder]::new()
@@ -47,14 +68,7 @@ if ($Mode -eq 'Stream') {
     }
     $FinalMarker = "$Esc[0m$Esc[r$Esc]11;#11f359$([char]7)$Esc[48;2;17;243;89m$Esc[2J$Esc[1;1H"
     if ($env:STILL_BENCH_MARKER -eq 'Row') {
-        # A small band covers the client center in both terminals despite Still's tab bar.
-        $Middle = [int][math]::Ceiling($Rows / 2.0)
-        $Line = ' ' * ($Columns - 1)
-        $FinalMarker = "$Esc[0m$Esc[r$Esc[48;2;17;243;89m"
-        for ($Row = [math]::Max(1, $Middle - 2); $Row -le [math]::Min($Rows, $Middle + 2); $Row++) {
-            $FinalMarker += "$Esc[${Row};1H$Line"
-        }
-        $FinalMarker += "$Esc[0m"
+        $FinalMarker = "$Esc[0m$Esc[r$Esc[48;2;17;243;89m$Band$Esc[0m"
     }
     if ([Console]::WindowWidth -ne $Columns -or [Console]::WindowHeight -ne $Rows) {
         throw 'The comparison grid changed during the stream.'

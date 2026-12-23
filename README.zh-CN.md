@@ -38,7 +38,7 @@ Still Terminal 自身的代码主要由 AI 生成。
 - 将命令、参数、工作目录和环境变量保存为启动配置。需要使用应用自己的快捷键时，可选用 `tui` 预设。 [终端应用](docs/user-guide.zh-CN.md#终端应用) · [配置示例](config.ini.example)
 - 支持 Kitty 键盘输入，并可显示通过 Kitty、Sixel 和 iTerm2 发送的图像。 [终端兼容性](docs/user-guide.zh-CN.md#终端兼容性)
 
-Still 使用 GPU 加速，硬件渲染不可用时切换到 WARP 软件渲染。性能报告收录了启动、渲染和连续输出的实测结果。 [性能报告](https://github.com/katzzy/Still/blob/HEAD/docs/performance.zh-CN.md)
+Still 使用 GPU 加速，硬件渲染不可用时切换到 WARP 软件渲染。性能报告收录了启动、渲染、输入到显示延迟和连续输出的实测结果。 [性能报告](https://github.com/katzzy/Still/blob/HEAD/docs/performance.zh-CN.md)
 
 ## 从源码构建与参与贡献
 

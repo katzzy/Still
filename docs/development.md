@@ -148,6 +148,7 @@ Build Release and run from the repository root in an interactive Windows desktop
 
 ```powershell
 .\scripts\benchmark.ps1 -Count 10 -Updates 60 -Scenario Startup,Sparse,Full,Scroll,SmallScroll -OutputFile build\performance.json
+.\scripts\compare-terminals.ps1 -Count 10 -InputSamples 20 -IncludeSharedConpty -OutputFile build\comparison-input.json
 .\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -OutputFile build\comparison-region.json
 .\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -FullViewport -OutputFile build\comparison-viewport.json
 .\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -FullViewport -BatchDelayMs 0 -OutputFile build\comparison-burst.json
@@ -157,7 +158,9 @@ The Still benchmark measures first frame, shell readiness, and rendering updates
 
 The comparison requires Alacritty and Windows Terminal with the `wt.exe` alias available. Close Windows Terminal and run from another host so its CPU and memory samples cover a dedicated process. Still and Alacritty use 12 pt Cascadia Mono. Use a Windows Terminal profile with the same font and size, which are the defaults. Select a profile with `-WindowsTerminalProfile` if needed. [Windows Terminal command-line options](https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments)
 
-Both scripts launch directly at the grid set by `-Size` (160 columns by 44 rows by default) and verify the grid reported by PowerShell at startup. They prefer a system-wide PowerShell 7 installation, then the Microsoft Store alias. Pass `-Shell` for another installation. The comparison accepts `-Still`, `-Alacritty`, and `-WindowsTerminal` to select terminal executables. It records when the final color marker appears on screen and samples terminal process CPU cycles and working set. `-FullViewport` switches from a fixed scroll region to the full viewport. `-BatchDelayMs 0` removes fixed batch pauses.
+Use `-InputSamples` in a separate run with 64-bit PowerShell. Leave the keyboard and mouse idle while the script brings each window to the foreground. It sends F8 through `SendInput` and waits for PowerShell to switch a colored band at the center of the desktop window. The script checks focus and the previous color before each key, discards two warm-ups per launch, and pools the remaining samples for the median, P95 and P99. The result includes desktop sampling and excludes physical keyboard and panel latency.
+
+Both scripts launch directly at the grid set by `-Size` (160 columns by 44 rows by default) and verify the grid reported by PowerShell at startup. They prefer a system-wide PowerShell 7 installation, then the Microsoft Store alias. Pass `-Shell` for another installation. The comparison accepts `-Still`, `-Alacritty`, and `-WindowsTerminal` to select terminal executables. In streaming mode it records when the final color marker appears on screen and samples terminal process CPU cycles and working set. `-FullViewport` switches from a fixed scroll region to the full viewport. `-BatchDelayMs 0` removes fixed batch pauses.
 
 `-IncludeSharedConpty` adds an Alacritty run with Still's pinned ConPTY. The script stages a separate Alacritty executable and verified copies of the DLL and host under `build/`, then checks the loaded DLL and running host before timing the stream. The installed Alacritty and Windows Terminal keep their own runtime configuration.
 

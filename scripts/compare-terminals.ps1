@@ -1,4 +1,4 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Stream')]
 param(
     [string]$Still = "$PSScriptRoot\..\build\Release\Still.exe",
     [string]$Alacritty = "$env:ProgramFiles\Alacritty\alacritty.exe",
@@ -8,14 +8,23 @@ param(
     [ValidatePattern('^[1-9][0-9]{0,3},[1-9][0-9]{0,3}$')][string]$Size = '160,44',
     [switch]$IncludeSharedConpty,
     [ValidateRange(1, 30)][int]$Count = 10,
+    [Parameter(ParameterSetName = 'Stream')]
     [ValidateRange(10, 200)][int]$Batches = 100,
+    [Parameter(ParameterSetName = 'Stream')]
     [switch]$FullViewport,
+    [Parameter(ParameterSetName = 'Stream')]
     [ValidateRange(0, 100)][int]$BatchDelayMs = 8,
+    [Parameter(ParameterSetName = 'Stream')]
     [ValidateSet('Clear', 'Row')][string]$Marker = 'Row',
-    [string]$OutputFile = ''
+    [string]$OutputFile = '',
+    [Parameter(ParameterSetName = 'Input', Mandatory)]
+    [ValidateRange(1, 200)][int]$InputSamples
 )
 
 $ErrorActionPreference = 'Stop'
+if ($InputSamples -and ![Environment]::Is64BitProcess) {
+    throw 'Input latency measurement requires 64-bit PowerShell.'
+}
 $Project = Split-Path -Parent $PSScriptRoot
 $Still = (Resolve-Path -LiteralPath $Still).Path
 $Alacritty = (Resolve-Path -LiteralPath $Alacritty).Path
@@ -25,8 +34,8 @@ $Shell = Resolve-BenchmarkShell $Shell
 $ExpectedGrid = $Size.Replace(',', 'x')
 $TargetColumns, $TargetRows = $Size.Split(',') | ForEach-Object { [int]$_ }
 if ($TargetColumns -le 96 -or $TargetColumns -gt 1000 -or $TargetRows -gt 1000 -or
-    $TargetRows -lt 3 -or (!$FullViewport -and $TargetRows -le 40)) {
-    throw "The $ExpectedGrid grid is outside the bounds of the streaming workload."
+    $TargetRows -lt 3 -or (!$InputSamples -and !$FullViewport -and $TargetRows -le 40)) {
+    throw "The $ExpectedGrid grid is outside the bounds of the comparison workload."
 }
 $Workload = Join-Path $PSScriptRoot 'benchmark-workload.ps1'
 $Work = Join-Path $Project ('build\compare-' + [Guid]::NewGuid().ToString('N'))
@@ -114,7 +123,43 @@ public static class TerminalBenchmarkDisplay {
         return cycles;
     }
 
-    public static bool EndMarkerVisible(IntPtr window) {
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern uint SendInput(uint count, Input[] inputs, int size);
+
+    // Win32 INPUT with the KEYBDINPUT fields used here, padded to the x64 union size.
+    [StructLayout(LayoutKind.Explicit, Size = 40)]
+    private struct Input {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(8)] public ushort Key;
+        [FieldOffset(12)] public uint Flags;
+    }
+    private static readonly Input[] F8 = {
+        new Input { Type = 1, Key = 0x77 },
+        new Input { Type = 1, Key = 0x77, Flags = 2 }
+    };
+
+    public static double MeasureInput(IntPtr window, bool green) {
+        if (!MarkerVisible(window, !green) || GetForegroundWindow() != window)
+            throw new InvalidOperationException("The input window lost focus or its previous marker.");
+        int size = Marshal.SizeOf<Input>();
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        if (SendInput(2, F8, size) != 2)
+            throw new System.ComponentModel.Win32Exception();
+        do {
+            if (GetForegroundWindow() != window) throw new InvalidOperationException("Input focus changed.");
+            if (MarkerVisible(window, green)) return Math.Round(timer.Elapsed.TotalMilliseconds, 3);
+            System.Threading.Thread.SpinWait(1000);
+        } while (timer.Elapsed.TotalSeconds < 3);
+        throw new TimeoutException("No matching desktop marker after F8.");
+    }
+
+    public static bool EndMarkerVisible(IntPtr window) { return MarkerVisible(window, true); }
+
+    public static bool MarkerVisible(IntPtr window, bool green) {
         Rect rect;
         if (!GetClientRect(window, out rect) || rect.Right < 16 || rect.Bottom < 16) return false;
         var point = new Point { X = rect.Right / 2, Y = rect.Bottom / 2 };
@@ -123,8 +168,8 @@ public static class TerminalBenchmarkDisplay {
         if (dc == IntPtr.Zero) return false;
         try {
             uint pixel = GetPixel(dc, point.X, point.Y);
-            return Math.Abs((int)(pixel & 255) - 17) <= 4 &&
-                   Math.Abs((int)((pixel >> 8) & 255) - 243) <= 4 &&
+            return Math.Abs((int)(pixel & 255) - (green ? 17 : 243)) <= 4 &&
+                   Math.Abs((int)((pixel >> 8) & 255) - (green ? 243 : 17)) <= 4 &&
                    Math.Abs((int)((pixel >> 16) & 255) - 89) <= 4;
         }
         finally { ReleaseDC(IntPtr.Zero, dc); }
@@ -163,7 +208,7 @@ function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
     $Launch.EnvironmentVariables.Remove('STILL_FORCE_WARP')
     if ($App -eq 'StillWarp') { $Launch.EnvironmentVariables['STILL_FORCE_WARP'] = '1' }
     if ($App -like 'Still*') { $Launch.EnvironmentVariables['LOCALAPPDATA'] = $LocalAppData }
-    $Launch.EnvironmentVariables['STILL_BENCH_SCENARIO'] = 'Stream'
+    $Launch.EnvironmentVariables['STILL_BENCH_SCENARIO'] = if ($InputSamples) { 'Input' } else { 'Stream' }
     $Launch.EnvironmentVariables['STILL_BENCH_READY'] = $Ready
     $Launch.EnvironmentVariables['STILL_BENCH_GATE'] = $Gate
     $Launch.EnvironmentVariables['STILL_BENCH_GRID_PROBE'] = $Probe
@@ -221,6 +266,26 @@ function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
         $Columns, $Rows = [int]$Matches[1], [int]$Matches[2]
         if ($Columns -ne $TargetColumns -or $Rows -ne $TargetRows) {
             throw "$App reported ${Columns}x${Rows}; expected $ExpectedGrid. Files: $Run"
+        }
+        if ($InputSamples) {
+            [void][TerminalBenchmarkDisplay]::SetForegroundWindow($Window)
+            [IO.File]::WriteAllText($Gate, '')
+            $Deadline.Restart()
+            while (![TerminalBenchmarkDisplay]::MarkerVisible($Window, $false)) {
+                if ($Deadline.Elapsed.TotalSeconds -ge 5) { throw "No initial input marker in $App." }
+                Start-Sleep -Milliseconds 5
+            }
+            $Times = @(for ($Key = -2; $Key -lt $InputSamples; $Key++) {
+                Start-Sleep -Milliseconds (Get-Random -Minimum 100 -Maximum 151)
+                $Ms = [TerminalBenchmarkDisplay]::MeasureInput($Window, ($Key % 2 -eq 0))
+                if ($Key -ge 0) { $Ms }
+            })
+            return [pscustomobject]@{
+                App = $App
+                Grid = $ExpectedGrid
+                ShellVersion = $ShellReady.Version
+                InputToVisibleMs = $Times
+            }
         }
         if ([TerminalBenchmarkDisplay]::EndMarkerVisible($Window)) { throw "The end-marker color is already visible in $App." }
 
@@ -301,6 +366,18 @@ $Samples = @(for ($Index = 0; $Index -lt $Count; $Index++) {
 })
 $Summary = @(foreach ($Group in ($Samples | Group-Object App)) {
     $Runs = $Group.Group
+    if ($InputSamples) {
+        $Times = @($Runs | ForEach-Object InputToVisibleMs)
+        [pscustomobject]@{
+            App = $Group.Name
+            Runs = $Runs.Count
+            Samples = $Times.Count
+            InputToVisibleMedianMs = Get-Percentile $Times 0.5
+            InputToVisibleP95Ms = Get-Percentile $Times 0.95
+            InputToVisibleP99Ms = Get-Percentile $Times 0.99
+        }
+        continue
+    }
     [pscustomobject]@{
         App = $Group.Name
         Runs = $Runs.Count
@@ -315,17 +392,22 @@ $Summary = @(foreach ($Group in ($Samples | Group-Object App)) {
         WorkingSetMedianMiB = Get-Percentile $Runs.WorkingSetMiB 0.5
     }
 })
-$Json = [pscustomobject]@{
+$Report = [ordered]@{
     Shell = $Shell
-    LinesPerRun = 120 * $Batches
-    BatchDelayMs = $BatchDelayMs
-    Marker = $Marker
     Grid = $ExpectedGrid
     SharedConptyVersion = $PinnedConpty.version
-    ScrollRegion = if ($FullViewport) { 'Full viewport' } else { '40 rows' }
     ArtifactDirectory = $Work
     Summary = $Summary
     Samples = $Samples
-} | ConvertTo-Json -Depth 4
+}
+if ($InputSamples) {
+    $Report.InputSamplesPerRun = $InputSamples
+} else {
+    $Report.LinesPerRun = 120 * $Batches
+    $Report.BatchDelayMs = $BatchDelayMs
+    $Report.Marker = $Marker
+    $Report.ScrollRegion = if ($FullViewport) { 'Full viewport' } else { '40 rows' }
+}
+$Json = $Report | ConvertTo-Json -Depth 4
 if ($OutputFile) { Set-Content -LiteralPath $OutputFile -Value $Json -Encoding UTF8 }
 else { $Json }
