@@ -31,7 +31,7 @@ scroll-on-input=on
 kitty-image-previews=on
 ; Clipboard policies for terminal programs: ask, allow, deny.
 clipboard-read=ask
-clipboard-write=allow
+clipboard-write=ask
 title-report=off
 shell-integration=on
 shell-integration-cursor=on
@@ -67,7 +67,7 @@ update-channel=auto
 ; [profile:Claude Code]
 ; executable=claude.exe
 ; clipboard-read=ask
-; clipboard-write=allow
+; clipboard-write=ask
 
 ; [environment:Codex]
 ; EDITOR=notepad.exe

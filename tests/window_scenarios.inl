@@ -11,7 +11,7 @@ bool saveWindowPreview(const std::filesystem::path& path, std::span<const uint32
     return static_cast<bool>(file);
 }
 
-bool captureImageViewer(HWND dialog, const std::filesystem::path& file) {
+bool captureDialog(HWND dialog, const std::filesystem::path& file) {
     RECT area{};
     if (!GetClientRect(dialog, &area) || IsRectEmpty(&area)) return false;
     const auto desktop = GetDC(nullptr);
@@ -78,7 +78,7 @@ bool testImageViewerDialog(HWND owner, std::wstring_view dimensions, Open open, 
             SendMessageW(canvas, WM_LBUTTONUP, 0, MAKELPARAM(52, 54));
             SendMessageW(dialog, WM_COMMAND, IDC_IMAGE_ACTUAL, 0);
         } else if (state->step == 3 && label.ends_with(L"100%")) {
-            state->passed = state->screenshot.empty() || captureImageViewer(dialog, state->screenshot);
+            state->passed = state->screenshot.empty() || captureDialog(dialog, state->screenshot);
             if (state->passed) PostMessageW(GetFocus(), WM_KEYDOWN, VK_ESCAPE, 1);
             else SendMessageW(dialog, WM_CLOSE, 0, 0);
             return;
@@ -653,17 +653,22 @@ bool testDownloadCommit() {
            std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator{}) == 1;
 }
 
-bool testClipboardReview(HWND owner, const auto& review) {
+bool testClipboardReview(HWND owner, std::wstring_view title, const auto& review,
+                         const std::wstring& screenshot = {}) {
     struct Scenario {
         const std::wstring& text;
+        std::wstring_view title;
+        const std::wstring& screenshot;
         bool inspected = false;
     };
     static constexpr wchar_t property[] = L"Still.Test.ClipboardReview";
-    std::wstring text(8191, L'a');
+    std::wstring text = L"Sample clipboard text from a terminal program.\r\n"
+                        L"This is a multiline clipboard request.\r\n\r\n";
+    text.resize(8191, L'a');
     text += L"\U0001f642\r\n";
     for (int line = 0; line < 100; ++line) text += L"clipboard line\r\n";
     text += L"End of clipboard \U0001f642";
-    Scenario scenario{text};
+    Scenario scenario{text, title, screenshot};
     if (!SetPropW(owner, property, &scenario)) return false;
     const auto timer = SetTimer(owner, 0x4244, USER_TIMER_MINIMUM, [](HWND parent, UINT, UINT_PTR id, DWORD) {
         const auto dialog = GetWindow(parent, GW_ENABLEDPOPUP);
@@ -671,13 +676,17 @@ bool testClipboardReview(HWND owner, const auto& review) {
         if (!edit) return;
         KillTimer(parent, id);
         auto& state = *static_cast<Scenario*>(GetPropW(parent, property));
+        wchar_t title[64]{};
+        GetWindowTextW(dialog, title, ARRAYSIZE(title));
+        const bool captured = state.screenshot.empty() || captureDialog(dialog, state.screenshot);
         const auto length = GetWindowTextLengthW(edit);
         std::wstring displayed(static_cast<size_t>(length) + 1, L'\0');
         GetWindowTextW(edit, displayed.data(), length + 1);
         displayed.resize(length);
         SendMessageW(edit, EM_SETSEL, length, length);
         SendMessageW(edit, EM_SCROLLCARET, 0, 0);
-        state.inspected = displayed == state.text && (GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY) &&
+        state.inspected = captured && title == state.title && displayed == state.text &&
+                          (GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY) &&
                           SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0;
         SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });
@@ -1486,8 +1495,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(testNotice(hwnd, L"About Still Terminal", L"Version " STILL_VERSION, false, [&] {
             DispatchMessageW(&about);
         }), "About displays the complete build version with the default button focused")) return false;
-        if (!require(testClipboardReview(hwnd, [&](const auto& text) { return window.reviewClipboard(text, true); }),
-                     "Clipboard consent displays the entire multiline payload and denies the transfer")) return false;
+        if (!require(testClipboardReview(hwnd, L"Allow clipboard read?",
+                         [&](const auto& text) { return window.reviewClipboard(text, true); }),
+                     "Clipboard read consent displays the entire multiline payload and denies the transfer")) return false;
+        if (!require(testClipboardReview(hwnd, L"Allow clipboard write?",
+                         [&](const auto& text) { return window.reviewClipboard(text, false); },
+                         environment(L"STILL_TEST_CLIPBOARD_WRITE_SCREENSHOT")),
+                     "Clipboard write consent displays the entire multiline payload and denies the transfer")) return false;
         if (!require(testDownloadCommit(), "Download commit preserves the old file on denial and replacement failure")) return false;
         const auto dpi = window.graphics_.fontDpi();
         const auto width = window.graphics_.cellWidth(), height = window.graphics_.cellHeight();

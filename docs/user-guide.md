@@ -110,7 +110,7 @@ Kitty file and temporary-file transfers access the local Windows filesystem. Tem
 
 ### Clipboard permissions for terminal programs
 
-OSC 52 writes Unicode text to the Windows clipboard by default. When a program in the focused pane requests a read, Still previews the text and asks before sending it to that program. Set `clipboard-read` or `clipboard-write` to `ask`, `allow`, or `deny` under `[terminal]` or override them in a launch profile. The `allow` policy also applies to background panes. Clipboard policy changes apply to new sessions. Older `clipboard-write=on` maps to `allow`, `clipboard-read=on` maps to `ask`, and `off` maps to `deny` for either setting.
+Still defaults to `ask` for both OSC 52 reads and writes. It previews the text and asks for confirmation when a program in the focused pane requests a transfer. With `ask`, Still declines requests from background panes. Set `clipboard-read` or `clipboard-write` to `ask`, `allow`, or `deny` under `[terminal]` or override them in a launch profile. An explicit `allow` also applies to background panes. If an older config contains `clipboard-write=allow`, change it to `ask` to require confirmation. Clipboard policy changes apply to new sessions. Older `clipboard-write=on` maps to `allow`, `clipboard-read=on` maps to `ask`, and `off` maps to `deny` for either setting.
 
 The Paste shortcut continues to offer multiline confirmation. Native Windows apps such as Codex CLI can use the Windows clipboard directly for image attachments.
 
@@ -174,7 +174,7 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. |
 | `shell-integration-cursor` | `on` | Sets the integrated shell prompt cursor to a blinking bar. Use `off` to keep the shell’s cursor style. |
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
-| `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
+| `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
 | `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
 | `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
 | `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
@@ -243,7 +243,7 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 | Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
 | Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
-| Clipboard | Selection copy supplies formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. OSC 52 writes text by default and asks before reading it in the focused pane. Kitty paste events support Unicode text and the Windows `PNG` clipboard format in the focused pane when the application enables mode 5522. The event authorizes one clipboard read. Application-initiated Kitty clipboard reads and writes are unavailable. |
+| Clipboard | Selection copy supplies formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. By default, OSC 52 reads and writes require confirmation in the focused pane. Kitty paste events support Unicode text and the Windows `PNG` clipboard format in the focused pane when the application enables mode 5522. The event authorizes one clipboard read. Application-initiated Kitty clipboard reads and writes are unavailable. |
 | Kitty graphics | PNG, RGB, RGBA and indexed color, direct and local file transfers, Unicode placeholders, related placements and animation. Supports protocol and feature queries. |
 | Sixel graphics | DEC bitmap sequences, RGB/HLS color registers, transparency and display modes. Advertised through DA1, XTSMGRAPHICS and `TERM_FEATURES`. |
 | iTerm2 images | OSC 1337 single and multipart transfers, inline images, animated GIFs, PDF page previews, and video for containers and codecs supported by Windows Media Foundation. Non-inline files open a Save dialog when the receiving pane is active. Supports capability and cell-size queries. |

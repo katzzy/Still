@@ -56,7 +56,7 @@ constexpr Field terminal[] = {
     {L"shell-integration-cursor", L"Integration &cursor", L"on", toggle},
     {L"kitty-image-previews", L"&Kitty image previews", L"on", toggle},
     {L"clipboard-read", L"Clipboard &read", L"ask", clipboardPolicies},
-    {L"clipboard-write", L"Clipboard &write", L"allow", clipboardPolicies},
+    {L"clipboard-write", L"Clipboard &write", L"ask", clipboardPolicies},
     {L"confirm-close-surface", L"Confirm c&lose", L"true", confirmCloseModes},
 };
 constexpr Field profile[] = {

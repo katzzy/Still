@@ -110,7 +110,7 @@ Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时�
 
 ### 终端程序的剪贴板权限
 
-OSC 52 默认允许写入 Unicode 文本。焦点分屏中的程序请求读取时，Still 会预览文本，并在用户确认后将内容发送给该分屏。可在 `[terminal]` 中将 `clipboard-read` 和 `clipboard-write` 设为 `ask`、`allow` 或 `deny`，也可在启动配置中覆盖。显式设为 `allow` 的操作也适用于后台分屏。剪贴板权限修改对新会话生效。旧值 `clipboard-write=on` 等同于 `allow`，`clipboard-read=on` 等同于 `ask`，两项的 `off` 都等同于 `deny`。
+OSC 52 读写权限默认都是 `ask`。焦点分屏中的程序请求读写剪贴板时，Still 会预览文本并等待用户确认。`ask` 会拒绝后台分屏发出的请求。可在 `[terminal]` 中将 `clipboard-read` 和 `clipboard-write` 设为 `ask`、`allow` 或 `deny`，也可在启动配置中覆盖。显式设为 `allow` 的操作也适用于后台分屏。如果旧配置中有 `clipboard-write=allow`，可将其改为 `ask` 以启用确认。剪贴板权限修改对新会话生效。旧值 `clipboard-write=on` 等同于 `allow`，`clipboard-read=on` 等同于 `ask`，两项的 `off` 都等同于 `deny`。
 
 Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生应用仍可直接使用 Windows 剪贴板附加图片。
 
@@ -174,7 +174,7 @@ EDITOR=notepad.exe
 | `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。 |
 | `shell-integration-cursor` | `on` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `off` 可沿用 Shell 的光标样式。 |
 | `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
-| `clipboard-read` / `clipboard-write` | `ask` / `allow` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
+| `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
 | `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |
 | `allow-window-resize` | `off` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
 | `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |
@@ -243,7 +243,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 输出 | 支持备用屏幕、滚动历史和同步输出。如果应用未结束同步更新，Still 会在约一秒后显示待提交的输出。 |
 | 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
 | 文本布局 | 终端采用固定网格，支持单元格内的字素簇。跨单元格塑形和双向文本视觉重排暂不可用。 |
-| 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。OSC 52 默认允许写入文本，焦点分屏读取前会询问。焦点分屏中的应用启用模式 5522 后，用户触发的 Kitty 粘贴事件支持 Unicode 文本和 Windows `PNG` 剪贴板格式。每次事件授权读取一次。应用主动发起的 Kitty 剪贴板读写仍待接入。 |
+| 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。默认情况下，焦点分屏的 OSC 52 读写请求都需要确认。焦点分屏中的应用启用模式 5522 后，用户触发的 Kitty 粘贴事件支持 Unicode 文本和 Windows `PNG` 剪贴板格式。每次事件授权读取一次。应用主动发起的 Kitty 剪贴板读写仍待接入。 |
 | Kitty 图像 | 支持 PNG、RGB、RGBA、索引色，直接传输和本地文件，支持 Unicode 占位符、相对放置和动画，并响应协议和功能查询。 |
 | Sixel 图像 | 支持 DEC 位图序列、RGB/HLS 色表、透明背景和显示模式，并通过 DA1、XTSMGRAPHICS 和 `TERM_FEATURES` 发布能力。 |
 | iTerm2 图像 | 支持 OSC 1337 单条和分块传输、内联图片、动画 GIF、PDF 页面预览，以及 Windows Media Foundation 可解码的视频。收到非内联文件时，当前分屏打开保存对话框。支持能力和单元格尺寸查询。 |

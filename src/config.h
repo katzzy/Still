@@ -57,7 +57,7 @@ struct SessionConfig {
     bool shellIntegration = true;
     bool shellIntegrationCursor = true;
     ClipboardPolicy clipboardRead = ClipboardPolicy::Ask;
-    ClipboardPolicy clipboardWrite = ClipboardPolicy::Allow;
+    ClipboardPolicy clipboardWrite = ClipboardPolicy::Ask;
     bool titleReport = false;
     bool allowWindowResize = false;
     std::string answerback;
