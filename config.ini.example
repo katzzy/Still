@@ -7,8 +7,23 @@ font=JetBrains Mono
 font-ligatures=on
 font-size=12
 padding=12
-background=#15171b
-foreground=#e2e4e9
+; Choose still-dark or still-light. Uncomment individual colors to override the preset.
+theme=still-dark
+; foreground=#e2e4e9
+; background=#15171b
+; cursor-color=#e2e4e9
+; cursor-text=#15171b
+; selection-background=#405774
+; selection-foreground=#ffffff
+; chrome-background=#15171b
+; chrome-foreground=#e2e4e9
+; chrome-muted=#a0a2a7
+; accent-color=#83b3f0
+; border-color=#323438
+; split-divider=#303238
+; active-pane=#83b3f0
+; Use ansi-0 through ansi-15 to override individual ANSI colors.
+; ansi-1=#cc0403
 scrollback-mib=16
 shortcut-style=mac
 bell=on

@@ -246,10 +246,10 @@ struct PopupMenu {
 
     PopupMenu(UINT dpi, const Config& config, UINT commandMessage, LPARAM commandContext = 0) : dpi(dpi),
         commandMessage(commandMessage), commandContext(commandContext),
-        surface(winColor(blend(config.background, config.foreground, 5))),
-        highlight(winColor(blend(config.background, config.foreground, 14))),
-        text(winColor(config.foreground)), edge(winColor(blend(config.background, config.foreground, 20))),
-        highlightedText(text), disabledText(winColor(blend(config.background, config.foreground, 50))) {
+        surface(winColor(blend(config.chromeBackground, config.chromeForeground, 5))),
+        highlight(winColor(blend(config.chromeBackground, config.accent, 20))),
+        text(winColor(config.chromeForeground)), edge(winColor(config.border)),
+        highlightedText(text), disabledText(winColor(blend(config.chromeBackground, config.chromeForeground, 50))) {
         if (highContrastEnabled()) {
             surface = GetSysColor(COLOR_MENU);
             highlight = GetSysColor(COLOR_HIGHLIGHT);
@@ -979,7 +979,10 @@ void Window::recover() {
 }
 
 uint32_t Window::searchColor(unsigned amount, int systemColor) const {
-    if (!highContrast_) return blend(config_.background, config_.foreground, amount);
+    if (!highContrast_) {
+        if (systemColor == COLOR_HIGHLIGHT) return config_.accent;
+        return blend(config_.chromeBackground, config_.chromeForeground, amount);
+    }
     const auto color = GetSysColor(systemColor);
     return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
 }
@@ -1171,7 +1174,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         }
         if (validateOnly) continue;
         Update update{window, config, candidateBindings, std::move(font), points,
-                      previous.foreground != config.foreground || previous.background != config.background,
+                      static_cast<const ThemeColors&>(previous) != static_cast<const ThemeColors&>(config),
                       previous.padding != config.padding,
                       previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts,
                       window->window_};
@@ -1195,7 +1198,11 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
             window.graphics_.adoptFont(*update.font);
             window.points_ = update.points;
         }
+        const bool captionChanged = window.config_.lightTheme != update.config.lightTheme;
         window.config_ = std::move(update.config);
+        if (captionChanged)
+            setDialogCaptionColors(window.window_, !window.highContrast_ && !window.config_.lightTheme,
+                                   DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
         window.bindings_ = std::move(update.bindings);
         for (const auto& tab : window.sessions_.tabs_)
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(window.config_, update.colorsChanged); });
@@ -1370,9 +1377,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
         applyStartupSize(sessions_.initialLaunch_.windowGrid);
-        BOOL dark = TRUE;
-        if (FAILED(DwmSetWindowAttribute(window_, 20, &dark, sizeof(dark))))
-            DwmSetWindowAttribute(window_, 19, &dark, sizeof(dark));
+        setDialogCaptionColors(window_, !highContrast_ && !config_.lightTheme, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
         cancelShutdownDeadline();
         ++windows;
         counted_ = true;

@@ -110,14 +110,47 @@ std::wstring settingValue(const Settings& settings, const wchar_t* key, const wc
 }
 }
 
+std::wstring ansiColorKey(size_t index) {
+    return L"ansi-" + std::to_wstring(index);
+}
+
+bool isThemeColorKey(std::wstring_view key) {
+    for (const auto& field : ThemeColorFields)
+        if (CompareStringOrdinal(key.data(), static_cast<int>(key.size()), field.key, -1, TRUE) == CSTR_EQUAL)
+            return true;
+    if (key.size() >= 6 && key.size() <= 7 &&
+        CompareStringOrdinal(key.data(), 5, L"ansi-", 5, TRUE) == CSTR_EQUAL) {
+        const auto digit = key[5] >= L'0' && key[5] <= L'9';
+        return key.size() == 6 ? digit : key[5] == L'1' && key[6] >= L'0' && key[6] <= L'5';
+    }
+    return false;
+}
+
 void applyAppearance(Config& config, const Settings& values) {
+    config.lightTheme = _wcsicmp(settingValue(values, L"theme").c_str(), L"still-light") == 0;
+    const ThemeColors light{
+        .background = 0xfafaf8, .foreground = 0x24272d, .cursor = 0x315a95, .cursorText = 0xffffff,
+        .selectionBackground = 0xc6d9f4, .selectionForeground = 0x172b46,
+        .chromeBackground = 0xf2f2ef, .chromeForeground = 0x24272d, .chromeMuted = 0x555b66,
+        .accent = 0x315a95, .border = 0xb9bdc4, .divider = 0xa5abb4, .activePane = 0x315a95,
+        .ansi = {0x24272d, 0xa12633, 0x346020, 0x765400, 0x234e92, 0x773882, 0x006270, 0x535963,
+                 0x626974, 0xbd2534, 0x376d22, 0x805900, 0x265bb0, 0x913b99, 0x006b78, 0x414752},
+    };
+    auto& colors = static_cast<ThemeColors&>(config);
+    colors = config.lightTheme ? light : ThemeColors{};
+    config.colorOverrides.clear();
+    for (const auto& [key, value] : values)
+        if (isThemeColorKey(key) && color(value, DefaultThemeColor) != DefaultThemeColor)
+            config.colorOverrides.emplace_back(key, value);
+    for (const auto& field : ThemeColorFields)
+        colors.*field.member = color(settingValue(config.colorOverrides, field.key), colors.*field.member);
+    for (size_t index = 0; index < colors.ansi.size(); ++index)
+        colors.ansi[index] = color(settingValue(config.colorOverrides, ansiColorKey(index).c_str()), colors.ansi[index]);
     if (auto font = settingValue(values, L"font"); !font.empty()) config.font = std::move(font);
     config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures").c_str(), L"off") != 0;
     config.points = static_cast<float>(number(settingValue(values, L"font-size"), static_cast<long>(config.points),
                                               MinFontPoints, MaxFontPoints));
     config.padding = static_cast<int>(number(settingValue(values, L"padding"), config.padding, 0, 40));
-    config.background = color(settingValue(values, L"background"), config.background);
-    config.foreground = color(settingValue(values, L"foreground"), config.foreground);
 }
 
 static bool validAnswerback(std::wstring_view value) {
@@ -173,7 +206,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             } else if (same(key, L"scrollback-lines")) {
                 const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
                 valid = parsed >= 0 && parsed <= 1000000;
-            } else if (same(key, L"foreground") || same(key, L"background")) valid = color(value, UINT32_MAX) != UINT32_MAX;
+            } else if (isThemeColorKey(key)) valid = color(value, DefaultThemeColor) != DefaultThemeColor;
+            else if (same(key, L"theme")) valid = same(value, L"still-dark") || same(value, L"still-light");
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();

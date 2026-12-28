@@ -14,7 +14,8 @@ namespace {
 using Text = std::wstring;
 constexpr int Navigation = 100, Apply = 101, Reset = 102, Status = 103, Browse = 104, OpenFile = 105,
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
-              ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115, FirstField = 200;
+              ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
+              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, FirstField = 200;
 enum class Page { Appearance, Startup, Profiles, Shortcuts, Terminal, File };
 constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Shortcuts", L"Terminal", L"Config file"};
 constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
@@ -36,10 +37,11 @@ struct Field {
     const wchar_t* const* options = nullptr;
 };
 
+constexpr const wchar_t* themes[] = {L"still-dark", L"still-light", nullptr};
 constexpr Field appearance[] = {
     {L"font", L"&Font family", DefaultTerminalFont}, {L"font-size", L"Font &size (pt)", L"12"},
     {L"font-ligatures", L"&Ligatures", L"on", toggle}, {L"padding", L"&Padding (DIP)", L"12"},
-    {L"foreground", L"Fore&ground (#RRGGBB)", L"#e2e4e9"}, {L"background", L"&Background (#RRGGBB)", L"#15171b"},
+    {L"theme", L"&Theme", themes[0], themes},
 };
 constexpr Field startup[] = {
     {L"shell", L"Default &shell", L"powershell", shells}, {L"default-profile", L"Default &profile"},
@@ -80,11 +82,7 @@ Text terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"font-size") return std::to_wstring(static_cast<int>(config.points));
     if (key == L"font-ligatures") return toggleValue(config.fontLigatures);
     if (key == L"padding") return std::to_wstring(config.padding);
-    if (key == L"foreground" || key == L"background") {
-        wchar_t hex[8]{};
-        swprintf_s(hex, L"#%06x", key == L"foreground" ? config.foreground : config.background);
-        return hex;
-    }
+    if (key == L"theme") return themes[config.lightTheme ? 1 : 0];
     if (key == L"shell") return shellKey(config.shell);
     if (key == L"default-profile") return config.defaultProfile;
     if (key == L"directory") return config.directory;
@@ -115,6 +113,8 @@ Text terminalValue(const Config& config, std::wstring_view key) {
 
 const wchar_t* choiceLabel(std::wstring_view value) {
     if (value.empty()) return L"Inherit";
+    if (value == L"still-dark") return L"Still Dark";
+    if (value == L"still-light") return L"Still Light";
     if (value == L"on") return L"On";
     if (value == L"off") return L"Off";
     if (value == L"auto") return L"Automatic (match installed version)";
@@ -193,7 +193,7 @@ public:
         brush = CreateSolidBrush(paper);
         fieldBrush = CreateSolidBrush(field);
         activeFieldBrush = CreateSolidBrush(color(13, COLOR_WINDOW));
-        const bool dark = !highContrast && ((theme.background >> 16) & 255) < 128;
+        const bool dark = !highContrast && ((theme.chromeBackground >> 16) & 255) < 128;
         setDialogCaptionColors(window, dark, highContrast ? DWMWA_COLOR_DEFAULT : paper,
                                highContrast ? DWMWA_COLOR_DEFAULT : ink);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -529,7 +529,7 @@ private:
     }
 
     COLORREF color(unsigned amount, int system) const {
-        return highContrast ? GetSysColor(system) : winColor(blend(theme.background, theme.foreground, amount));
+        return highContrast ? GetSysColor(system) : winColor(blend(theme.chromeBackground, theme.chromeForeground, amount));
     }
 
     std::optional<Text> draftValue(const Text& section, const Text& key) const {
@@ -613,8 +613,25 @@ private:
         if (page == Page::Appearance) {
             specs = appearance;
             buildFields(43);
-            control(L"Static", L"Terminal preview", -1, 0, ContentLeft, 182, 300, 13);
-            control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 199, 302, 61);
+            button(customizeColors ? L"&Hide colors" : L"&Customize colors…", CustomizeColors, ContentLeft, 149, 100);
+            if (customizeColors) {
+                const auto role = selector(ColorRole, FieldLeft, 149);
+                for (const auto& roleField : ThemeColorFields)
+                    SendMessageW(role, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(roleField.label));
+                for (const auto* name : AnsiColorNames) {
+                    const auto label = Text(L"ANSI · ") + name;
+                    SendMessageW(role, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+                }
+                SendMessageW(role, CB_SETCURSEL, colorRole, 0);
+                std::ranges::copy(appearance, colorSpecs.begin());
+                specs = colorSpecs;
+                updateColorSpec();
+                buildFields(171, 0, std::size(appearance));
+                button(L"Reset all &colors", ResetColors, ContentLeft, 193, 100);
+            }
+            control(L"Static", customizeColors ? L"" : L"Terminal preview", customizeColors ? PresetColor : -1,
+                    0, customizeColors ? FieldLeft : ContentLeft, 197, 197, 13);
+            control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 213, 302, 51);
             updatePreview();
         } else if (page == Page::Startup) {
             specs = startup;
@@ -728,6 +745,12 @@ private:
                     return binding.key ? shortcutChord(binding.key, binding.mods) : L"none";
             return {};
         }
+        if (page == Page::Appearance && isThemeColorKey(spec.key)) {
+            if (const auto* edit = findEdit(Text(TerminalSection), spec.key)) return edit->after.value_or(L"");
+            const auto override = std::ranges::find_if(theme.colorOverrides,
+                [&](const auto& entry) { return same(entry.first, spec.key); });
+            return override == theme.colorOverrides.end() ? Text{} : override->second;
+        }
         if (const auto* edit = findEdit(Text(TerminalSection), spec.key))
             return edit->after.value_or(terminalValue(defaults, spec.key));
         const auto value = terminalValue(theme, spec.key);
@@ -773,8 +796,14 @@ private:
         return {};
     }
 
-    void buildFields(int y, int gap = 0) {
-        for (size_t index = 0; index < specs.size(); ++index) {
+    void updateColorSpec() {
+        colorKey = colorRole < std::size(ThemeColorFields) ? ThemeColorFields[colorRole].key :
+            ansiColorKey(colorRole - std::size(ThemeColorFields));
+        colorSpecs.back() = {colorKey.c_str(), L"Override (#RRGGBB)"};
+    }
+
+    void buildFields(int y, int gap = 0, size_t first = 0) {
+        for (size_t index = first; index < specs.size(); ++index) {
             const auto& spec = specs[index];
             if (index == 1) y += gap;
             const auto value = fieldValue(index);
@@ -884,7 +913,8 @@ private:
                 if (value == initial[index]) continue;
                 if (page == Page::Shortcuts && index == 1)
                     editValue(L"shortcuts", Text(shortcutName(action)), value.empty() ? std::nullopt : std::optional(value));
-                else if (same(specs[index].key, L"font") && value.empty())
+                else if (value.empty() && (same(specs[index].key, L"font") ||
+                         (page == Page::Appearance && isThemeColorKey(specs[index].key))))
                     editValue(Text(TerminalSection), specs[index].key, std::nullopt);
                 else editValue(Text(TerminalSection), specs[index].key, std::move(value));
             }
@@ -1043,6 +1073,29 @@ private:
             page = static_cast<Page>(SendMessageW(navigation, LB_GETCURSEL, 0, 0));
             lastField = -1;
             createPage();
+        } else if (id == CustomizeColors && event == BN_CLICKED) {
+            if (!capture()) return;
+            customizeColors = !customizeColors;
+            lastField = -1;
+            rebuild();
+        } else if (id == ColorRole && event == CBN_SELCHANGE) {
+            const auto selected = SendDlgItemMessageW(window, ColorRole, CB_GETCURSEL, 0, 0);
+            if (selected == CB_ERR || !capture()) return;
+            colorRole = static_cast<size_t>(selected);
+            updateColorSpec();
+            initial.back() = fieldValue(fields.size() - 1);
+            loading = true;
+            SetWindowTextW(fields.back(), initial.back().c_str());
+            loading = false;
+            updatePreview();
+            updateActions();
+        } else if (id == ResetColors && event == BN_CLICKED) {
+            if (!capture()) return;
+            for (const auto& roleField : ThemeColorFields)
+                editValue(Text(TerminalSection), roleField.key, std::nullopt);
+            for (size_t index = 0; index < std::size(AnsiColorNames); ++index)
+                editValue(Text(TerminalSection), ansiColorKey(index), std::nullopt);
+            rebuild();
         } else if (id == ProfileList && event == CBN_SELCHANGE) {
             const auto index = SendDlgItemMessageW(window, ProfileList, CB_GETCURSEL, 0, 0);
             const auto names = availableProfiles();
@@ -1089,12 +1142,43 @@ private:
     }
 
     void updatePreview() {
-        if (page != Page::Appearance || fields.size() != std::size(appearance)) return;
-        Settings values;
-        for (size_t index = 0; index < fields.size(); ++index)
-            values.emplace_back(appearance[index].key, readField(index));
+        if (page != Page::Appearance || fields.size() != specs.size()) return;
+        auto values = theme.colorOverrides;
+        for (const auto& edit : edits) {
+            if (!same(edit.section, Text(TerminalSection)) || !isThemeColorKey(edit.key)) continue;
+            std::erase_if(values, [&](const auto& value) { return same(value.first, edit.key); });
+            if (edit.after) values.emplace_back(edit.key, *edit.after);
+        }
+        for (size_t index = 0; index < fields.size(); ++index) {
+            const auto* key = specs[index].key;
+            std::erase_if(values, [&](const auto& value) { return same(value.first, key); });
+            values.emplace_back(key, readField(index));
+        }
+        if (customizeColors) {
+            Config preset;
+            applyAppearance(preset, {{L"theme", readField(std::size(appearance) - 1)}});
+            uint32_t inherited;
+            if (colorRole < std::size(ThemeColorFields)) {
+                inherited = preset.*ThemeColorFields[colorRole].member;
+                if (inherited == DefaultThemeColor)
+                    inherited = colorRole == 2 ? preset.foreground : preset.background;
+            } else {
+                const auto index = colorRole - std::size(ThemeColorFields);
+                inherited = preset.ansi[index];
+                if (inherited == DefaultThemeColor) {
+                    std::array<GhosttyColorRgb, 256> palette{};
+                    ghostty_color_palette_default(palette.data());
+                    const auto value = palette[index];
+                    inherited = (uint32_t{value.r} << 16) | (uint32_t{value.g} << 8) | value.b;
+                }
+            }
+            wchar_t label[48]{};
+            swprintf_s(label, L"Preset #%06X%s", inherited, readField(fields.size() - 1).empty() ? L"" : L"  ·  Override");
+            SetDlgItemTextW(window, PresetColor, label);
+        }
         Config draft;
         applyAppearance(draft, values);
+        if (customizeColors) EnableWindow(GetDlgItem(window, ResetColors), !draft.colorOverrides.empty());
         const auto dpi = GetDpiForWindow(window);
         if (!previewText || previewDpi != dpi || previewStyle.font != draft.font ||
             previewStyle.points != draft.points || previewStyle.fontLigatures != draft.fontLigatures) {
@@ -1105,7 +1189,7 @@ private:
                 fallback.font = DefaultTerminalFont;
                 ready = prepared.prepareFont(fallback, dpi, false);
             }
-            if (ready) previewText = prepared.previewLayout(L"PS>  x => y   x != y\nC:\\Projects\\Still");
+            if (ready) previewText = prepared.previewLayout(L"PS>  x => y   x != y");
         }
         previewStyle = std::move(draft);
         previewDpi = dpi;
@@ -1117,9 +1201,45 @@ private:
             const auto color = GetSysColor(id);
             return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
         };
-        previewGraphics.drawPreview(item.hDC, item.rcItem, MulDiv(previewStyle.padding, previewDpi, 96),
+        const int inset = MulDiv(previewStyle.padding, previewDpi, 96);
+        previewGraphics.drawPreview(item.hDC, item.rcItem, inset,
             highContrast ? systemColor(COLOR_WINDOW) : previewStyle.background,
             highContrast ? systemColor(COLOR_WINDOWTEXT) : previewStyle.foreground, previewText.Get());
+        const auto& rect = item.rcItem;
+        const int margin = MulDiv(12, previewDpi, 96);
+        const int left = rect.left + margin, right = rect.right - margin;
+        if (right - left < 32 || rect.bottom - rect.top < 4 * margin) return;
+        const auto swatchBrush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+        const auto saved = SaveDC(item.hDC);
+        if (!saved) return;
+        SelectObject(item.hDC, reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)));
+        std::array<GhosttyColorRgb, 256> palette{};
+        ghostty_color_palette_default(palette.data());
+        for (size_t index = 0; index < previewStyle.ansi.size(); ++index) {
+            const auto value = palette[index];
+            const auto custom = previewStyle.ansi[index];
+            const auto swatchColor = custom == DefaultThemeColor ? RGB(value.r, value.g, value.b) : winColor(custom);
+            const int x = left + (right - left) * static_cast<int>(index) / 16;
+            const RECT tile{x, rect.bottom - 2 * margin,
+                            left + (right - left) * static_cast<int>(index + 1) / 16 - 1, rect.bottom - margin};
+            SetDCBrushColor(item.hDC, highContrast ? GetSysColor(index < 8 ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : swatchColor);
+            FillRect(item.hDC, &tile, swatchBrush);
+        }
+        const int y = rect.bottom - 4 * margin + MulDiv(5, previewDpi, 96);
+        const auto sample = [&](const wchar_t* text, int x, COLORREF background, COLORREF foreground) {
+            SetBkColor(item.hDC, background);
+            SetTextColor(item.hDC, foreground);
+            TextOutW(item.hDC, x, y, text, static_cast<int>(wcslen(text)));
+        };
+        sample(L" Selected ", left,
+               highContrast ? GetSysColor(COLOR_HIGHLIGHT) : winColor(previewStyle.selectionBackground),
+               highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : winColor(previewStyle.selectionForeground));
+        sample(L" Cursor ", left + (right - left) / 2,
+               highContrast ? GetSysColor(COLOR_WINDOWTEXT) :
+                   winColor(previewStyle.cursor == DefaultThemeColor ? previewStyle.foreground : previewStyle.cursor),
+               highContrast ? GetSysColor(COLOR_WINDOW) :
+                   winColor(previewStyle.cursorText == DefaultThemeColor ? previewStyle.background : previewStyle.cursorText));
+        RestoreDC(item.hDC, saved);
     }
 
     void setStatus(const Text& message) {
@@ -1130,6 +1250,10 @@ private:
     Config theme;
     Config defaults;
     Config previewStyle;
+    bool customizeColors = false;
+    size_t colorRole = 0;
+    Text colorKey;
+    std::array<Field, std::size(appearance) + 1> colorSpecs{};
     UINT previewDpi = 96;
     Graphics previewGraphics;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> previewText;

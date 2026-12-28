@@ -918,8 +918,8 @@ bool testSettingsSelector(HWND selector, const Config& config) {
         SendMessageW(selector, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
         const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
         themed = highContrastEnabled() ? sample == GetSysColor(COLOR_WINDOW) :
-            sample == winColor(blend(config.background, config.foreground, 7)) ||
-            sample == winColor(blend(config.background, config.foreground, 13));
+            sample == winColor(blend(config.chromeBackground, config.chromeForeground, 7)) ||
+            sample == winColor(blend(config.chromeBackground, config.chromeForeground, 13));
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);
@@ -1037,12 +1037,33 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         GetDlgItemTextW(dialog, 201, points, static_cast<int>(std::size(points)));
         const auto selector = GetDlgItem(dialog, 202);
         const bool editFrame = testSettingsEdit(GetDlgItem(dialog, 201)) &&
-                               testSettingsEdit(GetDlgItem(dialog, 204));
+                               testSettingsEdit(GetDlgItem(dialog, 203));
         if (!editFrame) std::fputs("Settings text fields should reserve space for a single centered custom frame.\n", stderr);
         effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
                             editFrame && testSettingsSelector(selector, *activeConfig()) &&
                             testSettingsPreview(dialog, *activeConfig());
+        const auto customize = GetDlgItem(dialog, 116);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(116, BN_CLICKED), reinterpret_cast<LPARAM>(customize));
+        const auto role = GetDlgItem(dialog, 117);
+        const auto overrideEdit = GetDlgItem(dialog, 205);
+        effectiveSettings &= role && testSettingsEdit(overrideEdit) && SendMessageW(role, CB_GETCOUNT, 0, 0) ==
+            std::size(ThemeColorFields) + std::size(AnsiColorNames);
+        const auto selectRole = [&](int index) {
+            SendMessageW(role, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(117, CBN_SELCHANGE), reinterpret_cast<LPARAM>(role));
+        };
+        wchar_t overrideText[16]{};
+        GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
+        effectiveSettings &= std::wstring_view(overrideText) == L"AbCdEf";
+        selectRole(2);
+        SetWindowTextW(overrideEdit, L"#876543");
+        selectRole(0);
+        selectRole(2);
+        GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
+        effectiveSettings &= std::wstring_view(overrideText) == L"#876543";
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
+        effectiveSettings &= GetWindowTextLengthW(GetDlgItem(dialog, 205)) == 0;
         const auto navigation = GetDlgItem(dialog, 100);
         SendMessageW(navigation, LB_SETCURSEL, 1, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
@@ -2114,7 +2135,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
                     const auto highlight = systemRgb(COLOR_HIGHLIGHT);
                     return rgb({2, 2}) == (contrast ? systemRgb(COLOR_WINDOW) : background) &&
-                           rgb(tabFill) == (contrast ? highlight : blend(background, foreground, 7)) &&
+                           rgb(tabFill) == (contrast ? highlight : blend(background, window.config_.accent, 16)) &&
                            rgb(plus) == (contrast ? highlight : blend(background, foreground, 9)) &&
                            rgb(close) == (contrast ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
                 };

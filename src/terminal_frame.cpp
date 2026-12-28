@@ -187,6 +187,10 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         }
         if (snapshotBlocked_) return frame_;
         const bool update = !holdDeadline_;
+        if (themeRedraw_ && !update) return frame_;
+        const auto selectionForeground = terminalColors_.selectionForeground;
+        const auto selectionBackground = terminalColors_.selectionBackground;
+        const auto cursorText = terminalColors_.cursorText;
         GhosttyKittyGraphics graphics{};
         uint64_t storageGeneration = 0;
         if (update && images_ &&
@@ -205,6 +209,11 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         // Grid references and Kitty pixel buffers belong to the terminal.
         const auto end = update ? ghostty_render_state_end_update(snapshot_) : GHOSTTY_SUCCESS;
         if (begin != GHOSTTY_SUCCESS || end != GHOSTTY_SUCCESS) return retry(begin != GHOSTTY_SUCCESS ? begin : end);
+        if (themeRedraw_) {
+            const auto dirty = GHOSTTY_RENDER_STATE_DIRTY_FULL;
+            if (ghostty_render_state_set(snapshot_, GHOSTTY_RENDER_STATE_OPT_DIRTY, &dirty) != GHOSTTY_SUCCESS)
+                return retry();
+        }
         if (update) wakeScrollbackCompressionLocked();
         std::optional<LinkRange> hoveredLink;
         if (update && hoverCell) {
@@ -221,6 +230,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         if (update) images = captureImages(graphics, storageGeneration, decodes);
         // One full pipe read buffer between snapshots indicates sustained bulk output.
         bulkOutput_ = std::exchange(bytesSinceFrame_, 0) >= 32 * 1024;
+        const bool themeRedraw = themeRedraw_;
         capture.unlock();
         convertImages(decodes);
         if (images) snapshotImages_ = std::move(images);
@@ -280,8 +290,8 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
                 if (cell.flags & GHOSTTY_STYLE_FLAG_INVERSE) std::swap(cell.foreground, cell.background);
                 if (selection == GHOSTTY_SUCCESS && row.size() - 1 >= selected.start_x && row.size() - 1 <= selected.end_x) {
                     cell.selected = true;
-                    cell.foreground = 0xffffff;
-                    cell.background = 0x405774;
+                    cell.foreground = selectionForeground;
+                    cell.background = selectionBackground;
                 }
                 cell.underlineColor = cell.foreground;
                 if (style.underline_color.tag == GHOSTTY_STYLE_COLOR_RGB)
@@ -369,6 +379,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         frame_.background = rgb(colors.background);
         frame_.foreground = rgb(colors.foreground);
         frame_.cursorColor = colors.cursor_has_value ? rgb(colors.cursor) : frame_.foreground;
+        frame_.cursorText = cursorText;
         frame_.cursor = cursor;
         frame_.scrollbar = scrollbar;
         frame_.hoveredLink = hoveredLink;
@@ -376,6 +387,10 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
                                              [](const Frame::RowState& row) { return row.blinking; });
         if (frame_.imageBatch != snapshotImages_) frame_.imageBatch = snapshotImages_;
         ghostty_render_state_clean(snapshot_);
+        if (themeRedraw) {
+            // Live configuration is applied by the same UI thread that consumes frames.
+            themeRedraw_ = false;
+        }
         return frame_;
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, id_);

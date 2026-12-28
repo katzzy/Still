@@ -26,7 +26,7 @@ enum class ReviewAction { Paste, ClipboardRead, ClipboardWrite, Close, Notice };
 
 struct ReviewDialog {
     ReviewDialog(const Config& config, float fontPoints)
-        : font(config.font), points(fontPoints), background(config.background), foreground(config.foreground) {
+        : font(config.font), points(fontPoints), background(config.chromeBackground), foreground(config.chromeForeground) {
         highContrast = highContrastEnabled();
         surface = CreateSolidBrush(color(4, COLOR_WINDOW));
         field = CreateSolidBrush(color(0, COLOR_WINDOW));
@@ -178,7 +178,7 @@ void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink
 
 void drawDialogButton(const DRAWITEMSTRUCT& button, const Config& theme, bool highContrast, bool primary) {
     const auto color = [&](unsigned amount, int system) {
-        return highContrast ? GetSysColor(system) : winColor(blend(theme.background, theme.foreground, amount));
+        return highContrast ? GetSysColor(system) : winColor(blend(theme.chromeBackground, theme.chromeForeground, amount));
     };
     const bool disabled = (button.itemState & ODS_DISABLED) != 0;
     const bool pressed = !disabled && (button.itemState & ODS_SELECTED) != 0;
@@ -187,8 +187,10 @@ void drawDialogButton(const DRAWITEMSTRUCT& button, const Config& theme, bool hi
     const unsigned base = primary ? 22 : 10;
     drawChromeButton(button, color(3, COLOR_WINDOW),
         color(base + (pressed ? 14 : hot ? 7 : 0), hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE),
-        color(focused ? 78 : 27, focused ? COLOR_HIGHLIGHT : COLOR_BTNSHADOW),
-        color(disabled ? 48 : 100, disabled ? COLOR_GRAYTEXT : hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
+        highContrast ? GetSysColor(focused ? COLOR_HIGHLIGHT : COLOR_BTNSHADOW) :
+            winColor(focused ? theme.accent : theme.border),
+        highContrast ? GetSysColor(disabled ? COLOR_GRAYTEXT : hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT) :
+            winColor(disabled ? theme.chromeMuted : theme.chromeForeground));
 }
 
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink) {

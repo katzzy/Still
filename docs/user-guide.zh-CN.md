@@ -150,6 +150,8 @@ EDITOR=notepad.exe
 
 ### 终端设置
 
+在 **Settings → Appearance → Theme** 中预览 Still Dark 或 Still Light。展开 **Customize colors…** 可逐项调整终端、ANSI、窗口和分屏配色。留空即可使用预设值，也可用 **Reset all colors** 清除所有覆盖。应用后，已经打开的会话会立即更新。配置键见[示例配置](../config.ini.example)。
+
 | `[terminal]` 配置项 | 默认值 | 取值或用途 |
 | --- | --- | --- |
 | `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
@@ -159,7 +161,8 @@ EDITOR=notepad.exe
 | `font-ligatures` | `on` | JetBrains Mono 等支持编程连字的字体会对相邻的 ASCII 字符显示连字。字符各自保留原来的列，光标移到连字上时会显示独立字符。设为 `off` 可关闭。 |
 | `font-size` | `12` | 整数磅值，配置和缩放范围均为 8–36 |
 | `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
-| `background` / `foreground` | `#15171b` / `#e2e4e9` | 十六进制 RGB 颜色 |
+| `theme` | `still-dark` | `still-dark` 或 `still-light` |
+| `background` / `foreground` | 由主题提供 | 十六进制 RGB 覆盖值 |
 | `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |
 | `scrollback-lines` | `0` | 每个会话的额外历史行数上限。设为 `0` 时不限制行数。旧历史按整页淘汰。 |
 | `scrollback-compression` | `off` | 设为 `on` 后，新会话空闲时会压缩可压缩的历史。 |

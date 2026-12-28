@@ -85,7 +85,7 @@ private:
     }
 
     COLORREF color(unsigned amount, int system) const {
-        return highContrast_ ? GetSysColor(system) : winColor(blend(config_.background, config_.foreground, amount));
+        return highContrast_ ? GetSysColor(system) : winColor(blend(config_.chromeBackground, config_.chromeForeground, amount));
     }
 
     int scale(int dip) const { return MulDiv(dip, GetDpiForWindow(dialog_), 96); }
