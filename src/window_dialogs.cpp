@@ -310,6 +310,10 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         EndDialog(dialog, IDOK);
         return TRUE;
     }
+    if (!edit) {
+        EndDialog(dialog, -1);
+        return TRUE;
+    }
 
     const auto length = GetWindowTextLengthW(edit);
     std::wstring text(static_cast<size_t>(length) + 1, L'\0');
