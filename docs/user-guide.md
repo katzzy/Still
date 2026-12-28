@@ -88,7 +88,9 @@ When an app enables mouse reporting, the `tui` preset passes **Ctrl+wheel** to t
 1. Copy the screenshot to the Windows clipboard.
 2. In native Windows Codex CLI, press **Ctrl+Alt+V**. If the clipboard contains only an image, Still's Paste shortcut also passes the request to the app. Use **Left Alt+V** in `mac` or **Ctrl+Shift+V** in `windows` and `tui`.
 
-To see thumbnails of local Markdown images in replies, select **Fullscreen** in Codex's `/tui` menu. Codex CLI 0.179.0 shows the image label in Scrollback mode (`--no-alt-screen`).
+To see thumbnails of local Markdown images in replies, select **Fullscreen** in Codex's `/tui` menu. Codex handles ordinary clicks in Fullscreen. To open a thumbnail in Still's **Image Viewer**, hold **Left Alt** with the `mac` preset, **Ctrl** with `windows`, or **Ctrl+Shift** with `tui` and left-click the image. You can also hold **Shift**, right-click the thumbnail, and select **View Image**.
+
+If Codex shows only a text label such as `[Image #1]`, Still needs an inline thumbnail or a local image file link to open the image. Codex CLI 0.179.0 also shows only the image label for Markdown images in Scrollback mode (`--no-alt-screen`).
 
 When a background Codex pane requests attention, Still marks its tab and the source pane. Focusing the source pane clears its marker. For a Windows notification with text, add `notification_method = "osc777"` under `[tui]` in Codex's `config.toml` and restart Codex. The automatic method can use a terminal bell, which also marks the source pane in Still when bells are enabled.
 

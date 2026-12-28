@@ -12,6 +12,8 @@
 namespace still {
 namespace {
 constexpr UINT_PTR LoadTimer = 1;
+constexpr UINT ArrangeForDpi = WM_APP + 1;
+constexpr int FooterHeight = 52;
 
 class ImageViewer {
 public:
@@ -60,6 +62,7 @@ private:
             return FALSE;
         }
         for (const auto id : {IDC_IMAGE_FIT, IDC_IMAGE_ACTUAL, IDCANCEL}) styleChromeButton(GetDlgItem(dialog_, id));
+        setDialogIcon(dialog_);
         updateTheme();
         arrange();
         if (!path_.empty()) {
@@ -74,11 +77,11 @@ private:
 
     void updateTheme() {
         background_ = color(0, COLOR_WINDOW);
-        const BOOL dark = !highContrast_ && (299 * GetRValue(background_) + 587 * GetGValue(background_) +
+        const bool dark = !highContrast_ && (299 * GetRValue(background_) + 587 * GetGValue(background_) +
                                              114 * GetBValue(background_)) < 128000;
-        if (FAILED(DwmSetWindowAttribute(dialog_, 20, &dark, sizeof(dark))))
-            DwmSetWindowAttribute(dialog_, 19, &dark, sizeof(dark));
-        RedrawWindow(dialog_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        setDialogCaptionColors(dialog_, dark, highContrast_ ? DWMWA_COLOR_DEFAULT : color(3, COLOR_WINDOW),
+                               highContrast_ ? DWMWA_COLOR_DEFAULT : color(100, COLOR_WINDOWTEXT));
+        RedrawWindow(dialog_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
     COLORREF color(unsigned amount, int system) const {
@@ -90,14 +93,17 @@ private:
     void arrange() {
         RECT client{};
         GetClientRect(dialog_, &client);
-        const auto inset = scale(8), bar = scale(42), height = scale(28), button = scale(60);
+        const int inset = scale(16), gap = scale(8), height = scale(28), button = scale(72);
+        const LONG footer = std::max(0L, client.bottom - scale(FooterHeight));
+        const LONG top = footer + (client.bottom - footer - height) / 2;
         const auto close = std::max(inset, static_cast<int>(client.right) - button - inset);
-        MoveWindow(canvas_, 0, bar, client.right, std::max(0L, client.bottom - bar), TRUE);
-        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_FIT), inset, inset, button, height, TRUE);
-        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_ACTUAL), 2 * inset + button, inset, button, height, TRUE);
-        const int status = 3 * inset + 2 * button;
-        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_STATUS), status, inset, std::max(0, close - status - inset), height, TRUE);
-        MoveWindow(GetDlgItem(dialog_, IDCANCEL), close, inset, button, height, TRUE);
+        MoveWindow(canvas_, 0, 0, client.right, footer, TRUE);
+        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_FIT), inset, top, button, height, TRUE);
+        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_ACTUAL), inset + button + gap, top, button, height, TRUE);
+        const int status = 2 * (inset + button) + gap;
+        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_STATUS), status, top, std::max(0, close - status - inset), height, TRUE);
+        MoveWindow(GetDlgItem(dialog_, IDCANCEL), close, top, button, height, TRUE);
+        InvalidateRect(dialog_, nullptr, TRUE);
         clampPan();
     }
 
@@ -188,6 +194,14 @@ private:
     INT_PTR message(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (message) {
         case WM_SIZE: if (canvas_) { arrange(); refresh(); } return TRUE;
+        case WM_DPICHANGED:
+            PostMessageW(dialog_, ArrangeForDpi, 0, 0);
+            break;
+        case ArrangeForDpi:
+            setDialogIcon(dialog_);
+            arrange();
+            refresh();
+            return TRUE;
         case WM_GETMINMAXINFO: {
             auto& limits = *reinterpret_cast<MINMAXINFO*>(lparam);
             limits.ptMinTrackSize = {scale(440), scale(230)};
@@ -204,22 +218,27 @@ private:
             failed_ = !image_;
             refresh();
             return TRUE;
-        case WM_DRAWITEM: {
-            const auto& button = *reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
-            const bool disabled = (button.itemState & ODS_DISABLED) != 0;
-            const bool pressed = (button.itemState & ODS_SELECTED) != 0;
-            const bool hot = !disabled && (pressed || chromeButtonHovered(button.hwndItem));
-            const bool focused = (button.itemState & ODS_FOCUS) != 0;
-            drawChromeButton(button, color(4, COLOR_WINDOW), color(hot ? (pressed ? 28 : 20) : 10,
-                hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE), color(focused ? 72 : 25, focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT),
-                disabled ? color(40, COLOR_GRAYTEXT) : color(100, hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
+        case WM_ERASEBKGND: {
+            const auto dc = reinterpret_cast<HDC>(wparam);
+            const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+            RECT client{};
+            GetClientRect(dialog_, &client);
+            SetDCBrushColor(dc, color(3, COLOR_WINDOW));
+            FillRect(dc, &client, brush);
+            client.top = std::max(0L, client.bottom - scale(FooterHeight));
+            client.bottom = client.top + 1;
+            SetDCBrushColor(dc, color(18, COLOR_WINDOWTEXT));
+            FillRect(dc, &client, brush);
             return TRUE;
         }
-        case WM_CTLCOLORDLG: case WM_CTLCOLORSTATIC: {
+        case WM_DRAWITEM:
+            drawDialogButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam), config_, highContrast_, false);
+            return TRUE;
+        case WM_CTLCOLORSTATIC: {
             const auto dc = reinterpret_cast<HDC>(wparam);
-            SetTextColor(dc, color(100, COLOR_WINDOWTEXT));
-            SetBkColor(dc, color(4, COLOR_WINDOW));
-            SetDCBrushColor(dc, color(4, COLOR_WINDOW));
+            SetTextColor(dc, color(image_ ? 78 : 100, COLOR_WINDOWTEXT));
+            SetBkColor(dc, color(3, COLOR_WINDOW));
+            SetDCBrushColor(dc, color(3, COLOR_WINDOW));
             return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
         }
         case WM_MOUSEWHEEL:

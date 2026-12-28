@@ -4,6 +4,7 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -156,6 +157,38 @@ bool chromeButtonHovered(HWND button) {
     DWORD_PTR hovered = FALSE;
     GetWindowSubclass(button, chromeButtonProcedure, 1, &hovered);
     return hovered != FALSE;
+}
+
+void setDialogIcon(HWND dialog) {
+    for (const auto type : {ICON_SMALL, ICON_BIG}) {
+        const auto metric = type == ICON_SMALL ? SM_CXSMICON : SM_CXICON;
+        const auto size = GetSystemMetricsForDpi(metric, GetDpiForWindow(dialog));
+        const auto icon = LoadImageW(instance, MAKEINTRESOURCEW(IDI_STILL), IMAGE_ICON, size, size, LR_SHARED);
+        SendMessageW(dialog, WM_SETICON, type, reinterpret_cast<LPARAM>(icon));
+    }
+}
+
+void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink) {
+    const BOOL immersiveDark = dark;
+    if (FAILED(DwmSetWindowAttribute(dialog, 20, &immersiveDark, sizeof(immersiveDark))))
+        DwmSetWindowAttribute(dialog, 19, &immersiveDark, sizeof(immersiveDark));
+    DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &paper, sizeof(paper));
+    DwmSetWindowAttribute(dialog, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
+}
+
+void drawDialogButton(const DRAWITEMSTRUCT& button, const Config& theme, bool highContrast, bool primary) {
+    const auto color = [&](unsigned amount, int system) {
+        return highContrast ? GetSysColor(system) : winColor(blend(theme.background, theme.foreground, amount));
+    };
+    const bool disabled = (button.itemState & ODS_DISABLED) != 0;
+    const bool pressed = !disabled && (button.itemState & ODS_SELECTED) != 0;
+    const bool focused = !disabled && (button.itemState & ODS_FOCUS) != 0;
+    const bool hot = !disabled && (pressed || chromeButtonHovered(button.hwndItem));
+    const unsigned base = primary ? 22 : 10;
+    drawChromeButton(button, color(3, COLOR_WINDOW),
+        color(base + (pressed ? 14 : hot ? 7 : 0), hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE),
+        color(focused ? 78 : 27, focused ? COLOR_HIGHLIGHT : COLOR_BTNSHADOW),
+        color(disabled ? 48 : 100, disabled ? COLOR_GRAYTEXT : hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
 }
 
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink) {

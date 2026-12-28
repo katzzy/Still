@@ -88,7 +88,9 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 1. 将截图复制到 Windows 剪贴板。
 2. 在 Windows 原生 Codex CLI 中按 **Ctrl+Alt+V**。如果剪贴板里只有图片，也可以按 Still 的粘贴快捷键，由 Still 把请求交给应用。`mac` 预设用 **左 Alt+V**，`windows` 和 `tui` 用 **Ctrl+Shift+V**。
 
-要在回复正文中查看本地 Markdown 图片的缩略图，请在 Codex 的 `/tui` 菜单选择 **Fullscreen**。Codex CLI 0.179.0 在 Scrollback 模式（`--no-alt-screen`）只显示图片说明文字。
+要在回复正文中查看本地 Markdown 图片的缩略图，请在 Codex 的 `/tui` 菜单选择 **Fullscreen**。全屏模式下，普通左键单击由 Codex 处理。要用 Still 的 **Image Viewer** 打开缩略图，`mac` 预设下按住 **左 Alt** 再左键点击，`windows` 用 **Ctrl**，`tui` 用 **Ctrl+Shift**。也可以按住 **Shift** 右击缩略图，选择 **View Image**。
+
+如果 Codex 只显示 `[Image #1]` 之类的文字标签，Still 需要实际的内联缩略图或本机图片文件链接才能打开图片。Codex CLI 0.179.0 在 Scrollback 模式（`--no-alt-screen`）也只显示 Markdown 图片的说明文字。
 
 后台 Codex 分屏请求注意时，Still 会标记对应的标签页和来源分屏。切换到来源分屏后清除标记。要收到带文字的 Windows 通知，在 Codex 的 `config.toml` 的 `[tui]` 中设置 `notification_method = "osc777"`，然后重启 Codex。自动通知方式可能使用终端响铃，Still 启用响铃时也会标记来源分屏。
 

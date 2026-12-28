@@ -158,7 +158,7 @@ public:
 
     void initialize(HWND dialog) {
         window = dialog;
-        updateIcon();
+        setDialogIcon(window);
         std::wstring error;
         defaults = parseConfig(ConfigDocument{}, error, false).value_or(Config{});
         if (auto document = readConfigDocument(configPath(), error)) {
@@ -182,15 +182,6 @@ public:
         setStatus(error);
     }
 
-    void updateIcon() const {
-        for (const auto type : {ICON_SMALL, ICON_BIG}) {
-            const auto metric = type == ICON_SMALL ? SM_CXSMICON : SM_CXICON;
-            const auto size = GetSystemMetricsForDpi(metric, GetDpiForWindow(window));
-            const auto icon = LoadImageW(instance, MAKEINTRESOURCEW(IDI_STILL), IMAGE_ICON, size, size, LR_SHARED);
-            SendMessageW(window, WM_SETICON, type, reinterpret_cast<LPARAM>(icon));
-        }
-    }
-
     void updateTheme() {
         highContrast = highContrastEnabled();
         paper = color(3, COLOR_WINDOW);
@@ -202,12 +193,9 @@ public:
         brush = CreateSolidBrush(paper);
         fieldBrush = CreateSolidBrush(field);
         activeFieldBrush = CreateSolidBrush(color(13, COLOR_WINDOW));
-        BOOL dark = !highContrast && ((theme.background >> 16) & 255) < 128;
-        DwmSetWindowAttribute(window, 20, &dark, sizeof(dark));
-        const COLORREF caption = highContrast ? DWMWA_COLOR_DEFAULT : paper;
-        const COLORREF captionText = highContrast ? DWMWA_COLOR_DEFAULT : ink;
-        DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &caption, sizeof(caption));
-        DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &captionText, sizeof(captionText));
+        const bool dark = !highContrast && ((theme.background >> 16) & 255) < 128;
+        setDialogCaptionColors(window, dark, highContrast ? DWMWA_COLOR_DEFAULT : paper,
+                               highContrast ? DWMWA_COLOR_DEFAULT : ink);
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
@@ -257,7 +245,7 @@ public:
             PostMessageW(window, WM_APP + 1, 0, 0);
             break;
         case WM_APP + 1:
-            updateIcon();
+            setDialogIcon(window);
             SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
             updateHeading();
             for (const auto& child : fixed) place(child);
@@ -301,17 +289,7 @@ public:
             const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
             if (item.CtlID == Preview) drawPreview(item);
             else if (item.CtlType == ODT_COMBOBOX || item.CtlID == Navigation) drawChoice(item);
-            else if (item.CtlType == ODT_BUTTON) {
-                const bool disabled = (item.itemState & ODS_DISABLED) != 0;
-                const bool pressed = !disabled && (item.itemState & ODS_SELECTED) != 0;
-                const bool focused = !disabled && (item.itemState & ODS_FOCUS) != 0;
-                const bool hot = !disabled && (pressed || chromeButtonHovered(item.hwndItem));
-                const unsigned base = item.CtlID == IDOK ? 22 : 10;
-                drawChromeButton(item, paper,
-                    color(base + (pressed ? 14 : hot ? 7 : 0), hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE),
-                    color(focused ? 78 : 27, focused ? COLOR_HIGHLIGHT : COLOR_BTNSHADOW),
-                    color(disabled ? 48 : 100, disabled ? COLOR_GRAYTEXT : hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
-            }
+            else if (item.CtlType == ODT_BUTTON) drawDialogButton(item, theme, highContrast, item.CtlID == IDOK);
             else return FALSE;
             return TRUE;
         }
