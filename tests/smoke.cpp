@@ -2089,9 +2089,15 @@ void testTerminalClipboardAndTitle(HWND window, const Config& config) {
         require(!permitted.takeClipboardWrite(), "OSC 52 clipboard reads do not write to the clipboard");
         Terminal prompted(window, 17, config, config.directory);
         TerminalTestAccess::output(prompted, copyRequest);
+        require(!prompted.takeClipboardWrite(), "Default clipboard policy discards OSC 52 writes from unfocused panes");
+        prompted.focus(true);
+        TerminalTestAccess::output(prompted, copyRequest);
         const auto defaultWrite = prompted.takeClipboardWrite();
-        require(defaultWrite && defaultWrite->policy == ClipboardPolicy::Allow,
-                "New sessions default to allowing OSC 52 writes");
+        require(defaultWrite && defaultWrite->policy == ClipboardPolicy::Ask && defaultWrite->text == L"中文",
+                "Default clipboard policy requires approval for OSC 52 writes from the focused pane");
+        TerminalTestAccess::output(prompted, copyRequest);
+        prompted.focus(false);
+        require(!prompted.takeClipboardWrite(), "Losing focus cancels a pending OSC 52 write that requires approval");
         prompted.focus(true);
         TerminalTestAccess::output(prompted, "\x1b]52;c;");
         TerminalTestAccess::output(prompted, "?\x1b\\");
