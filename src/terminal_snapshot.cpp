@@ -15,11 +15,6 @@ constexpr uint32_t MaxPlacements = 4096;
 constexpr uint32_t MaxStrips = 65536;
 constexpr uint32_t MaxSpans = 262144;
 
-void appendNumber(std::vector<uint8_t>& bytes, uint32_t value) {
-    for (unsigned shift = 0; shift < 32; shift += 8)
-        bytes.push_back(static_cast<uint8_t>(value >> shift));
-}
-
 bool takeNumber(std::span<const uint8_t>& bytes, uint32_t& value) {
     if (bytes.size() < sizeof(value)) return false;
     value = 0;
@@ -65,30 +60,98 @@ bool Terminal::snapshotsAvailable() {
     return ghostty_build_info(GHOSTTY_BUILD_INFO_FEATURE_SNAPSHOT, &supported) == GHOSTTY_SUCCESS && supported;
 }
 
-std::vector<uint8_t> Terminal::saveSnapshot() {
-    if (!ready_ || !snapshotsAvailable()) return {};
-    std::lock_guard lock(terminalMutex_);
-    if (snapshotLoading() || snapshotIncomplete_ || snapshotBlocked_ || !terminalGraphics_->atSnapshotBoundary() ||
-        !still::graphics_protocol::data<bool>(terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND)) return {};
+class Terminal::SnapshotSave {
+public:
+    SnapshotSave(TerminalMutex& mutex, const std::atomic_bool& stopping)
+        : mutex_(mutex), interrupt_(mutex.interrupt()), stopping_(stopping) {}
+
+    bool interrupted() const { return stopping_ || mutex_.interrupt() != interrupt_; }
+    size_t size() const { return buffer.bytes.size(); }
+    bool append(std::span<const uint8_t> bytes) {
+        if (interrupted() || bytes.size() > SnapshotFileLimit - size()) return false;
+        const auto length = size() + bytes.size();
+        auto& output = buffer.bytes;
+        if (length > output.capacity()) {
+            const auto old = output.capacity();
+            const auto capacity = std::min(SnapshotFileLimit, std::max({length, size_t{65536}, old + old / 2}));
+            if (!buffer.memory.reserve(capacity)) return false;
+            try {
+                output.reserve(capacity);
+            } catch (...) {
+                buffer.memory.release(capacity);
+                throw;
+            }
+            buffer.memory.release(old);
+            if (!buffer.memory.reserve(output.capacity() - capacity)) return false;
+        }
+        output.insert(output.end(), bytes.begin(), bytes.end());
+        return true;
+    }
+    bool appendNumber(uint32_t value) {
+        const std::array<uint8_t, 4> bytes{static_cast<uint8_t>(value), static_cast<uint8_t>(value >> 8),
+            static_cast<uint8_t>(value >> 16), static_cast<uint8_t>(value >> 24)};
+        return append(bytes);
+    }
+    void store(size_t offset, uint32_t value) { storeNumber(buffer.bytes, offset, value); }
+    void shrink(size_t length) { buffer.bytes.resize(length); }
+    SnapshotBuffer buffer;
+
+private:
+    TerminalMutex& mutex_;
+    const uint64_t interrupt_;
+    const std::atomic_bool& stopping_;
+};
+
+std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
+    if (!ready_ || !snapshotsAvailable()) return std::nullopt;
     try {
-        std::vector<uint8_t> bytes(SnapshotSignature.begin(), SnapshotSignature.end());
-        appendNumber(bytes, 0);
-        const auto vtStart = bytes.size();
-        size_t length = 0;
-        if (ghostty_snapshot_encode_buf(terminal_, nullptr, 0, &length) != GHOSTTY_OUT_OF_SPACE ||
-            !length || length > SnapshotFileLimit - vtStart) return {};
-        bytes.resize(vtStart + length);
-        size_t written = 0;
-        if (ghostty_snapshot_encode_buf(terminal_, bytes.data() + vtStart, length, &written) != GHOSTTY_SUCCESS ||
-            written != length) return {};
-        storeNumber(bytes, SnapshotSignature.size(), static_cast<uint32_t>(length));
-        if (!terminalGraphics_->saveSnapshotImages(terminal_, bytes)) return {};
-        return bytes;
+        for (unsigned attempt = 0; attempt < 4 && !stopping_; ++attempt) {
+            SnapshotSave output(terminalMutex_, stopping_);
+            {
+                std::lock_guard lock(terminalMutex_);
+                encodingSnapshot_ = true;
+                struct Reset {
+                    std::atomic_bool& active;
+                    ~Reset() { active = false; }
+                } reset{encodingSnapshot_};
+                if (snapshotLoading() || snapshotIncomplete_ || snapshotBlocked_ ||
+                    !terminalGraphics_->atSnapshotBoundary() ||
+                    !still::graphics_protocol::data<bool>(terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND))
+                    return std::nullopt;
+                const auto signature = std::span(reinterpret_cast<const uint8_t*>(SnapshotSignature.data()),
+                                                 SnapshotSignature.size());
+                const GhosttyWriter writer{
+                    [](void* context, const uint8_t* data, size_t length) noexcept {
+                        try { return static_cast<SnapshotSave*>(context)->append({data, length}); }
+                        catch (...) { return false; }
+                    },
+                    &output,
+                };
+                if (output.append(signature) && output.appendNumber(0)) {
+                    const auto vtStart = output.size();
+                    if (ghostty_snapshot_encode(terminal_, writer) == GHOSTTY_SUCCESS && output.size() > vtStart) {
+                        output.store(SnapshotSignature.size(), static_cast<uint32_t>(output.size() - vtStart));
+                        if (terminalGraphics_->saveSnapshotImages(terminal_, output))
+                            return std::move(output.buffer);
+                    }
+                }
+            }
+            if (!output.interrupted()) return std::nullopt;
+            // Give the UI operation that interrupted the writer time to acquire the terminal.
+            if (!stopping_ && attempt < 3) Sleep(25);
+        }
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, id_);
-        return {};
     }
+    return std::nullopt;
 }
+
+#ifdef STILL_SMOKE_TESTS
+std::vector<uint8_t> Terminal::saveSnapshot() {
+    auto snapshot = encodeSnapshot();
+    return snapshot ? std::move(snapshot->bytes) : std::vector<uint8_t>{};
+}
+#endif
 
 bool Terminal::openSnapshot(std::vector<uint8_t> bytes, std::wstring name) {
     SnapshotBuffer buffer;
@@ -201,7 +264,10 @@ bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
     snapshotRestore_ = std::move(restore);
     ++gridGeneration_;
     snapshotName_ = std::move(name);
-    status_.clear();
+    {
+        std::lock_guard statusLock(statusMutex_);
+        status_.clear();
+    }
     readOnly_ = true;
     done_ = true;
     return true;
@@ -236,48 +302,45 @@ bool Terminal::loadSnapshotStep() {
     return false;
 }
 
-bool TerminalGraphics::saveSnapshotImages(GhosttyTerminal terminal, std::vector<uint8_t>& bytes) const {
+bool TerminalGraphics::saveSnapshotImages(GhosttyTerminal terminal, Terminal::SnapshotSave& bytes) const {
     const auto screen = still::graphics_protocol::screen(terminal);
     const auto countOffset = bytes.size();
-    if (Terminal::SnapshotFileLimit - bytes.size() < sizeof(uint32_t)) return false;
-    appendNumber(bytes, 0);
+    if (!bytes.appendNumber(0)) return false;
     uint32_t count = 0, totalStrips = 0, totalSpans = 0;
     for (const auto& image : placements_) {
-        if (image.screen != screen || image.strips.empty()) continue;
+        if (image.screen != screen || image.strips.empty() || image.pending || !image.pixels) continue;
         const auto& pixels = *image.pixels;
-        if (++count > MaxPlacements || bytes.size() + pixels.bgra.size() + 8 * sizeof(uint32_t) >
-            Terminal::SnapshotFileLimit) return false;
+        if (++count > MaxPlacements) return false;
         for (const auto value : {image.width, image.height, image.cellWidth, image.cellHeight,
                                  uint32_t{image.sixel}, pixels.width, pixels.height})
-            appendNumber(bytes, value);
-        bytes.insert(bytes.end(), pixels.bgra.begin(), pixels.bgra.end());
+            if (!bytes.appendNumber(value)) return false;
+        if (!bytes.append(pixels.bgra)) return false;
         const auto stripOffset = bytes.size();
-        appendNumber(bytes, 0);
+        if (!bytes.appendNumber(0)) return false;
         uint32_t strips = 0;
         for (const auto& strip : image.strips) {
             GhosttyPointCoordinate point{};
             if (strip.shown.empty() || ghostty_tracked_grid_ref_point(strip.anchor.get(), GHOSTTY_POINT_TAG_SCREEN,
                                                                       &point) != GHOSTTY_SUCCESS) continue;
-            if (++totalStrips > MaxStrips || strip.shown.size() > MaxSpans - totalSpans ||
-                bytes.size() + (5 + 3 * strip.shown.size()) * sizeof(uint32_t) > Terminal::SnapshotFileLimit) return false;
+            if (++totalStrips > MaxStrips || strip.shown.size() > MaxSpans - totalSpans) return false;
             totalSpans += static_cast<uint32_t>(strip.shown.size());
             ++strips;
             for (const auto value : {uint32_t{point.x}, point.y, strip.y, strip.height,
                                      static_cast<uint32_t>(strip.shown.size())})
-                appendNumber(bytes, value);
+                if (!bytes.appendNumber(value)) return false;
             for (const auto& span : strip.shown) {
-                appendNumber(bytes, std::bit_cast<uint32_t>(span.left));
-                appendNumber(bytes, std::bit_cast<uint32_t>(span.right));
-                appendNumber(bytes, span.source);
+                if (!bytes.appendNumber(std::bit_cast<uint32_t>(span.left)) ||
+                    !bytes.appendNumber(std::bit_cast<uint32_t>(span.right)) ||
+                    !bytes.appendNumber(span.source)) return false;
             }
         }
-        if (strips) storeNumber(bytes, stripOffset, strips);
+        if (strips) bytes.store(stripOffset, strips);
         else {
-            bytes.resize(stripOffset - pixels.bgra.size() - 7 * sizeof(uint32_t));
+            bytes.shrink(stripOffset - pixels.bgra.size() - 7 * sizeof(uint32_t));
             --count;
         }
     }
-    storeNumber(bytes, countOffset, count);
+    bytes.store(countOffset, count);
     return true;
 }
 
@@ -294,7 +357,7 @@ bool TerminalGraphics::loadSnapshotImages(GhosttyTerminal terminal, std::span<co
         };
         auto storage = std::make_shared<SnapshotImage>();
         auto pixels = std::shared_ptr<still::RasterImage>(storage, &storage->pixels);
-        Placement image{.id = uint64_t{item} + 1, .screen = screen, .pixels = pixels, .strips = {}, .frames = {}};
+        Placement image{.id = uint64_t{item} + 1, .screen = screen, .pixels = pixels, .strips = {}, .frames = {}, .pending = {}};
         uint32_t sixel = 0;
         if (!takeNumber(bytes, image.width) || !takeNumber(bytes, image.height) ||
             !takeNumber(bytes, image.cellWidth) || !takeNumber(bytes, image.cellHeight) ||

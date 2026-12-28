@@ -28,7 +28,7 @@ extern bool timerFallback;
 void armShutdownDeadline();
 
 struct Pane {
-    std::unique_ptr<Terminal> terminal;
+    std::shared_ptr<Terminal> terminal;
     std::unique_ptr<Pane> first, second;
     RECT area{}, divider{};
     bool stacked = false;
@@ -41,6 +41,7 @@ struct Tab {
     Pane* focus = nullptr;
     UINT_PTR id = 0;
     TerminalProgress progress;
+    mutable std::wstring label;
 };
 
 struct ScrollbarLayout {
@@ -75,7 +76,7 @@ void visitLeaves(Pane& pane, const Visit& visit) {
 struct WindowSessions {
     LaunchOptions initialLaunch_;
     std::vector<Tab> tabs_;
-    std::vector<std::unique_ptr<Terminal>> retired_;
+    std::vector<std::shared_ptr<Terminal>> retired_;
     size_t active_ = 0;
     bool reapFallback_ = false, shutdownWarning_ = false;
 
@@ -216,7 +217,7 @@ private:
     void saveWindowSize() const;
     Pane* focus() { return sessions_.focus(); }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
-    std::unique_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
+    std::shared_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
                                       std::optional<std::wstring> executable = std::nullopt);
     std::unique_ptr<Pane> pane(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
                                       std::optional<std::wstring> executable = std::nullopt);
@@ -295,7 +296,9 @@ private:
     void openTerminalSnapshot();
     HRESULT startSnapshotRead(std::wstring path);
     HRESULT finishSnapshotRead();
-    HRESULT startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes);
+    struct SnapshotWrite;
+    HRESULT startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session);
+    static SnapshotWrite writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes);
     HRESULT startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged);
     HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();

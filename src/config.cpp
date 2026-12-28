@@ -128,13 +128,15 @@ bool isThemeColorKey(std::wstring_view key) {
 
 void applyAppearance(Config& config, const Settings& values) {
     config.lightTheme = _wcsicmp(settingValue(values, L"theme").c_str(), L"still-light") == 0;
-    const ThemeColors light{
-        .background = 0xfafaf8, .foreground = 0x24272d, .cursor = 0x315a95, .cursorText = 0xffffff,
-        .selectionBackground = 0xc6d9f4, .selectionForeground = 0x172b46,
-        .chromeBackground = 0xf2f2ef, .chromeForeground = 0x24272d, .chromeMuted = 0x555b66,
-        .accent = 0x315a95, .border = 0xb9bdc4, .divider = 0xa5abb4, .activePane = 0x315a95,
-        .ansi = {0x24272d, 0xa12633, 0x346020, 0x765400, 0x234e92, 0x773882, 0x006270, 0x535963,
-                 0x626974, 0xbd2534, 0x376d22, 0x805900, 0x265bb0, 0x913b99, 0x006b78, 0x414752},
+    constexpr ThemeColors light{
+        .background = 0xf8f5ef, .foreground = 0x26343d, .cursor = 0x215d54, .cursorText = 0xf9f8f3,
+        .selectionBackground = 0xcfe3da, .selectionForeground = 0x23433d,
+        .chromeBackground = 0xeee9df, .chromeForeground = 0x25323a, .chromeMuted = 0x56636c,
+        .accent = 0x24685d, .border = 0xbcbbb0, .divider = 0xa8aea5, .activePane = 0x24685d,
+        .ansi = {
+            0x273640, 0xa13b43, 0x416542, 0x7a551a, 0x365e8d, 0x754a79, 0x246a69, 0x55636d,
+            0x65717b, 0xb73345, 0x3f6e37, 0x8b5d12, 0x245fa6, 0x863d82, 0x13746e, 0x394954,
+        },
     };
     auto& colors = static_cast<ThemeColors&>(config);
     colors = config.lightTheme ? light : ThemeColors{};

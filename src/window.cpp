@@ -679,9 +679,7 @@ void Window::saveTerminalSnapshot() {
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
         if (destroyed_ || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         if (snapshotWrite_.valid()) return HRESULT_FROM_WIN32(ERROR_BUSY);
-        auto bytes = terminal()->saveSnapshot();
-        if (bytes.empty()) return HRESULT_FROM_WIN32(ERROR_NO_DATA);
-        return startSnapshotWrite(std::move(path), std::move(bytes));
+        return startSnapshotWrite(std::move(path), focus()->terminal);
     };
     const auto result = save();
     if (result == HRESULT_FROM_WIN32(ERROR_BUSY))
@@ -691,15 +689,22 @@ void Window::saveTerminalSnapshot() {
         MessageBoxW(window_, L"Could not save the terminal snapshot.", L"Still Terminal", MB_OK | MB_ICONERROR);
 }
 
-HRESULT Window::startSnapshotWrite(std::wstring path, std::vector<uint8_t> bytes) {
+Window::SnapshotWrite Window::writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes) {
+    std::unique_ptr<StagedFile> staged;
+    const auto status = stageTerminalDownload(path, bytes, staged);
+    if (FAILED(status)) return {status, {}, {}};
+    const auto moved = moveTerminalDownload(*staged, path);
+    if (downloadTargetExists(moved)) return {moved, std::move(path), std::move(staged)};
+    return {moved, {}, {}};
+}
+
+HRESULT Window::startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session) {
     return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
-        [path = std::move(path), bytes = std::move(bytes)]() mutable -> SnapshotWrite {
-            std::unique_ptr<StagedFile> staged;
-            const auto status = stageTerminalDownload(path, bytes, staged);
-            if (FAILED(status)) return {status, {}, {}};
-            const auto moved = moveTerminalDownload(*staged, path);
-            if (downloadTargetExists(moved)) return {moved, std::move(path), std::move(staged)};
-            return {moved, {}, {}};
+        [path = std::move(path), session = std::move(session)]() mutable -> SnapshotWrite {
+            auto snapshot = session->encodeSnapshot();
+            session.reset();
+            if (!snapshot) return {HRESULT_FROM_WIN32(ERROR_NO_DATA), {}, {}};
+            return writeSnapshotFile(std::move(path), snapshot->bytes);
         });
 }
 

@@ -201,6 +201,8 @@ bool testInlineCompositing(HWND hwnd, Graphics& graphics, uint32_t background, u
     TerminalTestAccess::output(left, "\x1b[?25l\x1b[?80h\x1bP0;1q\"1;1;100;6#1;2;100;0;0!100~\x1b\\");
     TerminalTestAccess::output(right, "\x1b[?25l\x1b]1337;File=inline=1;width=100%;height=1;"
         "preserveAspectRatio=0;doNotMoveCursor=1:R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07");
+    const auto deadline = GetTickCount64() + 5000;
+    while (right.frame().images().empty() && GetTickCount64() < deadline) Sleep(10);
     if (left.frame().images().empty() || right.frame().images().empty()) return false;
     const auto paint = [&](int divider) {
         const auto width = cellWidth * 5;
@@ -1815,18 +1817,34 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             } cleanup{path};
             auto source = window.newTerminal(config.directory, Shell::Cmd, nullptr);
             TerminalTestAccess::output(*source, "a中bXYZ\r\nc語dUVW\r\nthird row for the former recovery button");
-            auto bytes = source->saveSnapshot();
-            if (bytes.empty() || FAILED(window.startSnapshotWrite(path, std::move(bytes))) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
-                FAILED(window.finishSnapshotWrite())) return false;
-            if (FAILED(window.startSnapshotWrite(path, {0})) ||
+            const auto peerPath = path + L".peer.stillsnapshot";
+            const RemoveFixture peerCleanup{peerPath};
+            const auto peerWindow = createWindow(options, config);
+            if (!peerWindow) return false;
+            auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
+            peer.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
+            auto peerSource = peer.newTerminal(config.directory, Shell::Cmd, nullptr);
+            TerminalTestAccess::output(*peerSource, "Snapshot in a second window");
+            const bool savedBoth = SUCCEEDED(window.startSnapshotWrite(path, source)) &&
+                SUCCEEDED(peer.startSnapshotWrite(peerPath, peerSource)) &&
+                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                peer.snapshotWrite_.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                SUCCEEDED(window.finishSnapshotWrite()) && SUCCEEDED(peer.finishSnapshotWrite());
+            SendMessageW(peerWindow, WM_CLOSE, 0, 0);
+            const auto peerDeadline = GetTickCount64() + 3000;
+            while (IsWindow(peerWindow) && GetTickCount64() < peerDeadline) {
+                Window::maintainWindows();
+                Sleep(10);
+            }
+            if (!require(savedBoth && !IsWindow(peerWindow), "Two windows save snapshots independently")) return false;
+            if (FAILED(window.startSnapshotWrite(path, source)) ||
                 window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
             {
                 auto collision = window.snapshotWrite_.get();
                 if (!downloadTargetExists(collision.status) || !collision.staged) return false;
                 // Closing the staged result without approval leaves the original file available to open.
             }
-            if (FAILED(window.startSnapshotWrite(path, source->saveSnapshot())) ||
+            if (FAILED(window.startSnapshotWrite(path, source)) ||
                 window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
             auto approved = window.snapshotWrite_.get();
             if (!downloadTargetExists(approved.status) || !approved.staged ||
@@ -2076,7 +2094,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             auto bar = window.scrollbarLayout(*window.focus());
             if (IsRectEmpty(&bar.thumb) || bar.thumb.bottom != bar.track.bottom) return false;
             const auto testScrollbarColors = [&] {
-                constexpr uint32_t background = 0x15171b, foreground = 0xe2e4e9;
+                const auto background = window.config_.background, foreground = window.config_.foreground;
                 Frame colors;
                 colors.background = background;
                 colors.foreground = foreground;
@@ -2116,7 +2134,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
                 return false;
             const auto testHeaderColors = [&] {
-                constexpr uint32_t background = 0x15171b, foreground = 0xe2e4e9;
+                const auto background = window.config_.chromeBackground, foreground = window.config_.chromeForeground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
                 const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
@@ -2541,8 +2559,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 window.highContrast_ = contrast;
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
                                                 reinterpret_cast<LPARAM>(window.searchInput_));
-                const auto background = contrast ? GetSysColor(COLOR_WINDOW) : winColor(window.config_.background);
-                const auto foreground = contrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(window.config_.foreground);
+                const auto background = contrast ? GetSysColor(COLOR_WINDOW) : winColor(window.config_.chromeBackground);
+                const auto foreground = contrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(window.config_.chromeForeground);
                 matches &= brush == reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH)) &&
                            GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&
                            GetTextColor(dc) == foreground;

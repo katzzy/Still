@@ -1,5 +1,6 @@
 #include "window.h"
 #include "diagnostics.h"
+#include "inline_media.h"
 #include "terminal_runtime.h"
 
 #include <shellapi.h>
@@ -51,6 +52,7 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
 
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
     const std::wstring_view command(arguments);
+    if (command.starts_with(ImageWorkerArgument)) return runImageWorker(command.substr(ImageWorkerArgument.size()));
     if (command == L"--installer-detect-shells") {
         const auto config = readInstallerShellConfig();
         // The installer uses the low bits for BuiltinShells and 0x100 to recognize a valid result.

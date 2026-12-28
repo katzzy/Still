@@ -97,6 +97,24 @@ enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
+    class SnapshotSave;
+    class TerminalMutex {
+    public:
+        void lock() {
+            if (GetCurrentThreadId() == owner_) {
+                if (mutex_.try_lock()) return;
+                ++interrupt_;
+            }
+            mutex_.lock();
+        }
+        bool try_lock() { return mutex_.try_lock(); }
+        void unlock() { mutex_.unlock(); }
+        uint64_t interrupt() const { return interrupt_.load(); }
+    private:
+        const DWORD owner_ = GetCurrentThreadId();
+        std::atomic_uint64_t interrupt_{0};
+        std::mutex mutex_;
+    };
     struct SnapshotRestore;
     class SnapshotMemory {
     public:
@@ -133,7 +151,11 @@ public:
     static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
     static constexpr size_t SnapshotProcessLimit = 768 * 1024 * 1024;
     static bool snapshotsAvailable();
+    bool encodingSnapshot() const { return encodingSnapshot_; }
+    std::optional<SnapshotBuffer> encodeSnapshot();
+#ifdef STILL_SMOKE_TESTS
     std::vector<uint8_t> saveSnapshot();
+#endif
     bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
     static std::optional<SnapshotBuffer> allocateSnapshotBuffer(size_t length);
     static PreparedSnapshot prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status);
@@ -295,7 +317,9 @@ private:
     std::wstring status_;
     // Protects the live VT, sizing and session metadata shared with the workers.
     // When both VT and render state are needed, acquire terminalMutex_ before snapshotMutex_.
-    std::mutex terminalMutex_;
+    TerminalMutex terminalMutex_;
+    std::atomic_bool encodingSnapshot_{false};
+    std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
     std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;

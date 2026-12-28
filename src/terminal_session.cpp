@@ -490,6 +490,7 @@ void Terminal::run() {
     if (started) try {
         {
             std::lock_guard lock(terminalMutex_);
+            std::lock_guard statusLock(statusMutex_);
             status_.clear();
         }
         notify();

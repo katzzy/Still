@@ -165,6 +165,9 @@ void Window::graphicsFailure() {
 }
 
 std::wstring Window::tabLabel(const Tab& tab) const {
+    bool encoding = false;
+    visitLeaves(*tab.root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
+    if (encoding) return tab.label;
     auto* source = tab.focus->terminal.get();
     auto summary = source->programSummary();
     visitLeaves(*tab.root, [&](Pane& pane) {
@@ -176,8 +179,8 @@ std::wstring Window::tabLabel(const Tab& tab) const {
         }
     });
     auto title = source->title();
-    if (summary.label.empty()) return title;
-    return summary.label + L" · " + title;
+    tab.label = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
+    return tab.label;
 }
 
 void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
@@ -320,14 +323,14 @@ void Window::paint(HDC dc) {
     GetClientRect(window_, &client);
     if (IsRectEmpty(&client)) return;
     const auto paintFallback = [&] {
-        HBRUSH brush = CreateSolidBrush(winColor(config_.background));
+        HBRUSH brush = CreateSolidBrush(highContrast_ ? GetSysColor(COLOR_WINDOW) : winColor(config_.background));
         if (brush) {
             FillRect(dc, &client, brush);
             DeleteObject(brush);
         }
         if (graphicsFailures_ >= 3) {
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(232, 234, 239));
+            SetTextColor(dc, highContrast_ ? GetSysColor(COLOR_WINDOWTEXT) : winColor(config_.foreground));
             constexpr wchar_t error[] = L"Graphics unavailable. Still Terminal is retrying.";
             TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
         }

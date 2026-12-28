@@ -23,7 +23,8 @@ std::pair<unsigned, unsigned> TerminalGraphics::horizontalBounds(unsigned column
 }
 
 void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height,
-                             bool sixel, bool keepCursor, still::AnimatedRaster animation) {
+                             bool sixel, bool keepCursor, still::AnimatedRaster animation,
+                             std::unique_ptr<PendingImage> pending) {
     const auto& size = session.appliedSize_;
     if (!size.width || !size.height || !width || !height) return;
     auto terminal = session.terminal_;
@@ -32,23 +33,15 @@ void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32
     if (x >= size.columns || y >= size.rows) return;
     const auto right = horizontalBounds(x, size.columns).second;
     const auto widthClipped = std::min(width, (right - x) * size.width);
+    const auto cursorWidth = pending && !pending->width ? std::min(widthClipped, size.width) : widthClipped;
     prune(terminal);
     auto space = image.bgra.size();
     for (const auto& frame : animation.frames) space += frame.image.bgra.size();
-    if (!reserveImages(terminal, space)) return;
+    if (!reserveImages(terminal, space, true)) return;
     Placement placement{.id = ++nextImage_, .screen = screen(terminal), .width = width, .height = height,
-                        .cellWidth = size.width, .cellHeight = size.height,
-                        .sixel = sixel, .pixels = std::make_shared<still::RasterImage>(std::move(image)),
-                        .strips = {}, .bytes = space, .frames = {}};
-    if (animation.frames.size() > 1) {
-        placement.loops = animation.loops;
-        placement.frames.reserve(animation.frames.size());
-        placement.frames.push_back({placement.pixels, animation.frames.front().delay});
-        for (size_t i = 1; i < animation.frames.size(); ++i) {
-            auto& frame = animation.frames[i];
-            placement.frames.push_back({std::make_shared<still::RasterImage>(std::move(frame.image)), frame.delay});
-        }
-    }
+                        .cellWidth = size.width, .cellHeight = size.height, .sixel = sixel,
+                        .pixels = {}, .strips = {}, .bytes = space, .frames = {}, .pending = std::move(pending)};
+    if (!placement.pending) setPlacementPixels(placement, std::move(image), std::move(animation));
     const auto rows = (height + size.height - 1) / size.height;
     const auto bottom = bottomMargin_ && y < bottomMargin_ && y >= topMargin_
         ? std::min<unsigned>(bottomMargin_, size.rows) : size.rows;
@@ -69,11 +62,70 @@ void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32
     }
     if (!keepCursor) {
         if (sixel && !cursorRight_) feed(terminal, "\x1b" "D");
-        else feed(terminal, "\x1b[" + std::to_string((widthClipped + size.width - 1) / size.width) + "C");
+        else feed(terminal, "\x1b[" + std::to_string((cursorWidth + size.width - 1) / size.width) + "C");
     }
     if (placement.strips.empty()) return;
     placementBytes_ += placement.bytes;
     placements_.push_back(std::move(placement));
+}
+
+void TerminalGraphics::setPlacementPixels(Placement& placement, still::RasterImage image,
+                                           still::AnimatedRaster animation) {
+    placement.pixels = std::make_shared<still::RasterImage>(std::move(image));
+    if (animation.frames.size() <= 1) return;
+    placement.loops = animation.loops;
+    placement.frames.reserve(animation.frames.size());
+    placement.frames.push_back({placement.pixels, animation.frames.front().delay});
+    for (size_t i = 1; i < animation.frames.size(); ++i) {
+        auto& frame = animation.frames[i];
+        placement.frames.push_back({std::make_shared<still::RasterImage>(std::move(frame.image)), frame.delay});
+    }
+}
+
+void TerminalGraphics::finishInlineImage(Placement& placement, still::AnimatedRaster animation) {
+    if (animation.frames.empty()) {
+        placement.strips.clear();
+        return;
+    }
+    auto image = std::move(animation.frames.front().image);
+    const auto [width, height] = inlineSize(*placement.pending, image);
+    placement.width = std::min(width, placement.width);
+    placement.height = std::min(height, placement.height);
+    std::erase_if(placement.strips, [&](Strip& strip) {
+        if (strip.y >= placement.height) return true;
+        strip.height = std::min(strip.height, placement.height - strip.y);
+        std::erase_if(strip.shown, [&](Strip::Span& span) {
+            if (span.source >= placement.width) return true;
+            span.right = span.left + std::min(span.right - span.left, static_cast<int32_t>(placement.width - span.source));
+            return false;
+        });
+        return strip.shown.empty();
+    });
+    if (placement.strips.empty()) return;
+    auto space = image.bgra.size();
+    for (const auto& frame : animation.frames) space += frame.image.bgra.size();
+    setPlacementPixels(placement, std::move(image), std::move(animation));
+    placement.bytes = space;
+}
+
+void TerminalGraphics::completeInlineImages(GhosttyTerminal terminal) {
+    bool changed = false;
+    for (auto& placement : placements_) {
+        if (!placement.pending ||
+            placement.pending->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+        try {
+            finishInlineImage(placement, placement.pending->result.get());
+            placementBytes_ += placement.bytes;
+        } catch (...) {
+            placement.strips.clear();
+            diagnoseException(DiagnosticOperation::DecodeInlineMedia);
+        }
+        placement.pending.reset();
+        changed = true;
+    }
+    if (!changed) return;
+    prune(terminal);
+    if (!placements_.empty()) reserveImages(terminal, 0);
 }
 
 void TerminalGraphics::writeText(Terminal& session, std::string_view text) {
@@ -232,7 +284,7 @@ void TerminalGraphics::prune(GhosttyTerminal terminal) {
     });
 }
 
-bool TerminalGraphics::reserveImages(GhosttyTerminal terminal, size_t requestedBytes) {
+bool TerminalGraphics::reserveImages(GhosttyTerminal terminal, size_t requestedBytes, bool adding) {
     constexpr size_t MaxPlacements = 256;
     constexpr auto StoredImageBudget = 2 * still::ImageBytesPerSession;
     GhosttyTerminalMemoryUsage usage{};
@@ -240,7 +292,7 @@ bool TerminalGraphics::reserveImages(GhosttyTerminal terminal, size_t requestedB
     ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_MEMORY_USAGE, &usage);
     const auto kitty = usage.primary_image_bytes + usage.alternate_image_bytes;
     const auto fits = [&] {
-        return placements_.size() + (requestedBytes != 0) <= MaxPlacements &&
+        return placements_.size() + adding <= MaxPlacements &&
                placementBytes_ + requestedBytes <= still::ImageBytesPerSession &&
                placementBytes_ + requestedBytes + kitty <= StoredImageBudget;
     };
@@ -252,9 +304,14 @@ bool TerminalGraphics::reserveImages(GhosttyTerminal terminal, size_t requestedB
 }
 
 uint64_t TerminalGraphics::advance(GhosttyTerminal terminal, uint64_t now) {
+    completeInlineImages(terminal);
     uint64_t deadline = 0;
     const auto active = screen(terminal);
     for (auto& placement : placements_) {
+        if (placement.pending) {
+            if (!deadline || deadline > now + 16) deadline = now + 16;
+            continue;
+        }
         if (placement.screen != active || placement.frames.empty()) continue;
         if (placement.deadline && now >= placement.deadline) {
             if (placement.current + 1 < placement.frames.size()) ++placement.current;
@@ -285,7 +342,7 @@ void TerminalGraphics::capture(Terminal& session, std::vector<Frame::Image>& ima
     prune(terminal);
     if (!placements_.empty()) reserveImages(terminal, 0);
     for (const auto& placement : placements_) {
-        if (placement.screen != active) continue;
+        if (placement.screen != active || !placement.pixels || placement.pending) continue;
         const auto& pixels = placement.pixels;
         for (const auto& strip : placement.strips) {
             GhosttyPointCoordinate position{};

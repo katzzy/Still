@@ -689,7 +689,10 @@ bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
 void Terminal::finish(std::wstring status, RecoveryAction recovery) {
     {
         std::lock_guard lock(terminalMutex_);
-        status_ = std::move(status);
+        {
+            std::lock_guard statusLock(statusMutex_);
+            status_ = std::move(status);
+        }
         recovery_ = recovery;
         settleProgramStatusLocked();
     }
@@ -983,7 +986,7 @@ std::wstring Terminal::retryDirectory() {
 }
 
 std::wstring Terminal::status() {
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(statusMutex_);
     if (!ready_) return L"Could not initialize the terminal.";
     if (ioFailed_ && done_) {
         if (const auto error = readError_.load())
@@ -1015,7 +1018,7 @@ void Terminal::applyTerminalColors(const ThemeColors& colors, bool initial) noex
     set(GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, colors.foreground, terminalColors_.foreground);
     set(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, colors.background, terminalColors_.background);
     set(GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, colors.cursor, terminalColors_.cursor);
-    if (colors.ansi != terminalColors_.ansi) {
+    if (initial || colors.ansi != terminalColors_.ansi) {
         std::array<GhosttyColorRgb, 256> palette{};
         ghostty_color_palette_default(palette.data());
         for (size_t index = 0; index < colors.ansi.size(); ++index)

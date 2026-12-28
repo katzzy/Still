@@ -1,7 +1,12 @@
 #include "inline_media.h"
 #include "diagnostics.h"
+#include "kitty_image.h"
+#include "terminal_vt.h"
+#include "win32_resource.h"
 
 #include <algorithm>
+#include <array>
+#include <cwchar>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -71,8 +76,6 @@ RasterImage videoFrame(IMFSample* sample, UINT width, UINT height, UINT outputWi
         }
     }
     return image;
-}
-
 }
 
 RasterImage decodePdf(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled, std::uintptr_t session) {
@@ -216,6 +219,206 @@ AnimatedRaster decodeVideo(std::span<const uint8_t> bytes, const std::atomic_boo
         last = timestamp;
     }
     return result;
+}
+
+enum class ImageOperation : uint32_t { Media, File };
+
+struct ImageExchange {
+    static constexpr size_t Capacity = ImageBytesPerSession + 8192;
+    ImageOperation operation;
+    uint32_t inputSize, offset, size, temporary;
+    uint32_t outputSize;
+    std::array<uint8_t, Capacity> bytes;
+};
+
+struct MappedImage {
+    ImageExchange* data;
+    ~MappedImage() { if (data) UnmapViewOfFile(data); }
+};
+
+struct WorkerAttributes {
+    std::vector<std::byte> storage;
+    LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
+    ~WorkerAttributes() { if (list) DeleteProcThreadAttributeList(list); }
+
+    bool initialize(HANDLE& mapping, HANDLE& job) {
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 2, 0, &bytes);
+        if (!bytes) return false;
+        storage.resize(bytes);
+        auto* attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+        if (!InitializeProcThreadAttributeList(attributes, 2, 0, &bytes)) return false;
+        list = attributes;
+        return UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                         &mapping, sizeof(mapping), nullptr, nullptr) &&
+               UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                                         &job, sizeof(job), nullptr, nullptr);
+    }
+};
+
+std::vector<uint8_t> runImageProcess(ImageOperation operation, std::span<const uint8_t> input,
+                                     uint32_t offset, uint32_t size, bool temporary,
+                                     const std::atomic_bool& cancelled, std::uintptr_t session) {
+    if (cancelled || input.empty() || input.size() > ImageBytesPerSession) return {};
+    const auto failure = [session](DWORD error) -> std::vector<uint8_t> {
+        diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, error, session);
+        return {};
+    };
+    const Win32Handle job(CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation, &limits, sizeof(limits)))
+        return failure(GetLastError());
+    SECURITY_ATTRIBUTES security{sizeof(security), nullptr, TRUE};
+    const Win32Handle mapping(CreateFileMappingW(INVALID_HANDLE_VALUE, &security, PAGE_READWRITE, 0,
+                                                  sizeof(ImageExchange), nullptr));
+    if (!mapping) return failure(GetLastError());
+    const MappedImage view{static_cast<ImageExchange*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0,
+                                                                      sizeof(ImageExchange)))};
+    if (!view.data) return failure(GetLastError());
+    auto& exchange = *view.data;
+    exchange.operation = operation;
+    exchange.inputSize = static_cast<uint32_t>(input.size());
+    exchange.offset = offset;
+    exchange.size = size;
+    exchange.temporary = temporary;
+    std::ranges::copy(input, exchange.bytes.begin());
+
+    std::wstring executable(32768, L'\0');
+    const auto length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length == executable.size()) return failure(GetLastError());
+    executable.resize(length);
+    auto command = L"\"" + executable + L"\" " + std::wstring(ImageWorkerArgument) +
+        std::to_wstring(reinterpret_cast<uintptr_t>(mapping.get()));
+    auto inherited = mapping.get(), jobHandle = job.get();
+    WorkerAttributes attributes;
+    if (!attributes.initialize(inherited, jobHandle)) return failure(GetLastError());
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.lpAttributeList = attributes.list;
+    PROCESS_INFORMATION child{};
+    if (cancelled) return {};
+    if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
+                        CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
+                        &startup.StartupInfo, &child)) return failure(GetLastError());
+    const Win32Handle process(child.hProcess), thread(child.hThread);
+    DWORD timeout = operation == ImageOperation::Media ? 10000 : 1000;
+#ifdef STILL_SMOKE_TESTS
+    if (GetEnvironmentVariableW(L"STILL_TEST_STALLED_IMAGE_WORKER", nullptr, 0)) timeout = 500;
+#endif
+    const auto deadline = GetTickCount64() + timeout;
+    while (!cancelled) {
+        const auto result = WaitForSingleObject(process.get(), 10);
+        if (result == WAIT_OBJECT_0) {
+            DWORD code = 0;
+            if (!GetExitCodeProcess(process.get(), &code) || code || exchange.outputSize > exchange.bytes.size()) return {};
+            return {exchange.bytes.begin(), exchange.bytes.begin() + exchange.outputSize};
+        }
+        if (result != WAIT_TIMEOUT) return failure(GetLastError());
+        if (GetTickCount64() >= deadline) return failure(ERROR_TIMEOUT);
+    }
+    // Closing the job also terminates a worker inside an unresponsive system decoder.
+    return {};
+}
+
+bool writeValue(std::span<uint8_t>& output, uint32_t value) {
+    if (output.size() < sizeof(value)) return false;
+    std::memcpy(output.data(), &value, sizeof(value));
+    output = output.subspan(sizeof(value));
+    return true;
+}
+
+bool readValue(std::span<const uint8_t>& input, uint32_t& value) {
+    if (input.size() < sizeof(value)) return false;
+    std::memcpy(&value, input.data(), sizeof(value));
+    input = input.subspan(sizeof(value));
+    return true;
+}
+
+AnimatedRaster decodeMedia(std::span<const uint8_t> input) {
+    const std::atomic_bool cancelled{false};
+    const auto signature = still::view({input.data(), input.size()});
+    if (signature.starts_with("GIF")) {
+        auto gif = decodeAnimation(input);
+        if (!gif.frames.empty()) return gif;
+    }
+    auto image = signature.starts_with("%PDF-") ? decodePdf(input, cancelled, 0) : decodeRaster(input);
+    if (image.bgra.empty()) return decodeVideo(input, cancelled);
+    AnimatedRaster result;
+    result.frames.push_back({std::move(image), 0});
+    return result;
+}
+
+}
+
+int runImageWorker(std::wstring_view argument) noexcept try {
+    const std::wstring text(argument);
+    wchar_t* end = nullptr;
+    const auto handle = std::wcstoull(text.c_str(), &end, 10);
+    if (!handle || end != text.c_str() + text.size()) return 1;
+    const Win32Handle mapping(reinterpret_cast<HANDLE>(handle));
+    const MappedImage view{static_cast<ImageExchange*>(MapViewOfFile(mapping.get(), FILE_MAP_WRITE, 0, 0,
+                                                                      sizeof(ImageExchange)))};
+    if (!view.data) return 1;
+    auto& exchange = *view.data;
+    if (!exchange.inputSize || exchange.inputSize > ImageBytesPerSession) return 1;
+#ifdef STILL_SMOKE_TESTS
+    if (GetEnvironmentVariableW(L"STILL_TEST_STALLED_IMAGE_WORKER", nullptr, 0)) Sleep(30000);
+#endif
+    const auto input = std::span<const uint8_t>(exchange.bytes).first(exchange.inputSize);
+    if (exchange.operation == ImageOperation::File) {
+        const std::atomic_bool cancelled{false};
+        const auto file = readKittyImage(still::view({input.data(), input.size()}), exchange.offset, exchange.size,
+                                          exchange.temporary != 0, cancelled);
+        std::ranges::copy(file, exchange.bytes.begin());
+        exchange.outputSize = static_cast<uint32_t>(file.size());
+        return 0;
+    }
+    if (exchange.operation != ImageOperation::Media) return 1;
+    const auto decoded = decodeMedia(input);
+    if (decoded.frames.empty() || decoded.frames.size() > 512) return 1;
+    std::span<uint8_t> output(exchange.bytes);
+    if (!writeValue(output, decoded.loops) || !writeValue(output, static_cast<uint32_t>(decoded.frames.size())))
+        return 1;
+    for (const auto& frame : decoded.frames) {
+        const auto& image = frame.image;
+        if (!writeValue(output, image.width) || !writeValue(output, image.height) ||
+            !writeValue(output, frame.delay) || output.size() < image.bgra.size()) return 1;
+        std::ranges::copy(image.bgra, output.begin());
+        output = output.subspan(image.bgra.size());
+    }
+    exchange.outputSize = static_cast<uint32_t>(exchange.bytes.size() - output.size());
+    return 0;
+} catch (...) {
+    return 1;
+}
+
+AnimatedRaster decodeInlineMedia(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled,
+                                 std::uintptr_t session) {
+    const auto data = runImageProcess(ImageOperation::Media, bytes, 0, 0, false, cancelled, session);
+    std::span<const uint8_t> input(data);
+    AnimatedRaster result;
+    uint32_t count = 0;
+    if (!readValue(input, result.loops) || !readValue(input, count) || count > 512) return {};
+    result.frames.reserve(count);
+    size_t remaining = ImageBytesPerSession;
+    for (uint32_t i = 0; i < count; ++i) {
+        auto& frame = result.frames.emplace_back();
+        auto& image = frame.image;
+        if (!readValue(input, image.width) || !readValue(input, image.height) || !readValue(input, frame.delay) ||
+            !image.width || !image.height || image.width > 8192 || image.height > 8192) return {};
+        const auto length = size_t{image.width} * image.height * 4;
+        if (length > input.size() || length > remaining) return {};
+        image.bgra.assign(input.begin(), input.begin() + length);
+        input = input.subspan(length);
+        remaining -= length;
+    }
+    return input.empty() ? std::move(result) : AnimatedRaster{};
+}
+
+std::vector<uint8_t> readInlineImageFile(std::span<const uint8_t> path, uint32_t offset, uint32_t size,
+                                         bool temporary, const std::atomic_bool& cancelled, std::uintptr_t session) {
+    return runImageProcess(ImageOperation::File, path, offset, size, temporary, cancelled, session);
 }
 
 }
