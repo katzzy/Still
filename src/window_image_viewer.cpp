@@ -63,6 +63,8 @@ private:
         }
         for (const auto id : {IDC_IMAGE_FIT, IDC_IMAGE_ACTUAL, IDCANCEL}) styleChromeButton(GetDlgItem(dialog_, id));
         setDialogIcon(dialog_);
+        chrome_.attach(dialog_, config_, highContrast_);
+        styleChromeLabel(GetDlgItem(dialog_, IDC_IMAGE_STATUS));
         updateTheme();
         arrange();
         if (!path_.empty()) {
@@ -76,16 +78,10 @@ private:
     }
 
     void updateTheme() {
-        background_ = color(0, COLOR_WINDOW);
-        const bool dark = !highContrast_ && (299 * GetRValue(background_) + 587 * GetGValue(background_) +
-                                             114 * GetBValue(background_)) < 128000;
-        setDialogCaptionColors(dialog_, dark, highContrast_ ? DWMWA_COLOR_DEFAULT : color(3, COLOR_WINDOW),
-                               highContrast_ ? DWMWA_COLOR_DEFAULT : color(100, COLOR_WINDOWTEXT));
+        palette_ = ChromePalette(config_, highContrast_);
+        background_ = winColor(palette_.window);
+        chrome_.update(config_, highContrast_);
         RedrawWindow(dialog_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
-    }
-
-    COLORREF color(unsigned amount, int system) const {
-        return highContrast_ ? GetSysColor(system) : winColor(blend(config_.chromeBackground, config_.chromeForeground, amount));
     }
 
     int scale(int dip) const { return MulDiv(dip, GetDpiForWindow(dialog_), 96); }
@@ -97,7 +93,8 @@ private:
         const LONG footer = std::max(0L, client.bottom - scale(FooterHeight));
         const LONG top = footer + (client.bottom - footer - height) / 2;
         const auto close = std::max(inset, static_cast<int>(client.right) - button - inset);
-        MoveWindow(canvas_, 0, 0, client.right, footer, TRUE);
+        const int caption = chrome_.height();
+        MoveWindow(canvas_, 0, caption, client.right, std::max(0L, footer - caption), TRUE);
         MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_FIT), inset, top, button, height, TRUE);
         MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_ACTUAL), inset + button + gap, top, button, height, TRUE);
         const int status = 2 * (inset + button) + gap;
@@ -193,7 +190,7 @@ private:
 
     INT_PTR message(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (message) {
-        case WM_SIZE: if (canvas_) { arrange(); refresh(); } return TRUE;
+        case WM_SIZE: if (canvas_ && wparam != SIZE_MINIMIZED) { arrange(); refresh(); } return TRUE;
         case WM_DPICHANGED:
             PostMessageW(dialog_, ArrangeForDpi, 0, 0);
             break;
@@ -223,22 +220,22 @@ private:
             const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
             RECT client{};
             GetClientRect(dialog_, &client);
-            SetDCBrushColor(dc, color(3, COLOR_WINDOW));
+            SetDCBrushColor(dc, winColor(palette_.panel));
             FillRect(dc, &client, brush);
             client.top = std::max(0L, client.bottom - scale(FooterHeight));
             client.bottom = client.top + 1;
-            SetDCBrushColor(dc, color(18, COLOR_WINDOWTEXT));
+            SetDCBrushColor(dc, winColor(palette_.edge));
             FillRect(dc, &client, brush);
             return TRUE;
         }
         case WM_DRAWITEM:
-            drawDialogButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam), config_, highContrast_, false);
+            drawDialogButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam), palette_, false);
             return TRUE;
         case WM_CTLCOLORSTATIC: {
             const auto dc = reinterpret_cast<HDC>(wparam);
-            SetTextColor(dc, color(image_ ? 78 : 100, COLOR_WINDOWTEXT));
-            SetBkColor(dc, color(3, COLOR_WINDOW));
-            SetDCBrushColor(dc, color(3, COLOR_WINDOW));
+            SetTextColor(dc, winColor(image_ ? palette_.muted : palette_.ink));
+            SetBkColor(dc, winColor(palette_.panel));
+            SetDCBrushColor(dc, winColor(palette_.panel));
             return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
         }
         case WM_MOUSEWHEEL:
@@ -301,6 +298,8 @@ private:
     }
 
     Config config_;
+    ChromePalette palette_;
+    DialogChrome chrome_;
     ViewerImage image_;
     std::wstring path_;
     std::future<ViewerImage> loading_;
