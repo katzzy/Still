@@ -2,10 +2,12 @@
 
 #include "terminal.h"
 #include "terminal_graphics.h"
+#include "inline_media.h"
 #include "terminal_graphics_util.h"
 #include "terminal_runtime.h"
 
 #include <wincrypt.h>
+#include <psapi.h>
 #include <algorithm>
 #include <cctype>
 #include <charconv>
@@ -21,16 +23,9 @@
 #include <cstring>
 
 struct TerminalTestAccess {
-    using ImageJobStatus = TerminalGraphics::ImageJobStatus;
     static void output(Terminal& terminal, std::string_view text) {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(text.data()), text.size());
     }
-    template<class Work>
-    static auto imageJob(Terminal& terminal, Work work) {
-        std::unique_lock lock(terminal.terminalMutex_);
-        return TerminalGraphics::runImageJob(terminal, lock, std::move(work));
-    }
-    static unsigned activeImageJobs() { return TerminalGraphics::imageJobs_.load(); }
     static uint64_t historyRows(Terminal& terminal) {
         uint64_t rows = 0;
         ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
@@ -655,6 +650,7 @@ void testGraphicsTransport(HWND window, const Config& config, const std::filesys
     waitUntil([&] { return probe.finished() || screen(probe).find(L"STILL_GRAPHICS_READY") != std::wstring::npos; },
               "Graphics probe emits queries and images");
     require(!probe.finished(), "Graphics probe waits for terminal replies");
+    waitUntil([&] { return probe.frame().images().size() == 2; }, "Both ConPTY image protocols reach the frame");
     const auto images = probe.frame().images();
     require(images.size() == 2 && images[0].pixels->bgra == std::vector<uint8_t>{0, 0, 255, 255} &&
             images[1].row == 1 && images[1].width == 8 && images[1].height == 8,
@@ -683,53 +679,30 @@ void testGraphicsTransport(HWND window, const Config& config, const std::filesys
 }
 
 void testSlowImageJobs(HWND window, const Config& config) {
-    Terminal term(window, 10, config, L"");
-    enum class End { Resize, Timeout, Stop };
-    for (auto end : {End::Resize, End::Timeout, End::Stop}) {
-        struct Fixture {
-            std::atomic_bool entered{false}, released{false}, finished{false};
-        };
-        auto fixture = std::make_shared<Fixture>();
-        struct ReleaseFixture {
-            Fixture& fixture;
-            ~ReleaseFixture() { fixture.released = true; }
-        } releaseFixture{*fixture};
-        auto job = std::async(std::launch::async, [&term, fixture, end] {
-            return TerminalTestAccess::imageJob(term, [fixture, end](const std::atomic_bool& cancelled) {
-                fixture->entered = true;
-                while (!fixture->released && (end != End::Stop || !cancelled)) Sleep(1);
-                fixture->finished = true;
-                return std::vector<uint8_t>{42};
-            });
-        });
-        waitUntil([&] { return fixture->entered.load(); }, "Slow image work has reached its blocking call");
-        const auto start = GetTickCount64();
-        term.frame();
-        require(term.key(GHOSTTY_KEY_A, 0, GHOSTTY_KEY_ACTION_PRESS, "a") == PasteResult::Queued,
-                "The window can use the terminal while the image worker is blocked");
-        if (end == End::Stop) term.stop();
-        if (end == End::Resize)
-            require(TerminalTestAccess::resizeGrid(term, 40, 8), "Resize while image work is active");
-        require(GetTickCount64() - start < 1000, "A slow image job does not hold the terminal lock");
-        const auto wait = std::chrono::seconds(end == End::Timeout ? 5 : 1);
-        require(job.wait_for(wait) == std::future_status::ready,
-                "Invalidated image work releases the reader without waiting for the decoder");
-        const auto [status, bytes] = job.get();
-        require(bytes.empty() && status == (end == End::Timeout ? TerminalTestAccess::ImageJobStatus::TimedOut :
-                                                                TerminalTestAccess::ImageJobStatus::Cancelled),
-                "Image jobs cannot commit after resize, timeout or session stop");
-        if (end != End::Stop) {
-            require(!fixture->finished && TerminalTestAccess::activeImageJobs() == 1,
-                    "A noncooperative decoder keeps its slot until the native call returns");
-            TerminalTestAccess::output(term, end == End::Timeout ? "MEDIA_TIMEOUT" : "MEDIA_RESIZE");
-            const auto marker = end == End::Timeout ? L"MEDIA_TIMEOUT" : L"MEDIA_RESIZE";
-            require(screen(term).find(marker) != std::wstring::npos,
-                    "Text output resumes while the abandoned decoder is still running");
-            fixture->released = true;
-        }
-        waitUntil([] { return TerminalTestAccess::activeImageJobs() == 0; },
-                  "A decoder slot becomes available once the worker exits");
-    }
+    Terminal one(window, 10, config, L""), two(window, 11, config, L"");
+    constexpr std::string_view image = "\x1b]1337;File=inline=1;doNotMoveCursor=1:"
+        "R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07";
+    constexpr auto variable = L"STILL_TEST_STALLED_IMAGE_WORKER";
+    struct RestoreDelay {
+        ~RestoreDelay() { SetEnvironmentVariableW(L"STILL_TEST_STALLED_IMAGE_WORKER", nullptr); }
+    } restore;
+    require(SetEnvironmentVariableW(variable, L"1") != FALSE, "Enable the stalled decoder fixture");
+    const auto start = GetTickCount64();
+    TerminalTestAccess::output(one, std::string(image) + "\x1b[2;1HMEDIA_ONE");
+    TerminalTestAccess::output(two, std::string(image) + "\x1b[2;1HMEDIA_TWO");
+    require(screen(one).find(L"MEDIA_ONE") != std::wstring::npos &&
+            screen(two).find(L"MEDIA_TWO") != std::wstring::npos && GetTickCount64() - start < 400,
+            "Same-read text appears while both decoder processes are stalled");
+    require(one.frame().images().empty() && two.frame().images().empty() &&
+            one.frameDelay() && two.frameDelay(), "Stalled images stay pending without blocking either session");
+    waitUntil([&] {
+        one.frame();
+        two.frame();
+        return !one.frameDelay() && !two.frameDelay();
+    }, "The watchdog retires both stalled decoder processes", 2500);
+    require(SetEnvironmentVariableW(variable, nullptr) != FALSE, "Restore normal decoder execution");
+    TerminalTestAccess::output(one, "\x1b[H" + std::string(image));
+    waitUntil([&] { return !one.frame().images().empty(); }, "A healthy image can decode after both timeouts");
 }
 
 void testLargeDownload(HWND window, const Config& config) {
@@ -771,6 +744,7 @@ void testInlineGraphics(HWND window, const Config& config) {
     write("\x1b]1337;FilePart=AAAAAQABAAACAkQBACH5BAQPAAAALAAAAAABAAEAAAICTAEAOw==\x07"
           "\x1b]1337;FileEnd\x1b");
     write("\\");
+    waitUntil([&] { return !term.frame().images().empty(); }, "The multipart GIF finishes decoding");
     require(term.frame().images().size() == 1 && term.frame().images()[0].pixels->bgra[2] == 255 &&
             term.frameDelay() > 0, "iTerm2 joins multipart data and schedules animated GIF frames");
     waitUntil([&] {
@@ -790,6 +764,7 @@ void testInlineGraphics(HWND window, const Config& config) {
     require(term.frame().images().empty(), "The clear-screen command removes the inline image");
     write("\x1bPtmux;\x1b\x1b]1337;File=inline=1;doNotMoveCursor=1:"
           "R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07\x1b\\");
+    waitUntil([&] { return !term.frame().images().empty(); }, "The tmux inline image finishes decoding");
     require(term.frame().images().size() == 1 && term.frame().images()[0].pixels->bgra[0] == 255,
             "The OSC 1337 payload inside tmux DCS passthrough is decoded");
     {
@@ -798,7 +773,7 @@ void testInlineGraphics(HWND window, const Config& config) {
         TerminalTestAccess::output(wrap,
             "\x1b]1337;File=inline=1;width=4;height=1;preserveAspectRatio=0;doNotMoveCursor=1:"
             "R0lGODlhAQABAIAAAAAAAAAA/ywAAAAAAQABAAACAkwBADs=\x07");
-        require(wrap.frame().images().size() == 1, "The inline image covers the one-row grid");
+        waitUntil([&] { return wrap.frame().images().size() == 1; }, "The inline image covers the one-row grid");
         TerminalTestAccess::output(wrap, "abcde");
         require(wrap.frame().images().empty(), "Text wrapping on the bottom row clears overwritten pixels");
         wrap.scroll(-1);
@@ -853,6 +828,7 @@ void testInlineMedia(HWND window, const Config& config) {
                                            std::string(encoded) + "\x07");
     };
     show(encodeImageFixture(makePdfFixture()));
+    waitUntil([&] { return !session.frame().images().empty(); }, "The PDF finishes decoding");
     const auto pdf = session.frame().images();
     require(!pdf.empty() && pdf[0].pixels->width >= 32 && pdf[0].pixels->bgra[2] == 255,
             "iTerm2 rasterizes the first PDF page in the terminal");
@@ -862,6 +838,7 @@ void testInlineMedia(HWND window, const Config& config) {
     std::ifstream input(std::filesystem::path(reference), std::ios::binary);
     require(static_cast<bool>(input), "Open the reference video");
     show(encodeImageFixture(std::string(std::istreambuf_iterator<char>(input), {})));
+    waitUntil([&] { return !session.frame().images().empty(); }, "The video finishes decoding", 11000);
     const auto video = session.frame().images();
     require(!video.empty() && session.frameDelay() > 0, "The reference video produces timed inline frames");
     const auto first = video[0].pixels;
@@ -923,6 +900,72 @@ void testTerminalSnapshot(HWND window, const Config& config) {
     require(!invalid.openSnapshot(std::move(bytes), L"invalid.stillsnapshot") &&
             TerminalTestAccess::extraScrollback(invalid) == liveReservation,
             "Invalid signatures are rejected without changing the live session's reservation");
+}
+
+void testConcurrentSnapshotEncoding(HWND window, Config config) {
+    if (!Terminal::snapshotsAvailable()) return;
+    config.scrollback = 96 * 1024 * 1024;
+    config.scrollbackLines = 0;
+    Terminal first(window, 24, config, config.directory), second(window, 25, config, config.directory);
+    std::string history;
+    for (unsigned row = 0; row < 50000; ++row)
+        history += std::to_string(row) + " snapshot history with a full row of content to encode\r\n";
+    for (auto* session : {&first, &second}) {
+        require(TerminalTestAccess::resizeGrid(*session, 100, 24), "Size the concurrent snapshot fixture");
+        TerminalTestAccess::output(*session, history);
+        for (int image = 0; image < 4; ++image) {
+            TerminalTestAccess::output(*session,
+                "\x1b[2;3H\x1b[?80h\x1bP0;1q\"1;1;1024;512#2;2;100;30;10!1024~\x1b\\");
+        }
+        const auto images = session->frame().images();
+        require(TerminalTestAccess::historyRows(*session) > 40000 && !images.empty() &&
+                images.front().pixels->bgra.size() == 1024 * 512 * 4,
+                "Each concurrent snapshot has substantial history and large inline images");
+    }
+
+    const auto privateBytes = [] {
+        PROCESS_MEMORY_COUNTERS_EX memory{};
+        K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+        return memory.PrivateUsage;
+    };
+    const auto baseline = privateBytes();
+    auto peak = baseline;
+    const auto encode = [](Terminal& session) -> std::unique_ptr<Terminal::SnapshotBuffer> {
+        auto snapshot = session.encodeSnapshot();
+        return snapshot ? std::make_unique<Terminal::SnapshotBuffer>(std::move(*snapshot)) : nullptr;
+    };
+    auto firstJob = std::async(std::launch::async, encode, std::ref(first));
+    auto secondJob = std::async(std::launch::async, encode, std::ref(second));
+    constexpr auto noWait = std::chrono::seconds(0);
+    std::chrono::steady_clock::duration longest{};
+    bool paintedDuringEncode = false;
+    while (firstJob.wait_for(noWait) != std::future_status::ready ||
+           secondJob.wait_for(noWait) != std::future_status::ready) {
+        paintedDuringEncode |= first.encodingSnapshot() || second.encodingSnapshot();
+        const auto start = std::chrono::steady_clock::now();
+        first.frame();
+        second.frame();
+        longest = std::max(longest, std::chrono::steady_clock::now() - start);
+        peak = std::max(peak, privateBytes());
+        Sleep(1);
+    }
+    auto one = firstJob.get(), two = secondJob.get();
+    require(one && two && one->bytes.size() > 8 * 1024 * 1024 && two->bytes.size() > 8 * 1024 * 1024,
+            "Two large snapshots encode concurrently");
+    require(paintedDuringEncode && longest < std::chrono::milliseconds(150),
+            "Both terminals return frames during concurrent snapshot encoding");
+    peak = std::max(peak, privateBytes());
+    std::cout << "Concurrent snapshots: " << one->bytes.size() << " + " << two->bytes.size()
+              << " bytes, peak private bytes increase " << peak - baseline
+              << ", longest frame pair "
+              << std::chrono::duration<double, std::milli>(longest).count() << " ms.\n";
+    const auto capacity = one->bytes.capacity() + two->bytes.capacity();
+    auto reservation = TerminalTestAccess::reserveSnapshotMemory(Terminal::SnapshotProcessLimit - capacity);
+    require(!Terminal::allocateSnapshotBuffer(1), "Both save buffers count against the process snapshot budget");
+    one.reset();
+    two.reset();
+    require(Terminal::allocateSnapshotBuffer(capacity).has_value(),
+            "Finished saves release their budget back to snapshot readers");
 }
 
 void testGraphicsOutputChunking(HWND window, const Config& config) {
@@ -2481,6 +2524,7 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 3 && std::wstring_view(argv[1]) == L"--image-worker") return still::runImageWorker(argv[2]);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--download-probe") {
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);
         constexpr std::string_view download = "\x1b]1337;File=inline=0:QQ==\x07";
@@ -2663,6 +2707,7 @@ int wmain(int argc, wchar_t** argv) {
         testProgramStatus(window, config);
         testScrollbackLineLimit(window, config);
         testTerminalSnapshot(window, config);
+        testConcurrentSnapshotEncoding(window, config);
         testGraphicsOutputChunking(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);

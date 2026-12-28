@@ -46,6 +46,31 @@ unsigned dimension(std::string_view value, unsigned cell, unsigned extent) {
     return static_cast<unsigned>(std::min<uint64_t>(uint64_t{number(value)} * cell, extent));
 }
 
+still::RasterImage inlineImageDimensions(std::string_view encoded) {
+    // PNG IHDR and the GIF logical screen give the size before pixel decoding.
+    // Inspect only the first 24 decoded bytes, even for multipart transfers.
+    std::string prefix;
+    for (const char byte : encoded) {
+        if (byte == ' ' || byte == '\t' || byte == '\r' || byte == '\n') continue;
+        prefix += byte;
+        if (prefix.size() == 32) break;
+    }
+    const auto header = base64(prefix);
+    const auto signature = still::view({header.data(), header.size()});
+    uint32_t width = 0, height = 0;
+    if (header.size() >= 24 && signature.starts_with("\x89PNG\r\n\x1a\n") && signature.substr(12, 4) == "IHDR") {
+        for (size_t i = 0; i < 4; ++i) {
+            width = (width << 8) | header[16 + i];
+            height = (height << 8) | header[20 + i];
+        }
+    } else if (header.size() >= 10 && (signature.starts_with("GIF87a") || signature.starts_with("GIF89a"))) {
+        width = header[6] | (uint32_t{header[7]} << 8);
+        height = header[8] | (uint32_t{header[9]} << 8);
+    }
+    if (!width || !height || width > 8192 || height > 8192) return {};
+    return {width, height, {}};
+}
+
 std::vector<uint8_t> decodeFileParts(std::string_view encoded, bool multipart, const std::atomic_bool& cancelled) {
     if (cancelled) return {};
     if (!multipart) return base64(encoded);
@@ -92,8 +117,9 @@ void TerminalGraphics::endOutput(Terminal& session) {
     if (clearRequested_) requestClear(session);
 }
 
-void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::unique_lock<std::mutex>& lock) {
+void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::unique_lock<Terminal::TerminalMutex>& lock) {
     auto terminal = session.terminal_;
+    completeInlineImages(terminal);
     const auto intercept = [&](const GhosttyTerminalWriteStop& stop) {
         if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
             state_ = State::OscHeader;
@@ -382,7 +408,7 @@ void TerminalGraphics::handleDcs(Terminal& session, std::string_view sequence) {
     if (!image.bgra.empty()) place(session, std::move(image), width, height, true, displayMode_);
 }
 
-void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock) {
+void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock) {
     if (sequence.starts_with("52;")) {
         auto fields = sequence.substr(3);
         if (fields.find(';') == fields.npos) return;
@@ -436,7 +462,7 @@ void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, s
 }
 
 void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std::string_view payload,
-                                   std::string& storage, bool multipart, std::unique_lock<std::mutex>& lock) {
+                                   std::string& storage, bool multipart, std::unique_lock<Terminal::TerminalMutex>& lock) {
     std::string_view widthValue, heightValue, name;
     bool display = false, preserve = true, keepCursor = false;
     while (!args.empty()) {
@@ -475,31 +501,49 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         session.notify();
         return;
     }
-    const auto& size = session.appliedSize_;
+    if (session.stopping_ || session.abortOutput_) return;
+    const auto size = session.appliedSize_;
+    if (!size.width || !size.height) return;
     const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
-    auto width = dimension(widthValue, size.width, maxWidth), height = dimension(heightValue, size.height, maxHeight);
+    auto pending = std::make_unique<PendingImage>();
+    pending->width = dimension(widthValue, size.width, maxWidth);
+    pending->height = dimension(heightValue, size.height, maxHeight);
+    pending->maxWidth = maxWidth;
+    pending->maxHeight = maxHeight;
+    pending->preserve = preserve;
+    pending->cancelled = std::make_shared<std::atomic_bool>(false);
+    const auto header = inlineImageDimensions(payload);
+    const auto [headerWidth, headerHeight] = header.width ? inlineSize(*pending, header) : std::pair{0u, 0u};
+    const auto width = headerWidth ? headerWidth : pending->width ? pending->width : maxWidth;
+    const auto height = headerHeight ? headerHeight : pending->height ? pending->height : maxHeight;
     const auto offset = static_cast<size_t>(payload.data() - storage.data());
-    // The first PDF or video can initialize a Windows decoder service before rendering begins.
-    constexpr auto inlineMediaBudget = std::chrono::seconds(10);
-    auto [status, decoded] = runImageJob(session, lock,
-        [encoded = std::move(storage), offset, multipart, sessionId = session.id_](const std::atomic_bool& cancelled) {
-        auto bytes = decodeFileParts(std::string_view(encoded).substr(offset), multipart, cancelled);
-        if (bytes.empty() || cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
-        still::AnimatedRaster animation;
-        const auto signature = still::view({bytes.data(), bytes.size()});
-        if (signature.starts_with("GIF")) animation = still::decodeAnimation(bytes);
-        if (cancelled) return std::pair<still::RasterImage, still::AnimatedRaster>{};
-        if (signature.starts_with("%PDF-"))
-            return std::pair{still::decodePdf(bytes, cancelled, sessionId), still::AnimatedRaster{}};
-        auto raster = !animation.frames.empty() ? std::move(animation.frames.front().image) : still::decodeRaster(bytes);
-        if (raster.bgra.empty() && !cancelled) {
-            animation = still::decodeVideo(bytes, cancelled);
-            if (!animation.frames.empty()) raster = std::move(animation.frames.front().image);
-        }
-        return std::pair{std::move(raster), std::move(animation)};
-    }, inlineMediaBudget);
-    auto& [image, animated] = decoded;
-    if (status != ImageJobStatus::Complete || image.bgra.empty()) return;
+    pending->result = startImageJob(session.id_,
+        [encoded = std::move(storage), offset, multipart, id = session.id_, cancelled = pending->cancelled] {
+            const auto bytes = decodeFileParts(std::string_view(encoded).substr(offset), multipart, *cancelled);
+            return still::decodeInlineMedia(bytes, *cancelled, id);
+        });
+    if (!pending->result.valid()) return;
+
+    if (header.width) {
+        pending->width = width;
+        pending->height = height;
+        pending->preserve = false;
+    }
+    if (keepCursor) {
+        place(session, {}, width, height, false, true, {}, std::move(pending));
+    } else {
+        // Reserve the requested rows at the protocol position. With automatic
+        // height, anchor the image to the grid without scrolling unknown rows.
+        const bool automaticHeight = !pending->height;
+        const auto advance = pending->width ? (pending->width + size.width - 1) / size.width : 1;
+        place(session, {}, width, height, false, automaticHeight, {}, std::move(pending));
+        if (automaticHeight) feed(session.terminal_, "\x1b[" + std::to_string(advance) + "C");
+    }
+}
+
+std::pair<uint32_t, uint32_t> TerminalGraphics::inlineSize(const PendingImage& pending,
+                                                          const still::RasterImage& image) {
+    auto width = pending.width, height = pending.height;
     const auto scaleWidth = [&](unsigned h) {
         return static_cast<unsigned>(std::max<uint64_t>(1, uint64_t{h} * image.width / image.height));
     };
@@ -507,14 +551,14 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         return static_cast<unsigned>(std::max<uint64_t>(1, uint64_t{w} * image.height / image.width));
     };
     if (!width && !height) {
-        width = std::min(image.width, maxWidth);
-        height = std::min(image.height, maxHeight);
+        width = std::min(image.width, pending.maxWidth);
+        height = std::min(image.height, pending.maxHeight);
     }
-    if (!width) width = preserve ? std::min(scaleWidth(height), maxWidth) : std::min(image.width, maxWidth);
-    if (!height) height = preserve ? std::min(scaleHeight(width), maxHeight) : std::min(image.height, maxHeight);
-    if (preserve) {
+    if (!width) width = std::min(pending.preserve ? scaleWidth(height) : image.width, pending.maxWidth);
+    if (!height) height = std::min(pending.preserve ? scaleHeight(width) : image.height, pending.maxHeight);
+    if (pending.preserve) {
         if (scaleHeight(width) > height) width = std::min(width, scaleWidth(height));
         else height = std::min(height, scaleHeight(width));
     }
-    place(session, std::move(image), width, height, false, keepCursor, std::move(animated));
+    return {width, height};
 }

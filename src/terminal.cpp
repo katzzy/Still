@@ -689,7 +689,10 @@ bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
 void Terminal::finish(std::wstring status, RecoveryAction recovery) {
     {
         std::lock_guard lock(terminalMutex_);
-        status_ = std::move(status);
+        {
+            std::lock_guard statusLock(statusMutex_);
+            status_ = std::move(status);
+        }
         recovery_ = recovery;
         settleProgramStatusLocked();
     }
@@ -983,7 +986,7 @@ std::wstring Terminal::retryDirectory() {
 }
 
 std::wstring Terminal::status() {
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(statusMutex_);
     if (!ready_) return L"Could not initialize the terminal.";
     if (ioFailed_ && done_) {
         if (const auto error = readError_.load())

@@ -165,6 +165,9 @@ void Window::graphicsFailure() {
 }
 
 std::wstring Window::tabLabel(const Tab& tab) const {
+    bool encoding = false;
+    visitLeaves(*tab.root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
+    if (encoding) return tab.label;
     auto* source = tab.focus->terminal.get();
     auto summary = source->programSummary();
     visitLeaves(*tab.root, [&](Pane& pane) {
@@ -176,8 +179,8 @@ std::wstring Window::tabLabel(const Tab& tab) const {
         }
     });
     auto title = source->title();
-    if (summary.label.empty()) return title;
-    return summary.label + L" · " + title;
+    tab.label = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
+    return tab.label;
 }
 
 void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {

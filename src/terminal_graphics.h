@@ -9,7 +9,7 @@
 
 class TerminalGraphics {
 public:
-    void write(Terminal& session, std::string_view bytes, std::unique_lock<std::mutex>& lock);
+    void write(Terminal& session, std::string_view bytes, std::unique_lock<Terminal::TerminalMutex>& lock);
     void requestClear(Terminal& session);
     void endOutput(Terminal& session);
     void clearScreen(GhosttyTerminal terminal);
@@ -18,7 +18,7 @@ public:
     bool indexed(uint64_t generation) const { return indexed_.contains(generation); }
     bool hasIndexedImages() const { return !indexed_.empty(); }
     bool atSnapshotBoundary() const { return state_ == State::Text || state_ == State::Delegate; }
-    bool saveSnapshotImages(GhosttyTerminal terminal, std::vector<uint8_t>& bytes) const;
+    bool saveSnapshotImages(GhosttyTerminal terminal, Terminal::SnapshotSave& bytes) const;
     bool loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> bytes);
 
 private:
@@ -37,6 +37,13 @@ private:
         uint32_t y, height;
         std::vector<Span> shown;
     };
+    struct PendingImage {
+        ~PendingImage() { if (cancelled) *cancelled = true; }
+        std::shared_ptr<std::atomic_bool> cancelled;
+        std::future<still::AnimatedRaster> result;
+        uint32_t width, height, maxWidth, maxHeight;
+        bool preserve;
+    };
     struct Placement {
         struct AnimationFrame {
             std::shared_ptr<const still::RasterImage> pixels;
@@ -54,6 +61,7 @@ private:
         size_t current = 0;
         uint32_t loops = 1;
         uint64_t deadline = 0;
+        std::unique_ptr<PendingImage> pending;
     };
     struct Transfer {
         std::string options, payload;
@@ -64,12 +72,12 @@ private:
     };
 
     enum class State { Text, Escape, Csi, ApcHeader, Kitty, DcsHeader, Dcs, OscHeader, Osc, Tmux, Delegate };
-    void handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock);
+    void handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock);
     bool handleCsi(Terminal& session, std::string_view sequence);
     void handleDcs(Terminal& session, std::string_view sequence);
-    void handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock);
+    void handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock);
     void place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height, bool sixel,
-               bool keepCursor, still::AnimatedRaster animation = {});
+               bool keepCursor, still::AnimatedRaster animation = {}, std::unique_ptr<PendingImage> pending = {});
     void writeText(Terminal& session, std::string_view text);
     void erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn,
                GhosttyPointTag tag = GHOSTTY_POINT_TAG_ACTIVE);
@@ -78,76 +86,39 @@ private:
     void editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert);
     void eraseDisplay(Terminal& session, unsigned mode);
     void prune(GhosttyTerminal terminal);
-    bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes);
+    bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes, bool adding = false);
     void inlineImage(Terminal& session, std::string_view args, std::string_view payload,
-                     std::string& storage, bool multipart, std::unique_lock<std::mutex>& lock);
-    enum class ImageJobStatus { Complete, Busy, Cancelled, TimedOut, Failed };
+                     std::string& storage, bool multipart, std::unique_lock<Terminal::TerminalMutex>& lock);
     template<class Work>
-    static auto runImageJob(Terminal& session, std::unique_lock<std::mutex>& lock, Work work,
-                            std::chrono::milliseconds budget = std::chrono::seconds(4))
-        -> std::pair<ImageJobStatus, std::invoke_result_t<Work, const std::atomic_bool&>> {
-        using Result = std::invoke_result_t<Work, const std::atomic_bool&>;
-        const auto generation = session.gridGeneration_.load(std::memory_order_relaxed);
-        const auto abandoned = [&] {
-            return session.stopping_ || session.abortOutput_ ||
-                   session.gridGeneration_.load(std::memory_order_relaxed) != generation;
-        };
-        if (abandoned()) return {ImageJobStatus::Cancelled, {}};
-        if (imageJobs_.fetch_add(1) >= MaxImageJobs) {
-            --imageJobs_;
-            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_BUSY,
-                     session.id_, L"Decoder slots occupied");
-            return {ImageJobStatus::Busy, {}};
+    static auto startImageJob(UINT_PTR session, Work work)
+        -> std::future<std::invoke_result_t<Work>> {
+        using Result = std::invoke_result_t<Work>;
+        // File reads and media decoding have independent limits.
+        static std::atomic_uint jobs{0};
+        if (jobs.fetch_add(1) >= 2) {
+            --jobs;
+            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_BUSY, session);
+            return {};
         }
-        std::thread worker;
-        std::future<Result> result;
-        std::shared_ptr<std::atomic_bool> cancelled;
         try {
-            cancelled = std::make_shared<std::atomic_bool>(false);
-            std::packaged_task<Result()> task([cancelled, work = std::move(work)] { return work(*cancelled); });
-            result = task.get_future();
-            worker = std::thread([task = std::move(task)]() mutable {
+            std::packaged_task<Result()> task(std::move(work));
+            auto result = task.get_future();
+            std::thread([task = std::move(task)]() mutable {
                 task();
-                --imageJobs_;
-            });
+                --jobs;
+            }).detach();
+            return result;
         } catch (...) {
-            --imageJobs_;
-            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
-            return {ImageJobStatus::Failed, {}};
-        }
-        const auto deadline = std::chrono::steady_clock::now() + budget;
-        // The output reader retains its place in the stream while the window
-        // and resize worker can use the terminal independently.
-        lock.unlock();
-        bool completed = false;
-        while (!abandoned()) {
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= deadline) break;
-            if (result.wait_until(std::min(deadline, now + std::chrono::milliseconds(20))) == std::future_status::ready) {
-                completed = true;
-                break;
-            }
-        }
-        if (completed) worker.join();
-        else {
-            *cancelled = true;
-            CancelSynchronousIo(worker.native_handle());
-            worker.detach();
-        }
-        lock.lock();
-        if (abandoned()) return {ImageJobStatus::Cancelled, {}};
-        if (!completed) {
-            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, session.id_);
-            return {ImageJobStatus::TimedOut, {}};
-        }
-        try { return {ImageJobStatus::Complete, result.get()}; }
-        catch (...) {
-            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
-            return {ImageJobStatus::Failed, {}};
+            --jobs;
+            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session);
+            return {};
         }
     }
-    static constexpr unsigned MaxImageJobs = 2;
-    inline static std::atomic_uint imageJobs_{0};
+
+    void completeInlineImages(GhosttyTerminal terminal);
+    static void setPlacementPixels(Placement& placement, still::RasterImage image, still::AnimatedRaster animation);
+    static std::pair<uint32_t, uint32_t> inlineSize(const PendingImage& pending, const still::RasterImage& image);
+    static void finishInlineImage(Placement& placement, still::AnimatedRaster result);
 
     State state_ = State::Text;
     bool clearRequested_ = false, outputEnded_ = false;

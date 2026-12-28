@@ -2,6 +2,7 @@
 #include "terminal_graphics_util.h"
 #include "terminal_vt.h"
 #include "kitty_image.h"
+#include "inline_media.h"
 
 #include <utility>
 
@@ -67,7 +68,7 @@ bool supportedKittyValue(char action, char key, std::string_view value) {
 
 }
 
-void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<std::mutex>& lock) {
+void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock) {
     auto payload = sequence;
     auto control = part(payload, ';');
     auto keys = kittyKeys(control);
@@ -165,21 +166,44 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         return;
     }
     if (file) {
-        auto [status, decoded] = runImageJob(session, lock,
-            [name = base64(payload), offset = number(keys['O']), size = number(keys['S']), temporary = medium == "t"]
-            (const std::atomic_bool& cancelled) {
-                return still::readKittyImage(still::view({name.data(), name.size()}), offset, size, temporary, cancelled);
+        const auto cancelled = std::make_shared<std::atomic_bool>(false);
+        const auto generation = session.gridGeneration_.load(std::memory_order_relaxed);
+        auto result = startImageJob(session.id_,
+            [name = base64(payload), offset = number(keys['O']), size = number(keys['S']),
+             temporary = medium == "t", id = session.id_, cancelled] {
+                return still::readInlineImageFile(name, offset, size, temporary, *cancelled, id);
             });
-        if (status != ImageJobStatus::Complete) {
-            switch (status) {
-            case ImageJobStatus::Busy: reply(kittyId(keys), "EBUSY:Image reader is busy"); break;
-            case ImageJobStatus::Cancelled: reply(kittyId(keys), "ECANCELED:Image read cancelled"); break;
-            case ImageJobStatus::TimedOut: reply(kittyId(keys), "ETIMEDOUT:Image read timed out"); break;
-            default: reply(kittyId(keys), "EBADF:Failed to read image file"); break;
-            }
+        if (!result.valid()) {
+            reply(kittyId(keys), "EBUSY:Image reader is busy");
             return;
         }
-        bytes = std::move(decoded);
+        lock.unlock();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+        bool ready = false;
+        while (!session.stopping_ && !session.abortOutput_ && session.gridGeneration_ == generation &&
+               std::chrono::steady_clock::now() < deadline) {
+            if (result.wait_for(std::chrono::milliseconds(5)) == std::future_status::ready) {
+                ready = true;
+                break;
+            }
+        }
+        if (!ready) *cancelled = true;
+        lock.lock();
+        if (session.stopping_ || session.abortOutput_ || session.gridGeneration_ != generation) {
+            reply(kittyId(keys), "ECANCELED:Image read cancelled");
+            return;
+        }
+        if (!ready) {
+            reply(kittyId(keys), "ETIMEDOUT:Image read timed out");
+            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, session.id_);
+            return;
+        }
+        try { bytes = result.get(); }
+        catch (...) {
+            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
+            reply(kittyId(keys), "EBADF:Failed to read image file");
+            return;
+        }
     } else if (medium.empty() || medium == "d") bytes = base64(payload);
     if (bytes.empty()) {
         reply(kittyId(keys), medium.empty() || medium == "d"

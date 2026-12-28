@@ -171,7 +171,12 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         return frame_;
     };
     try {
-        std::unique_lock capture(terminalMutex_);
+        std::unique_lock capture(terminalMutex_, std::defer_lock);
+        if (encodingSnapshot_ && !capture.try_lock()) {
+            frameRetry_ = now + 16;
+            return frame_;
+        }
+        if (!capture) capture.lock();
         std::lock_guard snapshotLock(snapshotMutex_);
         const auto hold = holdDeadline_.load();
         if (hold && now >= hold) {
