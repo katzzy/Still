@@ -2480,20 +2480,46 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
     require(term.paste(continued, false) == PasteResult::NeedsConfirmation, "Multiline paste needs confirmation");
     require(term.paste(continued, true) == PasteResult::Queued, "Paste a command with a CRLF continuation");
     key(term, GHOSTTY_KEY_ENTER);
-    waitUntil([&] { return screen(term).find(L"PASTE_CONTINUED") != std::wstring::npos; },
-              "A CRLF continuation behaves like one line break");
+    constexpr std::wstring_view prompt = L"STILL-SMOKE> ";
+    const auto promptAfter = [&](std::wstring_view marker) {
+        const auto text = screen(term);
+        const auto output = text.rfind(marker);
+        return output != text.npos && text.find(prompt, output + marker.size()) != text.npos &&
+               term.frame().cursor.viewport_x == prompt.size();
+    };
+    waitUntil([&] { return promptAfter(L"PASTE_CONTINUED"); },
+              "The CRLF continuation runs and Readline returns to its prompt");
 
-    const auto longLine = L"xprintf '%s%s\\n' " + std::wstring(160, L' ') + L"'PASTE_' 'EDITED'";
+    auto longLine = L"xprintf '%s%s\\n' " + std::wstring(160, L' ') + L"'PASTE_' 'EDITED'";
+    const auto columns = term.frame().rows.front().size();
+    // End two columns into a wrapped row so a short arrow sequence crosses its boundary.
+    longLine.append((columns - (prompt.size() + longLine.size()) % columns) % columns + 2, L' ');
     require(term.paste(longLine, false) == PasteResult::Queued, "Paste a long command without line breaks");
-    waitUntil([&] { return screen(term).find(L"xprintf") != std::wstring::npos; }, "Paste is visible in Readline");
-    for (size_t i = 0; i < longLine.size(); ++i) key(term, GHOSTTY_KEY_ARROW_LEFT);
+    waitUntil([&] {
+        return screen(term).find(L"'PASTE_' 'EDITED'") != std::wstring::npos &&
+               term.frame().cursor.viewport_x == 2;
+    }, "Readline renders the complete paste across a wrap");
+    const auto wrappedRow = term.frame().cursor.viewport_y;
+    for (int step = 0; step < 3; ++step) key(term, GHOSTTY_KEY_ARROW_LEFT);
+    waitUntil([&] {
+        const auto cursor = term.frame().cursor;
+        return cursor.viewport_y + 1 == wrappedRow && cursor.viewport_x == columns - 1;
+    }, "Left Arrow crosses to the previous visual row");
+    key(term, GHOSTTY_KEY_A, GHOSTTY_MODS_CTRL);
+    waitUntil([&] { return term.frame().cursor.viewport_x == prompt.size(); },
+              "Readline returns to the start of the wrapped command");
     key(term, GHOSTTY_KEY_DELETE);
+    waitUntil([&] {
+        const auto& frame = term.frame();
+        return frame.rows.at(frame.cursor.viewport_y).at(prompt.size()).text == L"p";
+    }, "Delete removes the first character of the wrapped command");
     key(term, GHOSTTY_KEY_ARROW_RIGHT);
+    waitUntil([&] { return term.frame().cursor.viewport_x == prompt.size() + 1; },
+              "Right Arrow moves the cursor inside the edited command");
     key(term, GHOSTTY_KEY_ENTER);
-    waitUntil([&] { return screen(term).find(L"PASTE_EDITED") != std::wstring::npos; },
-              "Navigate across a wrapped command, edit its start, and submit with the cursor in the middle");
+    waitUntil([&] { return promptAfter(L"PASTE_EDITED"); },
+              "Entering the edited command with the cursor in the middle runs it and returns to the prompt");
 
-    // Wait for Bash to regain terminal input before sending the next command.
     command(term, L"printf '%s%s\\n' 'LESS_' 'PAGER' | less -F -X && printf '%s%s\\n' 'LESS_' 'EXITED'");
     waitUntil([&] { return screen(term).find(L"LESS_EXITED") != std::wstring::npos; }, "less returned to Bash");
     require(screen(term).find(L"LESS_PAGER") != std::wstring::npos, "less pager displayed output");
