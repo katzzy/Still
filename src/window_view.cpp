@@ -323,14 +323,14 @@ void Window::paint(HDC dc) {
     GetClientRect(window_, &client);
     if (IsRectEmpty(&client)) return;
     const auto paintFallback = [&] {
-        HBRUSH brush = CreateSolidBrush(winColor(config_.background));
+        HBRUSH brush = CreateSolidBrush(highContrast_ ? GetSysColor(COLOR_WINDOW) : winColor(config_.background));
         if (brush) {
             FillRect(dc, &client, brush);
             DeleteObject(brush);
         }
         if (graphicsFailures_ >= 3) {
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, RGB(232, 234, 239));
+            SetTextColor(dc, highContrast_ ? GetSysColor(COLOR_WINDOWTEXT) : winColor(config_.foreground));
             constexpr wchar_t error[] = L"Graphics unavailable. Still Terminal is retrying.";
             TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
         }

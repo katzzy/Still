@@ -354,8 +354,10 @@ void testUnicodeSelection(HWND window, const Config& config) {
     std::string html;
     const auto plain = term.copy(&html);
     require(plain == sample, "Plain copy preserves whole Unicode graphemes");
+    char ansiRed[16]{};
+    std::snprintf(ansiRed, sizeof(ansiRed), "color: #%06x", config.ansi[1]);
     require(html.find("&lt;&amp;&gt;") != html.npos && html.find("&#128105;&#8205;&#128187;") != html.npos &&
-            html.find("color: rgb(12, 34, 56)") != html.npos && html.find("color: #cc6666") != html.npos,
+            html.find("color: rgb(12, 34, 56)") != html.npos && html.find(ansiRed) != html.npos,
             "Rich copy escapes HTML and supplies Unicode and inline RGB and palette colors");
     term.endSelectionGesture();
     term.select(20 * 8 - 1, 0, true);
@@ -400,7 +402,12 @@ void testLiveTheme(HWND window, Config config) {
     Terminal term(window, 17, config, config.directory);
     require(TerminalTestAccess::resizeGrid(term, 12, 4), "Resize terminal for theme regression");
     const auto feed = [&](std::string_view value) { TerminalTestAccess::output(term, value); };
-    feed("\x1b[31mR\x1b[32mG\x1b[38;2;10;20;30mT\x1b[0m\x1b]4;1;#123456\x07");
+    feed("\x1b[31mR\x1b[32mG\x1b[38;2;10;20;30mT\x1b[0m");
+    const auto& dark = term.frame();
+    require(dark.background == config.background && dark.cursorColor == config.cursor &&
+            dark.rows[0][0].foreground == config.ansi[1] && dark.rows[0][1].foreground == config.ansi[2],
+            "A new terminal starts with the dark preset cursor and ANSI palette");
+    feed("\x1b]4;1;#123456\x07");
     require(term.frame().rows[0][0].foreground == 0x123456, "OSC 4 changes an existing indexed cell");
     applyAppearance(config, {{L"theme", L"still-light"}, {L"foreground", L"#223344"}});
     term.applyLiveConfig(config, true);

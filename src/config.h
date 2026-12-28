@@ -66,24 +66,23 @@ struct SessionConfig {
 inline constexpr uint32_t DefaultThemeColor = UINT32_MAX;
 
 struct ThemeColors {
-    uint32_t background = 0x15171b;
-    uint32_t foreground = 0xe2e4e9;
-    uint32_t cursor = DefaultThemeColor;
-    uint32_t cursorText = DefaultThemeColor;
-    uint32_t selectionBackground = 0x405774;
-    uint32_t selectionForeground = 0xffffff;
-    uint32_t chromeBackground = 0x15171b;
-    uint32_t chromeForeground = 0xe2e4e9;
-    uint32_t chromeMuted = 0xa0a2a7;
-    uint32_t accent = 0x83b3f0;
-    uint32_t border = 0x323438;
-    uint32_t divider = 0x303238;
-    uint32_t activePane = 0x83b3f0;
-    std::array<uint32_t, 16> ansi = [] {
-        std::array<uint32_t, 16> colors{};
-        colors.fill(DefaultThemeColor);
-        return colors;
-    }();
+    uint32_t background = 0x141b23;
+    uint32_t foreground = 0xdfe7ec;
+    uint32_t cursor = 0x9fe2d1;
+    uint32_t cursorText = 0x141b23;
+    uint32_t selectionBackground = 0x2b5151;
+    uint32_t selectionForeground = 0xf1faf7;
+    uint32_t chromeBackground = 0x1b242e;
+    uint32_t chromeForeground = 0xe7eef2;
+    uint32_t chromeMuted = 0xa8b6c3;
+    uint32_t accent = 0x78c9b7;
+    uint32_t border = 0x354653;
+    uint32_t divider = 0x364550;
+    uint32_t activePane = 0x78c9b7;
+    std::array<uint32_t, 16> ansi{
+        0x293745, 0xe9918b, 0x9ccb8f, 0xdebb79, 0x8eb5e8, 0xc4a5d7, 0x79c7c1, 0xcbd7de,
+        0x8296a7, 0xffaca4, 0xb5e3a6, 0xf6d68e, 0xa9ceff, 0xe1bef2, 0xa0e6d9, 0xf3f8fa,
+    };
     bool operator==(const ThemeColors&) const = default;
 };
 

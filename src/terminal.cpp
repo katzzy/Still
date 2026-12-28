@@ -1018,7 +1018,7 @@ void Terminal::applyTerminalColors(const ThemeColors& colors, bool initial) noex
     set(GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, colors.foreground, terminalColors_.foreground);
     set(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, colors.background, terminalColors_.background);
     set(GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, colors.cursor, terminalColors_.cursor);
-    if (colors.ansi != terminalColors_.ansi) {
+    if (initial || colors.ansi != terminalColors_.ansi) {
         std::array<GhosttyColorRgb, 256> palette{};
         ghostty_color_palette_default(palette.data());
         for (size_t index = 0; index < colors.ansi.size(); ++index)

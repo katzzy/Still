@@ -35,8 +35,8 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
         auto& colors = *indexedColors;
         colors[248] = rgb(background);
         colors[249] = rgb(foreground);
-        colors[250] = 0x405774;
-        colors[251] = 0xffffff;
+        colors[250] = terminalColors_.selectionBackground;
+        colors[251] = terminalColors_.selectionForeground;
         colors[252] = rgb(cursor);
         colors[253] = rgb(background);
         colors[254] = rgb(foreground);

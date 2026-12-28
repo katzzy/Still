@@ -2094,7 +2094,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             auto bar = window.scrollbarLayout(*window.focus());
             if (IsRectEmpty(&bar.thumb) || bar.thumb.bottom != bar.track.bottom) return false;
             const auto testScrollbarColors = [&] {
-                constexpr uint32_t background = 0x15171b, foreground = 0xe2e4e9;
+                const auto background = window.config_.background, foreground = window.config_.foreground;
                 Frame colors;
                 colors.background = background;
                 colors.foreground = foreground;
@@ -2134,7 +2134,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
                 return false;
             const auto testHeaderColors = [&] {
-                constexpr uint32_t background = 0x15171b, foreground = 0xe2e4e9;
+                const auto background = window.config_.chromeBackground, foreground = window.config_.chromeForeground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
                 const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
@@ -2559,8 +2559,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 window.highContrast_ = contrast;
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
                                                 reinterpret_cast<LPARAM>(window.searchInput_));
-                const auto background = contrast ? GetSysColor(COLOR_WINDOW) : winColor(window.config_.background);
-                const auto foreground = contrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(window.config_.foreground);
+                const auto background = contrast ? GetSysColor(COLOR_WINDOW) : winColor(window.config_.chromeBackground);
+                const auto foreground = contrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(window.config_.chromeForeground);
                 matches &= brush == reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH)) &&
                            GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&
                            GetTextColor(dc) == foreground;
