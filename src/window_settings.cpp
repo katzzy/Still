@@ -151,6 +151,8 @@ public:
         if (fieldBrush) DeleteObject(fieldBrush);
         if (activeFieldBrush) DeleteObject(activeFieldBrush);
         if (headingFont) DeleteObject(headingFont);
+        if (previewDc) DeleteDC(previewDc);
+        if (previewBitmap) DeleteObject(previewBitmap);
     }
 
     HWND window = nullptr;
@@ -166,6 +168,7 @@ public:
             source = std::move(*document);
         }
         updateTheme();
+        chrome.attach(window, theme, highContrast);
 
         navigation = control(L"ListBox", L"", Navigation,
             WS_TABSTOP | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, 11, 16, 107, 248);
@@ -184,18 +187,18 @@ public:
 
     void updateTheme() {
         highContrast = highContrastEnabled();
-        paper = color(3, COLOR_WINDOW);
-        field = color(7, COLOR_WINDOW);
-        ink = color(100, COLOR_WINDOWTEXT);
+        palette = ChromePalette(theme, highContrast);
+        paper = winColor(palette.panel);
+        field = winColor(palette.field);
+        ink = winColor(palette.ink);
         if (brush) DeleteObject(brush);
         if (fieldBrush) DeleteObject(fieldBrush);
         if (activeFieldBrush) DeleteObject(activeFieldBrush);
         brush = CreateSolidBrush(paper);
         fieldBrush = CreateSolidBrush(field);
-        activeFieldBrush = CreateSolidBrush(color(13, COLOR_WINDOW));
-        const bool dark = !highContrast && ((theme.chromeBackground >> 16) & 255) < 128;
-        setDialogCaptionColors(window, dark, highContrast ? DWMWA_COLOR_DEFAULT : paper,
-                               highContrast ? DWMWA_COLOR_DEFAULT : ink);
+        activeFieldBrush = CreateSolidBrush(winColor(highContrast ? palette.field : palette.hover));
+        chrome.update(theme, highContrast);
+        previewDirty = true;
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
@@ -252,14 +255,24 @@ public:
             for (const auto& child : pageControls) place(child);
             updatePreview();
             break;
+        case WM_PAINT: {
+            PAINTSTRUCT paint{};
+            const auto dc = BeginPaint(window, &paint);
+            const auto preview = previewRect();
+            RECT clipped{};
+            if (dc && IntersectRect(&clipped, &preview, &paint.rcPaint)) drawPreview(dc, preview);
+            EndPaint(window, &paint);
+            return TRUE;
+        }
         case WM_ERASEBKGND: {
             const auto dc = reinterpret_cast<HDC>(wparam);
             RECT client{}, divider{11, 281, 437, 281};
             GetClientRect(window, &client);
             FillRect(dc, &client, brush);
             MapDialogRect(window, &divider);
+            OffsetRect(&divider, 0, chrome.height());
             divider.bottom = divider.top + 1;
-            const auto previous = SetDCBrushColor(dc, color(18, COLOR_WINDOWTEXT));
+            const auto previous = SetDCBrushColor(dc, winColor(palette.edge));
             FillRect(dc, &divider, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             SetDCBrushColor(dc, previous);
             return TRUE;
@@ -269,15 +282,13 @@ public:
         case WM_CTLCOLOREDIT:
         case WM_CTLCOLORLISTBOX: {
             const auto child = reinterpret_cast<HWND>(lparam);
-            if ((message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT) && isEdit(child) &&
-                !(GetWindowLongPtrW(child, GWL_STYLE) & ES_MULTILINE)) {
+            if ((message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT) && isEdit(child)) {
                 auto dc = reinterpret_cast<HDC>(wparam);
-                SetTextColor(dc, IsWindowEnabled(child) ? ink : color(46, COLOR_GRAYTEXT));
-                const bool active = editActive(child);
-                SetBkColor(dc, color(active ? 13 : 7, COLOR_WINDOW));
+                SetTextColor(dc, IsWindowEnabled(child) ? ink : winColor(palette.disabled));
+                const bool active = editActive(child) && !highContrast;
+                SetBkColor(dc, active ? winColor(palette.hover) : field);
                 return reinterpret_cast<INT_PTR>(active ? activeFieldBrush : fieldBrush);
             }
-            if (highContrast) return FALSE;
             auto dc = reinterpret_cast<HDC>(wparam);
             const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX ||
                                   isEdit(reinterpret_cast<HWND>(lparam));
@@ -287,9 +298,9 @@ public:
         }
         case WM_DRAWITEM: {
             const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
-            if (item.CtlID == Preview) drawPreview(item);
+            if (item.CtlID == Preview) drawPreview(item.hDC, item.rcItem);
             else if (item.CtlType == ODT_COMBOBOX || item.CtlID == Navigation) drawChoice(item);
-            else if (item.CtlType == ODT_BUTTON) drawDialogButton(item, theme, highContrast, item.CtlID == IDOK);
+            else if (item.CtlType == ODT_BUTTON) drawDialogButton(item, palette, item.CtlID == IDOK);
             else return FALSE;
             return TRUE;
         }
@@ -319,6 +330,7 @@ private:
     void place(const Control& child) const {
         auto rectangle = child.position;
         MapDialogRect(window, &rectangle);
+        OffsetRect(&rectangle, 0, chrome.height());
         wchar_t klass[16]{};
         GetClassNameW(child.window, klass, static_cast<int>(std::size(klass)));
         if (_wcsicmp(klass, L"ComboBox") == 0) {
@@ -336,14 +348,17 @@ private:
 
     HWND control(const wchar_t* klass, const wchar_t* label, int id, DWORD style, int x, int y, int w, int h) {
         const auto visibility = dynamic ? 0 : WS_VISIBLE;
-        const bool singleLineEdit = _wcsicmp(klass, L"Edit") == 0 && !(style & ES_MULTILINE);
-        if (singleLineEdit) style &= ~WS_BORDER;
+        const bool edit = _wcsicmp(klass, L"Edit") == 0;
+        if (edit) style &= ~WS_BORDER;
         const auto child = CreateWindowExW(0, klass, label, WS_CHILD | visibility | style, 0, 0, 0, 0,
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
-        if (singleLineEdit) {
+        if (edit) {
             styleChromeButton(child);
             SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
+            if (style & WS_VSCROLL) styleChromeScroll(child, palette);
+        } else if (_wcsicmp(klass, L"Static") == 0) {
+            styleChromeLabel(child);
         }
         auto& controls = dynamic ? pageControls : fixed;
         controls.push_back({child, {x, y, x + w, y + h}});
@@ -363,6 +378,8 @@ private:
             x, y, width, 132);
         styleChromeButton(child);
         SetWindowSubclass(child, selectorProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
+        COMBOBOXINFO info{sizeof(info)};
+        if (GetComboBoxInfo(child, &info)) styleChromeScroll(info.hwndList, palette, true);
         return child;
     }
 
@@ -404,7 +421,10 @@ private:
         if (message == WM_NCCALCSIZE) {
             auto& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] :
                                     *reinterpret_cast<RECT*>(lparam);
-            if (const auto dc = GetDC(edit)) {
+            if (GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE) {
+                client.top += settings.scale(5);
+                client.bottom -= settings.scale(5);
+            } else if (const auto dc = GetDC(edit)) {
                 const auto font = reinterpret_cast<HFONT>(SendMessageW(edit, WM_GETFONT, 0, 0));
                 const auto previous = font ? SelectObject(dc, font) : nullptr;
                 TEXTMETRICW metrics{};
@@ -442,11 +462,10 @@ private:
         FillRect(dc, &frame, brush);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, color(editActive(edit) ? 13 : 7, COLOR_WINDOW));
+        SetDCBrushColor(dc, editActive(edit) && !highContrast ? winColor(palette.hover) : field);
         const bool focused = GetFocus() == edit;
         const bool enabled = IsWindowEnabled(edit) != FALSE;
-        SetDCPenColor(dc, color(focused ? 78 : enabled ? 25 : 18,
-                               focused ? COLOR_HIGHLIGHT : enabled ? COLOR_WINDOWTEXT : COLOR_GRAYTEXT));
+        SetDCPenColor(dc, winColor(focused ? palette.focus : enabled ? palette.edge : palette.disabled));
         RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, scale(8), scale(8));
         ReleaseDC(edit, dc);
     }
@@ -467,13 +486,13 @@ private:
         const bool open = SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0;
         const bool focused = GetFocus() == combo || open;
         const bool enabled = IsWindowEnabled(combo) != FALSE;
-        const auto edge = color(focused ? 78 : 25, focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT);
-        const auto textColor = enabled ? ink : color(46, COLOR_GRAYTEXT);
+        const auto edge = winColor(focused ? palette.focus : palette.edge);
+        const auto textColor = enabled ? ink : winColor(palette.disabled);
         const int saved = SaveDC(dc);
         FillRect(dc, &rect, brush);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, color(enabled && (focused || chromeButtonHovered(combo)) ? 13 : 7, COLOR_WINDOW));
+        SetDCBrushColor(dc, enabled && !highContrast && (focused || chromeButtonHovered(combo)) ? winColor(palette.hover) : field);
         SetDCPenColor(dc, edge);
         RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(8), scale(8));
         SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0)));
@@ -505,15 +524,15 @@ private:
             InflateRect(&rect, -scale(3), -scale(2));
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SelectObject(dc, GetStockObject(NULL_PEN));
-            SetDCBrushColor(dc, color(19, COLOR_HIGHLIGHT));
+            SetDCBrushColor(dc, winColor(palette.selected));
             RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(8), scale(8));
             if (navigationItem) {
-                SetDCBrushColor(dc, color(78, COLOR_HIGHLIGHTTEXT));
+                SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
                 const RECT mark{rect.left + scale(3), rect.top + scale(5), rect.left + scale(5), rect.bottom - scale(5)};
                 FillRect(dc, &mark, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
             if (focused) {
-                SetDCBrushColor(dc, color(60, COLOR_HIGHLIGHTTEXT));
+                SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
                 FrameRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         }
@@ -522,14 +541,10 @@ private:
         rect.right -= scale(8);
         const auto label = itemText(item.hwndItem, static_cast<int>(item.itemID),
             navigationItem ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, navigationItem ? LB_GETTEXT : CB_GETLBTEXT);
-        SetTextColor(dc, selected ? color(100, COLOR_HIGHLIGHTTEXT) : ink);
+        SetTextColor(dc, selected ? winColor(palette.selectedInk) : ink);
         SetBkMode(dc, TRANSPARENT);
         DrawTextW(dc, label.c_str(), -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         RestoreDC(dc, saved);
-    }
-
-    COLORREF color(unsigned amount, int system) const {
-        return highContrast ? GetSysColor(system) : winColor(blend(theme.chromeBackground, theme.chromeForeground, amount));
     }
 
     std::optional<Text> draftValue(const Text& section, const Text& key) const {
@@ -601,6 +616,8 @@ private:
     void createPage() {
         loading = true;
         recording = false;
+        const auto oldPreview = previewRect();
+        if (!IsRectEmpty(&oldPreview)) InvalidateRect(window, &oldPreview, TRUE);
         for (const auto& child : pageControls) DestroyWindow(child.window);
         pageControls.clear();
         fields.clear();
@@ -672,6 +689,7 @@ private:
         // Show the page after its controls are styled, populated, and positioned.
         auto after = navigation;
         for (const auto& child : pageControls) {
+            if (GetDlgCtrlID(child.window) == Preview) continue;
             SetWindowPos(child.window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
             after = child.window;
         }
@@ -1166,9 +1184,9 @@ private:
                 const auto index = colorRole - std::size(ThemeColorFields);
                 inherited = preset.ansi[index];
                 if (inherited == DefaultThemeColor) {
-                    std::array<GhosttyColorRgb, 256> palette{};
-                    ghostty_color_palette_default(palette.data());
-                    const auto value = palette[index];
+                    std::array<GhosttyColorRgb, 256> ansiPalette{};
+                    ghostty_color_palette_default(ansiPalette.data());
+                    const auto value = ansiPalette[index];
                     inherited = (uint32_t{value.r} << 16) | (uint32_t{value.g} << 8) | value.b;
                 }
             }
@@ -1193,43 +1211,87 @@ private:
         }
         previewStyle = std::move(draft);
         previewDpi = dpi;
-        InvalidateRect(GetDlgItem(window, Preview), nullptr, FALSE);
+        previewDirty = true;
+        const auto preview = previewRect();
+        if (!IsRectEmpty(&preview)) InvalidateRect(window, &preview, FALSE);
     }
 
-    void drawPreview(const DRAWITEMSTRUCT& item) {
+    RECT previewRect() const {
+        RECT area{};
+        if (const auto preview = GetDlgItem(window, Preview); preview && GetWindowRect(preview, &area))
+            MapWindowPoints(nullptr, window, reinterpret_cast<POINT*>(&area), 2);
+        return area;
+    }
+
+    void drawPreview(HDC target, const RECT& rect) {
+        const SIZE size{rect.right - rect.left, rect.bottom - rect.top};
+        if (size.cx <= 0 || size.cy <= 0) return;
+        if (!previewDc) previewDc = CreateCompatibleDC(target);
+        if (previewDc && (previewSize.cx != size.cx || previewSize.cy != size.cy)) {
+            BITMAPINFO info{{sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB}};
+            void* pixels = nullptr;
+            const auto bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+            if (bitmap) {
+                SelectObject(previewDc, bitmap);
+                if (previewBitmap) DeleteObject(previewBitmap);
+                previewBitmap = bitmap;
+                previewSize = size;
+                previewDirty = true;
+            }
+        }
+        if (!previewBitmap || previewSize.cx != size.cx || previewSize.cy != size.cy) {
+            drawPreviewSurface(target, rect);
+            return;
+        }
+        if (previewDirty) {
+            drawPreviewSurface(previewDc, {0, 0, size.cx, size.cy});
+            previewDirty = false;
+        }
+        if (!BitBlt(target, rect.left, rect.top, size.cx, size.cy, previewDc, 0, 0, SRCCOPY))
+            drawPreviewSurface(target, rect);
+    }
+
+    void drawPreviewSurface(HDC dc, const RECT& rect) {
         const auto systemColor = [](int id) {
             const auto color = GetSysColor(id);
             return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
         };
         const int inset = MulDiv(previewStyle.padding, previewDpi, 96);
-        previewGraphics.drawPreview(item.hDC, item.rcItem, inset,
-            highContrast ? systemColor(COLOR_WINDOW) : previewStyle.background,
-            highContrast ? systemColor(COLOR_WINDOWTEXT) : previewStyle.foreground, previewText.Get());
-        const auto& rect = item.rcItem;
         const int margin = MulDiv(12, previewDpi, 96);
         const int left = rect.left + margin, right = rect.right - margin;
-        if (right - left < 32 || rect.bottom - rect.top < 4 * margin) return;
+        const bool showSwatches = right - left >= 32 && rect.bottom - rect.top >= 4 * margin;
+        const auto background = highContrast ? systemColor(COLOR_WINDOW) : previewStyle.background;
+        const auto foreground = highContrast ? systemColor(COLOR_WINDOWTEXT) : previewStyle.foreground;
         const auto swatchBrush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        const auto saved = SaveDC(item.hDC);
+        // Keep D2D's DC target above the GDI samples, including on a partial repaint.
+        auto textArea = rect;
+        const auto previous = SetDCBrushColor(dc, winColor(background));
+        FillRect(dc, &rect, swatchBrush);
+        SetDCBrushColor(dc, previous);
+        if (showSwatches) textArea.bottom -= 2 * margin;
+        previewGraphics.drawPreview(dc, textArea, inset, background, foreground, previewText.Get());
+        if (!showSwatches) return;
+        const auto saved = SaveDC(dc);
         if (!saved) return;
-        SelectObject(item.hDC, reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)));
-        std::array<GhosttyColorRgb, 256> palette{};
-        ghostty_color_palette_default(palette.data());
+        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)));
+        std::array<GhosttyColorRgb, 256> ansiPalette{};
+        ghostty_color_palette_default(ansiPalette.data());
         for (size_t index = 0; index < previewStyle.ansi.size(); ++index) {
-            const auto value = palette[index];
+            const auto value = ansiPalette[index];
             const auto custom = previewStyle.ansi[index];
             const auto swatchColor = custom == DefaultThemeColor ? RGB(value.r, value.g, value.b) : winColor(custom);
             const int x = left + (right - left) * static_cast<int>(index) / 16;
             const RECT tile{x, rect.bottom - 2 * margin,
                             left + (right - left) * static_cast<int>(index + 1) / 16 - 1, rect.bottom - margin};
-            SetDCBrushColor(item.hDC, highContrast ? GetSysColor(index < 8 ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : swatchColor);
-            FillRect(item.hDC, &tile, swatchBrush);
+            SetDCBrushColor(dc, highContrast ? GetSysColor(index < 8 ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : swatchColor);
+            FillRect(dc, &tile, swatchBrush);
         }
         const int y = rect.bottom - 4 * margin + MulDiv(5, previewDpi, 96);
         const auto sample = [&](const wchar_t* text, int x, COLORREF background, COLORREF foreground) {
-            SetBkColor(item.hDC, background);
-            SetTextColor(item.hDC, foreground);
-            TextOutW(item.hDC, x, y, text, static_cast<int>(wcslen(text)));
+            SetBkMode(dc, OPAQUE);
+            SetBkColor(dc, background);
+            SetTextColor(dc, foreground);
+            TextOutW(dc, x, y, text, static_cast<int>(wcslen(text)));
         };
         sample(L" Selected ", left,
                highContrast ? GetSysColor(COLOR_HIGHLIGHT) : winColor(previewStyle.selectionBackground),
@@ -1239,7 +1301,7 @@ private:
                    winColor(previewStyle.cursor == DefaultThemeColor ? previewStyle.foreground : previewStyle.cursor),
                highContrast ? GetSysColor(COLOR_WINDOW) :
                    winColor(previewStyle.cursorText == DefaultThemeColor ? previewStyle.background : previewStyle.cursorText));
-        RestoreDC(item.hDC, saved);
+        RestoreDC(dc, saved);
     }
 
     void setStatus(const Text& message) {
@@ -1248,6 +1310,8 @@ private:
 
     HWND owner;
     Config theme;
+    ChromePalette palette;
+    DialogChrome chrome;
     Config defaults;
     Config previewStyle;
     bool customizeColors = false;
@@ -1257,6 +1321,10 @@ private:
     UINT previewDpi = 96;
     Graphics previewGraphics;
     Microsoft::WRL::ComPtr<IDWriteTextLayout> previewText;
+    HDC previewDc{};
+    HBITMAP previewBitmap{};
+    SIZE previewSize{};
+    bool previewDirty = true;
     ConfigDocument source;
     std::vector<ConfigEdit> edits;
     std::vector<LaunchProfile> detectedProfiles;

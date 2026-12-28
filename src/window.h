@@ -152,10 +152,38 @@ Pane* paneAt(Pane& pane, POINT point);
 uint32_t blend(uint32_t base, uint32_t ink, unsigned amount);
 COLORREF winColor(uint32_t color);
 bool highContrastEnabled();
+struct ChromePalette {
+    ChromePalette() = default;
+    ChromePalette(const ThemeColors& theme, bool highContrast);
+
+    uint32_t window{}, panel{}, field{}, hover{}, selected{}, pressed{};
+    uint32_t ink{}, muted{}, disabled{}, selectedInk{}, edge{}, focus{};
+    bool highContrast = false;
+};
+
+class DialogChrome {
+public:
+    void attach(HWND dialog, const ThemeColors& theme, bool highContrast);
+    void update(const ThemeColors& theme, bool highContrast);
+    int height() const;
+private:
+    void arrange();
+    void paint(HWND control, HDC dc);
+    static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                     UINT_PTR id, DWORD_PTR data);
+    static LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                        UINT_PTR id, DWORD_PTR data);
+    HWND dialog_{}, caption_{}, maximize_{}, close_{};
+    ChromePalette palette_;
+    bool active_ = false, maximized_ = false;
+};
+
 void styleChromeButton(HWND button);
+void styleChromeLabel(HWND label);
+void styleChromeScroll(HWND control, const ChromePalette& palette, bool frame = false);
 void setDialogIcon(HWND dialog);
 void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink);
-void drawDialogButton(const DRAWITEMSTRUCT& button, const Config& theme, bool highContrast, bool primary);
+void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary);
 bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
 using ViewerImage = std::shared_ptr<const RasterImage>;
@@ -331,7 +359,6 @@ private:
     void readAccessibility(AccessibilitySnapshot& snapshot);
     void toggleSearch(bool show);
     void setSearchFont();
-    uint32_t searchColor(unsigned amount, int systemColor) const;
     void search(bool reverse);
     void resetSearch();
     void showSearchResult(std::optional<std::wstring> result);

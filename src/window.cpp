@@ -245,18 +245,10 @@ struct PopupMenu {
     };
 
     PopupMenu(UINT dpi, const Config& config, UINT commandMessage, LPARAM commandContext = 0) : dpi(dpi),
-        commandMessage(commandMessage), commandContext(commandContext),
-        surface(winColor(blend(config.chromeBackground, config.chromeForeground, 5))),
-        highlight(winColor(blend(config.chromeBackground, config.accent, 20))),
-        text(winColor(config.chromeForeground)), edge(winColor(config.border)),
-        highlightedText(text), disabledText(winColor(blend(config.chromeBackground, config.chromeForeground, 50))) {
-        if (highContrastEnabled()) {
-            surface = GetSysColor(COLOR_MENU);
-            highlight = GetSysColor(COLOR_HIGHLIGHT);
-            text = edge = GetSysColor(COLOR_MENUTEXT);
-            highlightedText = GetSysColor(COLOR_HIGHLIGHTTEXT);
-            disabledText = GetSysColor(COLOR_GRAYTEXT);
-        }
+        commandMessage(commandMessage), commandContext(commandContext), palette(config, highContrastEnabled()),
+        surface(winColor(palette.panel)), highlight(winColor(palette.selected)),
+        text(winColor(palette.ink)), edge(winColor(palette.edge)),
+        highlightedText(winColor(palette.selectedInk)), disabledText(winColor(palette.disabled)) {
         LOGFONTW font{};
         font.lfHeight = -scale(13);
         font.lfWeight = FW_NORMAL;
@@ -344,6 +336,7 @@ struct PopupMenu {
     UINT dpi;
     UINT commandMessage;
     LPARAM commandContext;
+    ChromePalette palette;
     COLORREF surface, highlight, text, edge, highlightedText, disabledText;
     HBRUSH brush{};
     HFONT regular{};
@@ -388,6 +381,7 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
         DestroyWindow(window);
         return false;
     }
+    if (scroll) styleChromeScroll(list, palette);
     SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(regular), FALSE);
     SendMessageW(list, LB_SETITEMHEIGHT, 0, row);
     for (const auto& item : items) {
@@ -981,15 +975,6 @@ void Window::recover() {
     }
     case RecoveryAction::Restart: retry(); break;
     }
-}
-
-uint32_t Window::searchColor(unsigned amount, int systemColor) const {
-    if (!highContrast_) {
-        if (systemColor == COLOR_HIGHLIGHT) return config_.accent;
-        return blend(config_.chromeBackground, config_.chromeForeground, amount);
-    }
-    const auto color = GetSysColor(systemColor);
-    return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
 }
 
 void Window::setSearchFont() {
@@ -1698,8 +1683,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CTLCOLOREDIT:
         if (searchInput_ && reinterpret_cast<HWND>(lparam) == searchInput_) {
             const auto dc = reinterpret_cast<HDC>(wparam);
-            SetTextColor(dc, winColor(searchColor(100, COLOR_WINDOWTEXT)));
-            const auto background = winColor(searchColor(0, COLOR_WINDOW));
+            const ChromePalette palette(config_, highContrast_);
+            SetTextColor(dc, winColor(palette.ink));
+            const auto background = winColor(palette.field);
             SetBkColor(dc, background);
             SetDCBrushColor(dc, background);
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
@@ -1708,15 +1694,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_DRAWITEM: {
         const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
         if (button.hwndItem != searchNext_ && button.hwndItem != searchClose_) break;
-        const bool pressed = (button.itemState & ODS_SELECTED) != 0;
-        const bool hot = pressed || chromeButtonHovered(button.hwndItem);
-        const bool focused = (button.itemState & ODS_FOCUS) != 0;
-        const bool primary = button.hwndItem == searchNext_;
-        drawChromeButton(button, winColor(searchColor(4, COLOR_WINDOW)),
-            winColor(searchColor((primary ? 14 : 7) + (pressed ? 14 : hot ? 7 : 0),
-                                 hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE)),
-            winColor(searchColor(focused ? 78 : 24, focused ? COLOR_HIGHLIGHT : COLOR_BTNTEXT)),
-            winColor(searchColor(100, hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT)));
+        drawDialogButton(button, ChromePalette(config_, highContrast_), button.hwndItem == searchNext_);
         return TRUE;
     }
     case WM_COMMAND:

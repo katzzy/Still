@@ -34,6 +34,17 @@ bool captureDialog(HWND dialog, const std::filesystem::path& file) {
     return saved;
 }
 
+bool testDialogCaption(HWND dialog, HWND content) {
+    const auto close = FindWindowExW(dialog, nullptr, L"Button", L"Close window");
+    RECT button{}, body{};
+    if (!close || !GetWindowRect(close, &button) || !GetWindowRect(content, &body) || body.top < button.bottom)
+        return false;
+    const int y = (button.top + button.bottom) / 2;
+    const int drag = button.left - MulDiv(65, GetDpiForWindow(dialog), 96);
+    return SendMessageW(dialog, WM_NCHITTEST, 0, MAKELPARAM(drag, y)) == HTCAPTION &&
+           SendMessageW(dialog, WM_NCHITTEST, 0, MAKELPARAM((button.left + button.right) / 2, y)) == HTCLIENT;
+}
+
 template<typename Open>
 bool testImageViewerDialog(HWND owner, std::wstring_view dimensions, Open open, std::wstring screenshot = {}) {
     struct Probe {
@@ -67,6 +78,11 @@ bool testImageViewerDialog(HWND owner, std::wstring_view dimensions, Open open, 
         if (label.find(L'×') == label.npos || !label.starts_with(state->dimensions)) return;
         const auto canvas = GetDlgItem(dialog, IDC_IMAGE_CANVAS);
         if (state->step == 0) {
+            if (!testDialogCaption(dialog, canvas)) {
+                std::fputs("The image viewer has a draggable caption above its canvas.\n", stderr);
+                SendMessageW(dialog, WM_CLOSE, 0, 0);
+                return;
+            }
             SendMessageW(dialog, WM_COMMAND, IDC_IMAGE_ACTUAL, 0);
         } else if (state->step == 1 && label.ends_with(L"100%")) {
             POINT anchor{80, 80};
@@ -698,6 +714,30 @@ bool testClipboardReview(HWND owner, std::wstring_view title, const auto& review
     return denied && scenario.inspected;
 }
 
+bool testPasteEditor(HWND owner, const Config& config) {
+    constexpr auto property = L"Still.Test.PasteEditor";
+    constexpr UINT_PTR timerId = 0x4245;
+    bool edited = false;
+    if (!SetPropW(owner, property, &edited)) return false;
+    const auto timer = SetTimer(owner, timerId, USER_TIMER_MINIMUM, [](HWND parent, UINT, UINT_PTR id, DWORD) {
+        const auto dialog = GetWindow(parent, GW_ENABLEDPOPUP);
+        const auto editor = dialog && dialog != parent ? GetDlgItem(dialog, IDC_PASTE_TEXT) : nullptr;
+        if (!editor) return;
+        KillTimer(parent, id);
+        auto& inspected = *static_cast<bool*>(GetPropW(parent, L"Still.Test.PasteEditor"));
+        inspected = GetFocus() == editor && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY);
+        const auto length = GetWindowTextLengthW(editor);
+        SendMessageW(editor, EM_SETSEL, static_cast<WPARAM>(length), length);
+        SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\nthird line"));
+        SendMessageW(dialog, WM_COMMAND, IDC_REVIEW_ACCEPT, 0);
+    });
+    std::wstring text = L"first line\nsecond line";
+    const bool accepted = timer && reviewPaste(owner, text, config, config.points);
+    if (timer) KillTimer(owner, timer);
+    RemovePropW(owner, property);
+    return accepted && edited && text == L"first line\r\nsecond line\r\nthird line";
+}
+
 bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto& requestClose) {
     struct Scenario {
         const wchar_t* heading;
@@ -982,6 +1022,14 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
                  !std::equal(ligatures.begin(), ligatures.end(), sample, [](auto a, auto b) {
                      return (a & 0xffffff) == (b & 0xffffff);
                  });
+        const auto margin = MulDiv(12, GetDpiForWindow(dialog), 96);
+        const int bottomRow = Height - 2 * margin + margin / 2;
+        for (size_t index = 0; index < config.ansi.size(); ++index) {
+            const int x = margin + (Width - 2 * margin) * static_cast<int>(2 * index + 1) / 32;
+            const auto color = highContrastEnabled() ?
+                GetSysColor(index < 8 ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : winColor(config.ansi[index]);
+            passed &= GetPixel(dc, x, bottomRow) == color;
+        }
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);
@@ -1336,7 +1384,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          "Config reload preserves the current session, OSC colors, and previous valid settings")) return false;
             const auto settingsDialog = openSettings(hwnd, window.config_);
             const bool singleDialog = settingsDialog && openSettings(hwnd, window.config_) == settingsDialog &&
-                                      GetDlgItem(settingsDialog, IDOK) && GetDlgItem(settingsDialog, IDCANCEL);
+                GetDlgItem(settingsDialog, IDOK) && GetDlgItem(settingsDialog, IDCANCEL) &&
+                testDialogCaption(settingsDialog, GetDlgItem(settingsDialog, 200));
             if (settingsDialog) DestroyWindow(settingsDialog);
             return require(singleDialog, "Settings opens a single modeless dialog with save and cancel controls");
         }
@@ -1500,6 +1549,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(testClipboardReview(hwnd, L"Allow clipboard read?",
                          [&](const auto& text) { return window.reviewClipboard(text, true); }),
                      "Clipboard read consent displays the entire multiline payload and denies the transfer")) return false;
+        if (!require(testPasteEditor(hwnd, window.config_), "Multiline paste retains editor focus and returns edited text"))
+            return false;
         if (!require(testClipboardReview(hwnd, L"Allow clipboard write?",
                          [&](const auto& text) { return window.reviewClipboard(text, false); },
                          environment(L"STILL_TEST_CLIPBOARD_WRITE_SCREENSHOT")),
@@ -2168,7 +2219,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     const auto highlight = systemRgb(COLOR_HIGHLIGHT);
                     return rgb({2, 2}) == (contrast ? systemRgb(COLOR_WINDOW) : background) &&
                            rgb(tabFill) == (contrast ? highlight : blend(background, window.config_.accent, 16)) &&
-                           rgb(plus) == (contrast ? highlight : blend(background, foreground, 9)) &&
+                           rgb(plus) == (contrast ? highlight : ChromePalette(window.config_, false).hover) &&
                            rgb(close) == (contrast ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
                 };
                 const bool ok = draw(false, false) && draw(true, false) && draw(true, true);
@@ -2559,8 +2610,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 window.highContrast_ = contrast;
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
                                                 reinterpret_cast<LPARAM>(window.searchInput_));
-                const auto background = contrast ? GetSysColor(COLOR_WINDOW) : winColor(window.config_.chromeBackground);
-                const auto foreground = contrast ? GetSysColor(COLOR_WINDOWTEXT) : winColor(window.config_.chromeForeground);
+                const ChromePalette palette(window.config_, contrast);
+                const auto background = winColor(palette.field);
+                const auto foreground = winColor(palette.ink);
                 matches &= brush == reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH)) &&
                            GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&
                            GetTextColor(dc) == foreground;

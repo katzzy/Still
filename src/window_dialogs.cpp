@@ -26,20 +26,11 @@ enum class ReviewAction { Paste, ClipboardRead, ClipboardWrite, Close, Notice };
 
 struct ReviewDialog {
     ReviewDialog(const Config& config, float fontPoints)
-        : font(config.font), points(fontPoints), background(config.chromeBackground), foreground(config.chromeForeground) {
-        highContrast = highContrastEnabled();
-        surface = CreateSolidBrush(color(4, COLOR_WINDOW));
-        field = CreateSolidBrush(color(0, COLOR_WINDOW));
-        border = CreateSolidBrush(color(23, COLOR_WINDOWTEXT));
-    }
+        : font(config.font), points(fontPoints), theme(config), palette(theme, highContrastEnabled()) {}
 
     ~ReviewDialog() {
-        const HGDIOBJ objects[]{surface, field, border, headingFont, editorFont};
+        const HGDIOBJ objects[]{headingFont, editorFont};
         for (auto object : objects) if (object) DeleteObject(object);
-    }
-
-    COLORREF color(unsigned amount, int systemColor) const {
-        return highContrast ? GetSysColor(systemColor) : winColor(blend(background, foreground, amount));
     }
 
     void setFonts(HWND dialog, UINT dpi) {
@@ -71,33 +62,10 @@ struct ReviewDialog {
     const wchar_t* note = nullptr;
     const wchar_t* acceptLabel = nullptr;
     float points;
-    uint32_t background, foreground;
-    bool highContrast = false;
-    int wheelRemainder = 0;
-    HBRUSH surface{}, field{}, border{};
+    ThemeColors theme;
+    ChromePalette palette;
     HFONT headingFont{}, editorFont{};
 };
-
-LRESULT CALLBACK pasteReviewEdit(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
-                                 UINT_PTR id, DWORD_PTR data) {
-    if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, pasteReviewEdit, id);
-    if (message != WM_MOUSEWHEEL) return DefSubclassProc(edit, message, wparam, lparam);
-
-    auto& review = *reinterpret_cast<ReviewDialog*>(data);
-    const int delta = review.wheelRemainder + GET_WHEEL_DELTA_WPARAM(wparam);
-    const int steps = delta / WHEEL_DELTA;
-    review.wheelRemainder = delta % WHEEL_DELTA;
-    if (steps == 0) return 0;
-    UINT lines = 3;
-    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-    if (lines == WHEEL_PAGESCROLL) {
-        for (int i = 0; i < std::abs(steps); ++i)
-            SendMessageW(edit, EM_SCROLL, steps > 0 ? SB_PAGEUP : SB_PAGEDOWN, 0);
-    } else {
-        SendMessageW(edit, EM_LINESCROLL, 0, -steps * static_cast<int>(lines));
-    }
-    return 0;
-}
 
 namespace {
 void centerReviewDialog(HWND dialog) {
@@ -176,21 +144,16 @@ void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink
     DwmSetWindowAttribute(dialog, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
 }
 
-void drawDialogButton(const DRAWITEMSTRUCT& button, const Config& theme, bool highContrast, bool primary) {
-    const auto color = [&](unsigned amount, int system) {
-        return highContrast ? GetSysColor(system) : winColor(blend(theme.chromeBackground, theme.chromeForeground, amount));
-    };
+void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary) {
     const bool disabled = (button.itemState & ODS_DISABLED) != 0;
     const bool pressed = !disabled && (button.itemState & ODS_SELECTED) != 0;
     const bool focused = !disabled && (button.itemState & ODS_FOCUS) != 0;
     const bool hot = !disabled && (pressed || chromeButtonHovered(button.hwndItem));
-    const unsigned base = primary ? 22 : 10;
-    drawChromeButton(button, color(3, COLOR_WINDOW),
-        color(base + (pressed ? 14 : hot ? 7 : 0), hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE),
-        highContrast ? GetSysColor(focused ? COLOR_HIGHLIGHT : COLOR_BTNSHADOW) :
-            winColor(focused ? theme.accent : theme.border),
-        highContrast ? GetSysColor(disabled ? COLOR_GRAYTEXT : hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT) :
-            winColor(disabled ? theme.chromeMuted : theme.chromeForeground));
+    const bool highlighted = hot || (primary && !disabled);
+    drawChromeButton(button, winColor(palette.panel),
+        winColor(pressed ? palette.pressed : hot ? palette.hover : highlighted ? palette.selected : palette.field),
+        winColor(focused ? palette.focus : palette.edge),
+        winColor(disabled ? palette.disabled : highlighted ? palette.selectedInk : palette.ink));
 }
 
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink) {
@@ -218,17 +181,6 @@ void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF f
     RestoreDC(dc, saved);
 }
 
-void drawReviewButton(const ReviewDialog& review, const DRAWITEMSTRUCT& button) {
-    const bool primary = button.CtlID == IDC_REVIEW_ACCEPT;
-    const bool pressed = (button.itemState & ODS_SELECTED) != 0;
-    const bool hot = pressed || chromeButtonHovered(button.hwndItem);
-    const bool focused = (button.itemState & ODS_FOCUS) != 0;
-    drawChromeButton(button, review.color(4, COLOR_WINDOW),
-        review.color((primary ? 22 : 10) + (pressed ? 14 : hot ? 7 : 0), hot ? COLOR_HIGHLIGHT : COLOR_BTNFACE),
-        review.color(focused ? 78 : 27, focused ? COLOR_HIGHLIGHT : COLOR_BTNTEXT),
-        review.color(100, hot ? COLOR_HIGHLIGHTTEXT : COLOR_BTNTEXT));
-}
-
 INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) try {
     if (message == WM_INITDIALOG) {
         auto& review = *reinterpret_cast<ReviewDialog*>(lparam);
@@ -254,6 +206,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         SetWindowTextW(dialog, title);
         centerReviewDialog(dialog);
         review.setFonts(dialog, GetDpiForWindow(dialog));
+        for (const auto id : {IDC_REVIEW_HEADING, IDC_REVIEW_NOTE}) styleChromeLabel(GetDlgItem(dialog, id));
         styleChromeButton(GetDlgItem(dialog, IDCANCEL));
         styleChromeButton(GetDlgItem(dialog, IDC_REVIEW_ACCEPT));
         const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
@@ -267,8 +220,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
             return FALSE;
         }
         if (review.action != ReviewAction::Paste) SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
-        if (review.highContrast || !SetWindowSubclass(edit, pasteReviewEdit, 1, reinterpret_cast<DWORD_PTR>(&review)))
-            ShowScrollBar(edit, SB_VERT, TRUE);
+        styleChromeScroll(edit, review.palette);
         SendMessageW(edit, EM_SETLIMITTEXT, std::max(ClipboardTextLimit, review.text.size()), 0);
         if (!SetWindowTextW(edit, review.text.c_str()) ||
             static_cast<size_t>(GetWindowTextLengthW(edit)) != review.text.size()) {
@@ -284,19 +236,28 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
 
     const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
     switch (message) {
+    case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE:
+        review->palette = ChromePalette(review->theme, highContrastEnabled());
+        RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+        break;
     case WM_ERASEBKGND: {
         const auto dc = reinterpret_cast<HDC>(wparam);
+        const auto brush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
         RECT rect{};
         GetClientRect(dialog, &rect);
-        FillRect(dc, &rect, review->surface);
-        FrameRect(dc, &rect, review->border);
+        SetDCBrushColor(dc, winColor(review->palette.panel));
+        FillRect(dc, &rect, brush);
+        SetDCBrushColor(dc, winColor(review->palette.edge));
+        FrameRect(dc, &rect, brush);
         if (!edit) return TRUE;
         GetWindowRect(edit, &rect);
         MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
         const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
         InflateRect(&rect, inset, inset);
-        FillRect(dc, &rect, review->field);
-        FrameRect(dc, &rect, review->border);
+        SetDCBrushColor(dc, winColor(review->palette.field));
+        FillRect(dc, &rect, brush);
+        SetDCBrushColor(dc, winColor(GetFocus() == edit ? review->palette.focus : review->palette.edge));
+        FrameRect(dc, &rect, brush);
         return TRUE;
     }
     case WM_CTLCOLOREDIT:
@@ -304,13 +265,27 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         const auto dc = reinterpret_cast<HDC>(wparam);
         const bool editing = reinterpret_cast<HWND>(lparam) == edit;
         const bool note = GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_REVIEW_NOTE;
-        SetTextColor(dc, review->color(note ? 77 : 100, COLOR_WINDOWTEXT));
+        SetTextColor(dc, winColor(note ? review->palette.muted : review->palette.ink));
         SetBkMode(dc, editing ? OPAQUE : TRANSPARENT);
-        if (editing) SetBkColor(dc, review->color(0, COLOR_WINDOW));
-        return reinterpret_cast<INT_PTR>(editing ? review->field : review->surface);
+        const auto surface = winColor(editing ? review->palette.field : review->palette.panel);
+        SetBkColor(dc, surface);
+        SetDCBrushColor(dc, surface);
+        return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
     }
+    case WM_COMMAND:
+        if (edit && LOWORD(wparam) == IDC_PASTE_TEXT &&
+            (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)) {
+            RECT area{};
+            GetWindowRect(edit, &area);
+            MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&area), 2);
+            const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
+            InflateRect(&area, inset, inset);
+            InvalidateRect(dialog, &area, TRUE);
+            return TRUE;
+        }
+        break;
     case WM_DRAWITEM:
-        drawReviewButton(*review, *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam));
+        drawDialogButton(*reinterpret_cast<const DRAWITEMSTRUCT*>(lparam), review->palette, wparam == IDC_REVIEW_ACCEPT);
         return TRUE;
     case WM_DPICHANGED:
         review->setFonts(dialog, HIWORD(wparam));
@@ -333,6 +308,10 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
     if (message != WM_COMMAND || LOWORD(wparam) != IDC_REVIEW_ACCEPT) return FALSE;
     if (review->action != ReviewAction::Paste) {
         EndDialog(dialog, IDOK);
+        return TRUE;
+    }
+    if (!edit) {
+        EndDialog(dialog, -1);
         return TRUE;
     }
 

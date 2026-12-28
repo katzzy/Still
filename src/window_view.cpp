@@ -184,13 +184,14 @@ std::wstring Window::tabLabel(const Tab& tab) const {
 }
 
 void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
-    const auto chromeBackground = highContrast_ ? systemColor(COLOR_WINDOW) : background;
-    const auto chromeText = highContrast_ ? systemColor(COLOR_WINDOWTEXT) : foreground;
-    const auto highlight = highContrast_ ? systemColor(COLOR_HIGHLIGHT) : 0u;
-    const auto highlightText = highContrast_ ? systemColor(COLOR_HIGHLIGHTTEXT) : foreground;
-    const auto muted = highContrast_ ? chromeText : config_.chromeMuted;
+    const ChromePalette palette(config_, highContrast_);
+    const auto chromeBackground = palette.window;
+    const auto chromeText = palette.ink;
+    const auto highlight = palette.selected;
+    const auto highlightText = palette.selectedInk;
+    const auto muted = palette.muted;
     graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
-    const auto chromeEdge = highContrast_ ? chromeText : config_.border;
+    const auto chromeEdge = palette.edge;
     const float corner = static_cast<float>(scale(6));
     const auto now = GetTickCount64();
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
@@ -201,11 +202,11 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
         const bool selected = i == sessions_.active_;
         const auto tabText = selected ? highlightText : muted;
         if (selected) {
-            graphics_.round(bounds(geometry.hit), corner, highContrast_ ? highlight : blend(background, config_.accent, 16));
+            graphics_.round(bounds(geometry.hit), corner, highlight);
             graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
         } else if (hovered) {
             if (highContrast_) graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
-            else graphics_.round(bounds(geometry.hit), corner, blend(background, foreground, 4));
+            else graphics_.round(bounds(geometry.hit), corner, palette.panel);
         }
         auto rect = bounds(geometry.hit);
         rect.left += scale(9);
@@ -244,7 +245,7 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
             auto ink = highContrast_ ? tabText : muted;
             if (closeHovered) {
                 graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
-                                highContrast_ ? (selected ? chromeBackground : highlight) : blend(background, foreground, 22));
+                                highContrast_ && selected ? chromeBackground : palette.hover);
                 if (highContrast_) ink = selected ? chromeText : highlightText;
             }
             float x = (geometry.close.left + geometry.close.right) / 2.f;
@@ -262,7 +263,7 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
         hover.top += 1;
         hover.right -= 1;
         hover.bottom -= 1;
-        graphics_.round(hover, static_cast<float>(scale(4)), highContrast_ ? highlight : blend(background, foreground, 9));
+        graphics_.round(hover, static_cast<float>(scale(4)), palette.hover);
     }
     const auto controls = bounds({chrome_.plus.left, chrome_.plus.top, chrome_.shellMenu.right, chrome_.shellMenu.bottom});
     graphics_.roundOutline(controls, corner, chromeEdge);
@@ -299,7 +300,7 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
                 graphics_.fill(button, pressed ? chromeText : highlight);
                 ink = pressed ? chromeBackground : highlightText;
             } else {
-                graphics_.fill(button, i == 2 ? 0xc42b1c : blend(background, foreground, pressed ? 26 : 15));
+                graphics_.fill(button, i == 2 ? 0xc42b1c : pressed ? palette.pressed : palette.hover);
                 ink = i == 2 ? 0xffffff : foreground;
             }
         }
@@ -361,15 +362,15 @@ void Window::paint(HDC dc) {
     }
     paintHeader(client.right, config_.chromeBackground, config_.chromeForeground);
     if (searching()) {
+        const ChromePalette palette(config_, highContrast_);
         const float corner = static_cast<float>(scale(6));
         const auto bottom = searchField_.bottom + scale(6);
-        graphics_.fill(bounds({0, header(), client.right, bottom}), searchColor(4, COLOR_WINDOW));
+        graphics_.fill(bounds({0, header(), client.right, bottom}), palette.panel);
         const auto field = bounds(searchField_);
-        graphics_.round(field, corner, searchColor(0, COLOR_WINDOW));
+        graphics_.round(field, corner, palette.field);
         const bool focused = activated_ && GetFocus() == searchInput_;
-        graphics_.roundOutline(field, corner, searchColor(focused ? 66 : 24,
-                                                          focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT));
-        graphics_.label(searchStatus_, bounds(searchResult_), searchColor(78, COLOR_WINDOWTEXT));
+        graphics_.roundOutline(field, corner, focused ? palette.focus : palette.edge);
+        graphics_.label(searchStatus_, bounds(searchResult_), palette.muted);
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
     if (!sessions_.tabs_.empty())
