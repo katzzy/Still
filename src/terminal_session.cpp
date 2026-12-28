@@ -7,6 +7,7 @@
 
 #include <wincrypt.h>
 #include <algorithm>
+#include <chrono>
 #include <iterator>
 #include <utility>
 
@@ -404,6 +405,8 @@ void Terminal::run() {
                     swprintf_s(event, L"workload-output-%u-%lld-%lld", *update, received, parsed);
                     benchmarkEvent(event);
                 }
+                // Scheduling hint only. The terminal mutex still protects the snapshot.
+                lastOutputTime_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
                 const auto now = GetTickCount64();
                 // Give only the first output batch after recent keyboard input priority.
                 auto interactiveUntil = interactiveOutputUntil_.load(std::memory_order_relaxed);

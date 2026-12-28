@@ -156,6 +156,8 @@ Build Release and run from the repository root in an interactive Windows desktop
 
 The Still benchmark measures first frame, shell readiness, and rendering updates with hardware and WARP. Use `-Scenario` for specific workloads, `-Backend` for one renderer, or `-TraceStages` for per-stage timings. Pass `-Executable` to select a build.
 
+For streaming comparisons, compare both `FinalWriteToVisibleMedianMs` and `FinalWriteToVisibleP95Ms`. Each launch contributes one observation per terminal. At the default 10 launches, the nearest-rank P95 is the slowest observation. Use `-Count 100` to measure the tail over more launches. These timings include desktop composition and the interval between pixel samples.
+
 The comparison requires Alacritty and Windows Terminal with the `wt.exe` alias available. Close Windows Terminal and run from another host so its CPU and memory samples cover a dedicated process. Still and Alacritty use 12 pt Cascadia Mono. Use a Windows Terminal profile with the same font and size, which are the defaults. Select a profile with `-WindowsTerminalProfile` if needed. [Windows Terminal command-line options](https://learn.microsoft.com/en-us/windows/terminal/command-line-arguments)
 
 Use `-InputSamples` in a separate run with 64-bit PowerShell. Leave the keyboard and mouse idle while the script brings each window to the foreground. It sends F8 through `SendInput` and waits for PowerShell to switch a colored band at the center of the desktop window. The script checks focus and the previous color before each key, discards two warm-ups per launch, and pools the remaining samples for the median, P95 and P99. The result includes desktop sampling and excludes physical keyboard and panel latency.

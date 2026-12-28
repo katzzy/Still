@@ -1682,6 +1682,41 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         scheduleFrameWake(hwnd);
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
         if (!require(!frameOwner && !window.framePending_, "Fallback dispatch cancels the precise wake")) return false;
+        ValidateRect(hwnd, nullptr);
+        const auto testOutputWake = [&] {
+            using Clock = std::chrono::steady_clock;
+            auto& session = *window.terminal();
+            window.framePending_ = true;
+            session.deferOutputNotification(true);
+            // Use a synthetic timestamp so scheduler jitter cannot turn a busy check into a quiet one.
+            window.frameWakeLimit_ = Clock::now() + std::chrono::seconds(5);
+            TerminalTestAccess::setOutputTime(session, window.frameWakeLimit_);
+            SendMessageW(hwnd, FrameProbe, 0, 0);
+            if (!require(frameOwner == hwnd && window.framePending_ &&
+                         TerminalTestAccess::outputNotificationDeferred(session) && !GetUpdateRect(hwnd, nullptr, FALSE),
+                         "Recent output reschedules the quiet check without releasing the batch")) return false;
+            window.frameWakeLimit_ = Clock::now();
+            dispatchFrameWake();
+            if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session) &&
+                         GetUpdateRect(hwnd, nullptr, FALSE), "Continuous output cannot postpone the frame deadline"))
+                return false;
+            ValidateRect(hwnd, nullptr);
+            window.framePending_ = true;
+            session.deferOutputNotification(true);
+            window.frameWakeLimit_ = Clock::now() + std::chrono::seconds(5);
+            TerminalTestAccess::setOutputTime(session, Clock::now() - std::chrono::seconds(1));
+            SendMessageW(hwnd, FrameProbe, 0, 0);
+            if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session) &&
+                         GetUpdateRect(hwnd, nullptr, FALSE), "Quiet output is painted before the frame deadline"))
+                return false;
+            window.framePending_ = true;
+            session.deferOutputNotification(true);
+            scheduleFrameWake(hwnd);
+            UpdateWindow(hwnd);
+            return require(!frameOwner && !window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session),
+                           "An intervening paint consumes the pending batch and restores notifications");
+        };
+        if (!testOutputWake()) return false;
         frameWake.close();
         ValidateRect(hwnd, nullptr);
         window.blink_ = true;

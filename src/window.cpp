@@ -86,6 +86,9 @@ struct TerminalTestAccess {
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
     static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
     static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.outputNotificationDeferred_; }
+    static void setOutputTime(Terminal& terminal, std::chrono::steady_clock::time_point time) {
+        terminal.lastOutputTime_ = time;
+    }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
@@ -150,11 +153,15 @@ bool timerFallback = false;
 static Win32Handle frameWake;
 static HWND frameOwner = nullptr;
 
-static void scheduleFrameWake(HWND window) {
+static constexpr UINT FrameProbe = WM_APP + 12;
+static constexpr auto OutputQuietTime = std::chrono::milliseconds(2);
+static constexpr ULONGLONG TypingIdleMs = 250;
+
+static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = OutputQuietTime) {
     if (!frameWake) return;
-    constexpr int delayMs = 7;
+    using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
     LARGE_INTEGER due{};
-    due.QuadPart = -10000LL * delayMs;
+    due.QuadPart = -std::chrono::ceil<TimerTicks>(delay).count();
     if (SetWaitableTimer(frameWake.get(), &due, 0, nullptr, nullptr, FALSE)) frameOwner = window;
 }
 
@@ -165,7 +172,7 @@ static void cancelFrameWake(HWND window) {
 }
 
 static void dispatchFrameWake() {
-    if (auto owner = std::exchange(frameOwner, nullptr)) SendMessageW(owner, WM_TIMER, FrameTimer, 0);
+    if (auto owner = std::exchange(frameOwner, nullptr)) SendMessageW(owner, FrameProbe, 0, 0);
 }
 
 static ULONGLONG shutdownDeadline = 0;
@@ -1231,6 +1238,18 @@ void Window::zoomFont(int delta) {
     redraw();
 }
 
+void Window::finishOutputFrame() {
+    if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
+    KillTimer(window_, FrameTimer);
+    cancelFrameWake(window_);
+    framePending_ = false;
+    if (!sessions_.tabs_.empty()) {
+        visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
+            pane.terminal->deferOutputNotification(false);
+        });
+    }
+}
+
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     if (taskbarButtonCreated_ && message == taskbarButtonCreated_) {
         if (destroyed_) return 0;
@@ -1470,7 +1489,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             PAINTSTRUCT& info;
             ~PaintScope() { EndPaint(window, &info); }
         } scope{window_, paintInfo};
-        if (!IsIconic(window_)) paint(dc);
+        if (!IsIconic(window_)) {
+            // A full repaint already covers pending output. Re-enable notifications
+            // before capturing so writes racing the snapshot get their own frame.
+            if (framePending_ && GetTickCount64() - lastInteractiveFrame_ >= TypingIdleMs) finishOutputFrame();
+            paint(dc);
+        }
         return 0;
     }
     case SessionUpdate: {
@@ -1535,10 +1559,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                         redraw();
                     } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
                         framePending_ = true;
-                        // Keep batching large writes and leave room for expedited keyboard echoes.
-                        constexpr ULONGLONG typingIdleMs = 250;
-                        if (activated_ && !graphics_.software() && !updated->bulkOutput() &&
-                            now - lastInteractiveFrame_ >= typingIdleMs) scheduleFrameWake(window_);
+                        // Keep small WARP updates batched to avoid saturating the CPU.
+                        // A busy pane cannot extend this deadline or the fallback timer.
+                        const bool bulk = updated->bulkOutput();
+                        if (activated_ && now - lastInteractiveFrame_ >= TypingIdleMs && (bulk || !graphics_.software())) {
+                            const auto budget = bulk ? 16 : 7;
+                            frameWakeLimit_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+                            scheduleFrameWake(window_);
+                        }
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw();
@@ -1557,6 +1585,24 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     }
+    case FrameProbe: {
+        if (!framePending_) return 0;
+        std::chrono::steady_clock::time_point last{};
+        if (!sessions_.tabs_.empty()) {
+            visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+                last = std::max(last, pane.terminal->lastOutputTime());
+            });
+        }
+        const auto now = std::chrono::steady_clock::now();
+        const auto target = std::min(last + OutputQuietTime, frameWakeLimit_);
+        if (now < target) {
+            scheduleFrameWake(window_, target - now);
+            return 0;
+        }
+        finishOutputFrame();
+        redraw();
+        return 0;
+    }
     case WM_TIMER:
         if (wparam == DesktopNotificationTimer) {
             clearDesktopNotification(window_);
@@ -1571,15 +1617,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (!IsIconic(window_)) redraw();
         } else if (wparam == FrameTimer) {
             if (!framePending_) return 0;
-            if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
-            KillTimer(window_, wparam);
-            cancelFrameWake(window_);
-            framePending_ = false;
-            if (!sessions_.tabs_.empty()) {
-                visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
-                    pane.terminal->deferOutputNotification(false);
-                });
-            }
+            finishOutputFrame();
             redraw();
         } else if (wparam == StartupTimer) {
             KillTimer(window_, wparam);

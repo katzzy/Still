@@ -7,7 +7,7 @@ param(
     [string]$Shell,
     [ValidatePattern('^[1-9][0-9]{0,3},[1-9][0-9]{0,3}$')][string]$Size = '160,44',
     [switch]$IncludeSharedConpty,
-    [ValidateRange(1, 30)][int]$Count = 10,
+    [ValidateRange(1, 100)][int]$Count = 10,
     [Parameter(ParameterSetName = 'Stream')]
     [ValidateRange(10, 200)][int]$Batches = 100,
     [Parameter(ParameterSetName = 'Stream')]
@@ -387,6 +387,7 @@ $Summary = @(foreach ($Group in ($Samples | Group-Object App)) {
         ShellReadyMedianMs = Get-Percentile $Runs.ShellReadyMs 0.5
         LinesPerSecondMedian = Get-Percentile $Runs.LinesPerSecond 0.5
         StreamToVisibleMedianMs = Get-Percentile $Runs.StreamToVisibleMs 0.5
+        FinalWriteToVisibleMedianMs = Get-Percentile $Runs.FinalWriteToVisibleMs 0.5
         FinalWriteToVisibleP95Ms = Get-Percentile $Runs.FinalWriteToVisibleMs 0.95
         TerminalMillionCpuCyclesMedian = Get-Percentile $Runs.TerminalMillionCpuCycles 0.5
         WorkingSetMedianMiB = Get-Percentile $Runs.WorkingSetMiB 0.5

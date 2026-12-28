@@ -8,6 +8,7 @@
 #include "win32_resource.h"
 
 #include <bitset>
+#include <chrono>
 #include <future>
 #include <memory>
 #include <shobjidl.h>
@@ -245,6 +246,7 @@ private:
     void updateTabProgress(size_t index);
     void updateTaskbarProgress();
     void redraw();
+    void finishOutputFrame();
     void queueAccessibility();
     void updateAccessibility();
     void resetCursorBlink();
@@ -370,6 +372,7 @@ private:
     bool coalesceOutput_ = false;
     ULONGLONG lastOutputUpdate_ = 0;
     ULONGLONG lastInteractiveFrame_ = 0;
+    std::chrono::steady_clock::time_point frameWakeLimit_{};
     bool textBlink_ = true, hasBlinkingText_ = false;
     bool highContrast_ = false, animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
