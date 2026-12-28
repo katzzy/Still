@@ -7,6 +7,7 @@
 #include <ghostty/vt.h>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <deque>
 #include <memory>
@@ -180,6 +181,9 @@ public:
         if (!visible) deferOutputNotification(false);
     }
     void deferOutputNotification(bool defer) { outputNotificationDeferred_ = defer; }
+    std::chrono::steady_clock::time_point lastOutputTime() const {
+        return lastOutputTime_.load(std::memory_order_relaxed);
+    }
     bool takeInteractiveOutput() { return interactiveOutputReady_.exchange(false); }
     void acknowledge() { notification_ = Notification::Idle; }
     bool needsUpdateDispatch() const { return notification_ == Notification::Fallback; }
@@ -387,6 +391,7 @@ private:
     std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
     inline static std::atomic_uint instances_{0};
     std::atomic_bool visible_{true}, outputNotificationDeferred_{false};
+    std::atomic<std::chrono::steady_clock::time_point> lastOutputTime_{};
     std::atomic<ULONGLONG> interactiveOutputUntil_{0};
     std::atomic_bool interactiveOutputReady_{false};
     std::atomic_bool bellPending_{false}, titleChanged_{false};
