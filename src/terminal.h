@@ -75,6 +75,7 @@ struct Frame {
     uint32_t background = 0;
     uint32_t foreground = 0;
     uint32_t cursorColor = 0;
+    uint32_t cursorText = DefaultThemeColor;
     GhosttyRenderStateCursor cursor{};
     GhosttyTerminalScrollbar scrollbar{};
     std::optional<LinkRange> hoveredLink;
@@ -282,7 +283,10 @@ private:
 
     HWND window_;
     UINT_PTR id_;
+    void applyTerminalColors(const ThemeColors& colors, bool initial = false) noexcept;
     SessionConfig config_;
+    ThemeColors terminalColors_;
+    bool themeRedraw_ = false;
     std::optional<std::wstring> executable_;
     size_t extraScrollback_ = 0;
     std::wstring initialDirectory_;

@@ -27,8 +27,9 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
     if (!pane.terminal) {
         paintPane(*pane.first, backgroundPane, backgroundFrame);
         paintPane(*pane.second, backgroundPane, backgroundFrame);
-        graphics_.fill(bounds(pane.divider), blend(config_.background, config_.foreground,
-                                                   PtInRect(&pane.divider, input_.hover_) ? 30 : 13));
+        const bool hot = PtInRect(&pane.divider, input_.hover_) != FALSE;
+        graphics_.fill(bounds(pane.divider), highContrast_ ? systemColor(hot ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT) :
+                       hot ? config_.accent : config_.divider);
         return;
     }
     if (pane.terminal->valid()) {
@@ -40,6 +41,11 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                            activated_ && GetFocus() == window_, blink_, textBlink_,
                            highContrast_ ? std::optional{systemColor(COLOR_HOTLIGHT)} : std::nullopt);
         paintScrollbar(pane, frame);
+        if (!IsRectEmpty(&pane.area) && &pane == focus() && sessions_.tabs_[sessions_.active_].root.get() != &pane) {
+            const auto area = bounds(pane.area);
+            graphics_.fill({area.left, area.top, area.right, area.top + scale(2)},
+                           highContrast_ ? systemColor(COLOR_HIGHLIGHT) : config_.activePane);
+        }
         if (const auto delay = pane.terminal->frameDelay())
             frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;
     }
@@ -179,9 +185,9 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
     const auto chromeText = highContrast_ ? systemColor(COLOR_WINDOWTEXT) : foreground;
     const auto highlight = highContrast_ ? systemColor(COLOR_HIGHLIGHT) : 0u;
     const auto highlightText = highContrast_ ? systemColor(COLOR_HIGHLIGHTTEXT) : foreground;
-    const auto muted = highContrast_ ? chromeText : blend(background, foreground, 68);
-    if (highContrast_) graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
-    const auto chromeEdge = highContrast_ ? chromeText : blend(background, foreground, 14);
+    const auto muted = highContrast_ ? chromeText : config_.chromeMuted;
+    graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
+    const auto chromeEdge = highContrast_ ? chromeText : config_.border;
     const float corner = static_cast<float>(scale(6));
     const auto now = GetTickCount64();
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
@@ -192,7 +198,7 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
         const bool selected = i == sessions_.active_;
         const auto tabText = selected ? highlightText : muted;
         if (selected) {
-            graphics_.round(bounds(geometry.hit), corner, highContrast_ ? highlight : blend(background, foreground, 7));
+            graphics_.round(bounds(geometry.hit), corner, highContrast_ ? highlight : blend(background, config_.accent, 16));
             graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
         } else if (hovered) {
             if (highContrast_) graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
@@ -350,7 +356,7 @@ void Window::paint(HDC dc) {
         paintFallback();
         return;
     }
-    paintHeader(client.right, background, foreground);
+    paintHeader(client.right, config_.chromeBackground, config_.chromeForeground);
     if (searching()) {
         const float corner = static_cast<float>(scale(6));
         const auto bottom = searchField_.bottom + scale(6);

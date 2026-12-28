@@ -401,6 +401,29 @@ void testUnicodeSelection(HWND window, const Config& config) {
             ("Copy This Command's Output omits command text and adjacent prompts. Actual bytes: [" + output + "]").c_str());
 }
 
+void testLiveTheme(HWND window, Config config) {
+    Terminal term(window, 17, config, config.directory);
+    require(TerminalTestAccess::resizeGrid(term, 12, 4), "Resize terminal for theme regression");
+    const auto feed = [&](std::string_view value) { TerminalTestAccess::output(term, value); };
+    feed("\x1b[31mR\x1b[32mG\x1b[38;2;10;20;30mT\x1b[0m\x1b]4;1;#123456\x07");
+    require(term.frame().rows[0][0].foreground == 0x123456, "OSC 4 changes an existing indexed cell");
+    applyAppearance(config, {{L"theme", L"still-light"}, {L"foreground", L"#223344"}});
+    term.applyLiveConfig(config, true);
+    const auto& light = term.frame();
+    require(light.background == config.background && light.foreground == 0x223344 &&
+            light.cursorColor == config.cursor && light.cursorText == config.cursorText &&
+            light.rows[0][0].foreground == 0x123456 && light.rows[0][1].foreground == config.ansi[2] &&
+            light.rows[0][2].foreground == 0x0a141e,
+            "Live themes recolor indexed output while preserving OSC and truecolor");
+    feed("\x1b]104;1\x07");
+    require(term.frame().rows[0][0].foreground == config.ansi[1], "OSC 104 restores the active preset ANSI color");
+    term.select(0, 0, true);
+    term.select(16, 0, false);
+    const auto& selected = term.frame().rows[0][0];
+    require(selected.selected && selected.background == config.selectionBackground &&
+            selected.foreground == config.selectionForeground, "Selection uses the active theme's color pair");
+}
+
 void testTerminalReports(HWND window, Config config) {
     config.background = 0x15171b;
     config.answerback = "Still test";
@@ -2629,6 +2652,7 @@ int wmain(int argc, wchar_t** argv) {
         checkInstalledCodex(window, config, scratch / L"codex-home");
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
+        testLiveTheme(window, config);
         testTerminalReports(window, config);
         testProgramStatus(window, config);
         testScrollbackLineLimit(window, config);

@@ -964,7 +964,7 @@ void Graphics::drawCursor(const Frame& frame, float left, float top, bool active
     if (!cell || cell->text.empty() || (cell->flags & GHOSTTY_STYLE_FLAG_INVISIBLE) ||
         (!textBlinkOn && (cell->flags & GHOSTTY_STYLE_FLAG_BLINK))) return;
     if (auto text = glyph(*cell)) {
-        color(frame.background);
+        color(frame.cursorText == DefaultThemeColor ? frame.background : frame.cursorText);
         context_->DrawTextLayout(D2D1::Point2F(x, y), text.Get(), brush_.Get(),
                                  D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT | D2D1_DRAW_TEXT_OPTIONS_CLIP);
     }

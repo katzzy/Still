@@ -150,6 +150,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 
 ### Terminal settings
 
+Choose **Settings → Appearance → Theme** to preview Still Dark or Still Light. **Customize colors…** lets you override terminal, ANSI, window and split colors individually. Leave a field empty to inherit the preset or use **Reset all colors** to clear the overrides. Apply the changes to update open sessions. See [the example config](../config.ini.example) for color keys.
+
 | Setting in `[terminal]` | Default | Accepted values or purpose |
 | --- | --- | --- |
 | `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
@@ -159,7 +161,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 | `font-ligatures` | `on` | Shows programming ligatures between adjacent ASCII characters in JetBrains Mono or another font that supports them. Characters retain their terminal columns. Moving the cursor onto a ligature reveals its individual characters. Set to `off` to disable ligatures. |
 | `font-size` | `12` | Integer points, 8–36. Zoom uses the same range. |
 | `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
-| `background` / `foreground` | `#15171b` / `#e2e4e9` | Hex RGB colors |
+| `theme` | `still-dark` | `still-dark` or `still-light` |
+| `background` / `foreground` | From the theme | Hex RGB overrides |
 | `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
 | `scrollback-lines` | `0` | Additional history limit per session, with `0` meaning no line limit. Old history is removed by whole pages. |
 | `scrollback-compression` | `off` | Set to `on` to compress eligible history while new sessions are idle. |

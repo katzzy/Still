@@ -264,10 +264,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &apcLimit);
     }
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
-    auto foreground = rgb(config.foreground);
-    auto background = rgb(config.background);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
+    applyTerminalColors(config, true);
     auto available = extraScrollbackUsed.load();
     const auto requested = std::max(config.scrollback, MinimumScrollback) - MinimumScrollback;
     do {
@@ -1006,13 +1003,32 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcep
     if (terminal_) ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     bellEnabled_ = config.bell;
     if (!bellEnabled_) bellPending_ = false;
-    if (terminal_ && colorsChanged) {
-        auto foreground = rgb(config.foreground);
-        auto background = rgb(config.background);
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, &foreground);
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, &background);
-        reportColorSchemeLocked();
+    if (terminal_ && colorsChanged) applyTerminalColors(config);
+}
+
+void Terminal::applyTerminalColors(const ThemeColors& colors, bool initial) noexcept {
+    const auto set = [&](GhosttyTerminalOption option, uint32_t color, uint32_t previous) {
+        if (!initial && color == previous) return;
+        const auto value = rgb(color);
+        ghostty_terminal_set(terminal_, option, color == DefaultThemeColor ? nullptr : &value);
+    };
+    set(GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, colors.foreground, terminalColors_.foreground);
+    set(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, colors.background, terminalColors_.background);
+    set(GHOSTTY_TERMINAL_OPT_COLOR_CURSOR, colors.cursor, terminalColors_.cursor);
+    if (colors.ansi != terminalColors_.ansi) {
+        std::array<GhosttyColorRgb, 256> palette{};
+        ghostty_color_palette_default(palette.data());
+        for (size_t index = 0; index < colors.ansi.size(); ++index)
+            if (colors.ansi[index] != DefaultThemeColor) palette[index] = rgb(colors.ansi[index]);
+        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.data());
     }
+    const bool schemeChanged = colors.background != terminalColors_.background;
+    themeRedraw_ |= !initial && (schemeChanged || colors.foreground != terminalColors_.foreground ||
+        colors.cursor != terminalColors_.cursor || colors.cursorText != terminalColors_.cursorText ||
+        colors.selectionForeground != terminalColors_.selectionForeground ||
+        colors.selectionBackground != terminalColors_.selectionBackground || colors.ansi != terminalColors_.ansi);
+    terminalColors_ = colors;
+    if (!initial && schemeChanged) reportColorSchemeLocked();
 }
 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,

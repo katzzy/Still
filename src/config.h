@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -62,14 +63,67 @@ struct SessionConfig {
     std::string answerback;
 };
 
-struct Config : SessionConfig {
+inline constexpr uint32_t DefaultThemeColor = UINT32_MAX;
+
+struct ThemeColors {
+    uint32_t background = 0x15171b;
+    uint32_t foreground = 0xe2e4e9;
+    uint32_t cursor = DefaultThemeColor;
+    uint32_t cursorText = DefaultThemeColor;
+    uint32_t selectionBackground = 0x405774;
+    uint32_t selectionForeground = 0xffffff;
+    uint32_t chromeBackground = 0x15171b;
+    uint32_t chromeForeground = 0xe2e4e9;
+    uint32_t chromeMuted = 0xa0a2a7;
+    uint32_t accent = 0x83b3f0;
+    uint32_t border = 0x323438;
+    uint32_t divider = 0x303238;
+    uint32_t activePane = 0x83b3f0;
+    std::array<uint32_t, 16> ansi = [] {
+        std::array<uint32_t, 16> colors{};
+        colors.fill(DefaultThemeColor);
+        return colors;
+    }();
+    bool operator==(const ThemeColors&) const = default;
+};
+
+struct ThemeColorField {
+    const wchar_t* key;
+    const wchar_t* label;
+    uint32_t ThemeColors::*member;
+};
+
+inline constexpr ThemeColorField ThemeColorFields[] = {
+    {L"foreground", L"Terminal · Foreground", &ThemeColors::foreground},
+    {L"background", L"Terminal · Background", &ThemeColors::background},
+    {L"cursor-color", L"Terminal · Cursor", &ThemeColors::cursor},
+    {L"cursor-text", L"Terminal · Cursor text", &ThemeColors::cursorText},
+    {L"selection-background", L"Terminal · Selection background", &ThemeColors::selectionBackground},
+    {L"selection-foreground", L"Terminal · Selection text", &ThemeColors::selectionForeground},
+    {L"chrome-background", L"Window · Background", &ThemeColors::chromeBackground},
+    {L"chrome-foreground", L"Window · Text", &ThemeColors::chromeForeground},
+    {L"chrome-muted", L"Window · Secondary text", &ThemeColors::chromeMuted},
+    {L"accent-color", L"Window · Accent", &ThemeColors::accent},
+    {L"border-color", L"Window · Border", &ThemeColors::border},
+    {L"split-divider", L"Splits · Divider", &ThemeColors::divider},
+    {L"active-pane", L"Splits · Active pane", &ThemeColors::activePane},
+};
+inline constexpr const wchar_t* AnsiColorNames[] = {
+    L"Black", L"Red", L"Green", L"Yellow", L"Blue", L"Magenta", L"Cyan", L"White",
+    L"Bright black", L"Bright red", L"Bright green", L"Bright yellow",
+    L"Bright blue", L"Bright magenta", L"Bright cyan", L"Bright white",
+};
+std::wstring ansiColorKey(size_t index);
+bool isThemeColorKey(std::wstring_view key);
+
+struct Config : SessionConfig, ThemeColors {
     Shell shell = Shell::PowerShell;
     std::wstring font = DefaultTerminalFont;
     bool fontLigatures = true;
     float points = 12;
     int padding = 12;
-    uint32_t background = 0x15171b;
-    uint32_t foreground = 0xe2e4e9;
+    bool lightTheme = false;
+    Settings colorOverrides;
     ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
     ConfirmCloseSurface confirmCloseSurface = ConfirmCloseSurface::Running;
     Settings shortcuts;
