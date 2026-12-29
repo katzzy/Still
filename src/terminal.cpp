@@ -110,31 +110,6 @@ bool colorScheme(GhosttyTerminal terminal, GhosttyColorScheme& scheme) {
     return true;
 }
 
-std::wstring statusText(GhosttyString value) {
-    auto bytes = view(value);
-    if (bytes.size() > 384) {
-        size_t length = 384;
-        while ((static_cast<unsigned char>(bytes[length]) & 0xc0) == 0x80) --length;
-        bytes = bytes.substr(0, length);
-    }
-    auto text = widen(bytes);
-    std::erase_if(text, [](wchar_t ch) {
-        return ch < 32 || (ch >= 0x7f && ch <= 0x9f) || ch == 0x061c || ch == 0xfeff ||
-            (ch >= 0x200b && ch <= 0x200f) || (ch >= 0x2028 && ch <= 0x202e) || (ch >= 0x2060 && ch <= 0x206f);
-    });
-    return text;
-}
-
-unsigned programPriority(GhosttyProgramStatusState state) {
-    switch (state) {
-    case GHOSTTY_PROGRAM_STATUS_STATE_ERROR: return 6;
-    case GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED: return 5;
-    case GHOSTTY_PROGRAM_STATUS_STATE_WORKING: return 3;
-    case GHOSTTY_PROGRAM_STATUS_STATE_DONE: return 2;
-    default: return 0;
-    }
-}
-
 std::string formatOutput(GhosttyTerminal terminal, const GhosttySelection& selection, GhosttyFormatterFormat emit) {
     GhosttyFormatter formatter{};
     if (ghostty_formatter_terminal_new(nullptr, &formatter, terminal) != GHOSTTY_SUCCESS) return {};
@@ -290,22 +265,20 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     GhosttyTerminalProgramStatusFn programStatus = [](GhosttyTerminal, void* data,
                                                        const GhosttyTerminalProgramStatus* report) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        try { self.updateProgramStatus(*report); }
+        try { if (self.programs_.update(*report)) self.notify(); }
         catch (...) { diagnoseException(DiagnosticOperation::ReadOutput, self.id_); }
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, reinterpret_cast<const void*>(programStatus));
     GhosttyTerminalSemanticPromptFn semanticPrompt = [](GhosttyTerminal, void* data,
                                                          const GhosttyTerminalSemanticPrompt* event) {
-        static_cast<Terminal*>(data)->updateCommandStatus(*event);
+        auto& self = *static_cast<Terminal*>(data);
+        if (self.programs_.updateCommand(*event)) self.notify();
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, reinterpret_cast<const void*>(semanticPrompt));
     GhosttyTerminalResetFn reset = [](GhosttyTerminal, void* data) {
         auto& self = *static_cast<Terminal*>(data);
-        self.programRecords_.clear();
-        self.commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
-        self.commandExitCode_.reset();
         self.windowResizeRequest_.reset();
-        self.programStatusChanged();
+        if (self.programs_.reset()) self.notify();
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void*>(reset));
     GhosttyTerminalColorSchemeFn scheme = [](GhosttyTerminal term, void*, GhosttyColorScheme* reply) {
@@ -333,7 +306,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     }
     GhosttyTerminalTitleChangedFn titleChanged = [](GhosttyTerminal, void* data) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        self.titleChanged_ = true;
+        self.notices_.titleChanged();
         self.notify();
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, reinterpret_cast<const void*>(titleChanged));
@@ -391,37 +364,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     GhosttyTerminalProgressReportFn progress = [](GhosttyTerminal, void* data,
                                                   const GhosttyTerminalProgressReport* report) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        const auto previous = self.progress_.load();
-        TerminalProgress next;
-        switch (report->state) {
-        case GHOSTTY_TERMINAL_PROGRESS_STATE_REMOVE: break;
-        case GHOSTTY_TERMINAL_PROGRESS_STATE_SET: next.state = TerminalProgress::Normal; break;
-        case GHOSTTY_TERMINAL_PROGRESS_STATE_ERROR: next.state = TerminalProgress::Error; break;
-        case GHOSTTY_TERMINAL_PROGRESS_STATE_INDETERMINATE: next.state = TerminalProgress::Indeterminate; break;
-        case GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE: next.state = TerminalProgress::Paused; break;
-        default: return;
-        }
-        if (next.state != TerminalProgress::None) {
-            next.percent = previous.percent;
-            const bool blocked = next.state == TerminalProgress::Error || next.state == TerminalProgress::Paused;
-            if ((blocked && report->progress > 0) || (next.state == TerminalProgress::Normal && report->progress >= 0)) {
-                next.percent = static_cast<uint8_t>(std::min<int>(report->progress, 100));
-            } else if (blocked && !next.percent) {
-                // Match Windows Terminal's visible minimum for an error or pause with no progress yet.
-                next.percent = 10;
-            }
-        }
-        if (previous != next) {
-            self.progress_ = next;
-            self.notify();
-        }
+        if (self.programs_.updateProgress(*report)) self.notify();
     };
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT, reinterpret_cast<const void*>(progress));
     bellEnabled_ = config.bell;
     {
         GhosttyTerminalBellFn bell = [](GhosttyTerminal, void* data) noexcept {
             auto& self = *static_cast<Terminal*>(data);
-            if (self.bellEnabled_ && !self.bellPending_.exchange(true)) self.notify();
+            if (self.bellEnabled_ && self.notices_.ring()) self.notify();
         };
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_BELL, reinterpret_cast<const void*>(bell));
     }
@@ -443,12 +393,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 };
                 DesktopNotification notice{decode(request->title), decode(request->body)};
                 if (notice.title.empty() && notice.body.empty()) return;
-                {
-                    std::lock_guard lock(self.desktopNotificationsMutex_);
-                    constexpr size_t maxPending = 16;
-                    if (self.desktopNotifications_.size() == maxPending) self.desktopNotifications_.pop_front();
-                    self.desktopNotifications_.push_back(std::move(notice));
-                }
+                self.notices_.publish(std::move(notice));
                 self.notify();
             } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
         };
@@ -569,13 +514,6 @@ void Terminal::releaseScrollbackReservation() {
     if (const auto reservation = std::exchange(extraScrollback_, 0)) extraScrollbackUsed -= reservation;
 }
 
-std::deque<Terminal::DesktopNotification> Terminal::takeDesktopNotifications() {
-    std::deque<DesktopNotification> pending;
-    std::lock_guard lock(desktopNotificationsMutex_);
-    pending.swap(desktopNotifications_);
-    return pending;
-}
-
 std::optional<Terminal::ClipboardWrite> Terminal::takeClipboardWrite() {
     std::lock_guard lock(clipboardMutex_);
     return std::exchange(clipboardWrite_, std::nullopt);
@@ -691,7 +629,7 @@ void Terminal::finish(std::wstring status, RecoveryAction recovery) {
             status_ = std::move(status);
         }
         recovery_ = recovery;
-        settleProgramStatusLocked();
+        if (programs_.settle()) notify();
     }
     inputQueue_.stop();
 }
@@ -808,88 +746,9 @@ std::optional<GhosttyTerminalResizeWindowGrid> Terminal::takeWindowResizeRequest
     return std::exchange(windowResizeRequest_, std::nullopt);
 }
 
-void Terminal::programStatusChanged() {
-    if (!programStatusChanged_.exchange(true)) notify();
-}
-
-void Terminal::updateProgramStatus(const GhosttyTerminalProgramStatus& report) {
-    constexpr size_t maxRecords = 128;
-    const auto id = view(report.id);
-    if (report.state == GHOSTTY_PROGRAM_STATUS_STATE_CLEAR) {
-        const auto count = std::erase_if(programRecords_, [&](const ProgramRecord& record) {
-            return id.empty() || record.id == id ||
-                (record.id.starts_with(id) && record.id.size() > id.size() && record.id[id.size()] == '/');
-        });
-        if (count) programStatusChanged();
-        return;
-    }
-    ProgramRecord record{std::string(id), report.state, report.kind, report.progress,
-                         statusText(report.title), statusText(report.message)};
-    std::erase_if(programRecords_, [&](const ProgramRecord& old) { return old.id == record.id; });
-    if (programRecords_.size() == maxRecords) programRecords_.pop_front();
-    programRecords_.push_back(std::move(record));
-    programStatusChanged();
-}
-
-void Terminal::settleProgramStatusLocked() {
-    const auto count = std::erase_if(programRecords_, [](const ProgramRecord& record) {
-        return record.state != GHOSTTY_PROGRAM_STATUS_STATE_DONE && record.state != GHOSTTY_PROGRAM_STATUS_STATE_ERROR;
-    });
-    if (count) programStatusChanged();
-}
-
-void Terminal::updateCommandStatus(const GhosttyTerminalSemanticPrompt& event) {
-    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START) {
-        if (event.prompt_kind != GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY) return;
-        settleProgramStatusLocked();
-    }
-    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) commandExitCode_.reset();
-    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END)
-        commandExitCode_ = event.has_exit_code ? std::optional<int32_t>(event.exit_code) : std::nullopt;
-    if (commandStage_ != event.kind || event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
-        commandStage_ = event.kind;
-        programStatusChanged();
-    }
-}
-
 Terminal::ProgramSummary Terminal::programSummary() {
     std::lock_guard lock(terminalMutex_);
-    ProgramSummary summary;
-    if (commandExitCode_ && *commandExitCode_ != 0)
-        summary = {4, L"Command exited " + std::to_wstring(*commandExitCode_)};
-    else if (commandExitCode_)
-        summary = {1, L"Command completed"};
-    else if (!done_ && commandStage_ == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START)
-        summary = {1, L"Command running"};
-    const ProgramRecord* best = nullptr;
-    auto priority = summary.priority;
-    for (auto iter = programRecords_.rbegin(); iter != programRecords_.rend(); ++iter) {
-        const auto candidate = programPriority(iter->state);
-        if (candidate > priority) {
-            priority = candidate;
-            best = &*iter;
-        }
-    }
-    if (!best) return summary;
-    std::wstring label;
-    switch (best->state) {
-    case GHOSTTY_PROGRAM_STATUS_STATE_ERROR: label = L"Program error"; break;
-    case GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED:
-        switch (best->kind) {
-        case GHOSTTY_PROGRAM_STATUS_KIND_PERMISSION: label = L"Permission requested"; break;
-        case GHOSTTY_PROGRAM_STATUS_KIND_QUESTION: label = L"Question pending"; break;
-        case GHOSTTY_PROGRAM_STATUS_KIND_AUTH: label = L"Authentication requested"; break;
-        default: label = L"Program waiting"; break;
-        }
-        break;
-    case GHOSTTY_PROGRAM_STATUS_STATE_WORKING: label = L"Program working"; break;
-    case GHOSTTY_PROGRAM_STATUS_STATE_DONE: label = L"Program completed"; break;
-    default: break;
-    }
-    if (best->progress >= 0) label += L" " + std::to_wstring(best->progress) + L"%";
-    if (!best->title.empty()) label += L" · " + best->title;
-    if (!best->message.empty()) label += L" · " + best->message;
-    return {priority, std::move(label)};
+    return programs_.summary(done_);
 }
 
 std::wstring Terminal::title() {
@@ -954,7 +813,7 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcep
     config_.scrollOnInput = config.scrollOnInput;
     if (terminal_) ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     bellEnabled_ = config.bell;
-    if (!bellEnabled_) bellPending_ = false;
+    if (!bellEnabled_) notices_.takeBell();
     if (terminal_ && colorsChanged) applyTerminalColors(config);
 }
 

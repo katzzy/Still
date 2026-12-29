@@ -158,8 +158,7 @@ HANDLE Terminal::updateFallbackEvent() noexcept {
 }
 
 void Terminal::notify() noexcept {
-    auto idle = Notification::Idle;
-    if (!notification_.compare_exchange_strong(idle, Notification::Posted)) return;
+    if (!updates_.begin()) return;
 #ifdef STILL_WINDOW_TESTS
     if (done_ && failFinalNotification_) {
         SetLastError(ERROR_NOT_ENOUGH_QUOTA);
@@ -168,10 +167,10 @@ void Terminal::notify() noexcept {
     if (PostMessageW(window_, SessionUpdate, id_, 0)) return;
     const auto error = GetLastError();
     if (!IsWindow(window_)) {
-        notification_ = Notification::Idle;
+        updates_.acknowledge();
         return;
     }
-    notification_ = Notification::Fallback;
+    updates_.fallback();
     if (const auto event = updateFallbackEvent()) SetEvent(event);
     diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, error, id_,
              L"Could not post a session update. Queued for fallback dispatch.");

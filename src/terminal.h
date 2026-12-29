@@ -4,6 +4,7 @@
 #include "config.h"
 #include "keyboard.h"
 #include "input_queue.h"
+#include "terminal_events.h"
 #include "png.h"
 #include <ghostty/vt.h>
 #include <array>
@@ -83,13 +84,6 @@ struct Frame {
     bool hasBlinkingText = false;
 };
 
-struct TerminalProgress {
-    enum State : uint8_t { None, Normal, Error, Indeterminate, Paused };
-    State state = None;
-    uint8_t percent = 0;
-    bool operator==(const TerminalProgress&) const = default;
-};
-
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
@@ -167,18 +161,13 @@ public:
     UINT_PTR id() const { return id_; }
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
-    bool takeBell() { return bellPending_.exchange(false); }
-    struct DesktopNotification {
-        std::wstring title, body;
-    };
-    std::deque<DesktopNotification> takeDesktopNotifications();
-    TerminalProgress progress() const { return done_ ? TerminalProgress{} : progress_.load(); }
-    struct ProgramSummary {
-        unsigned priority = 0;
-        std::wstring label;
-    };
+    bool takeBell() { return notices_.takeBell(); }
+    using DesktopNotification = TerminalNotifications::DesktopNotification;
+    std::deque<DesktopNotification> takeDesktopNotifications() { return notices_.takeDesktopNotifications(); }
+    TerminalProgress progress() const { return done_ ? TerminalProgress{} : programs_.progress(); }
+    using ProgramSummary = ProgramStatus::ProgramSummary;
     ProgramSummary programSummary();
-    bool takeProgramStatusChange() { return programStatusChanged_.exchange(false); }
+    bool takeProgramStatusChange() { return programs_.takeChanged(); }
     std::optional<GhosttyTerminalResizeWindowGrid> takeWindowResizeRequest();
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     struct ClipboardWrite {
@@ -206,8 +195,8 @@ public:
         return lastOutputTime_.load(std::memory_order_relaxed);
     }
     bool takeInteractiveOutput() { return interactiveOutputReady_.exchange(false); }
-    void acknowledge() { notification_ = Notification::Idle; }
-    bool needsUpdateDispatch() const { return notification_ == Notification::Fallback; }
+    void acknowledge() { updates_.acknowledge(); }
+    bool needsUpdateDispatch() const { return updates_.pending(); }
     static HANDLE updateFallbackEvent() noexcept;
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame(std::optional<POINT> hoverCell = std::nullopt);
@@ -215,7 +204,7 @@ public:
     bool bulkOutput() const { return bulkOutput_; }
     UINT frameDelay() const;
     std::wstring title();
-    bool takeTitleChange() { return titleChanged_.exchange(false); }
+    bool takeTitleChange() { return notices_.takeTitleChange(); }
     std::wstring directory();
     std::wstring retryDirectory();
     std::wstring status();
@@ -286,10 +275,6 @@ private:
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
     void reportColorSchemeLocked();
-    void updateProgramStatus(const GhosttyTerminalProgramStatus& report);
-    void updateCommandStatus(const GhosttyTerminalSemanticPrompt& event);
-    void settleProgramStatusLocked();
-    void programStatusChanged();
     void clearSearchSelectionLocked();
     bool commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection);
     void clearScreenLocked();
@@ -321,7 +306,6 @@ private:
     std::atomic_bool encodingSnapshot_{false};
     std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
-    std::atomic<TerminalProgress> progress_{};
     std::mutex snapshotMutex_;
     // UI-thread-owned restore state. Its allocator must outlive the decoded terminal.
     struct SnapshotRestore {
@@ -369,17 +353,7 @@ private:
     bool focused_ = false, focusReporting_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
-    struct ProgramRecord {
-        std::string id;
-        GhosttyProgramStatusState state;
-        GhosttyProgramStatusKind kind;
-        int progress;
-        std::wstring title, message;
-    };
-    std::deque<ProgramRecord> programRecords_;
-    GhosttySemanticPromptKind commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
-    std::optional<int32_t> commandExitCode_;
-    std::atomic_bool programStatusChanged_{false};
+    ProgramStatus programs_;
     bool snapshotBlocked_ = false;
     std::atomic_bool compressionScheduled_{false};
     bool compressionUnavailable_ = false;
@@ -400,8 +374,7 @@ private:
     };
     std::optional<KittyPaste> kittyPaste_;
     std::atomic_bool stopping_{false}, done_{false};
-    enum class Notification { Idle, Posted, Fallback };
-    std::atomic<Notification> notification_{Notification::Idle};
+    UpdateDispatcher updates_;
     std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0}, replyWarningUntil_{0};
     enum class ShutdownStage { SessionWorker, CloseJob, CloseConsole, JoinReader, JoinWriter };
     std::atomic<ShutdownStage> shutdownStage_{ShutdownStage::SessionWorker};
@@ -413,9 +386,7 @@ private:
     std::atomic<std::chrono::steady_clock::time_point> lastOutputTime_{};
     std::atomic<ULONGLONG> interactiveOutputUntil_{0};
     std::atomic_bool interactiveOutputReady_{false};
-    std::atomic_bool bellPending_{false}, titleChanged_{false};
-    std::mutex desktopNotificationsMutex_;
-    std::deque<DesktopNotification> desktopNotifications_;
+    TerminalNotifications notices_;
     bool bellEnabled_ = true;
     std::mutex clipboardMutex_;
     std::optional<ClipboardWrite> clipboardWrite_;
