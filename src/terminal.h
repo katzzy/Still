@@ -3,7 +3,7 @@
 #include "clipboard.h"
 #include "clipboard_protocol.h"
 #include "config.h"
-#include "keyboard.h"
+#include "terminal_input.h"
 #include "input_queue.h"
 #include "terminal_events.h"
 #include "terminal_text.h"
@@ -310,9 +310,7 @@ private:
     std::optional<Download> download_;
     std::string* kittyReply_ = nullptr;
     std::shared_ptr<const Frame::ImageBatch> snapshotImages_;
-    SessionKeyboard keyboard_;
-    GhosttyMouseEncoder mouseEncoder_{};
-    GhosttyMouseEvent mouseEvent_{};
+    TerminalInput input_;
     TerminalSelection selection_;
     TerminalSearch search_;
     Frame frame_;
@@ -322,7 +320,6 @@ private:
     uint64_t resizeGeneration_ = 0;
     std::atomic_uint64_t gridGeneration_{0};
     bool resizeMismatch_ = false;
-    bool focused_ = false, focusReporting_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
     ProgramStatus programs_;
@@ -338,8 +335,6 @@ private:
     std::thread worker_;
     InputQueue inputQueue_;
     std::atomic_bool abortOutput_{false};
-    std::string* pasteBuffer_ = nullptr;
-    bool pasteOverflow_ = false;
     using KittyPaste = ClipboardProtocol::KittyPaste;
     std::atomic_bool stopping_{false}, done_{false};
     UpdateDispatcher updates_;

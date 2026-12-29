@@ -214,9 +214,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_render_state_new(nullptr, &snapshot_) == GHOSTTY_SUCCESS &&
         ghostty_render_state_row_iterator_new(nullptr, &rows_) == GHOSTTY_SUCCESS &&
         ghostty_render_state_row_cells_new(nullptr, &cells_) == GHOSTTY_SUCCESS &&
-        keyboard_.initialize() &&
-        ghostty_mouse_encoder_new(nullptr, &mouseEncoder_) == GHOSTTY_SUCCESS &&
-        ghostty_mouse_event_new(nullptr, &mouseEvent_) == GHOSTTY_SUCCESS &&
+        input_.initialize() &&
         selection_.initialize();
     if (!ready_) {
         done_ = true;
@@ -292,7 +290,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     if (config.allowWindowResize) {
         GhosttyTerminalResizeWindowFn resize = [](GhosttyTerminal, void* data, const GhosttyTerminalResizeWindow* request) {
             auto& self = *static_cast<Terminal*>(data);
-            if (!self.focused_ || request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID) return;
+            if (!self.input_.focused() || request->tag != GHOSTTY_TERMINAL_RESIZE_WINDOW_GRID) return;
             self.windowResizeRequest_ = request->value.grid;
             self.notify();
         };
@@ -333,24 +331,19 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             catch (...) { diagnoseException(DiagnosticOperation::WriteInput, self.id_); }
             return;
         }
-        if (!self.pasteBuffer_) {
+        try {
+            if (self.input_.capturePaste(view({bytes, size}))) return;
+        } catch (...) {
+            diagnoseException(DiagnosticOperation::WriteInput, self.id_);
+            return;
+        }
+        {
             if (self.send(view({bytes, size}), InputPriority::Reply) == PasteResult::QueueFull &&
                 self.replyWarningUntil_ <= GetTickCount64()) {
                 self.replyWarningUntil_ = GetTickCount64() + 3000;
                 diagnose(DiagnosticOperation::WriteInput, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_QUOTA, self.id_,
                          L"A terminal protocol reply could not be queued.");
                 self.notify();
-            }
-        } else if (!self.pasteOverflow_) {
-            // libghostty may emit the opening marker, text and closing marker separately.
-            if (size > InputCapacity - self.pasteBuffer_->size()) {
-                self.pasteOverflow_ = true;
-                return;
-            }
-            try { self.pasteBuffer_->append(view({bytes, size})); }
-            catch (...) {
-                diagnoseException(DiagnosticOperation::WriteInput, self.id_);
-                self.pasteOverflow_ = true;
             }
         }
     };
@@ -400,7 +393,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             auto& self = *static_cast<Terminal*>(data);
             const auto policy = self.clipboardWritePolicy();
             if (!self.osc52Write_ || policy == ClipboardPolicy::Deny ||
-                (policy == ClipboardPolicy::Ask && !self.focused_) ||
+                (policy == ClipboardPolicy::Ask && !self.input_.focused()) ||
                 request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) return;
             try {
                 std::optional<std::wstring> text;
@@ -480,8 +473,6 @@ Terminal::~Terminal() {
     if (control_) CloseHandle(control_);
     selection_.release(terminal_);
     search_.clear();
-    if (mouseEvent_) ghostty_mouse_event_free(mouseEvent_);
-    if (mouseEncoder_) ghostty_mouse_encoder_free(mouseEncoder_);
     if (cells_) ghostty_render_state_row_cells_free(cells_);
     if (images_) ghostty_render_state_image_iterator_free(images_);
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
@@ -510,7 +501,7 @@ ClipboardPolicy Terminal::clipboardWritePolicy() const {
 }
 
 void Terminal::requestClipboardRead() {
-    if (clipboard_.request(clipboardReadPolicy(), focused_, [&](std::wstring_view text) {
+    if (clipboard_.request(clipboardReadPolicy(), input_.focused(), [&](std::wstring_view text) {
         sendClipboardRead(text);
     })) notify();
 }
@@ -535,7 +526,7 @@ void Terminal::sendClipboardRead(std::wstring_view text) {
 }
 
 void Terminal::replyKittyClipboardRead(const GhosttyClipboardRead& request) {
-    clipboard_.replyKitty(request, focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny);
+    clipboard_.replyKitty(request, input_.focused() && clipboardReadPolicy() != ClipboardPolicy::Deny);
 }
 
 void ClipboardProtocol::replyKitty(const GhosttyClipboardRead& request, bool permitted) {
@@ -684,8 +675,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     terminalGraphics_->write(*this, view({bytes, size}), lock);
     bytesSinceFrame_ += size;
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
-    if (reporting && !focusReporting_ && focused_) sendFocusReport(true);
-    focusReporting_ = reporting;
+    if (input_.setReporting(reporting)) sendFocusReport(true);
     reportColorSchemeLocked();
     wakeScrollbackCompressionLocked();
 }
@@ -811,36 +801,11 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
                           uint32_t baseCodepoint, unsigned repeat, GhosttyKeyEventWin32 win32, bool interactive) {
     if (!ready_ || done_) return PasteResult::Unavailable;
     std::lock_guard lock(terminalMutex_);
-    repeat = action == GHOSTTY_KEY_ACTION_RELEASE ? 1 : std::clamp(repeat, 1u, 65535u);
-    const auto encoded = keyboard_.encode(terminal_, key, mods, action, text, baseCodepoint, win32);
-    if (!encoded) return PasteResult::Unavailable;
-    constexpr auto chord = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER;
-    const bool interrupt = key == GHOSTTY_KEY_C && (mods & chord) == GHOSTTY_MODS_CTRL &&
-                           action != GHOSTTY_KEY_ACTION_RELEASE;
-    const auto priority = interrupt ? InputPriority::Interrupt :
-        action == GHOSTTY_KEY_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal;
-    PasteResult queued;
-    if (repeat == 1) {
-        if (encoded->empty()) return PasteResult::Queued;
-        queued = send(*encoded, priority);
-    } else {
-        std::string bytes;
-        auto repeated = encoded;
-        if (action == GHOSTTY_KEY_ACTION_PRESS) {
-            bytes = *encoded;
-            --repeat;
-            repeated = keyboard_.encode(terminal_, key, mods, GHOSTTY_KEY_ACTION_REPEAT, text, baseCodepoint, win32);
-            if (!repeated) return PasteResult::Unavailable;
-        }
-        if (bytes.size() > InputCapacity || repeated->size() > (InputCapacity - bytes.size()) / repeat)
-            return PasteResult::QueueFull;
-        bytes.reserve(bytes.size() + repeat * repeated->size());
-        if (!repeated->empty()) {
-            for (unsigned index = 0; index < repeat; ++index) bytes.append(*repeated);
-        }
-        if (bytes.empty()) return PasteResult::Queued;
-        queued = sendOwned(std::move(bytes), priority);
-    }
+    TerminalInput::KeyBytes output;
+    const auto result = input_.key(terminal_, key, mods, action, text, baseCodepoint, repeat, win32, output);
+    if (result != PasteResult::Queued || (output.single.empty() && output.repeated.empty())) return result;
+    const auto queued = output.repeated.empty() ? send(output.single, output.priority)
+                                                 : sendOwned(std::move(output.repeated), output.priority);
     if (action != GHOSTTY_KEY_ACTION_RELEASE) followInput(queued, interactive);
     return queued;
 }
@@ -869,29 +834,8 @@ bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, Ghost
     if (!ready_ || done_ || (mods & GHOSTTY_MODS_SHIFT)) return false;
     std::lock_guard lock(terminalMutex_);
     if (!reportsMouse(terminal_)) return false;
-    ghostty_mouse_encoder_set_from_terminal(mouseEncoder_, terminal_);
-    GhosttyMouseEncoderSize size{};
-    size.size = sizeof(size);
-    size.screen_width = appliedSize_.columns * appliedSize_.width;
-    size.screen_height = appliedSize_.rows * appliedSize_.height;
-    size.cell_width = appliedSize_.width;
-    size.cell_height = appliedSize_.height;
-    ghostty_mouse_encoder_set(mouseEncoder_, GHOSTTY_MOUSE_ENCODER_OPT_SIZE, &size);
-    ghostty_mouse_encoder_set(mouseEncoder_, GHOSTTY_MOUSE_ENCODER_OPT_ANY_BUTTON_PRESSED, &held);
-    ghostty_mouse_event_set_action(mouseEvent_, action);
-    if (button == GHOSTTY_MOUSE_BUTTON_UNKNOWN) ghostty_mouse_event_clear_button(mouseEvent_);
-    else ghostty_mouse_event_set_button(mouseEvent_, button);
-    ghostty_mouse_event_set_mods(mouseEvent_, mods);
-    if (action == GHOSTTY_MOUSE_ACTION_RELEASE || (held && action == GHOSTTY_MOUSE_ACTION_MOTION)) {
-        x = std::clamp(x, 0.f, static_cast<float>(size.screen_width - 1));
-        y = std::clamp(y, 0.f, static_cast<float>(size.screen_height - 1));
-    }
-    ghostty_mouse_event_set_position(mouseEvent_, {x, y});
-    uint8_t output[128];
-    size_t written = 0;
-    if (ghostty_mouse_encoder_encode(mouseEncoder_, mouseEvent_, output, sizeof(output), &written) == GHOSTTY_SUCCESS)
-        send(view({output, written}),
-             action == GHOSTTY_MOUSE_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal,
+    if (auto bytes = input_.mouse(terminal_, appliedSize_, action, button, mods, x, y, held))
+        send(*bytes, action == GHOSTTY_MOUSE_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal,
              action == GHOSTTY_MOUSE_ACTION_MOTION);
     return true;
 }
@@ -924,9 +868,9 @@ void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool hel
 void Terminal::focus(bool focused) {
     if (!ready_ || done_) return;
     std::lock_guard lock(terminalMutex_);
-    if (std::exchange(focused_, focused) == focused) return;
+    if (!input_.setFocus(focused)) return;
     if (!focused) clipboard_.blur([&] { sendClipboardRead({}); });
-    if (focusReporting_) sendFocusReport(focused);
+    if (input_.reportsFocus()) sendFocusReport(focused);
 }
 
 void Terminal::sendFocusReport(bool focused) {
@@ -1214,7 +1158,7 @@ std::wstring Terminal::copy(std::string* html, bool commandOutput) {
 bool Terminal::usesKittyPasteEvents() {
     if (!ready_ || done_) return false;
     std::lock_guard lock(terminalMutex_);
-    return focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny &&
+    return input_.focused() && clipboardReadPolicy() != ClipboardPolicy::Deny &&
            hasMode(terminal_, GHOSTTY_MODE_KITTY_PASTE_EVENTS);
 }
 
@@ -1224,7 +1168,7 @@ PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboar
         clipboard.result == still::ClipboardRead::Image ||
         clipboard.result == still::ClipboardRead::TooLarge) {
         std::lock_guard lock(terminalMutex_);
-        if (focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny &&
+        if (input_.focused() && clipboardReadPolicy() != ClipboardPolicy::Deny &&
             hasMode(terminal_, GHOSTTY_MODE_KITTY_PASTE_EVENTS)) {
             if (clipboard.sequence != GetClipboardSequenceNumber()) return PasteResult::ClipboardUnavailable;
             KittyPaste snapshot{narrow(clipboard.text), {}, clipboard.sequence};
@@ -1315,13 +1259,8 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
 
 PasteResult Terminal::encodePaste(const GhosttyPaste& paste) {
     std::string encoded;
-    pasteOverflow_ = false;
-    pasteBuffer_ = &encoded;
-    const auto result = ghostty_terminal_paste(terminal_, &paste, nullptr);
-    pasteBuffer_ = nullptr;
-    if (result == GHOSTTY_REJECTED) return PasteResult::NeedsConfirmation;
-    if (result != GHOSTTY_SUCCESS) return PasteResult::Unavailable;
-    if (pasteOverflow_) return PasteResult::QueueFull;
+    const auto result = input_.paste(terminal_, paste, encoded);
+    if (result != PasteResult::Queued) return result;
     const auto queued = queueInput(std::move(encoded), InputPriority::Bulk);
     followInput(queued);
     return queued;
