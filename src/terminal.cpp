@@ -212,9 +212,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ghostty_terminal_new(nullptr, &terminal_, appliedSize_.columns, appliedSize_.rows) == GHOSTTY_SUCCESS &&
         ghostty_terminal_resize(terminal_, appliedSize_.columns, appliedSize_.rows,
                                 appliedSize_.width, appliedSize_.height) == GHOSTTY_SUCCESS &&
-        ghostty_render_state_new(nullptr, &snapshot_) == GHOSTTY_SUCCESS &&
-        ghostty_render_state_row_iterator_new(nullptr, &rows_) == GHOSTTY_SUCCESS &&
-        ghostty_render_state_row_cells_new(nullptr, &cells_) == GHOSTTY_SUCCESS &&
+        frames_.initialize() &&
         input_.initialize() &&
         selection_.initialize();
     if (!ready_) {
@@ -222,7 +220,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         ++instances_;
         return;
     }
-    if (ghostty_render_state_image_iterator_new(nullptr, &images_) == GHOSTTY_SUCCESS) {
+    if (frames_.enableImages()) {
         const uint64_t imageBudget = still::ImageBytesPerSession;
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageBudget);
         const size_t apcLimit = (still::ImageBytesPerSession + 2) / 3 * 4 + 4096;
@@ -427,20 +425,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (active && !self.holdDeadline_) try {
-            std::lock_guard lock(self.snapshotMutex_);
-            if (ghostty_render_state_update(self.snapshot_, term) != GHOSTTY_SUCCESS)
-                self.snapshotBlocked_ = true;
-            else {
-                GhosttyKittyGraphics graphics{};
-                uint64_t storageGeneration = 0;
-                ghostty_terminal_get(term, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics);
-                if (graphics)
-                    ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
-                std::vector<ImageDecode> decodes;
-                auto images = self.captureImages(graphics, storageGeneration, decodes);
-                convertImages(decodes);
-                if (images) self.snapshotImages_ = std::move(images);
-            }
+            self.snapshotBlocked_ = !self.frames_.hold({term, self.appliedSize_}, *self.terminalGraphics_,
+                                                       self.terminalColors_);
         } catch (...) {
             diagnoseException(DiagnosticOperation::Snapshot, self.id_);
             self.snapshotBlocked_ = true;
@@ -470,10 +456,7 @@ Terminal::~Terminal() {
     if (control_) CloseHandle(control_);
     selection_.release(terminal_);
     search_.clear();
-    if (cells_) ghostty_render_state_row_cells_free(cells_);
-    if (images_) ghostty_render_state_image_iterator_free(images_);
-    if (rows_) ghostty_render_state_row_iterator_free(rows_);
-    if (snapshot_) ghostty_render_state_free(snapshot_);
+    frames_.release();
     snapshots_.stopDecoding();
     terminalGraphics_.reset();
     if (terminal_) ghostty_terminal_free(terminal_);

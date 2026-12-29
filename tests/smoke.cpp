@@ -37,7 +37,7 @@ struct TerminalTestAccess {
         if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
         return memory;
     }
-    static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
+    static void failFrame(Terminal& terminal) { terminal.frames_.failNextFrame(); }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
         terminal.failResizeAttempts_ = attempts;
     }

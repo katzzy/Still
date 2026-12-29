@@ -8,7 +8,7 @@
 #include "terminal_events.h"
 #include "terminal_text.h"
 #include "snapshot_codec.h"
-#include "terminal_surface.h"
+#include "terminal_frame.h"
 #include <ghostty/vt.h>
 #include <array>
 #include <atomic>
@@ -103,7 +103,7 @@ public:
     static HANDLE updateFallbackEvent() noexcept;
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame(std::optional<POINT> hoverCell = std::nullopt);
-    const Frame& publishedFrame() const { return frame_; }
+    const Frame& publishedFrame() const { return frames_.published(); }
     bool bulkOutput() const { return bulkOutput_; }
     UINT frameDelay() const;
     std::wstring title();
@@ -165,14 +165,6 @@ private:
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
     std::optional<unsigned> reportReady(std::string_view bytes, bool trace);
     void consumeOutput(const uint8_t* bytes, size_t size);
-    struct ImageDecode {
-        std::shared_ptr<Frame::Image::Pixels> pixels;
-        bool gray, alpha;
-        std::shared_ptr<const std::array<uint32_t, 256>> palette;
-    };
-    std::shared_ptr<const Frame::ImageBatch> captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
-                                                         std::vector<ImageDecode>& decodes);
-    static void convertImages(const std::vector<ImageDecode>& decodes);
     void requestClipboardRead() override;
     void sendClipboardRead(std::wstring_view text);
     void replyKittyClipboardRead(const GhosttyClipboardRead& request);
@@ -199,26 +191,19 @@ private:
     std::optional<LaunchProfile> profile_;
     std::wstring status_;
     // Protects the live VT, sizing and session metadata shared with the workers.
-    // When both VT and render state are needed, acquire terminalMutex_ before snapshotMutex_.
+    // When both VT and render state are needed, acquire terminalMutex_ before frames_.lock().
     TerminalMutex terminalMutex_;
     std::atomic_bool encodingSnapshot_{false};
     std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
-    std::mutex snapshotMutex_;
     SnapshotCodec snapshots_;
     GhosttyTerminal terminal_{};
-    GhosttyRenderState snapshot_{};
-    GhosttyRenderStateRowIterator rows_{};
-    GhosttyRenderStateRowCells cells_{};
-    GhosttyRenderStateImageIterator images_{};
+    TerminalFrameBuilder frames_;
     std::unique_ptr<class TerminalGraphics> terminalGraphics_;
-    std::shared_ptr<const Frame::ImageBatch> snapshotImages_;
     TerminalInput input_;
     TerminalSelection selection_;
     TerminalSearch search_;
-    Frame frame_;
     bool bulkOutput_ = false;
-    uint64_t rowRevision_ = 0;
     Size appliedSize_, desiredSize_;
     uint64_t resizeGeneration_ = 0;
     std::atomic_uint64_t gridGeneration_{0};
@@ -262,7 +247,6 @@ private:
     std::atomic_bool failNextRead_{false};
     std::wstring smokeRcPath_;
     bool holdOutputWriter_ = false;
-    bool failNextFrame_ = false;
     bool failNextHoldRelease_ = false;
 #endif
 #ifdef STILL_WINDOW_TESTS
