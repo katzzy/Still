@@ -205,7 +205,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
       shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
       status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…") {
     // Allocate before acquiring the native resources below.
-    terminalGraphics_ = std::make_unique<TerminalGraphics>();
+    terminalGraphics_ = std::make_unique<TerminalGraphics>(static_cast<GraphicsEvents&>(*this), id_, stopping_,
+                                                          abortOutput_, gridGeneration_);
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     ready_ = control_ &&
         ghostty_terminal_new(nullptr, &terminal_, appliedSize_.columns, appliedSize_.rows) == GHOSTTY_SUCCESS &&
@@ -326,12 +327,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SIZE, reinterpret_cast<const void*>(size));
     GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        if (self.kittyReply_) {
-            try { self.kittyReply_->append(view({bytes, size})); }
-            catch (...) { diagnoseException(DiagnosticOperation::WriteInput, self.id_); }
-            return;
-        }
         try {
+            if (self.terminalGraphics_->captureReply(view({bytes, size}))) return;
             if (self.input_.capturePaste(view({bytes, size}))) return;
         } catch (...) {
             diagnoseException(DiagnosticOperation::WriteInput, self.id_);
@@ -392,7 +389,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                                                        const GhosttyClipboardWrite* request) noexcept {
             auto& self = *static_cast<Terminal*>(data);
             const auto policy = self.clipboardWritePolicy();
-            if (!self.osc52Write_ || policy == ClipboardPolicy::Deny ||
+            if (!self.terminalGraphics_->writingClipboard() || policy == ClipboardPolicy::Deny ||
                 (policy == ClipboardPolicy::Ask && !self.input_.focused()) ||
                 request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) return;
             try {
@@ -562,12 +559,12 @@ void ClipboardProtocol::replyKitty(const GhosttyClipboardRead& request, bool per
 
 void Terminal::notifyPendingDownload() {
     std::lock_guard lock(terminalMutex_);
-    if (download_) notify();
+    if (terminalGraphics_->hasDownload()) notify();
 }
 
 std::optional<Terminal::Download> Terminal::takeDownload() {
     std::lock_guard lock(terminalMutex_);
-    return std::exchange(download_, std::nullopt);
+    return terminalGraphics_->takeDownload();
 }
 
 bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
@@ -672,7 +669,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
 #ifdef STILL_SMOKE_TESTS
     if (outputFixture_) outputFixture_->append(view({bytes, size}));
 #endif
-    terminalGraphics_->write(*this, view({bytes, size}), lock);
+    terminalGraphics_->write({terminal_, appliedSize_}, view({bytes, size}), lock);
     bytesSinceFrame_ += size;
     const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
     if (input_.setReporting(reporting)) sendFocusReport(true);
@@ -1114,7 +1111,7 @@ void Terminal::clearSearch() {
 void Terminal::clearScreen() {
     if (!ready_ || readOnly()) return;
     std::lock_guard lock(terminalMutex_);
-    terminalGraphics_->requestClear(*this);
+    terminalGraphics_->requestClear({terminal_, appliedSize_});
 }
 
 void Terminal::clearScreenLocked() {

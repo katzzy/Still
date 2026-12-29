@@ -19,7 +19,7 @@ std::shared_ptr<const Frame::ImageBatch> Terminal::captureImages(GhosttyKittyGra
     if (!images_) return {};
     uint64_t generation = 0;
     std::vector<Frame::Image> inlineImages;
-    terminalGraphics_->capture(*this, inlineImages);
+    terminalGraphics_->capture({terminal_, appliedSize_}, inlineImages);
     uint64_t paletteGeneration = 0;
     std::shared_ptr<std::array<uint32_t, 256>> indexedColors;
     if (terminalGraphics_->hasIndexedImages()) {

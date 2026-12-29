@@ -8,7 +8,7 @@
 #include "terminal_events.h"
 #include "terminal_text.h"
 #include "snapshot_codec.h"
-#include "png.h"
+#include "terminal_surface.h"
 #include <ghostty/vt.h>
 #include <array>
 #include <atomic>
@@ -25,72 +25,10 @@ inline constexpr UINT SessionUpdate = WM_APP + 1;
 inline constexpr DWORD SessionShutdownGraceMs = 5000;
 inline constexpr size_t SessionLimit = 32;
 
-struct Cell {
-    std::wstring text;
-    uint32_t foreground = 0;
-    uint32_t background = 0;
-    GhosttyStyleFlags flags = 0;
-    uint8_t width = 1;
-    bool selected = false;
-    GhosttySgrUnderline underline = GHOSTTY_SGR_UNDERLINE_NONE;
-    uint32_t underlineColor = 0;
-    bool operator==(const Cell&) const = default;
-};
-
-struct LinkRange {
-    // Inclusive cell indices in the viewport, in row-major order.
-    size_t first, last;
-    bool operator==(const LinkRange&) const = default;
-};
-
-struct LocalFileLink {
-    std::wstring path;
-    std::wstring location;
-};
-
-std::optional<LocalFileLink> localFileLink(std::wstring_view target);
-
-struct Frame {
-    struct Image {
-        using Pixels = still::RasterImage;
-        uint64_t generation = 0;
-        GhosttyImageLayer layer{};
-        int32_t column = 0, row = 0;
-        uint32_t offsetX = 0, offsetY = 0, width = 0, height = 0;
-        float sourceX = 0, sourceY = 0, sourceWidth = 0, sourceHeight = 0;
-        std::shared_ptr<const Pixels> pixels;
-        bool inlineImage = false;
-        bool operator==(const Image&) const = default;
-    };
-    struct RowState {
-        uint64_t revision = 0;
-        bool blinking = false;
-    };
-    std::vector<std::vector<Cell>> rows;
-    std::vector<RowState> rowStates;
-    struct ImageBatch {
-        uint64_t placementsGeneration, storageGeneration;
-        std::vector<Image> placements;
-        uint64_t paletteGeneration = 0;
-    };
-    std::shared_ptr<const ImageBatch> imageBatch;
-    std::span<const Image> images() const {
-        return imageBatch ? std::span<const Image>(imageBatch->placements) : std::span<const Image>{};
-    }
-    uint32_t background = 0;
-    uint32_t foreground = 0;
-    uint32_t cursorColor = 0;
-    uint32_t cursorText = DefaultThemeColor;
-    GhosttyRenderStateCursor cursor{};
-    GhosttyTerminalScrollbar scrollbar{};
-    std::optional<LinkRange> hoveredLink;
-    bool hasBlinkingText = false;
-};
-
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
-class Terminal {
+class Terminal : private GraphicsEvents {
 public:
     using SnapshotBuffer = SnapshotCodec::SnapshotBuffer;
     using PreparedSnapshot = SnapshotCodec::PreparedSnapshot;
@@ -147,10 +85,7 @@ public:
     ClipboardPolicy clipboardReadPolicy() const;
     ClipboardPolicy clipboardWritePolicy() const;
     void replyClipboardRead(std::wstring_view text = {});
-    struct Download {
-        std::wstring name;
-        std::vector<uint8_t> bytes;
-    };
+    using Download = TerminalDownload;
     std::optional<Download> takeDownload();
     void notifyPendingDownload();
     static bool hasCapacity();
@@ -212,9 +147,10 @@ public:
 
 private:
     friend struct TerminalTestAccess;
-    friend class TerminalGraphics;
     void run();
-    void notify() noexcept;
+    void notify() noexcept override;
+    UINT windowDpi() const override { return GetDpiForWindow(window_); }
+    void replyGraphics(std::string_view bytes) override { send(bytes, InputPriority::Reply); }
     std::wstring linkAtLocked(int column, int row, LinkRange* range = nullptr);
     using InputPriority = InputQueue::Priority;
     PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
@@ -237,13 +173,13 @@ private:
     std::shared_ptr<const Frame::ImageBatch> captureImages(GhosttyKittyGraphics graphics, uint64_t storageGeneration,
                                                          std::vector<ImageDecode>& decodes);
     static void convertImages(const std::vector<ImageDecode>& decodes);
-    void requestClipboardRead();
+    void requestClipboardRead() override;
     void sendClipboardRead(std::wstring_view text);
     void replyKittyClipboardRead(const GhosttyClipboardRead& request);
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
     void reportColorSchemeLocked();
-    void clearScreenLocked();
+    void clearScreenLocked() override;
     using Size = TerminalSize;
     bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
@@ -276,8 +212,6 @@ private:
     GhosttyRenderStateRowCells cells_{};
     GhosttyRenderStateImageIterator images_{};
     std::unique_ptr<class TerminalGraphics> terminalGraphics_;
-    std::optional<Download> download_;
-    std::string* kittyReply_ = nullptr;
     std::shared_ptr<const Frame::ImageBatch> snapshotImages_;
     TerminalInput input_;
     TerminalSelection selection_;
@@ -321,7 +255,6 @@ private:
     TerminalNotifications notices_;
     bool bellEnabled_ = true;
     ClipboardProtocol clipboard_;
-    bool osc52Write_ = false;
 #ifdef STILL_SMOKE_TESTS
     std::string* outputFixture_ = nullptr;
     std::wstring smokeDesktop_;

@@ -108,7 +108,7 @@ void Terminal::start() {
             // Run's local process, console and pipe owners are gone before the GUI may join.
             {
                 std::lock_guard lock(terminalMutex_);
-                terminalGraphics_->endOutput(*this);
+                terminalGraphics_->endOutput({terminal_, appliedSize_});
                 done_ = true;
             }
             notify();

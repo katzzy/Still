@@ -22,12 +22,12 @@ std::pair<unsigned, unsigned> TerminalGraphics::horizontalBounds(unsigned column
     return {0, columns};
 }
 
-void TerminalGraphics::place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height,
+void TerminalGraphics::place(TerminalSurface surface, still::RasterImage image, uint32_t width, uint32_t height,
                              bool sixel, bool keepCursor, still::AnimatedRaster animation,
                              std::unique_ptr<PendingImage> pending) {
-    const auto& size = session.appliedSize_;
+    const auto& size = surface.size;
     if (!size.width || !size.height || !width || !height) return;
-    auto terminal = session.terminal_;
+    auto terminal = surface.vt;
     const auto x = sixel && displayMode_ ? 0u : data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
     const auto y = sixel && displayMode_ ? 0u : data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
     if (x >= size.columns || y >= size.rows) return;
@@ -128,8 +128,8 @@ void TerminalGraphics::completeInlineImages(GhosttyTerminal terminal) {
     if (!placements_.empty()) reserveImages(terminal, 0);
 }
 
-void TerminalGraphics::writeText(Terminal& session, std::string_view text) {
-    const auto terminal = session.terminal_;
+void TerminalGraphics::writeText(TerminalSurface surface, std::string_view text) {
+    const auto terminal = surface.vt;
     while (!text.empty()) {
         const auto byte = static_cast<uint8_t>(text.front());
         if (byte < 32 || byte == 127) {
@@ -140,7 +140,7 @@ void TerminalGraphics::writeText(Terminal& session, std::string_view text) {
         const auto row = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
         const auto column = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
         const auto pending = data<bool>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_PENDING_WRAP);
-        const auto [left, right] = horizontalBounds(column, session.appliedSize_.columns);
+        const auto [left, right] = horizontalBounds(column, surface.size.columns);
         const bool ascii = byte < 127 && data<bool>(terminal, GHOSTTY_TERMINAL_DATA_VT_GROUND);
         size_t length = 1;
         if (ascii && !pending && column + 1u < right) {
@@ -171,18 +171,18 @@ void TerminalGraphics::writeText(Terminal& session, std::string_view text) {
         if (wrapped) {
             GhosttyPointCoordinate old{};
             if (!pending && oldRow && point(oldRow.get(), GHOSTTY_POINT_TAG_SCREEN, old))
-                erase(session, old.y, old.x, old.x + 1u, GHOSTTY_POINT_TAG_SCREEN);
-            erase(session, nextRow, left, nextColumn + (nextPending || (ascii && nextColumn == left)));
+                erase(surface, old.y, old.x, old.x + 1u, GHOSTTY_POINT_TAG_SCREEN);
+            erase(surface, nextRow, left, nextColumn + (nextPending || (ascii && nextColumn == left)));
         } else if (nextColumn != column || ascii || (!pending && nextPending)) {
-            erase(session, row, column, nextColumn + (nextPending || (ascii && nextColumn == column)));
+            erase(surface, row, column, nextColumn + (nextPending || (ascii && nextColumn == column)));
         }
     }
 }
 
-void TerminalGraphics::erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn,
+void TerminalGraphics::erase(TerminalSurface surface, unsigned row, uint32_t firstColumn, uint32_t endColumn,
                              GhosttyPointTag tag) {
     if (firstColumn >= endColumn || placements_.empty()) return;
-    const auto terminal = session.terminal_;
+    const auto terminal = surface.vt;
     const auto active = screen(terminal);
     for (auto& placement : placements_) {
         if (placement.screen != active) continue;
@@ -211,13 +211,13 @@ void TerminalGraphics::erase(Terminal& session, unsigned row, uint32_t firstColu
     }
 }
 
-void TerminalGraphics::editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert) {
-    const auto columns = session.appliedSize_.columns;
+void TerminalGraphics::editColumns(TerminalSurface surface, unsigned row, unsigned column, unsigned count, bool insert) {
+    const auto columns = surface.size.columns;
     const auto rightMargin = horizontalBounds(column, columns).second;
     if (column >= rightMargin) return;
     count = std::min(count, rightMargin - column);
-    if (!insert) erase(session, row, column, column + count);
-    const auto active = screen(session.terminal_);
+    if (!insert) erase(surface, row, column, column + count);
+    const auto active = screen(surface.vt);
     for (auto& image : placements_) {
         if (image.screen != active) continue;
         const auto cell = static_cast<int32_t>(image.cellWidth);
@@ -246,15 +246,15 @@ void TerminalGraphics::editColumns(Terminal& session, unsigned row, unsigned col
     }
 }
 
-void TerminalGraphics::eraseDisplay(Terminal& session, unsigned mode) {
-    auto terminal = session.terminal_;
+void TerminalGraphics::eraseDisplay(TerminalSurface surface, unsigned mode) {
+    auto terminal = surface.vt;
     const auto cursorRow = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
     const auto cursorCol = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
-    const auto& size = session.appliedSize_;
+    const auto& size = surface.size;
     if (mode == 3) return; // Grid references expire when the history is removed.
     for (unsigned row = 0; row < size.rows; ++row) {
         if ((mode == 0 && row < cursorRow) || (mode == 1 && row > cursorRow)) continue;
-        erase(session, row, mode == 0 && row == cursorRow ? cursorCol : 0,
+        erase(surface, row, mode == 0 && row == cursorRow ? cursorCol : 0,
               mode == 1 && row == cursorRow ? cursorCol + 1 : size.columns);
     }
 }
@@ -332,10 +332,10 @@ uint64_t TerminalGraphics::advance(GhosttyTerminal terminal, uint64_t now) {
     return deadline;
 }
 
-void TerminalGraphics::capture(Terminal& session, std::vector<Frame::Image>& images) {
-    const auto terminal = session.terminal_;
+void TerminalGraphics::capture(TerminalSurface surface, std::vector<Frame::Image>& images) {
+    const auto terminal = surface.vt;
     const auto active = screen(terminal);
-    const auto& size = session.appliedSize_;
+    const auto& size = surface.size;
     const auto source = [](uint32_t offset, uint32_t target, uint32_t pixels) {
         return static_cast<float>(uint64_t{offset} * pixels) / static_cast<float>(target);
     };

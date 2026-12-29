@@ -1,19 +1,33 @@
 #pragma once
 
-#include "terminal.h"
+#include "terminal_surface.h"
+#include "snapshot_codec.h"
 #include "diagnostics.h"
 #include "sixel.h"
+#include <deque>
 #include <unordered_map>
 #include <chrono>
 #include <future>
 
 class TerminalGraphics {
 public:
-    void write(Terminal& session, std::string_view bytes, std::unique_lock<TerminalMutex>& lock);
-    void requestClear(Terminal& session);
-    void endOutput(Terminal& session);
+    TerminalGraphics(GraphicsEvents& events, UINT_PTR id, const std::atomic_bool& stopping,
+                     const std::atomic_bool& abortOutput, const std::atomic_uint64_t& generation)
+        : events_(events), id_(id), stopping_(stopping), abortOutput_(abortOutput), gridGeneration_(generation) {}
+    bool writingClipboard() const { return osc52Write_; }
+    bool hasDownload() const { return download_.has_value(); }
+    std::optional<TerminalDownload> takeDownload() { return std::exchange(download_, std::nullopt); }
+    bool captureReply(std::string_view bytes) {
+        if (!kittyReply_) return false;
+        kittyReply_->append(bytes);
+        return true;
+    }
+
+    void write(TerminalSurface surface, std::string_view bytes, std::unique_lock<TerminalMutex>& lock);
+    void requestClear(TerminalSurface surface);
+    void endOutput(TerminalSurface surface);
     void clearScreen(GhosttyTerminal terminal);
-    void capture(Terminal& session, std::vector<Frame::Image>& images);
+    void capture(TerminalSurface surface, std::vector<Frame::Image>& images);
     uint64_t advance(GhosttyTerminal terminal, uint64_t now);
     bool indexed(uint64_t generation) const { return indexed_.contains(generation); }
     bool hasIndexedImages() const { return !indexed_.empty(); }
@@ -22,6 +36,15 @@ public:
     bool loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> bytes);
 
 private:
+    GraphicsEvents& events_;
+    UINT_PTR id_;
+    const std::atomic_bool& stopping_;
+    const std::atomic_bool& abortOutput_;
+    const std::atomic_uint64_t& gridGeneration_;
+    std::optional<TerminalDownload> download_;
+    std::string* kittyReply_ = nullptr;
+    bool osc52Write_ = false;
+
     friend struct TerminalTestAccess;
     struct TrackedCell {
         void operator()(std::remove_pointer_t<GhosttyTrackedGridRef>* pin) const {
@@ -72,22 +95,22 @@ private:
     };
 
     enum class State { Text, Escape, Csi, ApcHeader, Kitty, DcsHeader, Dcs, OscHeader, Osc, Tmux, Delegate };
-    void handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock);
-    bool handleCsi(Terminal& session, std::string_view sequence);
-    void handleDcs(Terminal& session, std::string_view sequence);
-    void handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock);
-    void place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height, bool sixel,
+    void handleKitty(TerminalSurface surface, std::string_view sequence, std::unique_lock<TerminalMutex>& lock);
+    bool handleCsi(TerminalSurface surface, std::string_view sequence);
+    void handleDcs(TerminalSurface surface, std::string_view sequence);
+    void handleOsc(TerminalSurface surface, std::string_view sequence, std::unique_lock<TerminalMutex>& lock);
+    void place(TerminalSurface surface, still::RasterImage image, uint32_t width, uint32_t height, bool sixel,
                bool keepCursor, still::AnimatedRaster animation = {}, std::unique_ptr<PendingImage> pending = {});
-    void writeText(Terminal& session, std::string_view text);
-    void erase(Terminal& session, unsigned row, uint32_t firstColumn, uint32_t endColumn,
+    void writeText(TerminalSurface surface, std::string_view text);
+    void erase(TerminalSurface surface, unsigned row, uint32_t firstColumn, uint32_t endColumn,
                GhosttyPointTag tag = GHOSTTY_POINT_TAG_ACTIVE);
-    void clearAtBoundary(Terminal& session);
+    void clearAtBoundary(TerminalSurface surface);
     std::pair<unsigned, unsigned> horizontalBounds(unsigned column, unsigned columns) const;
-    void editColumns(Terminal& session, unsigned row, unsigned column, unsigned count, bool insert);
-    void eraseDisplay(Terminal& session, unsigned mode);
+    void editColumns(TerminalSurface surface, unsigned row, unsigned column, unsigned count, bool insert);
+    void eraseDisplay(TerminalSurface surface, unsigned mode);
     void prune(GhosttyTerminal terminal);
     bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes, bool adding = false);
-    void inlineImage(Terminal& session, std::string_view args, std::string_view payload,
+    void inlineImage(TerminalSurface surface, std::string_view args, std::string_view payload,
                      std::string& storage, bool multipart, std::unique_lock<TerminalMutex>& lock);
     template<class Work>
     static auto startImageJob(UINT_PTR session, Work work)

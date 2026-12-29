@@ -68,7 +68,7 @@ bool supportedKittyValue(char action, char key, std::string_view value) {
 
 }
 
-void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock) {
+void TerminalGraphics::handleKitty(TerminalSurface surface, std::string_view sequence, std::unique_lock<TerminalMutex>& lock) {
     auto payload = sequence;
     auto control = part(payload, ';');
     auto keys = kittyKeys(control);
@@ -78,7 +78,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         if (fields.empty() || quiet >= 2 || (quiet == 1 && status == "OK")) return;
         std::string response = "\x1b_G" + fields + ";";
         response += status;
-        session.send(response + "\x1b\\", Terminal::InputPriority::Reply);
+        events_.replyGraphics(response + "\x1b\\");
     };
     if (action == "q" && !keys['e'].empty()) {
         if (!number(keys['i']) || !keys['I'].empty()) {
@@ -112,8 +112,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
             if (payload.size() > EncodedLimit - indexedTransfer_->payload.size()) {
                 const auto previous = kittyKeys(indexedTransfer_->options);
                 if (number(previous['q']) < 2 && !kittyId(previous).empty())
-                    session.send("\x1b_G" + kittyId(previous) + ";ENOSPC:Image data exceeds the session limit\x1b\\",
-                                 Terminal::InputPriority::Reply);
+                    events_.replyGraphics("\x1b_G" + kittyId(previous) + ";ENOSPC:Image data exceeds the session limit\x1b\\");
                 indexedTransfer_.reset();
                 return;
             }
@@ -131,7 +130,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
     }
     const auto transmit = action == "t" || action == "T" || action == "q" || action == "f";
     const bool indexed = transmit && (keys['f'] == "8" || keys['f'] == "16");
-    auto terminal = session.terminal_;
+    auto terminal = surface.vt;
     const auto graphics = [&] {
         return data<GhosttyKittyGraphics>(terminal, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS);
     };
@@ -153,7 +152,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
     const bool shared = transmit && medium == "s";
     const bool file = transmit && (medium == "f" || medium == "t");
     if (!indexed && !shared && !file) {
-        feed(session.terminal_, "\x1b_G" + std::string(sequence) + "\x1b\\");
+        feed(surface.vt, "\x1b_G" + std::string(sequence) + "\x1b\\");
         return;
     }
     if (indexed && (medium.empty() || medium == "d") && keys['m'] == "1") {
@@ -167,10 +166,10 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
     }
     if (file) {
         const auto cancelled = std::make_shared<std::atomic_bool>(false);
-        const auto generation = session.gridGeneration_.load(std::memory_order_relaxed);
-        auto result = startImageJob(session.id_,
+        const auto generation = gridGeneration_.load(std::memory_order_relaxed);
+        auto result = startImageJob(id_,
             [name = base64(payload), offset = number(keys['O']), size = number(keys['S']),
-             temporary = medium == "t", id = session.id_, cancelled] {
+             temporary = medium == "t", id = id_, cancelled] {
                 return still::readInlineImageFile(name, offset, size, temporary, *cancelled, id);
             });
         if (!result.valid()) {
@@ -180,7 +179,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         lock.unlock();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
         bool ready = false;
-        while (!session.stopping_ && !session.abortOutput_ && session.gridGeneration_ == generation &&
+        while (!stopping_ && !abortOutput_ && gridGeneration_ == generation &&
                std::chrono::steady_clock::now() < deadline) {
             if (result.wait_for(std::chrono::milliseconds(5)) == std::future_status::ready) {
                 ready = true;
@@ -189,18 +188,18 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         }
         if (!ready) *cancelled = true;
         lock.lock();
-        if (session.stopping_ || session.abortOutput_ || session.gridGeneration_ != generation) {
+        if (stopping_ || abortOutput_ || gridGeneration_ != generation) {
             reply(kittyId(keys), "ECANCELED:Image read cancelled");
             return;
         }
         if (!ready) {
             reply(kittyId(keys), "ETIMEDOUT:Image read timed out");
-            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, session.id_);
+            diagnose(DiagnosticOperation::DecodeInlineMedia, DiagnosticDomain::Win32, ERROR_TIMEOUT, id_);
             return;
         }
         try { bytes = result.get(); }
         catch (...) {
-            diagnoseException(DiagnosticOperation::DecodeInlineMedia, session.id_);
+            diagnoseException(DiagnosticOperation::DecodeInlineMedia, id_);
             reply(kittyId(keys), "EBADF:Failed to read image file");
             return;
         }
@@ -286,8 +285,8 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
     struct ResetCapture {
         std::string*& pointer;
         ~ResetCapture() { pointer = nullptr; }
-    } reset{session.kittyReply_};
-    if (captureId) session.kittyReply_ = &response;
+    } reset{kittyReply_};
+    if (captureId) kittyReply_ = &response;
     for (size_t offset = 0; offset < encoded.size(); offset += 4096) {
         const auto chunk = std::string_view(encoded).substr(offset, 4096);
         auto command = "\x1b_G" + (offset ? quiet : header);
@@ -295,7 +294,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         command += chunk;
         feed(terminal, command + "\x1b\\");
     }
-    session.kittyReply_ = nullptr;
+    kittyReply_ = nullptr;
     if (captureId && response.starts_with("\x1b_G")) {
         std::string_view value(response);
         value.remove_prefix(3);
@@ -303,7 +302,7 @@ void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence,
         if (value.starts_with("OK")) id = number(fields['i']);
         const auto originalQuiet = number(keys['q']);
         if (originalQuiet == 0 || (originalQuiet == 1 && !id))
-            session.send(response, Terminal::InputPriority::Reply);
+            events_.replyGraphics(response);
     }
     if (!indexed || !id) return;
     const auto storage = graphics();

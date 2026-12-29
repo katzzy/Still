@@ -1,5 +1,6 @@
 #include "terminal_graphics.h"
 #include "inline_media.h"
+#include "clipboard.h"
 #include "terminal_graphics_util.h"
 #include "terminal_vt.h"
 
@@ -91,34 +92,34 @@ std::vector<uint8_t> decodeFileParts(std::string_view encoded, bool multipart, c
 
 }
 
-void TerminalGraphics::clearAtBoundary(Terminal& session) {
+void TerminalGraphics::clearAtBoundary(TerminalSurface surface) {
     if (clearRequested_ && (state_ == State::Text || state_ == State::Delegate) &&
-        data<bool>(session.terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND)) {
+        data<bool>(surface.vt, GHOSTTY_TERMINAL_DATA_VT_GROUND)) {
         clearRequested_ = false;
-        session.clearScreenLocked();
+        events_.clearScreenLocked();
     }
 }
 
-void TerminalGraphics::requestClear(Terminal& session) {
+void TerminalGraphics::requestClear(TerminalSurface surface) {
     clearRequested_ = true;
     if (outputEnded_) {
         // EOF guarantees that a partial sequence cannot receive any more bytes.
         state_ = State::Text;
         sequence_.clear();
         stringEscape_ = overflow_ = false;
-        if (!data<bool>(session.terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND))
-            feed(session.terminal_, "\x18");
+        if (!data<bool>(surface.vt, GHOSTTY_TERMINAL_DATA_VT_GROUND))
+            feed(surface.vt, "\x18");
     }
-    clearAtBoundary(session);
+    clearAtBoundary(surface);
 }
 
-void TerminalGraphics::endOutput(Terminal& session) {
+void TerminalGraphics::endOutput(TerminalSurface surface) {
     outputEnded_ = true;
-    if (clearRequested_) requestClear(session);
+    if (clearRequested_) requestClear(surface);
 }
 
-void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::unique_lock<TerminalMutex>& lock) {
-    auto terminal = session.terminal_;
+void TerminalGraphics::write(TerminalSurface surface, std::string_view bytes, std::unique_lock<TerminalMutex>& lock) {
+    auto terminal = surface.vt;
     completeInlineImages(terminal);
     const auto intercept = [&](const GhosttyTerminalWriteStop& stop) {
         if (stop.reached & GHOSTTY_TERMINAL_BOUNDARY_OSC_START) {
@@ -140,7 +141,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
         state_ = State::Delegate;
     };
     for (;;) {
-        clearAtBoundary(session);
+        clearAtBoundary(surface);
         if (bytes.empty()) return;
         if (state_ == State::Delegate) {
             const auto stop = writeUntil(terminal, bytes, DelegateBoundaries);
@@ -155,7 +156,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
             if (!normal.empty()) {
                 const auto text = clearRequested_ ? normal.substr(0, 1) : normal;
                 if (placements_.empty()) feed(terminal, text);
-                else writeText(session, text);
+                else writeText(surface, text);
                 bytes.remove_prefix(text.size());
                 continue;
             }
@@ -167,7 +168,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
             } else if (!data<bool>(terminal, GHOSTTY_TERMINAL_DATA_VT_GROUND)) {
                 const std::string_view continuation{bytes.data() - 1, 1};
                 if (placements_.empty()) feed(terminal, continuation);
-                else writeText(session, continuation);
+                else writeText(surface, continuation);
             } else if (introducer == '\x90') {
                 // Ghostty interprets raw C1 bytes at ground as UTF-8. Normalize Still's 8-bit DCS.
                 sequence_ = "\x1bP";
@@ -223,7 +224,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
             sequence_ += byte;
             if (state_ == State::Csi) {
                 if (byte >= '@' && byte <= '~') {
-                    if (handleCsi(session, std::string_view(sequence_).substr(2))) {
+                    if (handleCsi(surface, std::string_view(sequence_).substr(2))) {
                         sequence_.clear();
                         state_ = State::Text;
                     } else flush();
@@ -262,7 +263,7 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
                    (stringEscape_ && byte == '\\')) {
             if (!overflow_) {
                 const auto command = std::string_view(sequence_).substr(2);
-                if (isOsc) handleOsc(session, command, lock);
+                if (isOsc) handleOsc(surface, command, lock);
                 else if (state_ == State::Tmux) {
                     auto wrapped = std::move(sequence_);
                     sequence_.clear();
@@ -270,13 +271,13 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
                     stringEscape_ = false;
                     if (nesting_ < 4) {
                         ++nesting_;
-                        write(session, std::string_view(wrapped).substr(7), lock);
+                        write(surface, std::string_view(wrapped).substr(7), lock);
                         --nesting_;
                     }
                     continue;
                 }
-                else if (state_ == State::Kitty) handleKitty(session, command.substr(1), lock);
-                else handleDcs(session, command);
+                else if (state_ == State::Kitty) handleKitty(surface, command.substr(1), lock);
+                else handleDcs(surface, command);
             } else if (isOsc && !clipboard) transfer_.reset();
         } else if (stringEscape_) {
             if (isOsc && !clipboard) transfer_.reset();
@@ -297,11 +298,11 @@ void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::uni
     }
 }
 
-bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
-    auto terminal = session.terminal_;
+bool TerminalGraphics::handleCsi(TerminalSurface surface, std::string_view sequence) {
+    auto terminal = surface.vt;
     const auto final = sequence.back();
     sequence.remove_suffix(1);
-    const auto columns = session.appliedSize_.columns;
+    const auto columns = surface.size.columns;
     if (sequence.starts_with('?')) {
         sequence.remove_prefix(1);
         if (final == 'S') {
@@ -316,7 +317,7 @@ bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
                 else {
                     // A complete image at both reported dimensions must fit the pixel budget.
                     constexpr unsigned maximum = 2048;
-                    const auto& size = session.appliedSize_;
+                    const auto& size = surface.size;
                     const auto width = std::min(maximum, size.columns * size.width);
                     const auto height = std::min(maximum, size.rows * size.height);
                     result += "0;" + std::to_string(action == 4 ? maximum : width) + ";" +
@@ -328,7 +329,7 @@ bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
                 result += action == 3 && (!value || value > still::SixelColorCount) ? "3;" : "0;";
                 result += std::to_string(action == 4 ? still::SixelColorCount : colorCount_);
             }
-            session.send(result + "S", Terminal::InputPriority::Reply);
+            events_.replyGraphics(result + "S");
             return true;
         }
         const auto modeFlag = [&](unsigned mode) -> bool* {
@@ -341,8 +342,7 @@ bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
             sequence.remove_suffix(1);
             const auto mode = number(sequence);
             if (const auto flag = modeFlag(mode)) {
-                session.send("\x1b[?" + std::to_string(mode) + ";" + (*flag ? "1$y" : "2$y"),
-                             Terminal::InputPriority::Reply);
+                events_.replyGraphics("\x1b[?" + std::to_string(mode) + ";" + (*flag ? "1$y" : "2$y"));
                 return true;
             }
         }
@@ -362,8 +362,8 @@ bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
         }
     } else if (final == 'r' && sequence.find_first_not_of("0123456789;") == sequence.npos) {
         const auto top = number(part(sequence, ';'), 1);
-        const auto bottom = number(sequence, session.appliedSize_.rows);
-        if (top && top < bottom && bottom <= session.appliedSize_.rows) {
+        const auto bottom = number(sequence, surface.size.rows);
+        if (top && top < bottom && bottom <= surface.size.rows) {
             topMargin_ = top - 1;
             bottomMargin_ = bottom;
         }
@@ -386,66 +386,65 @@ bool TerminalGraphics::handleCsi(Terminal& session, std::string_view sequence) {
     const auto row = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_Y);
     const auto column = data<uint16_t>(terminal, GHOSTTY_TERMINAL_DATA_CURSOR_X);
     if (final == 'J' && sequence.find_first_not_of("0123") == sequence.npos) {
-        eraseDisplay(session, number(sequence));
+        eraseDisplay(surface, number(sequence));
     } else if (final == 'K' && sequence.find_first_not_of("012") == sequence.npos) {
         const auto mode = number(sequence);
-        erase(session, row, mode ? 0 : column, mode == 1 ? column + 1 : columns);
+        erase(surface, row, mode ? 0 : column, mode == 1 ? column + 1 : columns);
     } else if (final == 'X' && sequence.find_first_not_of("0123456789") == sequence.npos) {
-        erase(session, row, column, column + std::min<unsigned>(std::max(number(sequence), 1u), columns));
+        erase(surface, row, column, column + std::min<unsigned>(std::max(number(sequence), 1u), columns));
     } else if ((final == '@' || final == 'P') && sequence.find_first_not_of("0123456789") == sequence.npos) {
-        editColumns(session, row, column, std::min<unsigned>(std::max(number(sequence), 1u), columns), final == '@');
+        editColumns(surface, row, column, std::min<unsigned>(std::max(number(sequence), 1u), columns), final == '@');
     }
     return false;
 }
 
-void TerminalGraphics::handleDcs(Terminal& session, std::string_view sequence) {
+void TerminalGraphics::handleDcs(TerminalSurface surface, std::string_view sequence) {
     const auto header = part(sequence, 'q');
     auto privateColors = privatePalette_ ? still::defaultSixelPalette() : still::SixelPalette{};
-    const auto background = data<GhosttyColorRgb>(session.terminal_, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND);
+    const auto background = data<GhosttyColorRgb>(surface.vt, GHOSTTY_TERMINAL_DATA_COLOR_BACKGROUND);
     auto image = still::decodeSixel(header, sequence, colorCount_, still::rgb(background),
                                     privatePalette_ ? privateColors : palette_);
     const auto width = image.width, height = image.height;
-    if (!image.bgra.empty()) place(session, std::move(image), width, height, true, displayMode_);
+    if (!image.bgra.empty()) place(surface, std::move(image), width, height, true, displayMode_);
 }
 
-void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock) {
+void TerminalGraphics::handleOsc(TerminalSurface surface, std::string_view sequence, std::unique_lock<TerminalMutex>& lock) {
     if (sequence.starts_with("52;")) {
         auto fields = sequence.substr(3);
         if (fields.find(';') == fields.npos) return;
         const auto target = part(fields, ';');
         if (target.size() > 1 || target == "p" || target == "s") return;
         if (fields == "?") {
-            session.requestClipboardRead();
+            events_.requestClipboardRead();
         } else {
             // Use libghostty's OSC 52 text decoding. OSC 5522 needs its own transaction replies.
             if (fields.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
                 != fields.npos) return;
             const auto command = "\x1b]52;c;" + std::string(fields) + "\x1b\\";
-            session.osc52Write_ = true;
-            feed(session.terminal_, command);
-            session.osc52Write_ = false;
+            osc52Write_ = true;
+            feed(surface.vt, command);
+            osc52Write_ = false;
         }
         return;
     }
     sequence.remove_prefix(5); // 1337;
     if (sequence == "Capabilities") {
-        session.send("\x1b]1337;Capabilities=" + std::string(TerminalGraphicsFeatures) + "\x1b\\",
-                     Terminal::InputPriority::Reply);
+        events_.replyGraphics("\x1b]1337;Capabilities=" + std::string(TerminalGraphicsFeatures) + "\x1b\\");
     } else if (sequence == "ReportCellSize") {
-        const auto& size = session.appliedSize_;
-        const auto dpi = GetDpiForWindow(session.window_);
+        const auto& size = surface.size;
+        const auto dpi = events_.windowDpi();
         const double scale = dpi ? dpi / 96.0 : 1.0;
         char reply[120];
         const auto length = std::snprintf(reply, sizeof(reply), "\x1b]1337;ReportCellSize=%.3f;%.3f;%.3f\x1b\\",
                                           size.height / scale, size.width / scale, scale);
         if (length > 0 && length < sizeof(reply))
-            session.send({reply, static_cast<size_t>(length)}, Terminal::InputPriority::Reply);
+            events_.replyGraphics({reply, static_cast<size_t>(length)});
     } else if (sequence.starts_with("File=")) {
         transfer_.reset();
         sequence.remove_prefix(5);
         if (sequence.find(':') == sequence.npos) return;
         const auto args = part(sequence, ':');
-        inlineImage(session, args, sequence, sequence_, false, lock);
+        inlineImage(surface, args, sequence, sequence_, false, lock);
     } else if (sequence.starts_with("MultipartFile=")) {
         sequence.remove_prefix(14);
         if (sequence.size() > 4096) transfer_.reset();
@@ -457,11 +456,11 @@ void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, s
         else transfer_->payload.append(sequence);
     } else if (sequence == "FileEnd" && transfer_) {
         auto completed = std::exchange(transfer_, std::nullopt);
-        inlineImage(session, completed->options, completed->payload, completed->payload, true, lock);
+        inlineImage(surface, completed->options, completed->payload, completed->payload, true, lock);
     }
 }
 
-void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std::string_view payload,
+void TerminalGraphics::inlineImage(TerminalSurface surface, std::string_view args, std::string_view payload,
                                    std::string& storage, bool multipart, std::unique_lock<TerminalMutex>& lock) {
     std::string_view widthValue, heightValue, name;
     bool display = false, preserve = true, keepCursor = false;
@@ -477,19 +476,19 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
     }
     if (payload.empty() || payload.size() > EncodedLimit) return;
     if (!display) {
-        if (session.download_ || session.stopping_ || session.abortOutput_) return;
+        if (download_ || stopping_ || abortOutput_) return;
         // Bounded CPU-only decode on the output reader. A busy image decoder
         // does not consume the download slot or change the order of the stream.
         std::vector<uint8_t> decoded;
         lock.unlock();
         try {
-            decoded = decodeFileParts(payload, multipart, session.stopping_);
+            decoded = decodeFileParts(payload, multipart, stopping_);
         } catch (...) {
             lock.lock();
             throw;
         }
         lock.lock();
-        if (decoded.empty() || session.stopping_ || session.abortOutput_) return;
+        if (decoded.empty() || stopping_ || abortOutput_) return;
         const auto filename = name.size() <= 1024 ? base64(name) : std::vector<uint8_t>{};
         auto label = widen(still::view({filename.data(), filename.size()}));
         for (auto& c : label) {
@@ -497,12 +496,12 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         }
         while (!label.empty() && (label.back() == L'.' || label.back() == L' ')) label.pop_back();
         if (label.empty() || label.size() > 128) label = L"Downloaded file";
-        session.download_ = Terminal::Download{std::move(label), std::move(decoded)};
-        session.notify();
+        download_ = TerminalDownload{std::move(label), std::move(decoded)};
+        events_.notify();
         return;
     }
-    if (session.stopping_ || session.abortOutput_) return;
-    const auto size = session.appliedSize_;
+    if (stopping_ || abortOutput_) return;
+    const auto size = surface.size;
     if (!size.width || !size.height) return;
     const auto maxWidth = size.columns * size.width, maxHeight = size.rows * size.height;
     auto pending = std::make_unique<PendingImage>();
@@ -517,8 +516,8 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
     const auto width = headerWidth ? headerWidth : pending->width ? pending->width : maxWidth;
     const auto height = headerHeight ? headerHeight : pending->height ? pending->height : maxHeight;
     const auto offset = static_cast<size_t>(payload.data() - storage.data());
-    pending->result = startImageJob(session.id_,
-        [encoded = std::move(storage), offset, multipart, id = session.id_, cancelled = pending->cancelled] {
+    pending->result = startImageJob(id_,
+        [encoded = std::move(storage), offset, multipart, id = id_, cancelled = pending->cancelled] {
             const auto bytes = decodeFileParts(std::string_view(encoded).substr(offset), multipart, *cancelled);
             return still::decodeInlineMedia(bytes, *cancelled, id);
         });
@@ -530,14 +529,14 @@ void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std
         pending->preserve = false;
     }
     if (keepCursor) {
-        place(session, {}, width, height, false, true, {}, std::move(pending));
+        place(surface, {}, width, height, false, true, {}, std::move(pending));
     } else {
         // Reserve the requested rows at the protocol position. With automatic
         // height, anchor the image to the grid without scrolling unknown rows.
         const bool automaticHeight = !pending->height;
         const auto advance = pending->width ? (pending->width + size.width - 1) / size.width : 1;
-        place(session, {}, width, height, false, automaticHeight, {}, std::move(pending));
-        if (automaticHeight) feed(session.terminal_, "\x1b[" + std::to_string(advance) + "C");
+        place(surface, {}, width, height, false, automaticHeight, {}, std::move(pending));
+        if (automaticHeight) feed(surface.vt, "\x1b[" + std::to_string(advance) + "C");
     }
 }
 
