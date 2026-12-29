@@ -96,7 +96,7 @@ public:
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
     const Frame& frame(std::optional<POINT> hoverCell = std::nullopt);
     const Frame& publishedFrame() const { return frames_.published(); }
-    bool bulkOutput() const { return bulkOutput_; }
+    bool bulkOutput() const { return frames_.bulkOutput(); }
     UINT frameDelay() const;
     std::wstring title();
     bool takeTitleChange() { return notices_.takeTitleChange(); }
@@ -185,7 +185,6 @@ private:
     std::wstring status_;
     std::atomic_bool encodingSnapshot_{false};
     std::mutex statusMutex_;
-    size_t bytesSinceFrame_ = 0;
     InputQueue inputQueue_;
     SessionRuntime runtime_;
     // The restore allocator must outlive the VT. Acquire core_.mutex() before frames_.lock().
@@ -193,15 +192,11 @@ private:
     TerminalCore core_;
     TerminalFrameBuilder frames_;
     TerminalInput input_;
-    bool bulkOutput_ = false;
     Size desiredSize_;
     uint64_t resizeGeneration_ = 0;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
     ProgramStatus programs_;
-    bool snapshotBlocked_ = false;
-    std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
-    ULONGLONG imageDeadline_ = 0;
     bool ready_ = false;
 
     using KittyPaste = ClipboardProtocol::KittyPaste;
@@ -213,7 +208,6 @@ private:
     ClipboardProtocol clipboard_;
 #ifdef STILL_SMOKE_TESTS
     std::string* outputFixture_ = nullptr;
-    bool failNextHoldRelease_ = false;
 #endif
 #ifdef STILL_WINDOW_TESTS
     static inline bool failNextTerminalFinalNotification_ = false;

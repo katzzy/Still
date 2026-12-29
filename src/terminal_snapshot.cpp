@@ -135,7 +135,7 @@ std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
                     std::atomic_bool& active;
                     ~Reset() { active = false; }
                 } reset{encodingSnapshot_};
-                if (snapshotLoading() || snapshotIncomplete() || snapshotBlocked_ ||
+                if (snapshotLoading() || snapshotIncomplete() || frames_.blocked() ||
                     !core_.graphics().atSnapshotBoundary() ||
                     !still::graphics_protocol::data<bool>(core_.vt(), GHOSTTY_TERMINAL_DATA_VT_GROUND))
                     return std::nullopt;

@@ -50,8 +50,7 @@ struct TerminalTestAccess {
     }
     static void holdOutputWriter(Terminal& terminal) { terminal.runtime_.holdOutputWriter_ = true; }
     static void expireHoldWithFailure(Terminal& terminal) {
-        terminal.holdDeadline_ = GetTickCount64();
-        terminal.failNextHoldRelease_ = true;
+        terminal.frames_.expireHoldWithFailure();
     }
     struct InputView {
         const std::deque<InputQueue::Input>& queue;

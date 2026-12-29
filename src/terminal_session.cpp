@@ -32,7 +32,7 @@ void Terminal::endOutput() {
 
 void Terminal::compress() {
     std::unique_lock lock(core_.mutex(), std::try_to_lock);
-    if (lock && !runtime_.stopping() && !snapshotBlocked_) core_.compress();
+    if (lock && !runtime_.stopping() && !frames_.blocked()) core_.compress();
 }
 
 std::pair<TerminalSize, uint64_t> Terminal::requestedGrid() {

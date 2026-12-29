@@ -369,58 +369,85 @@ bool TerminalFrameBuilder::publish(Images images, uint32_t selectionForeground, 
     return true;
 }
 
+void TerminalFrameBuilder::setHold(bool active, TerminalSurface surface, TerminalGraphics& media,
+                                   const TerminalPalette& palette, UINT_PTR id) noexcept {
+    if (active && !holdDeadline_) try {
+        snapshotBlocked_ = !hold(surface, media, palette);
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::Snapshot, id);
+        snapshotBlocked_ = true;
+    }
+    if (!active) {
+        holdDeadline_ = 0;
+        snapshotBlocked_ = false;
+    } else if (!holdDeadline_) {
+        holdDeadline_ = GetTickCount64() + 1000;
+    }
+}
+
+bool TerminalFrameBuilder::releaseExpiredHold(GhosttyTerminal vt, ULONGLONG now) {
+    const auto hold = holdDeadline_.load();
+    if (hold && now >= hold) {
+#ifdef STILL_SMOKE_TESTS
+        if (std::exchange(failNextHoldRelease_, false)) return false;
+#endif
+        GhosttyTerminalModeConfig mode{};
+        mode.mode = GHOSTTY_MODE_SYNCHRONIZED_OUTPUT;
+        if (ghostty_terminal_set(vt, GHOSTTY_TERMINAL_OPT_MODE, &mode) != GHOSTTY_SUCCESS)
+            return false;
+        holdDeadline_ = 0;
+        snapshotBlocked_ = false;
+    }
+    return true;
+}
+
+TerminalFrameBuilder::ImageSource TerminalFrameBuilder::advance(GhosttyTerminal vt, TerminalGraphics& media,
+                                                                ULONGLONG now) {
+    GhosttyKittyGraphics graphics{};
+    uint64_t storageGeneration = 0;
+    if (images_ &&
+        ghostty_terminal_get(vt, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS) {
+        uint64_t next = 0;
+        imageDeadline_ = ghostty_kitty_graphics_animation_tick(graphics, now, &next) == GHOSTTY_SUCCESS
+            ? std::max<uint64_t>(next, now + 8) : 0;
+        ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
+    }
+    {
+        const auto inlineDeadline = media.advance(vt, now);
+        if (inlineDeadline && (!imageDeadline_ || inlineDeadline < imageDeadline_))
+            imageDeadline_ = inlineDeadline;
+    }
+    return {graphics, storageGeneration};
+}
+
 const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
     frames_.resetHover();
     if (!ready_) return frames_.published();
     const auto now = GetTickCount64();
-    if (frameRetry_ > now) return frames_.published();
-    frameRetry_ = 0;
+    if (!frames_.due(now)) return frames_.published();
     auto retry = [&](GhosttyResult result = GHOSTTY_INVALID_VALUE) -> const Frame& {
         diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Ghostty, result, id_);
-        frameRetry_ = now + 100;
+        frames_.retryAt(now + 100);
         return frames_.published();
     };
     try {
         std::unique_lock capture(core_.mutex(), std::defer_lock);
         if (encodingSnapshot_ && !capture.try_lock()) {
-            frameRetry_ = now + 16;
+            frames_.retryAt(now + 16);
             return frames_.published();
         }
         if (!capture) capture.lock();
         auto snapshotLock = frames_.lock();
-        const auto hold = holdDeadline_.load();
-        if (hold && now >= hold) {
-#ifdef STILL_SMOKE_TESTS
-            if (std::exchange(failNextHoldRelease_, false)) return retry();
-#endif
-            GhosttyTerminalModeConfig mode{};
-            mode.mode = GHOSTTY_MODE_SYNCHRONIZED_OUTPUT;
-            if (ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_MODE, &mode) != GHOSTTY_SUCCESS)
-                return retry();
-            holdDeadline_ = 0;
-            snapshotBlocked_ = false;
-        }
-        if (snapshotBlocked_) return frames_.published();
-        const bool update = !holdDeadline_;
+        if (!frames_.releaseExpiredHold(core_.vt(), now)) return retry();
+        if (frames_.blocked()) return frames_.published();
+        const bool update = !frames_.held();
         if (themeRedraw_ && !update) return frames_.published();
         const auto selectionForeground = terminalColors_.selectionForeground;
         const auto selectionBackground = terminalColors_.selectionBackground;
         const auto cursorText = terminalColors_.cursorText;
-        GhosttyKittyGraphics graphics{};
-        uint64_t storageGeneration = 0;
-        if (update && frames_.imagesEnabled() &&
-            ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS) {
-            uint64_t next = 0;
-            imageDeadline_ = ghostty_kitty_graphics_animation_tick(graphics, now, &next) == GHOSTTY_SUCCESS
-                ? std::max<uint64_t>(next, now + 8) : 0;
-            ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
-        }
+        TerminalFrameBuilder::ImageSource source;
         if (update) {
-            const auto inlineDeadline = core_.graphics().advance(core_.vt(), now);
-            if (inlineDeadline && (!imageDeadline_ || inlineDeadline < imageDeadline_))
-                imageDeadline_ = inlineDeadline;
-        }
-        if (update) {
+            source = frames_.advance(core_.vt(), core_.graphics(), now);
             const auto result = frames_.update(core_.vt(), themeRedraw_);
             if (result != GHOSTTY_SUCCESS) return retry(result);
         }
@@ -437,9 +464,8 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
             ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar);
         }
         if (update) images = frames_.capture(core_.surface(), core_.graphics(), terminalColors_,
-                                              graphics, storageGeneration);
-        // One full pipe read buffer between snapshots indicates sustained bulk output.
-        bulkOutput_ = std::exchange(bytesSinceFrame_, 0) >= 32 * 1024;
+                                             source.graphics, source.generation);
+        frames_.finishCapture();
         const bool themeRedraw = themeRedraw_;
         capture.unlock();
         const bool powerShellPrompt = !profile_ && config_.shellIntegration &&
@@ -453,15 +479,18 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         return frames_.published();
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, id_);
-        frameRetry_ = now + 100;
+        frames_.retryAt(now + 100);
         return frames_.published();
     }
 }
 
 UINT Terminal::frameDelay() const {
+    return frames_.delay(std::max(inputWarningUntil_.load(), replyWarningUntil_.load()));
+}
+
+UINT TerminalFrameBuilder::delay(ULONGLONG warning) const {
     const auto now = GetTickCount64();
     UINT delay = 0;
-    const auto warning = std::max(inputWarningUntil_.load(), replyWarningUntil_.load());
     const auto retry = frameRetry_.load();
     auto hold = holdDeadline_.load();
     if (hold && hold <= now && retry > now) hold = retry;

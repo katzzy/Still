@@ -403,19 +403,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                          reinterpret_cast<const void*>(clipboardRead));
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
-        if (active && !self.holdDeadline_) try {
-            self.snapshotBlocked_ = !self.frames_.hold({term, self.core_.size()}, self.core_.graphics(),
-                                                       self.terminalColors_);
-        } catch (...) {
-            diagnoseException(DiagnosticOperation::Snapshot, self.id_);
-            self.snapshotBlocked_ = true;
-        }
-        if (!active) {
-            self.holdDeadline_ = 0;
-            self.snapshotBlocked_ = false;
-        } else if (!self.holdDeadline_) {
-            self.holdDeadline_ = GetTickCount64() + 1000;
-        }
+        self.frames_.setHold(active, {term, self.core_.size()}, self.core_.graphics(), self.terminalColors_, self.id_);
     };
     ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(hold));
     ++instances_;
@@ -581,7 +569,7 @@ void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
     if (outputFixture_) outputFixture_->append(view({bytes, size}));
 #endif
     core_.write(view({bytes, size}), lock);
-    bytesSinceFrame_ += size;
+    frames_.recordOutput(size);
     const bool reporting = hasMode(core_.vt(), GHOSTTY_MODE_FOCUS_EVENT);
     if (input_.setReporting(reporting)) sendFocusReport(true);
     reportColorSchemeLocked();

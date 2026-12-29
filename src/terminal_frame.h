@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terminal_surface.h"
+#include <utility>
 
 class TerminalGraphics;
 
@@ -17,10 +18,31 @@ public:
     };
     bool initialize();
     bool enableImages();
-    bool imagesEnabled() const { return images_ != nullptr; }
     void release();
     std::unique_lock<std::mutex> lock() { return std::unique_lock(mutex_); }
-    bool hold(TerminalSurface surface, TerminalGraphics& media, const TerminalPalette& palette);
+    void setHold(bool active, TerminalSurface surface, TerminalGraphics& media,
+                 const TerminalPalette& palette, UINT_PTR id) noexcept;
+    bool releaseExpiredHold(GhosttyTerminal vt, ULONGLONG now);
+    bool held() const { return holdDeadline_ != 0; }
+    bool blocked() const { return snapshotBlocked_; }
+    struct ImageSource {
+        GhosttyKittyGraphics graphics{};
+        uint64_t generation = 0;
+    };
+    ImageSource advance(GhosttyTerminal vt, TerminalGraphics& media, ULONGLONG now);
+    void recordOutput(size_t bytes) { bytesSinceFrame_ += bytes; }
+    void finishCapture() {
+        // One full pipe read buffer between snapshots indicates sustained bulk output.
+        bulkOutput_ = std::exchange(bytesSinceFrame_, 0) >= 32 * 1024;
+    }
+    bool bulkOutput() const { return bulkOutput_; }
+    bool due(ULONGLONG now) {
+        if (frameRetry_ > now) return false;
+        frameRetry_ = 0;
+        return true;
+    }
+    void retryAt(ULONGLONG deadline) { frameRetry_ = deadline; }
+    UINT delay(ULONGLONG warning) const;
     GhosttyResult update(GhosttyTerminal vt, bool force);
     Images capture(TerminalSurface surface, TerminalGraphics& media, const TerminalPalette& palette,
                    GhosttyKittyGraphics graphics, uint64_t generation);
@@ -30,10 +52,20 @@ public:
     void resetHover() { frame_.hoveredLink.reset(); }
 
 #ifdef STILL_SMOKE_TESTS
+    void expireHoldWithFailure() {
+        holdDeadline_ = GetTickCount64();
+        failNextHoldRelease_ = true;
+    }
     void failNextFrame() { failNextFrame_ = true; }
 #endif
 
 private:
+    bool hold(TerminalSurface surface, TerminalGraphics& media, const TerminalPalette& palette);
+    size_t bytesSinceFrame_ = 0;
+    bool bulkOutput_ = false;
+    bool snapshotBlocked_ = false;
+    std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
+    ULONGLONG imageDeadline_ = 0;
     std::shared_ptr<const Frame::ImageBatch> captureImages(TerminalSurface surface, TerminalGraphics& media,
         const TerminalPalette& palette, GhosttyKittyGraphics graphics, uint64_t storageGeneration,
         std::vector<ImageDecode>& decodes);
@@ -48,6 +80,6 @@ private:
     Frame frame_;
     uint64_t rowRevision_ = 0;
 #ifdef STILL_SMOKE_TESTS
-    bool failNextFrame_ = false;
+    bool failNextFrame_ = false, failNextHoldRelease_ = false;
 #endif
 };
