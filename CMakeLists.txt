@@ -147,7 +147,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILE
 function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config_document.cpp src/graphics.cpp src/text_atlas.cpp
     src/accessibility.cpp src/accessibility_text.cpp src/window.cpp src/window_layout.cpp
-    src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
+    src/window_geometry.cpp src/window_input.cpp src/workspace.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
     src/window_chrome.cpp
     src/window_config.cpp src/window_settings.cpp src/window_image_viewer.cpp src/updates.cpp
     src/window_benchmark.cpp

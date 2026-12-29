@@ -434,27 +434,27 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.plus, point)) { newTab(); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.shellMenu, point)) { openShellMenu(); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.previous, point)) {
-        if (sessions_.active_ > 0) selectTab(sessions_.active_ - 1);
+        if (workspace_.active() > 0) selectTab(workspace_.active() - 1);
         return;
     }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.next, point)) {
-        if (sessions_.active_ + 1 < sessions_.tabs_.size()) selectTab(sessions_.active_ + 1);
+        if (workspace_.active() + 1 < workspace_.tabs().size()) selectTab(workspace_.active() + 1);
         return;
     }
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
         if (!PtInRect(&chrome_.tabs[i].hit, point)) continue;
         if ((button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.tabs[i].close, point)) ||
             button == GHOSTTY_MOUSE_BUTTON_MIDDLE) closeTab(i);
-        else if (button == GHOSTTY_MOUSE_BUTTON_LEFT && sessions_.tabs_.size() > 1) {
+        else if (button == GHOSTTY_MOUSE_BUTTON_LEFT && workspace_.tabs().size() > 1) {
             selectTab(i);
-            input_.tabDrag_ = sessions_.active_;
+            input_.tabDrag_ = workspace_.active();
             input_.dragStart_ = point;
             SetCapture(window_);
         }
         return;
     }
-    if (sessions_.tabs_.empty()) return;
-    auto* selected = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+    if (workspace_.tabs().empty()) return;
+    auto* selected = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
     if (!selected) return;
     if (!selected->terminal) {
         SetFocus(window_);
@@ -550,9 +550,8 @@ void Window::move(POINT point) {
         if (std::abs(point.x - input_.dragStart_.x) > GetSystemMetrics(SM_CXDRAG)) input_.draggingTab_ = true;
         for (size_t i = 0; input_.draggingTab_ && i < chrome_.tabs.size(); ++i) {
             if (i == input_.tabDrag_ || !PtInRect(&chrome_.tabs[i].hit, point)) continue;
-            if (i < input_.tabDrag_) std::rotate(sessions_.tabs_.begin() + i, sessions_.tabs_.begin() + input_.tabDrag_, sessions_.tabs_.begin() + input_.tabDrag_ + 1);
-            else std::rotate(sessions_.tabs_.begin() + input_.tabDrag_, sessions_.tabs_.begin() + input_.tabDrag_ + 1, sessions_.tabs_.begin() + i + 1);
-            sessions_.active_ = input_.tabDrag_ = i;
+            workspace_.moveTab(input_.tabDrag_, i);
+            input_.tabDrag_ = i;
             layout();
             redraw();
             break;
@@ -614,8 +613,8 @@ void Window::updateHover(POINT previous, POINT point) {
         redraw(Refresh::Visual);
         return;
     }
-    if (sessions_.tabs_.empty() || (point.y < header() && previous.y < header())) return;
-    auto& root = *sessions_.tabs_[sessions_.active_].root;
+    if (workspace_.tabs().empty() || (point.y < header() && previous.y < header())) return;
+    auto& root = *workspace_.tabs()[workspace_.active()].root;
     const bool links = linkModifiers(config_.shortcutStyle, modifiers());
     enum class Target { None, Divider, Scrollbar, Recovery, Link };
     const auto hit = [&](POINT position) -> std::tuple<Pane*, Target, int, int> {
@@ -696,11 +695,11 @@ void Window::cancelDrag() {
 }
 
 void Window::wheel(POINT point, int delta, bool horizontal) {
-    if (sessions_.tabs_.empty()) return;
+    if (workspace_.tabs().empty()) return;
     if (!input_.pressedLink_.empty() || input_.pressedImage_) cancelDrag();
     ScreenToClient(window_, &point);
     auto mod = modifiers();
-    auto* selected = input_.pointerButtons_.any() ? input_.pointerPane_ : paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+    auto* selected = input_.pointerButtons_.any() ? input_.pointerPane_ : paneAt(*workspace_.tabs()[workspace_.active()].root, point);
     const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
     const auto bar = target ? scrollbarLayout(*selected) : ScrollbarLayout{};
     const bool overScrollbar = !input_.pointerButtons_.any() && PtInRect(&bar.track, point);
@@ -868,9 +867,9 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
         break;
     case ShortcutAction::PreviousTab:
     case ShortcutAction::NextTab:
-        if (!sessions_.tabs_.empty()) {
-            const auto step = *action == ShortcutAction::PreviousTab ? sessions_.tabs_.size() - 1 : 1;
-            selectTab((sessions_.active_ + step) % sessions_.tabs_.size());
+        if (!workspace_.tabs().empty()) {
+            const auto step = *action == ShortcutAction::PreviousTab ? workspace_.tabs().size() - 1 : 1;
+            selectTab((workspace_.active() + step) % workspace_.tabs().size());
         }
         break;
     case ShortcutAction::PreviousPane: cyclePane(-1); break;
@@ -977,10 +976,10 @@ bool Window::pretranslate(const MSG& message) try {
 std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM& lparam) {
     switch (message) {
     case WM_SETCURSOR:
-        if (LOWORD(lparam) == HTCLIENT && !sessions_.tabs_.empty() && GetCapture() != window_) {
+        if (LOWORD(lparam) == HTCLIENT && !workspace_.tabs().empty() && GetCapture() != window_) {
             POINT point{};
             if (GetCursorPos(&point) && ScreenToClient(window_, &point)) {
-                const auto* pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+                const auto* pane = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
                 const auto mods = modifiers();
                 const bool plain = !(mods & (GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER));
                 if (pane && pane->terminal && (linkModifiers(config_.shortcutStyle, mods) ||

@@ -80,8 +80,8 @@ Pane* paneAt(Pane& pane, POINT point) {
 
 void Window::applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request) {
     if (IsZoomed(window_) || IsIconic(window_) || sizingWindow_ || !graphicsReady_ ||
-        sessions_.tabs_.empty() || !sessions_.tabs_[sessions_.active_].root->terminal) return;
-    const auto& pane = *sessions_.tabs_[sessions_.active_].root;
+        workspace_.tabs().empty() || !workspace_.tabs()[workspace_.active()].root->terminal) return;
+    const auto& pane = *workspace_.tabs()[workspace_.active()].root;
     RECT window{};
     MONITORINFO monitor{sizeof(monitor)};
     if (!GetWindowRect(window_, &window) ||
@@ -161,11 +161,11 @@ ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
 void Window::layoutChrome(int width) {
     headerDirty_ = true;
     int labelWidth = 0;
-    if (sessions_.tabs_.size() == 1) {
-        const auto& title = tabLabel(sessions_.tabs_[sessions_.active_]);
+    if (workspace_.tabs().size() == 1) {
+        const auto& title = tabLabel(workspace_.tabs()[workspace_.active()]);
         labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
     }
-    chrome_ = layoutHeader(width, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);
+    chrome_ = layoutHeader(width, dpi_, workspace_.tabs().size(), workspace_.active(), chrome_.offset, labelWidth);
 }
 
 void Window::layout() {
@@ -177,8 +177,8 @@ void Window::layout() {
         return;
     }
     layoutChrome(client.right);
-    for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-        visitLeaves(*sessions_.tabs_[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == sessions_.active_); });
+    for (size_t i = 0; i < workspace_.tabs().size(); ++i) {
+        visitLeaves(*workspace_.tabs()[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == workspace_.active()); });
     }
     int top = header();
     if (searching()) {
@@ -195,7 +195,7 @@ void Window::layout() {
         searchResult_ = {x + scale(64), y, client.right - inset, y + height};
         top += height + 2 * gap;
     }
-    if (!sessions_.tabs_.empty()) layoutPane(*sessions_.tabs_[sessions_.active_].root, sizeRect(0, top, client.right, client.bottom - top));
+    if (!workspace_.tabs().empty()) layoutPane(*workspace_.tabs()[workspace_.active()].root, sizeRect(0, top, client.right, client.bottom - top));
 }
 
 RECT Window::recoveryButtonRect(const Pane& pane) const {

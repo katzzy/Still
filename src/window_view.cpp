@@ -54,7 +54,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                            activated_ && GetFocus() == window_, blink_, textBlink_,
                            palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
-        if (!IsRectEmpty(&pane.area) && &pane == focus() && sessions_.tabs_[sessions_.active_].root.get() != &pane) {
+        if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.tabs()[workspace_.active()].root.get() != &pane) {
             const auto marker = paneIndicator(pane.area, content, dpi_, padding());
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
         }
@@ -198,7 +198,7 @@ void Window::compositeHeader(int width) {
     // Interactive and animated states never overwrite the stationary header.
     if (sizingWindow_ || input_.captionHot_ >= 0 || input_.captionPressed_ >= 0 ||
         (input_.hover_.y >= 0 && input_.hover_.y < header()) ||
-        std::ranges::any_of(sessions_.tabs_, [](const Tab& tab) {
+        std::ranges::any_of(workspace_.tabs(), [](const Tab& tab) {
             return tab.progress.state == TerminalProgress::Indeterminate;
         })) {
         paintHeader(width);
@@ -223,11 +223,11 @@ void Window::paintHeader(int width) {
     const float corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
     const auto now = GetTickCount64();
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
-        const auto& tab = sessions_.tabs_[i];
+        const auto& tab = workspace_.tabs()[i];
         const auto& geometry = chrome_.tabs[i];
         if (IsRectEmpty(&geometry.hit)) continue;
         const bool hovered = PtInRect(&geometry.hit, input_.hover_) != FALSE;
-        const bool selected = i == sessions_.active_;
+        const bool selected = i == workspace_.active();
         const auto colors = palette.tab(selected, hovered);
         const auto tabText = colors.ink;
         if (selected || (hovered && !palette.highContrast))
@@ -357,7 +357,7 @@ void Window::paint(HDC dc) {
         graphicsReady_ = graphics_.initialize(window_, config_) && graphics_.setFont(points_, dpi_);
         if (graphicsReady_) layout();
     }
-    Pane* backgroundPane = sessions_.tabs_.empty() ? nullptr : sessions_.tabs_[sessions_.active_].root.get();
+    Pane* backgroundPane = workspace_.tabs().empty() ? nullptr : workspace_.tabs()[workspace_.active()].root.get();
     while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
     const bool benchmarking = benchmarkEnabled();
     const bool trace = benchmarking && benchmarkStagesEnabled();
@@ -385,9 +385,9 @@ void Window::paint(HDC dc) {
         graphics_.label(searchStatus_, bounds(searchResult_), palette.muted);
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
-    if (!sessions_.tabs_.empty())
-        paintPane(*sessions_.tabs_[sessions_.active_].root, backgroundPane, backgroundFrame);
-    if (sessions_.shutdownWarning_) {
+    if (!workspace_.tabs().empty())
+        paintPane(*workspace_.tabs()[workspace_.active()].root, backgroundPane, backgroundFrame);
+    if (reaper_.delayed()) {
         const auto banner = bounds(sizeRect(0, client.bottom - scale(ChromeMetrics::compactHeight), client.right, scale(ChromeMetrics::compactHeight)));
         graphics_.fill(banner, palette_.panel);
         graphics_.label(L"A terminal session is taking longer than expected to close.", banner, palette_.ink);
@@ -424,8 +424,8 @@ void Window::redraw(Refresh refresh) {
     ++uiCounters_.redraws;
 #endif
     if (refresh == Refresh::All) headerDirty_ = true;
-    if (refresh == Refresh::All && !sessions_.tabs_.empty())
-        visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) { pane.needsSnapshot = true; });
+    if (refresh == Refresh::All && !workspace_.tabs().empty())
+        visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) { pane.needsSnapshot = true; });
     InvalidateRect(window_, nullptr, FALSE);
     if (refresh != Refresh::Visual) queueAccessibility();
 }
@@ -456,20 +456,20 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
     auto& root = snapshot.items.emplace_back();
     root.name = L"Still Terminal";
     if (visible) GetWindowRect(window_, &root.screen);
-    for (size_t index = 0; index < sessions_.tabs_.size(); ++index) {
-        const auto& tab = sessions_.tabs_[index];
+    for (size_t index = 0; index < workspace_.tabs().size(); ++index) {
+        const auto& tab = workspace_.tabs()[index];
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Tab;
         item.id = tab.id;
         item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tabLabel(tab);
         item.status = progressStatus(tab.progress);
         if (hasPendingNotification(*tab.root)) item.name += L", attention requested";
-        item.selected = index == sessions_.active_;
+        item.selected = index == workspace_.active();
         if (index < chrome_.tabs.size()) item.screen = screenRect(chrome_.tabs[index].hit);
     }
-    if (sessions_.tabs_.empty()) return;
+    if (workspace_.tabs().empty()) return;
     size_t number = 0;
-    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+    visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Pane;
         item.id = pane.terminal->id();

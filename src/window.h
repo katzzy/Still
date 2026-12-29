@@ -1,6 +1,7 @@
 #pragma once
 
 #include "clipboard.h"
+#include "workspace.h"
 
 #include "graphics.h"
 #include "accessibility.h"
@@ -28,67 +29,8 @@ extern int windows, closingWindows;
 extern bool timerFallback;
 void armShutdownDeadline();
 
-struct Pane {
-    std::shared_ptr<Terminal> terminal;
-    std::unique_ptr<Pane> first, second;
-    RECT area{}, divider{};
-    bool stacked = false;
-    double ratio = 0.5;
-    bool notificationPending = false;
-    struct Grid {
-        int columns, rows, cellWidth, cellHeight;
-        bool operator==(const Grid&) const = default;
-    } grid{};
-    bool needsSnapshot = true;
-    std::optional<POINT> snapshotHover;
-};
-
-struct Tab {
-    std::unique_ptr<Pane> root;
-    Pane* focus = nullptr;
-    UINT_PTR id = 0;
-    TerminalProgress progress;
-    mutable std::wstring label;
-    mutable bool labelDirty = true;
-};
-
 struct ScrollbarLayout {
     RECT track{}, thumb{};
-};
-
-inline Pane* findSessionPane(Pane& pane, UINT_PTR id) {
-    if (pane.terminal) return pane.terminal->id() == id ? &pane : nullptr;
-    if (auto* first = findSessionPane(*pane.first, id)) return first;
-    return findSessionPane(*pane.second, id);
-}
-
-inline Terminal* findSession(Pane& pane, UINT_PTR id) {
-    const auto* found = findSessionPane(pane, id);
-    return found ? found->terminal.get() : nullptr;
-}
-
-inline bool hasPendingNotification(const Pane& pane) {
-    if (pane.terminal) return pane.notificationPending;
-    return hasPendingNotification(*pane.first) || hasPendingNotification(*pane.second);
-}
-
-template <typename Visit>
-void visitLeaves(Pane& pane, const Visit& visit) {
-    if (pane.terminal) visit(pane);
-    else {
-        visitLeaves(*pane.first, visit);
-        visitLeaves(*pane.second, visit);
-    }
-}
-
-struct WindowSessions {
-    LaunchOptions initialLaunch_;
-    std::vector<Tab> tabs_;
-    std::vector<std::shared_ptr<Terminal>> retired_;
-    size_t active_ = 0;
-    bool reapFallback_ = false, shutdownWarning_ = false;
-
-    Pane* focus() { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
 };
 
 struct WindowInputState {
@@ -215,7 +157,7 @@ private:
     int horizontalTextPadding() const { return padding() + std::max(0, padding() - scrollbarWidth()); }
     void applyStartupSize(std::optional<WindowGrid> grid);
     void saveWindowSize() const;
-    Pane* focus() { return sessions_.focus(); }
+    Pane* focus() { return workspace_.focus(); }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
     std::shared_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
                                       std::optional<std::wstring> executable = std::nullopt);
@@ -363,7 +305,10 @@ private:
     float points_;
     bool rememberSize_;
     float zoomOffset_ = 0;
-    WindowSessions sessions_;
+    LaunchOptions initialLaunch_;
+    Workspace workspace_;
+    SessionReaper reaper_;
+    bool reapFallback_ = false;
     struct SnapshotFile {
         HRESULT status;
         std::wstring name;

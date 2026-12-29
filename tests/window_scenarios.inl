@@ -1363,21 +1363,21 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
         // Exercise the normal maintenance path after simulating a failed window timer.
         KillTimer(hwnd, ReapTimer);
-        window.sessions_.reapFallback_ = true;
+        window.reapFallback_ = true;
         const auto isolationDeadline = GetTickCount64() + SessionShutdownGraceMs + 250;
         while (IsWindow(hwnd) && IsWindow(other) && GetTickCount64() < isolationDeadline) {
             Window::maintainWindows();
             Sleep(40);
         }
-        if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.sessions_.retired_.empty() ||
-            !window.sessions_.retired_.front()->shutdownOverdue() ||
+        if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.reaper_.pending().empty() ||
+            !window.reaper_.pending().front()->shutdownOverdue() ||
             diagnosticSummary().find(L"Closing ConPTY") == std::wstring::npos ||
             last.terminal()->paste(L"echo STILL-SHUTDOWN-ISOLATED", false) != PasteResult::Queued) {
             std::fputs("A stalled session should stay isolated while another window accepts input.\n", stderr);
             return 3;
         }
         last.newTab();
-        if (last.sessions_.tabs_.size() != 2) {
+        if (last.workspace_.tabs().size() != 2) {
             std::fputs("Another window should still be able to open a session after a shutdown timeout.\n", stderr);
             return 3;
         }
@@ -1452,18 +1452,18 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             state.config_.confirmCloseSurface = ConfirmCloseSurface::Always;
             state.split(false);
             const auto pane = state.terminal()->id();
-            const bool split = state.sessions_.tabs_.front().root->first &&
+            const bool split = state.workspace_.tabs().front().root->first &&
                 testCloseReview(owner, L"Close this split?", false, [&] { state.closePane(); }) &&
                 state.terminal()->id() == pane &&
                 testCloseReview(owner, L"Close this split?", true, [&] { state.closePane(); }) &&
-                state.terminal()->id() != pane && !state.sessions_.tabs_.front().root->first;
+                state.terminal()->id() != pane && !state.workspace_.tabs().front().root->first;
             state.newTab({}, Shell::Cmd);
             const auto active = state.terminal()->id();
-            const bool tab = state.sessions_.tabs_.size() == 2 &&
+            const bool tab = state.workspace_.tabs().size() == 2 &&
                 testCloseReview(owner, L"Close this tab?", false, [&] { state.closeTab(0); }) &&
-                state.sessions_.tabs_.size() == 2 &&
+                state.workspace_.tabs().size() == 2 &&
                 testCloseReview(owner, L"Close this tab?", true, [&] { state.closeTab(0); }) &&
-                state.sessions_.tabs_.size() == 1 && state.terminal()->id() == active;
+                state.workspace_.tabs().size() == 1 && state.terminal()->id() == active;
             const auto close = [&] { SendMessageW(owner, WM_CLOSE, 0, 0); };
             const bool windowed = testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
             ShowWindow(owner, SW_MAXIMIZE);
@@ -1557,7 +1557,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
-            const auto shellLabel = shellName(window.sessions_.tabs_[0].focus->terminal->shell());
+            const auto shellLabel = shellName(window.workspace_.tabs()[0].focus->terminal->shell());
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
                    tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
                    window.chrome_.plus.right == window.chrome_.shellMenu.left && window.chrome_.shellMenu.right < window.chrome_.caption[0].left &&
@@ -1897,7 +1897,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return item.kind == AccessibleItem::Recovery && item.id == recoveryPane->terminal->id() &&
                        EqualRect(&item.screen, &expectedButton);
             });
-        window.closeTab(window.sessions_.active_);
+        window.closeTab(window.workspace_.active());
         ValidateRect(hwnd, nullptr);
         SendMessageW(hwnd, SessionUpdate, failedSession, 0);
         const bool staleUpdateIgnored = !GetUpdateRect(hwnd, nullptr, FALSE);
@@ -2012,7 +2012,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return item.kind == AccessibleItem::Recovery && item.id == id;
             });
             ShowWindow(hwnd, SW_HIDE);
-            window.closeTab(window.sessions_.active_);
+            window.closeTab(window.workspace_.active());
             return !hasRecovery && rectangle == std::vector<std::wstring>{L"中b", L"語d"} && linear.size() == 1 &&
                 linear.front().starts_with(L"中bXYZ") && linear.front().ends_with(L"\r\nc語d") &&
                 window.terminal()->id() == originalSession;
@@ -2071,9 +2071,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         const auto original = window.terminal()->id();
         keyMessage.wParam = 'T';
         const bool leftAltHandled = leftAltSet && window.pretranslate(keyMessage);
-        const auto tabsAfterPress = window.sessions_.tabs_.size();
+        const auto tabsAfterPress = window.workspace_.tabs().size();
         keyMessage.lParam |= 1 << 30;
-        const bool repeatHandled = window.pretranslate(keyMessage) && window.sessions_.tabs_.size() == tabsAfterPress;
+        const bool repeatHandled = window.pretranslate(keyMessage) && window.workspace_.tabs().size() == tabsAfterPress;
         const bool restored = SetKeyboardState(originalKeys) != FALSE;
         keyMessage.message = WM_SYSKEYUP;
         const bool releaseHandled = window.pretranslate(keyMessage);
@@ -2081,7 +2081,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      repeatHandled && restored && releaseHandled,
                      "Key routing preserves right Alt, AltGr, and Alt+Space, and runs one-shot shortcuts once")) return false;
         const auto second = window.terminal()->id();
-        if (!require(window.sessions_.tabs_.size() == 2 && second != original, "New tab is active")) return false;
+        if (!require(window.workspace_.tabs().size() == 2 && second != original, "New tab is active")) return false;
         constexpr LPARAM f24Press = (0x76 << 16) | 1;
         const MSG f24{hwnd, WM_KEYDOWN, VK_F24, f24Press};
         const auto f24Slot = keySlot(f24.wParam, f24.lParam);
@@ -2098,13 +2098,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
                      "Late text and key-up do not become owned by the new pane")) return false;
         window.selectTab(1);
-        TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\a");
-        TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\x1b]9;4;2;25\a");
+        TerminalTestAccess::output(*window.workspace_.tabs()[0].focus->terminal, "\a");
+        TerminalTestAccess::output(*window.workspace_.tabs()[0].focus->terminal, "\x1b]9;4;2;25\a");
         SendMessageW(hwnd, SessionUpdate, original, 0);
-        if (!require(hasPendingNotification(*window.sessions_.tabs_[0].root) &&
-                     !hasPendingNotification(*window.sessions_.tabs_[1].root) &&
-                     window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
-                     window.sessions_.tabs_[1].progress.state == TerminalProgress::None,
+        if (!require(hasPendingNotification(*window.workspace_.tabs()[0].root) &&
+                     !hasPendingNotification(*window.workspace_.tabs()[1].root) &&
+                     window.workspace_.tabs()[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
+                     window.workspace_.tabs()[1].progress.state == TerminalProgress::None,
                      "A background session updates only its own tab's attention and progress")) return false;
         const auto testTaskbarProgress = [&] {
             const auto taskbar = Microsoft::WRL::Make<TestTaskbar>();
@@ -2136,7 +2136,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 {TBPF_NORMAL}, {value, 60, 100}, {value, 70, 100}, {TBPF_NOPROGRESS},
             };
         };
-        auto& backgroundTerminal = *window.sessions_.tabs_[0].focus->terminal;
+        auto& backgroundTerminal = *window.workspace_.tabs()[0].focus->terminal;
         backgroundTerminal.acknowledge();
         MSG titleMessage{};
         while (PeekMessageW(&titleMessage, hwnd, SessionUpdate, SessionUpdate, PM_REMOVE)) {
@@ -2200,7 +2200,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 colors.foreground = foreground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
+                const auto tab = window.chrome_.tabs[window.workspace_.active()].hit;
                 const POINT thumb{(bar.thumb.left + bar.thumb.right) / 2, (bar.thumb.top + bar.thumb.bottom) / 2};
                 const POINT progress{tab.left + (tab.right - tab.left) / 4, tab.bottom - window.scale(3)};
                 const bool savedContrast = window.palette_.highContrast, savedActive = window.activated_;
@@ -2237,7 +2237,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto background = window.config_.chromeBackground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
+                const auto tab = window.chrome_.tabs[window.workspace_.active()].hit;
                 const auto offset = window.scale(5);
                 const POINT tabFill{(tab.left + tab.right) / 2, tab.top + window.scale(3)};
                 const POINT plus{window.chrome_.plus.left + offset, window.chrome_.plus.top + offset};
@@ -2368,17 +2368,17 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.input_.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
         SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
-        if (!require(canceled() && window.sessions_.tabs_[0].focus->terminal->id() == original,
+        if (!require(canceled() && window.workspace_.tabs()[0].focus->terminal->id() == original,
                      "Capture loss canceled drag and prevented reorder")) return false;
 
         mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
-        if (!require(window.sessions_.active_ == 1 && window.terminal()->id() == original &&
-                     window.sessions_.tabs_[0].focus->terminal->id() == second,
+        if (!require(window.workspace_.active() == 1 && window.terminal()->id() == original &&
+                     window.workspace_.tabs()[0].focus->terminal->id() == second,
                      "Dragging reorders tabs and keeps the dragged session active")) return false;
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[0].hit);
-        if (!require(canceled() && window.sessions_.tabs_.size() == 1 && window.terminal()->id() == second && compactHeader(),
+        if (!require(canceled() && window.workspace_.tabs().size() == 1 && window.terminal()->id() == second && compactHeader(),
                      "Closing a dragged tab restores focus and cancels capture")) return false;
 
         ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
@@ -2386,24 +2386,24 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         window.newTab({}, Shell::Cmd);
         if (!require(window.chrome_.tabs.empty(), "Adding a minimized tab does not reuse old geometry")) return false;
-        window.closeTab(window.sessions_.active_);
+        window.closeTab(window.workspace_.active());
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if (!require(!IsIconic(hwnd) && window.chrome_.tabs.size() == 1 && compactHeader(),
                      "Restoring rebuilds the header for the remaining tab")) return false;
         ShowWindow(hwnd, SW_HIDE);
 
         window.shortcut('D', shortcut);
-        auto& root = *window.sessions_.tabs_[0].root;
+        auto& root = *window.workspace_.tabs()[0].root;
         if (!require(root.second && !root.stacked && window.focus() == root.second.get(),
                      "Alt+D splits right and focuses the new pane")) return false;
         TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;2;30\a");
         TerminalTestAccess::output(*root.second->terminal, "\x1b]9;4;1;70\a");
         SendMessageW(hwnd, SessionUpdate, root.first->terminal->id(), 0);
-        if (!require(window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 30},
+        if (!require(window.workspace_.tabs()[0].progress == TerminalProgress{TerminalProgress::Error, 30},
                      "A background pane's error takes precedence over the focused pane's progress")) return false;
         TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;1;30\a");
         SendMessageW(hwnd, SessionUpdate, root.first->terminal->id(), 0);
-        if (!require(window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Normal, 70},
+        if (!require(window.workspace_.tabs()[0].progress == TerminalProgress{TerminalProgress::Normal, 70},
                      "The focused pane wins when two panes have the same progress state")) return false;
         TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;0\a");
         TerminalTestAccess::output(*root.second->terminal, "\x1b]9;4;0\a");
@@ -2585,12 +2585,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         mouse(WM_LBUTTONDOWN, root.divider);
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
-        if (!require(canceled() && window.focus() == window.sessions_.tabs_[0].root.get() &&
+        if (!require(canceled() && window.focus() == window.workspace_.tabs()[0].root.get() &&
                      window.terminal()->id() == second,
                      "Closing split cancels divider drag and restores focus to the surviving pane")) return false;
 
         window.shortcut('D', shifted);
-        if (!require(window.sessions_.tabs_[0].root->second && window.sessions_.tabs_[0].root->stacked,
+        if (!require(window.workspace_.tabs()[0].root->second && window.workspace_.tabs()[0].root->stacked,
                      "Alt+Shift+D splits down")) return false;
         window.shortcut('W', shortcut);
 

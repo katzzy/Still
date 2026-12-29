@@ -799,10 +799,8 @@ HRESULT Window::finishSnapshotRead() {
         auto& session = *leaf->terminal;
         if (!session.openSnapshot(std::move(file.restore), std::move(file.name)))
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        sessions_.tabs_.reserve(sessions_.tabs_.size() + 1);
         beginSessionSwitch();
-        sessions_.tabs_.push_back({std::move(root), leaf, session.id()});
-        sessions_.active_ = sessions_.tabs_.size() - 1;
+        workspace_.add(std::move(root));
         layout();
         finishSessionSwitch();
         return S_OK;
@@ -826,7 +824,7 @@ void Window::advanceTerminalSnapshots() {
         opened = finishSnapshotRead();
 
     std::vector<Terminal*> loading;
-    for (auto& tab : sessions_.tabs_)
+    for (auto& tab : workspace_.tabs())
         visitLeaves(*tab.root, [&](Pane& pane) {
             if (pane.terminal->snapshotLoading()) {
                 tab.labelDirty = true;
@@ -920,7 +918,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
 }
 
 void Window::openTerminalMenu(POINT screenPoint) {
-    if (destroyed_ || sessions_.tabs_.empty()) return;
+    if (destroyed_ || workspace_.tabs().empty()) return;
     auto* pane = focus();
     ViewerImage targetImage;
     POINT cell{-1, -1};
@@ -931,7 +929,7 @@ void Window::openTerminalMenu(POINT screenPoint) {
     } else {
         auto point = screenPoint;
         if (!ScreenToClient(window_, &point)) return;
-        pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+        pane = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
         if (pane) {
             const auto bar = scrollbarLayout(*pane);
             if (PtInRect(&bar.track, point)) return;
@@ -1206,7 +1204,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         window.config_ = std::move(update.config);
         if (update.colorsChanged) window.palette_ = ChromePalette(window.config_, window.palette_.highContrast);
         window.bindings_ = std::move(update.bindings);
-        for (const auto& tab : window.sessions_.tabs_)
+        for (const auto& tab : window.workspace_.tabs())
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(window.config_, update.colorsChanged); });
     }
     if (active) *active = std::move(*nextActive);
@@ -1259,8 +1257,8 @@ void Window::finishOutputFrame() {
     KillTimer(window_, FrameTimer);
     cancelFrameWake(window_);
     framePending_ = false;
-    if (!sessions_.tabs_.empty()) {
-        visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
+    if (!workspace_.tabs().empty()) {
+        visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) {
             pane.terminal->deferOutputNotification(false);
         });
     }
@@ -1341,13 +1339,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case AccessibilityScroll:
     case AccessibilityInvoke:
-        if (destroyed_ || sessions_.tabs_.empty()) return 0;
+        if (destroyed_ || workspace_.tabs().empty()) return 0;
         if (message == AccessibilityInvoke && wparam == AccessibleItem::Tab) {
-            for (size_t index = 0; index < sessions_.tabs_.size(); ++index)
-                if (sessions_.tabs_[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
+            for (size_t index = 0; index < workspace_.tabs().size(); ++index)
+                if (workspace_.tabs()[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
         } else {
             Pane* selected = nullptr;
-            visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+            visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
                 if (pane.terminal->id() == static_cast<UINT_PTR>(lparam)) selected = &pane;
             });
             if (selected && message == AccessibilityScroll) {
@@ -1385,11 +1383,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         animateProgress_ = animations != FALSE;
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
-        applyStartupSize(sessions_.initialLaunch_.windowGrid);
+        applyStartupSize(initialLaunch_.windowGrid);
         cancelShutdownDeadline();
         ++windows;
         counted_ = true;
-        auto launch = std::move(sessions_.initialLaunch_);
+        auto launch = std::move(initialLaunch_);
         const auto* profile = launch.resolvedProfile ? &*launch.resolvedProfile : findLaunchProfile(config_, launch.profile);
         newTab(std::move(launch.directory), launch.shell, profile,
                std::move(launch.executable));
@@ -1488,7 +1486,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             cancelFrameWake(window_);
             framePending_ = false;
             lastOutputUpdate_ = 0;
-            for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
+            for (auto& tab : workspace_.tabs()) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
             layout();
             redraw(sizingWindow_ ? Refresh::ChangedPanes : Refresh::All);
@@ -1514,8 +1512,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case SessionUpdate: {
-        for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-            auto* source = findSessionPane(*sessions_.tabs_[i].root, wparam);
+        for (size_t i = 0; i < workspace_.tabs().size(); ++i) {
+            auto* source = findSessionPane(*workspace_.tabs()[i].root, wparam);
             if (!source) continue;
             auto* updated = source->terminal.get();
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
@@ -1534,10 +1532,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             const bool statusChanged = updated->takeProgramStatusChange();
             const bool titleChanged = updated->takeTitleChange();
             if (statusChanged || titleChanged || updated->finished()) {
-                sessions_.tabs_[i].labelDirty = true;
+                workspace_.tabs()[i].labelDirty = true;
                 headerDirty_ = true;
                 RECT client{};
-                if (sessions_.tabs_.size() == 1 && !IsIconic(window_) &&
+                if (workspace_.tabs().size() == 1 && !IsIconic(window_) &&
                     GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
                     layoutChrome(client.right);
                     client.bottom = header();
@@ -1549,7 +1547,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
-            if (i == sessions_.active_ && !IsIconic(window_)) {
+            if (i == workspace_.active() && !IsIconic(window_)) {
                 constexpr ULONGLONG outputIdleMs = 32;
                 constexpr ULONGLONG burstIdleMs = 100;
                 constexpr ULONGLONG interactiveFrameIntervalMs = 32;
@@ -1599,8 +1597,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case FrameProbe: {
         if (!framePending_) return 0;
         std::chrono::steady_clock::time_point last{};
-        if (!sessions_.tabs_.empty()) {
-            visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+        if (!workspace_.tabs().empty()) {
+            visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
                 last = std::max(last, pane.terminal->lastOutputTime());
             });
         }
@@ -1788,10 +1786,10 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
     if (state->clipboardTimerFallback()) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state) return TRUE;
-    if (state->sessions_.reapFallback_ || (state->destroyed_ && !state->sessions_.retired_.empty()))
+    if (state->reapFallback_ || (state->destroyed_ && !state->reaper_.pending().empty()))
         SendMessageW(window, WM_TIMER, ReapTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback()))
+    if (state && (state->reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback()))
         *reinterpret_cast<bool*>(fallback) = true;
     return TRUE;
 }
@@ -1800,7 +1798,7 @@ BOOL CALLBACK Window::reportShutdownTimeouts(HWND window, LPARAM timedOut) {
     if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
     const auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state || !state->destroyed_) return TRUE;
-    for (const auto& session : state->sessions_.retired_) {
+    for (const auto& session : state->reaper_.pending()) {
         if (session->finished()) continue;
         *reinterpret_cast<bool*>(timedOut) = true;
         session->reportOverdueShutdown();
@@ -1830,7 +1828,7 @@ BOOL CALLBACK Window::dispatchPendingSessionUpdates(HWND window, LPARAM) {
     // Clipboard and download prompts can run a nested message loop. Save IDs before dispatch.
     std::array<UINT_PTR, SessionLimit> pending{};
     size_t count = 0;
-    for (const auto& tab : state->sessions_.tabs_) {
+    for (const auto& tab : state->workspace_.tabs()) {
         visitLeaves(*tab.root, [&](const Pane& pane) {
             if (pane.terminal->needsUpdateDispatch()) pending[count++] = pane.terminal->id();
         });
@@ -1880,9 +1878,7 @@ void openWindow(LaunchOptions options, Config config) {
 Window::Window(LaunchOptions options, Config config, bool rememberSize) :
     config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
     rememberSize_(rememberSize && !options.windowGrid) {
-    sessions_.initialLaunch_ = std::move(options);
-    sessions_.tabs_.reserve(SessionLimit);
-    sessions_.retired_.reserve(SessionLimit);
+    initialLaunch_ = std::move(options);
 }
 
 Window::~Window() {

@@ -389,7 +389,7 @@ void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPoli
 }
 
 void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
-    for (const auto& tab : sessions_.tabs_) {
+    for (const auto& tab : workspace_.tabs()) {
         if (auto* requester = findSession(*tab.root, session)) {
             if (!requester->finished()) requester->replyClipboardRead(text);
             return;

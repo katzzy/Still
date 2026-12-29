@@ -31,7 +31,7 @@ void Window::beginSessionSwitch() {
     releaseKeys();
     if (terminal()) terminal()->focus(false);
     // Splitting, closing or replacing the focused pane can change the title before layoutChrome.
-    if (!sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].labelDirty = true;
+    if (!workspace_.tabs().empty()) workspace_.tabs()[workspace_.active()].labelDirty = true;
 }
 
 void Window::finishSessionSwitch() {
@@ -44,7 +44,7 @@ void Window::finishSessionSwitch() {
     }
     resetCursorBlink();
     if (searching()) search(false);
-    if (!sessions_.tabs_.empty()) updateTabProgress(sessions_.active_);
+    if (!workspace_.tabs().empty()) updateTabProgress(workspace_.active());
     else updateTaskbarProgress();
     redraw();
 }
@@ -60,23 +60,23 @@ void Window::updateTabProgress(size_t index) {
         }
         return 0;
     };
-    auto& tab = sessions_.tabs_[index];
+    auto& tab = workspace_.tabs()[index];
     auto next = tab.focus->terminal->progress();
     visitLeaves(*tab.root, [&](const Pane& pane) {
         const auto candidate = pane.terminal->progress();
         if (priority(candidate.state) > priority(next.state)) next = candidate;
     });
     if (tab.progress != next) {
-        tab.progress = next;
+        workspace_.setProgress(index, next);
         headerDirty_ = true;
         redraw(Refresh::ChangedPanes);
     }
-    if (index == sessions_.active_) updateTaskbarProgress();
+    if (index == workspace_.active()) updateTaskbarProgress();
 }
 
 void Window::updateTaskbarProgress() {
     if (!taskbar_) return;
-    auto progress = sessions_.tabs_.empty() ? TerminalProgress{} : sessions_.tabs_[sessions_.active_].progress;
+    auto progress = workspace_.tabs().empty() ? TerminalProgress{} : workspace_.tabs()[workspace_.active()].progress;
     if (progress.state == TerminalProgress::Indeterminate) progress.percent = 0;
     if (taskbarProgress_ == progress) return;
     TBPFLAG state = TBPF_NOPROGRESS;
@@ -111,33 +111,26 @@ void Window::newTab(std::wstring directory, std::optional<Shell> shell, const La
     if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
     auto root = pane(std::move(directory), shell.value_or(config_.shell), profile, std::move(executable));
     auto* leaf = root.get();
-    const auto id = leaf->terminal->id();
     beginSessionSwitch();
-    sessions_.tabs_.push_back({std::move(root), leaf, id});
-    sessions_.active_ = sessions_.tabs_.size() - 1;
-    chrome_.offset = std::min(chrome_.offset, sessions_.active_);
+    workspace_.add(std::move(root));
+    chrome_.offset = std::min(chrome_.offset, workspace_.active());
     layout();
     leaf->terminal->start();
     finishSessionSwitch();
 }
 
 void Window::selectTab(size_t index) {
-    if (index >= sessions_.tabs_.size() || index == sessions_.active_) return;
+    if (index >= workspace_.tabs().size() || index == workspace_.active()) return;
     beginSessionSwitch();
-    sessions_.active_ = index;
+    workspace_.select(index);
     layout();
     finishSessionSwitch();
 }
 
 void Window::retire(std::unique_ptr<Pane> item) {
-    const bool wasEmpty = sessions_.retired_.empty();
-    visitLeaves(*item, [&](Pane& node) {
-        node.terminal->stop();
-        sessions_.retired_.push_back(std::move(node.terminal));
-    });
-    if (wasEmpty) {
-        sessions_.reapFallback_ = !SetTimer(window_, ReapTimer, 40, nullptr);
-        timerFallback |= sessions_.reapFallback_;
+    if (reaper_.retire(std::move(item))) {
+        reapFallback_ = !SetTimer(window_, ReapTimer, 40, nullptr);
+        timerFallback |= reapFallback_;
     }
 }
 
@@ -151,24 +144,22 @@ bool Window::needsCloseConfirmation(Pane& root) {
 }
 
 void Window::closeTab(size_t index) {
-    if (destroyed_ || closeReviewActive_ || index >= sessions_.tabs_.size()) return;
-    if (sessions_.tabs_.size() == 1) {
+    if (destroyed_ || closeReviewActive_ || index >= workspace_.tabs().size()) return;
+    if (workspace_.tabs().size() == 1) {
         SendMessageW(window_, WM_CLOSE, 0, 0);
         return;
     }
-    if (needsCloseConfirmation(*sessions_.tabs_[index].root)) {
-        const auto tabId = sessions_.tabs_[index].id;
+    if (needsCloseConfirmation(*workspace_.tabs()[index].root)) {
+        const auto tabId = workspace_.tabs()[index].id;
         if (!reviewClose(L"Close this tab?")) return;
-        const auto target = std::ranges::find(sessions_.tabs_, tabId, &Tab::id);
-        if (target == sessions_.tabs_.end()) return;
-        index = static_cast<size_t>(target - sessions_.tabs_.begin());
+        const auto target = std::ranges::find(workspace_.tabs(), tabId, &Tab::id);
+        if (target == workspace_.tabs().end()) return;
+        index = static_cast<size_t>(target - workspace_.tabs().begin());
     }
-    const bool closingActive = index == sessions_.active_;
+    const bool closingActive = index == workspace_.active();
     if (closingActive) beginSessionSwitch();
     else cancelDrag();
-    retire(std::move(sessions_.tabs_[index].root));
-    sessions_.tabs_.erase(sessions_.tabs_.begin() + index);
-    if (sessions_.active_ > index || sessions_.active_ == sessions_.tabs_.size()) --sessions_.active_;
+    retire(workspace_.removeTab(index));
     layout();
     if (closingActive) finishSessionSwitch();
     else redraw();
@@ -184,13 +175,7 @@ void Window::split(bool stacked) {
                        current.shell(), current.profile());
     auto first = std::make_unique<Pane>();
     beginSessionSwitch();
-    leaf->first = std::move(first);
-    leaf->first->terminal = std::move(leaf->terminal);
-    leaf->first->notificationPending = std::exchange(leaf->notificationPending, false);
-    leaf->second = std::move(second);
-    leaf->stacked = stacked;
-    leaf->ratio = 0.5;
-    sessions_.tabs_[sessions_.active_].focus = leaf->second.get();
+    workspace_.split(std::move(first), std::move(second), stacked);
     layout();
     terminal()->start();
     finishSessionSwitch();
@@ -200,30 +185,15 @@ void Window::closePane() {
     if (destroyed_ || closeReviewActive_) return;
     auto* leaf = focus();
     if (!leaf) return;
-    if (sessions_.tabs_[sessions_.active_].root.get() == leaf) { closeTab(sessions_.active_); return; }
+    if (workspace_.tabs()[workspace_.active()].root.get() == leaf) { closeTab(workspace_.active()); return; }
     if (needsCloseConfirmation(*leaf)) {
         const auto session = leaf->terminal->id();
         if (!reviewClose(L"Close this split?")) return;
         leaf = focus();
         if (!leaf || leaf->terminal->id() != session) return;
     }
-    auto& tab = sessions_.tabs_[sessions_.active_];
     beginSessionSwitch();
-    auto remove = [&](auto&& visit, std::unique_ptr<Pane>& node) -> bool {
-        if (node->terminal) return false;
-        if (node->first.get() == leaf || node->second.get() == leaf) {
-            auto branch = std::move(node);
-            bool left = branch->first.get() == leaf;
-            node = left ? std::move(branch->second) : std::move(branch->first);
-            retire(left ? std::move(branch->first) : std::move(branch->second));
-            auto* replacement = node.get();
-            while (!replacement->terminal) replacement = replacement->first.get();
-            tab.focus = replacement;
-            return true;
-        }
-        return visit(visit, node->first) || visit(visit, node->second);
-    };
-    remove(remove, tab.root);
+    retire(workspace_.removeFocusedPane());
     layout();
     finishSessionSwitch();
 }
@@ -231,14 +201,14 @@ void Window::closePane() {
 void Window::focusPane(Pane* pane) {
     if (!pane || pane == focus()) return;
     beginSessionSwitch();
-    sessions_.tabs_[sessions_.active_].focus = pane;
+    workspace_.focusPane(pane);
     finishSessionSwitch();
 }
 
 void Window::cyclePane(int direction) {
-    if (sessions_.tabs_.empty()) return;
+    if (workspace_.tabs().empty()) return;
     std::vector<Pane*> panes;
-    visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) { panes.push_back(&pane); });
+    visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) { panes.push_back(&pane); });
     size_t index = std::find(panes.begin(), panes.end(), focus()) - panes.begin();
     focusPane(panes[(index + panes.size() + (direction < 0 ? panes.size() - 1 : 1)) % panes.size()]);
 }
@@ -262,7 +232,7 @@ void Window::closeWindowSessions() {
         closeAfterSnapshotWrite_ = true;
         return;
     }
-    if (std::ranges::any_of(sessions_.tabs_, [&](Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
+    if (std::ranges::any_of(workspace_.tabs(), [&](const Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
         !reviewClose(L"Close this window?")) return;
     saveWindowSize();
     destroyed_ = true;
@@ -270,21 +240,18 @@ void Window::closeWindowSessions() {
     armShutdownDeadline();
     beginSessionSwitch();
     ShowWindow(window_, SW_HIDE);
-    for (auto& tab : sessions_.tabs_) retire(std::move(tab.root));
-    sessions_.tabs_.clear();
+    while (!workspace_.tabs().empty()) retire(workspace_.removeTab(0));
     updateTaskbarProgress();
-    if (sessions_.retired_.empty()) DestroyWindow(window_);
+    if (reaper_.pending().empty()) DestroyWindow(window_);
 }
 
 void Window::reapSessions() {
-    std::erase_if(sessions_.retired_, [](const auto& session) { return session->finished(); });
-    bool delayed = false;
-    for (const auto& session : sessions_.retired_) delayed |= session->reportOverdueShutdown();
-    const bool wasDelayed = std::exchange(sessions_.shutdownWarning_, delayed);
-    if (delayed && !wasDelayed && !destroyed_) MessageBeep(MB_ICONWARNING);
-    if (delayed != wasDelayed && !destroyed_) redraw();
-    if (sessions_.retired_.empty()) {
-        sessions_.reapFallback_ = sessions_.shutdownWarning_ = false;
+    if (reaper_.reap() && !destroyed_) {
+        if (reaper_.delayed()) MessageBeep(MB_ICONWARNING);
+        redraw();
+    }
+    if (reaper_.pending().empty()) {
+        reapFallback_ = false;
         KillTimer(window_, ReapTimer);
         if (destroyed_) DestroyWindow(window_);
     }
