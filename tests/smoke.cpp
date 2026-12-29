@@ -33,7 +33,7 @@ struct TerminalTestAccess {
     }
     static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
     static auto reserveSnapshotMemory(size_t length) {
-        Terminal::SnapshotMemory memory;
+        SnapshotCodec::SnapshotMemory memory;
         if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
         return memory;
     }

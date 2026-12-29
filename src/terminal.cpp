@@ -477,7 +477,7 @@ Terminal::~Terminal() {
     if (images_) ghostty_render_state_image_iterator_free(images_);
     if (rows_) ghostty_render_state_row_iterator_free(rows_);
     if (snapshot_) ghostty_render_state_free(snapshot_);
-    if (snapshotRestore_) snapshotRestore_->decoder.reset();
+    snapshots_.stopDecoding();
     terminalGraphics_.reset();
     if (terminal_) ghostty_terminal_free(terminal_);
     releaseScrollbackReservation();
@@ -711,11 +711,7 @@ Terminal::ProgramSummary Terminal::programSummary() {
 
 std::wstring Terminal::title() {
     std::lock_guard lock(terminalMutex_);
-    if (readOnly_) {
-        if (snapshotLoading()) return L"Loading snapshot · " + snapshotName_;
-        if (snapshotIncomplete_) return L"Incomplete snapshot · " + snapshotName_;
-        return L"Snapshot · " + snapshotName_;
-    }
+    if (readOnly()) return snapshots_.title();
     GhosttyString title{};
     if (terminal_) ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_TITLE, &title);
     auto result = widen(view(title).substr(0, 256));
@@ -729,7 +725,7 @@ std::wstring Terminal::title() {
 }
 
 std::wstring Terminal::reportedDirectory() {
-    if (readOnly_) return {};
+    if (readOnly()) return {};
     std::string pwd;
     {
         std::lock_guard lock(terminalMutex_);
@@ -1116,7 +1112,7 @@ void Terminal::clearSearch() {
 }
 
 void Terminal::clearScreen() {
-    if (!ready_ || readOnly_) return;
+    if (!ready_ || readOnly()) return;
     std::lock_guard lock(terminalMutex_);
     terminalGraphics_->requestClear(*this);
 }

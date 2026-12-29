@@ -18,7 +18,7 @@ public:
     bool indexed(uint64_t generation) const { return indexed_.contains(generation); }
     bool hasIndexedImages() const { return !indexed_.empty(); }
     bool atSnapshotBoundary() const { return state_ == State::Text || state_ == State::Delegate; }
-    bool saveSnapshotImages(GhosttyTerminal terminal, Terminal::SnapshotSave& bytes) const;
+    bool saveSnapshotImages(GhosttyTerminal terminal, SnapshotCodec::SnapshotSave& bytes) const;
     bool loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> bytes);
 
 private:

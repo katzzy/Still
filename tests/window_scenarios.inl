@@ -1470,9 +1470,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const bool maximized = IsZoomed(owner) &&
                 testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
             std::promise<Window::SnapshotWrite> pendingSave;
-            state.snapshotWrite_ = pendingSave.get_future();
+            state.snapshots_.writeForTest() = pendingSave.get_future();
             state.closeTab(0);
-            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.closeAfterSnapshotWrite_;
+            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.snapshots_.closeDeferred();
             pendingSave.set_value({S_OK, {}, {}});
             const bool closed = IsWindow(owner) &&
                 testCloseReview(owner, L"Close this window?", true, [&] { state.advanceTerminalSnapshots(); });
@@ -1936,8 +1936,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             TerminalTestAccess::output(*peerSource, "Snapshot in a second window");
             const bool savedBoth = SUCCEEDED(window.startSnapshotWrite(path, source)) &&
                 SUCCEEDED(peer.startSnapshotWrite(peerPath, peerSource)) &&
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
-                peer.snapshotWrite_.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                peer.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
                 SUCCEEDED(window.finishSnapshotWrite()) && SUCCEEDED(peer.finishSnapshotWrite());
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             const auto peerDeadline = GetTickCount64() + 3000;
@@ -1947,22 +1947,22 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             }
             if (!require(savedBoth && !IsWindow(peerWindow), "Two windows save snapshots independently")) return false;
             if (FAILED(window.startSnapshotWrite(path, source)) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
             {
-                auto collision = window.snapshotWrite_.get();
+                auto collision = window.snapshots_.writeForTest().get();
                 if (!downloadTargetExists(collision.status) || !collision.staged) return false;
                 // Closing the staged result without approval leaves the original file available to open.
             }
             if (FAILED(window.startSnapshotWrite(path, source)) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
-            auto approved = window.snapshotWrite_.get();
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            auto approved = window.snapshots_.writeForTest().get();
             if (!downloadTargetExists(approved.status) || !approved.staged ||
                 FAILED(window.startSnapshotReplace(std::move(approved.target), std::move(approved.staged))) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
                 FAILED(window.finishSnapshotWrite())) return false;
             if (FAILED(window.startSnapshotRead(path)) ||
                 window.startSnapshotRead(path) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
-                window.snapshotRead_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+                window.snapshots_.readForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
             window.advanceTerminalSnapshots();
             auto* snapshot = window.terminal();
             if (!snapshot || !snapshot->readOnly()) return false;

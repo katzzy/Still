@@ -31,7 +31,7 @@ void storeNumber(std::vector<uint8_t>& bytes, size_t offset, uint32_t value) {
 
 }
 
-bool Terminal::SnapshotMemory::reserve(size_t length) {
+bool SnapshotCodec::SnapshotMemory::reserve(size_t length) {
     if (!length) return true;
     auto used = snapshotBytesUsed.load(std::memory_order_relaxed);
     do {
@@ -41,13 +41,13 @@ bool Terminal::SnapshotMemory::reserve(size_t length) {
     return true;
 }
 
-void Terminal::SnapshotMemory::release(size_t length) {
+void SnapshotCodec::SnapshotMemory::release(size_t length) {
     if (!length) return;
     bytes_ -= length;
     snapshotBytesUsed.fetch_sub(length, std::memory_order_relaxed);
 }
 
-std::optional<Terminal::SnapshotBuffer> Terminal::allocateSnapshotBuffer(size_t length) {
+std::optional<SnapshotCodec::SnapshotBuffer> SnapshotCodec::allocateSnapshotBuffer(size_t length) {
     SnapshotBuffer buffer;
     if (length > SnapshotFileLimit || !buffer.memory.reserve(length)) return std::nullopt;
     buffer.bytes.resize(length);
@@ -55,12 +55,12 @@ std::optional<Terminal::SnapshotBuffer> Terminal::allocateSnapshotBuffer(size_t 
     return buffer;
 }
 
-bool Terminal::snapshotsAvailable() {
+bool SnapshotCodec::snapshotsAvailable() {
     bool supported = false;
     return ghostty_build_info(GHOSTTY_BUILD_INFO_FEATURE_SNAPSHOT, &supported) == GHOSTTY_SUCCESS && supported;
 }
 
-class Terminal::SnapshotSave {
+class SnapshotCodec::SnapshotSave {
 public:
     SnapshotSave(TerminalMutex& mutex, const std::atomic_bool& stopping)
         : mutex_(mutex), interrupt_(mutex.interrupt()), stopping_(stopping) {}
@@ -102,11 +102,32 @@ private:
     const std::atomic_bool& stopping_;
 };
 
+bool SnapshotCodec::encode(GhosttyTerminal vt, const TerminalGraphics& graphics, SnapshotSave& output) {
+    const auto signature = std::span(reinterpret_cast<const uint8_t*>(SnapshotSignature.data()),
+                                     SnapshotSignature.size());
+    const GhosttyWriter writer{
+        [](void* context, const uint8_t* data, size_t length) noexcept {
+            try { return static_cast<SnapshotSave*>(context)->append({data, length}); }
+            catch (...) { return false; }
+        },
+        &output,
+    };
+    if (output.append(signature) && output.appendNumber(0)) {
+        const auto vtStart = output.size();
+        if (ghostty_snapshot_encode(vt, writer) == GHOSTTY_SUCCESS && output.size() > vtStart) {
+            output.store(SnapshotSignature.size(), static_cast<uint32_t>(output.size() - vtStart));
+            if (graphics.saveSnapshotImages(vt, output))
+                return true;
+        }
+    }
+    return false;
+}
+
 std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
     if (!ready_ || !snapshotsAvailable()) return std::nullopt;
     try {
         for (unsigned attempt = 0; attempt < 4 && !stopping_; ++attempt) {
-            SnapshotSave output(terminalMutex_, stopping_);
+            SnapshotCodec::SnapshotSave output(terminalMutex_, stopping_);
             {
                 std::lock_guard lock(terminalMutex_);
                 encodingSnapshot_ = true;
@@ -114,27 +135,11 @@ std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
                     std::atomic_bool& active;
                     ~Reset() { active = false; }
                 } reset{encodingSnapshot_};
-                if (snapshotLoading() || snapshotIncomplete_ || snapshotBlocked_ ||
+                if (snapshotLoading() || snapshotIncomplete() || snapshotBlocked_ ||
                     !terminalGraphics_->atSnapshotBoundary() ||
                     !still::graphics_protocol::data<bool>(terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND))
                     return std::nullopt;
-                const auto signature = std::span(reinterpret_cast<const uint8_t*>(SnapshotSignature.data()),
-                                                 SnapshotSignature.size());
-                const GhosttyWriter writer{
-                    [](void* context, const uint8_t* data, size_t length) noexcept {
-                        try { return static_cast<SnapshotSave*>(context)->append({data, length}); }
-                        catch (...) { return false; }
-                    },
-                    &output,
-                };
-                if (output.append(signature) && output.appendNumber(0)) {
-                    const auto vtStart = output.size();
-                    if (ghostty_snapshot_encode(terminal_, writer) == GHOSTTY_SUCCESS && output.size() > vtStart) {
-                        output.store(SnapshotSignature.size(), static_cast<uint32_t>(output.size() - vtStart));
-                        if (terminalGraphics_->saveSnapshotImages(terminal_, output))
-                            return std::move(output.buffer);
-                    }
-                }
+                if (SnapshotCodec::encode(terminal_, *terminalGraphics_, output)) return std::move(output.buffer);
             }
             if (!output.interrupted()) return std::nullopt;
             // Give the UI operation that interrupted the writer time to acquire the terminal.
@@ -161,7 +166,7 @@ bool Terminal::openSnapshot(std::vector<uint8_t> bytes, std::wstring name) {
     return openSnapshot(prepareSnapshot(std::move(buffer), config_.scrollbackCompression, status), std::move(name));
 }
 
-Terminal::PreparedSnapshot Terminal::prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status) {
+SnapshotCodec::PreparedSnapshot SnapshotCodec::prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status) {
     status = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
     const auto& bytes = buffer.bytes;
     if (!snapshotsAvailable() || bytes.size() > SnapshotFileLimit ||
@@ -252,7 +257,7 @@ Terminal::PreparedSnapshot Terminal::prepareSnapshot(SnapshotBuffer buffer, bool
 }
 
 bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
-    if (!restore || !ready_ || readOnly_ || worker_.joinable()) return false;
+    if (!restore || !ready_ || readOnly() || worker_.joinable()) return false;
     std::lock_guard lock(terminalMutex_);
     selection_.detach(terminal_);
     search_.clear();
@@ -260,38 +265,47 @@ bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
     releaseScrollbackReservation();
     terminal_ = restore->candidate.release();
     appliedSize_ = desiredSize_ = restore->size;
-    snapshotRestore_ = std::move(restore);
+    snapshots_.adopt(std::move(restore), std::move(name));
     ++gridGeneration_;
-    snapshotName_ = std::move(name);
     {
         std::lock_guard statusLock(statusMutex_);
         status_.clear();
     }
-    readOnly_ = true;
     done_ = true;
     return true;
+}
+
+std::wstring SnapshotCodec::title() const {
+    if (loading()) return L"Loading snapshot · " + snapshotName_;
+    if (incomplete()) return L"Incomplete snapshot · " + snapshotName_;
+    return L"Snapshot · " + snapshotName_;
+}
+
+bool SnapshotCodec::advance(GhosttyTerminal vt, TerminalGraphics& graphics, UINT_PTR id) {
+    auto& state = *snapshotRestore_;
+    const auto result = ghostty_snapshot_decoder_next(state.decoder.get());
+    if (result == GHOSTTY_SUCCESS) return true;
+    state.decoder.reset();
+    snapshotIncomplete_ = result != GHOSTTY_NO_VALUE || state.offset != state.vtEnd;
+    if (!snapshotIncomplete_) try {
+        snapshotIncomplete_ = !graphics.loadSnapshotImages(vt,
+            std::span<const uint8_t>(state.input.bytes).subspan(state.vtEnd));
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::Snapshot, id);
+        snapshotIncomplete_ = true;
+    }
+    if (snapshotIncomplete_ && state.budgetExceeded)
+        diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_MEMORY, id);
+    std::vector<uint8_t>().swap(state.input.bytes);
+    state.input.memory.release(state.input.memory.size());
+    return false;
 }
 
 bool Terminal::loadSnapshotStep() {
     if (!snapshotLoading()) return false;
     std::lock_guard lock(terminalMutex_);
-    auto& state = *snapshotRestore_;
-    const auto result = ghostty_snapshot_decoder_next(state.decoder.get());
     search_.invalidate();
-    if (result == GHOSTTY_SUCCESS) return true;
-    state.decoder.reset();
-    snapshotIncomplete_ = result != GHOSTTY_NO_VALUE || state.offset != state.vtEnd;
-    if (!snapshotIncomplete_) try {
-        snapshotIncomplete_ = !terminalGraphics_->loadSnapshotImages(terminal_,
-            std::span<const uint8_t>(state.input.bytes).subspan(state.vtEnd));
-    } catch (...) {
-        diagnoseException(DiagnosticOperation::Snapshot, id_);
-        snapshotIncomplete_ = true;
-    }
-    if (snapshotIncomplete_ && state.budgetExceeded)
-        diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_MEMORY, id_);
-    std::vector<uint8_t>().swap(state.input.bytes);
-    state.input.memory.release(state.input.memory.size());
+    if (snapshots_.advance(terminal_, *terminalGraphics_, id_)) return true;
     const auto next = desiredSize_;
     if (next != appliedSize_ && ghostty_terminal_resize(terminal_, next.columns, next.rows, next.width, next.height)
             == GHOSTTY_SUCCESS) {
@@ -301,7 +315,7 @@ bool Terminal::loadSnapshotStep() {
     return false;
 }
 
-bool TerminalGraphics::saveSnapshotImages(GhosttyTerminal terminal, Terminal::SnapshotSave& bytes) const {
+bool TerminalGraphics::saveSnapshotImages(GhosttyTerminal terminal, SnapshotCodec::SnapshotSave& bytes) const {
     const auto screen = still::graphics_protocol::screen(terminal);
     const auto countOffset = bytes.size();
     if (!bytes.appendNumber(0)) return false;
@@ -351,7 +365,7 @@ bool TerminalGraphics::loadSnapshotImages(GhosttyTerminal terminal, std::span<co
     std::deque<Placement> restored;
     for (uint32_t item = 0; item < count; ++item) {
         struct SnapshotImage {
-            Terminal::SnapshotMemory memory;
+            SnapshotCodec::SnapshotMemory memory;
             still::RasterImage pixels;
         };
         auto storage = std::make_shared<SnapshotImage>();

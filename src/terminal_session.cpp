@@ -574,10 +574,10 @@ void Terminal::wakeScrollbackCompressionLocked() {
 }
 
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
-    if (!ready_ || stopping_ || (done_ && !readOnly_) || !columns || !rows || !width || !height) return;
+    if (!ready_ || stopping_ || (done_ && !readOnly()) || !columns || !rows || !width || !height) return;
     std::lock_guard lock(terminalMutex_);
     const Size next{columns, rows, width, height};
-    if (readOnly_) {
+    if (readOnly()) {
         desiredSize_ = next;
         if (snapshotLoading() || appliedSize_ == next) return;
         if (ghostty_terminal_resize(terminal_, columns, rows, width, height) == GHOSTTY_SUCCESS) {

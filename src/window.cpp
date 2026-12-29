@@ -680,7 +680,7 @@ void Window::saveTerminalSnapshot() {
         std::wstring path;
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
         if (destroyed_ || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        if (snapshotWrite_.valid()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+        if (snapshots_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         return startSnapshotWrite(std::move(path), focus()->terminal);
     };
     const auto result = save();
@@ -699,8 +699,34 @@ Window::SnapshotWrite Window::writeSnapshotFile(std::wstring path, std::span<con
     return {moved, {}, {}};
 }
 
+template<class Work>
+HRESULT WindowSnapshotTasks::startRead(HWND window, Work work) {
+    return startWindowFileJob(window, SnapshotTimer, snapshotRead_, std::move(work));
+}
+
+template<class Work>
+HRESULT WindowSnapshotTasks::startWrite(HWND window, Work work) {
+    return startWindowFileJob(window, SnapshotTimer, snapshotWrite_, std::move(work));
+}
+
+bool WindowSnapshotTasks::advance(std::vector<Terminal*>& loading) {
+    bool completed = false;
+    const auto started = std::chrono::steady_clock::now();
+    while (!loading.empty()) {
+        nextSnapshotRestore_ %= loading.size();
+        if (loading[nextSnapshotRestore_]->loadSnapshotStep()) {
+            ++nextSnapshotRestore_;
+        } else {
+            loading.erase(loading.begin() + nextSnapshotRestore_);
+            completed = true;
+        }
+        if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(4)) break;
+    }
+    return completed;
+}
+
 HRESULT Window::startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session) {
-    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
+    return snapshots_.startWrite(window_,
         [path = std::move(path), session = std::move(session)]() mutable -> SnapshotWrite {
             auto snapshot = session->encodeSnapshot();
             session.reset();
@@ -710,7 +736,7 @@ HRESULT Window::startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> 
 }
 
 HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged) {
-    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
+    return snapshots_.startWrite(window_,
         [path = std::move(path), staged = std::move(staged)]() -> SnapshotWrite {
             return {moveTerminalDownload(*staged, path, MOVEFILE_REPLACE_EXISTING), {}, {}};
         });
@@ -719,7 +745,7 @@ HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFi
 HRESULT Window::finishSnapshotWrite() {
     const auto owner = window_;
     try {
-        auto result = snapshotWrite_.get();
+        auto result = snapshots_.takeWrite();
         if (!result.staged) return result.status;
         const auto message = L"Replace the existing file?\n\n" + result.target;
         if (MessageBoxW(owner, message.c_str(), L"Save terminal snapshot",
@@ -759,7 +785,7 @@ void Window::openTerminalSnapshot() {
 HRESULT Window::startSnapshotRead(std::wstring path) {
     if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
-    return startWindowFileJob(window_, SnapshotTimer, snapshotRead_,
+    return snapshots_.startRead(window_,
         [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
         Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
@@ -788,7 +814,7 @@ HRESULT Window::startSnapshotRead(std::wstring path) {
 
 HRESULT Window::finishSnapshotRead() {
     try {
-        auto file = snapshotRead_.get();
+        auto file = snapshots_.takeRead();
         if (FAILED(file.status)) return file.status;
         // Other tabs or windows may have filled the process session limit during the read.
         if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
@@ -812,13 +838,12 @@ HRESULT Window::finishSnapshotRead() {
 
 void Window::advanceTerminalSnapshots() {
     if (destroyed_) {
-        snapshotRead_ = {};
-        snapshotWrite_ = {};
+        snapshots_.cancel();
         KillTimer(window_, SnapshotTimer);
         return;
     }
     HRESULT opened = S_OK;
-    if (snapshotRead_.valid() && snapshotRead_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    if (snapshots_.readReady())
         opened = finishSnapshotRead();
 
     std::vector<Terminal*> loading;
@@ -830,19 +855,8 @@ void Window::advanceTerminalSnapshots() {
             }
         });
     const bool changed = !loading.empty();
-    bool completed = false;
-    const auto started = std::chrono::steady_clock::now();
-    while (!loading.empty()) {
-        nextSnapshotRestore_ %= loading.size();
-        if (loading[nextSnapshotRestore_]->loadSnapshotStep()) {
-            ++nextSnapshotRestore_;
-        } else {
-            loading.erase(loading.begin() + nextSnapshotRestore_);
-            completed = true;
-        }
-        if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(4)) break;
-    }
-    if (loading.empty() && !snapshotRead_.valid() && !snapshotWrite_.valid()) KillTimer(window_, SnapshotTimer);
+    const bool completed = snapshots_.advance(loading);
+    if (loading.empty() && snapshots_.idle()) KillTimer(window_, SnapshotTimer);
     if (completed) layout();
     if (changed) redraw();
     if (FAILED(opened)) {
@@ -852,13 +866,12 @@ void Window::advanceTerminalSnapshots() {
         showNotice(window_, L"Still Terminal", message);
         return;
     }
-    if (!destroyed_ && snapshotWrite_.valid() &&
-        snapshotWrite_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    if (!destroyed_ && snapshots_.writeReady()) {
         const auto owner = window_;
         const auto written = finishSnapshotWrite();
         if (FAILED(written) && written != HRESULT_FROM_WIN32(ERROR_CANCELLED) && ownsWindow(owner, this) && !destroyed_)
             showNotice(owner, L"Still Terminal", L"Could not save the terminal snapshot.");
-        if (ownsWindow(owner, this) && !snapshotWrite_.valid() && std::exchange(closeAfterSnapshotWrite_, false))
+        if (ownsWindow(owner, this) && snapshots_.takeClose())
             closeWindowSessions();
     }
 }

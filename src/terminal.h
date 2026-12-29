@@ -7,6 +7,7 @@
 #include "input_queue.h"
 #include "terminal_events.h"
 #include "terminal_text.h"
+#include "snapshot_codec.h"
 #include "png.h"
 #include <ghostty/vt.h>
 #include <array>
@@ -90,28 +91,9 @@ enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
-    class SnapshotSave;
-    struct SnapshotRestore;
-    class SnapshotMemory {
-    public:
-        SnapshotMemory() = default;
-        SnapshotMemory(const SnapshotMemory&) = delete;
-        SnapshotMemory& operator=(const SnapshotMemory&) = delete;
-        SnapshotMemory(SnapshotMemory&& other) noexcept : bytes_(std::exchange(other.bytes_, 0)) {}
-        ~SnapshotMemory() { release(bytes_); }
-        bool reserve(size_t length);
-        void release(size_t length);
-        size_t size() const { return bytes_; }
-    private:
-        size_t bytes_ = 0;
-    };
-
 public:
-    using PreparedSnapshot = std::unique_ptr<SnapshotRestore>;
-    struct SnapshotBuffer {
-        SnapshotMemory memory;
-        std::vector<uint8_t> bytes;
-    };
+    using SnapshotBuffer = SnapshotCodec::SnapshotBuffer;
+    using PreparedSnapshot = SnapshotCodec::PreparedSnapshot;
     Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
              std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr,
              std::optional<std::wstring> executable = std::nullopt);
@@ -123,23 +105,27 @@ public:
     void stop();
     bool resizeFailed() const { return resizeFailed_; }
     bool finished() const { return done_; }
-    bool readOnly() const { return readOnly_; }
+    bool readOnly() const { return snapshots_.opened(); }
     bool canRecover() const { return !readOnly() && finished(); }
-    static constexpr size_t SnapshotFileLimit = 192 * 1024 * 1024;
-    static constexpr size_t SnapshotProcessLimit = 768 * 1024 * 1024;
-    static bool snapshotsAvailable();
+    static constexpr size_t SnapshotFileLimit = SnapshotCodec::SnapshotFileLimit;
+    static constexpr size_t SnapshotProcessLimit = SnapshotCodec::SnapshotProcessLimit;
+    static bool snapshotsAvailable() { return SnapshotCodec::snapshotsAvailable(); }
     bool encodingSnapshot() const { return encodingSnapshot_; }
     std::optional<SnapshotBuffer> encodeSnapshot();
 #ifdef STILL_SMOKE_TESTS
     std::vector<uint8_t> saveSnapshot();
 #endif
     bool openSnapshot(std::vector<uint8_t> bytes, std::wstring name);
-    static std::optional<SnapshotBuffer> allocateSnapshotBuffer(size_t length);
-    static PreparedSnapshot prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status);
+    static std::optional<SnapshotBuffer> allocateSnapshotBuffer(size_t length) {
+        return SnapshotCodec::allocateSnapshotBuffer(length);
+    }
+    static PreparedSnapshot prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status) {
+        return SnapshotCodec::prepareSnapshot(std::move(buffer), compressHistory, status);
+    }
     bool openSnapshot(PreparedSnapshot restore, std::wstring name);
     bool loadSnapshotStep();
-    bool snapshotLoading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
-    bool snapshotIncomplete() const { return snapshotIncomplete_; }
+    bool snapshotLoading() const { return snapshots_.loading(); }
+    bool snapshotIncomplete() const { return snapshots_.incomplete(); }
     bool needsCloseConfirmation(ConfirmCloseSurface mode);
     bool shutdownOverdue() const;
     bool reportOverdueShutdown();
@@ -283,24 +269,7 @@ private:
     std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
     std::mutex snapshotMutex_;
-    // UI-thread-owned restore state. Its allocator must outlive the decoded terminal.
-    struct SnapshotRestore {
-        explicit SnapshotRestore(SnapshotBuffer buffer) : input(std::move(buffer)) {}
-        GhosttyAllocator allocator{};
-        SnapshotMemory memory;
-        SnapshotBuffer input;
-        bool budgetExceeded = false;
-        size_t offset = 0;
-        size_t vtEnd = 0;
-        Size size;
-        std::unique_ptr<std::remove_pointer_t<GhosttyTerminal>, decltype(&ghostty_terminal_free)>
-            candidate{nullptr, ghostty_terminal_free};
-        std::unique_ptr<std::remove_pointer_t<GhosttySnapshotDecoder>, decltype(&ghostty_snapshot_decoder_free)>
-            decoder{nullptr, ghostty_snapshot_decoder_free};
-    };
-    PreparedSnapshot snapshotRestore_;
-    std::wstring snapshotName_;
-    bool readOnly_ = false, snapshotIncomplete_ = false;
+    SnapshotCodec snapshots_;
     GhosttyTerminal terminal_{};
     GhosttyRenderState snapshot_{};
     GhosttyRenderStateRowIterator rows_{};

@@ -194,6 +194,52 @@ private:
     bool reviewing_ = false;
 };
 
+class WindowSnapshotTasks {
+public:
+    struct SnapshotFile {
+        HRESULT status;
+        std::wstring name;
+        Terminal::PreparedSnapshot restore;
+    };
+    struct SnapshotWrite {
+        HRESULT status;
+        std::wstring target;
+        std::unique_ptr<StagedFile> staged;
+    };
+
+    template<class Work> HRESULT startRead(HWND window, Work work);
+    template<class Work> HRESULT startWrite(HWND window, Work work);
+    SnapshotFile takeRead() { return snapshotRead_.get(); }
+    SnapshotWrite takeWrite() { return snapshotWrite_.get(); }
+    bool writing() const { return snapshotWrite_.valid(); }
+    bool idle() const { return !snapshotRead_.valid() && !writing(); }
+    bool readReady() const { return ready(snapshotRead_); }
+    bool writeReady() const { return ready(snapshotWrite_); }
+    bool deferClose() {
+        if (!writing()) return false;
+        return closeAfterSnapshotWrite_ = true;
+    }
+    bool takeClose() { return !writing() && std::exchange(closeAfterSnapshotWrite_, false); }
+    void cancel() { snapshotRead_ = {}; snapshotWrite_ = {}; }
+    bool advance(std::vector<Terminal*>& loading);
+
+#ifdef STILL_WINDOW_TESTS
+    auto& readForTest() { return snapshotRead_; }
+    auto& writeForTest() { return snapshotWrite_; }
+    bool closeDeferred() const { return closeAfterSnapshotWrite_; }
+#endif
+
+private:
+    template<class T>
+    static bool ready(const std::future<T>& job) {
+        return job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    }
+    std::future<SnapshotFile> snapshotRead_;
+    std::future<SnapshotWrite> snapshotWrite_;
+    bool closeAfterSnapshotWrite_ = false;
+    size_t nextSnapshotRestore_ = 0;
+};
+
 class Window {
 public:
     Window(LaunchOptions options, Config config, bool rememberSize);
@@ -319,7 +365,8 @@ private:
     void openTerminalSnapshot();
     HRESULT startSnapshotRead(std::wstring path);
     HRESULT finishSnapshotRead();
-    struct SnapshotWrite;
+    using SnapshotWrite = WindowSnapshotTasks::SnapshotWrite;
+    using SnapshotFile = WindowSnapshotTasks::SnapshotFile;
     HRESULT startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session);
     static SnapshotWrite writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes);
     HRESULT startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged);
@@ -370,20 +417,7 @@ private:
     Workspace workspace_;
     SessionReaper reaper_;
     bool reapFallback_ = false;
-    struct SnapshotFile {
-        HRESULT status;
-        std::wstring name;
-        Terminal::PreparedSnapshot restore;
-    };
-    std::future<SnapshotFile> snapshotRead_;
-    struct SnapshotWrite {
-        HRESULT status;
-        std::wstring target;
-        std::unique_ptr<StagedFile> staged;
-    };
-    std::future<SnapshotWrite> snapshotWrite_;
-    bool closeAfterSnapshotWrite_ = false;
-    size_t nextSnapshotRestore_ = 0;
+    WindowSnapshotTasks snapshots_;
     WindowInputController input_;
     HeaderLayout chrome_;
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();

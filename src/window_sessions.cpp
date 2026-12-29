@@ -228,10 +228,7 @@ void Window::retry(std::wstring directory) {
 
 void Window::closeWindowSessions() {
     if (destroyed_ || closeReviewActive_) return;
-    if (snapshotWrite_.valid()) {
-        closeAfterSnapshotWrite_ = true;
-        return;
-    }
+    if (snapshots_.deferClose()) return;
     if (std::ranges::any_of(workspace_.tabs(), [&](const Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
         !reviewClose(L"Close this window?")) return;
     saveWindowSize();
