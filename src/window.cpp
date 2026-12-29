@@ -106,7 +106,7 @@ struct TerminalTestAccess {
         return terminal.resizeGrid({columns, rows, width, height});
     }
     static auto requestedSize(Terminal& terminal) {
-        std::lock_guard lock(terminal.terminalMutex_);
+        std::lock_guard lock(terminal.core_.mutex());
         return terminal.desiredSize_;
     }
 };

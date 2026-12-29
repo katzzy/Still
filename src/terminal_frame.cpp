@@ -381,7 +381,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         return frames_.published();
     };
     try {
-        std::unique_lock capture(terminalMutex_, std::defer_lock);
+        std::unique_lock capture(core_.mutex(), std::defer_lock);
         if (encodingSnapshot_ && !capture.try_lock()) {
             frameRetry_ = now + 16;
             return frames_.published();
@@ -395,7 +395,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
 #endif
             GhosttyTerminalModeConfig mode{};
             mode.mode = GHOSTTY_MODE_SYNCHRONIZED_OUTPUT;
-            if (ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE, &mode) != GHOSTTY_SUCCESS)
+            if (ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_MODE, &mode) != GHOSTTY_SUCCESS)
                 return retry();
             holdDeadline_ = 0;
             snapshotBlocked_ = false;
@@ -409,19 +409,19 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         GhosttyKittyGraphics graphics{};
         uint64_t storageGeneration = 0;
         if (update && frames_.imagesEnabled() &&
-            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS) {
+            ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS) {
             uint64_t next = 0;
             imageDeadline_ = ghostty_kitty_graphics_animation_tick(graphics, now, &next) == GHOSTTY_SUCCESS
                 ? std::max<uint64_t>(next, now + 8) : 0;
             ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
         }
         if (update) {
-            const auto inlineDeadline = terminalGraphics_->advance(terminal_, now);
+            const auto inlineDeadline = core_.graphics().advance(core_.vt(), now);
             if (inlineDeadline && (!imageDeadline_ || inlineDeadline < imageDeadline_))
                 imageDeadline_ = inlineDeadline;
         }
         if (update) {
-            const auto result = frames_.update(terminal_, themeRedraw_);
+            const auto result = frames_.update(core_.vt(), themeRedraw_);
             if (result != GHOSTTY_SUCCESS) return retry(result);
         }
         if (update) wakeScrollbackCompressionLocked();
@@ -434,9 +434,9 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         auto scrollbar = frames_.published().scrollbar;
         if (update) {
             scrollbar = {};
-            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar);
+            ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBAR, &scrollbar);
         }
-        if (update) images = frames_.capture({terminal_, appliedSize_}, *terminalGraphics_, terminalColors_,
+        if (update) images = frames_.capture(core_.surface(), core_.graphics(), terminalColors_,
                                               graphics, storageGeneration);
         // One full pipe read buffer between snapshots indicates sustained bulk output.
         bulkOutput_ = std::exchange(bytesSinceFrame_, 0) >= 32 * 1024;

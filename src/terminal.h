@@ -6,7 +6,7 @@
 #include "terminal_input.h"
 #include "input_queue.h"
 #include "terminal_events.h"
-#include "terminal_text.h"
+#include "terminal_core.h"
 #include "snapshot_codec.h"
 #include "terminal_frame.h"
 #include <ghostty/vt.h>
@@ -191,30 +191,22 @@ private:
     std::optional<LaunchProfile> profile_;
     std::wstring status_;
     // Protects the live VT, sizing and session metadata shared with the workers.
-    // When both VT and render state are needed, acquire terminalMutex_ before frames_.lock().
-    TerminalMutex terminalMutex_;
+    // When both VT and render state are needed, acquire core_.mutex() before frames_.lock().
     std::atomic_bool encodingSnapshot_{false};
     std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
     SnapshotCodec snapshots_;
-    GhosttyTerminal terminal_{};
+    TerminalCore core_;
     TerminalFrameBuilder frames_;
-    std::unique_ptr<class TerminalGraphics> terminalGraphics_;
     TerminalInput input_;
-    TerminalSelection selection_;
-    TerminalSearch search_;
     bool bulkOutput_ = false;
-    Size appliedSize_, desiredSize_;
+    Size desiredSize_;
     uint64_t resizeGeneration_ = 0;
-    std::atomic_uint64_t gridGeneration_{0};
     bool resizeMismatch_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
     ProgramStatus programs_;
     bool snapshotBlocked_ = false;
-    std::atomic_bool compressionScheduled_{false};
-    bool compressionUnavailable_ = false;
-    std::optional<uint64_t> compressionActivity_;
     std::atomic<ULONGLONG> holdDeadline_{0}, frameRetry_{0};
     ULONGLONG imageDeadline_ = 0;
     bool ready_ = false;

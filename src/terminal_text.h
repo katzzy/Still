@@ -1,6 +1,6 @@
 #pragma once
 
-#include "terminal_core.h"
+#include "terminal_types.h"
 #include <ghostty/vt.h>
 #include <optional>
 #include <string>

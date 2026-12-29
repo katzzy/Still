@@ -1,30 +1,50 @@
 #pragma once
 
-#include <windows.h>
-#include <atomic>
-#include <cstdint>
-#include <mutex>
+#include "terminal_text.h"
+#include "terminal_surface.h"
 
-class TerminalMutex {
+class TerminalGraphics;
+
+// The caller holds mutex() for all live VT operations. Search advancement
+// acquires it separately for each bounded history operation.
+class TerminalCore {
 public:
-    void lock() {
-        if (GetCurrentThreadId() == owner_) {
-            if (mutex_.try_lock()) return;
-            ++interrupt_;
-        }
-        mutex_.lock();
-    }
-    bool try_lock() { return mutex_.try_lock(); }
-    void unlock() { mutex_.unlock(); }
-    uint64_t interrupt() const { return interrupt_.load(); }
-private:
-    const DWORD owner_ = GetCurrentThreadId();
-    std::atomic_uint64_t interrupt_{0};
-    std::mutex mutex_;
-};
+    TerminalCore();
+    ~TerminalCore();
+    void close();
+    bool initialize(GraphicsEvents& events, UINT_PTR id, const std::atomic_bool& stopping,
+                    const std::atomic_bool& abortOutput);
+    void replace(GhosttyTerminal candidate, TerminalSize size);
+    GhosttyTerminal vt() const { return vt_; }
+    const TerminalSize& size() const { return size_; }
+    TerminalSurface surface() const { return {vt_, size_}; }
+    TerminalMutex& mutex() { return mutex_; }
+    TerminalGraphics& graphics() { return *graphics_; }
+    bool resize(TerminalSize size);
+    void write(std::string_view bytes, std::unique_lock<TerminalMutex>& lock);
+    void endOutput();
 
-struct TerminalSize {
-    uint16_t columns = 80, rows = 24;
-    uint32_t width = 8, height = 16;
-    bool operator==(const TerminalSize&) const = default;
+    TerminalSelection& selection() { return selection_; }
+    void clearSearch();
+    void invalidateSearch() { search_.invalidate(); }
+    bool startSearch(std::string query, bool backward);
+    std::optional<std::wstring> advanceSearch();
+
+    bool scheduleCompression();
+    void startCompression(bool enabled) { compressionScheduled_ = enabled; }
+    bool compressionScheduled() const { return compressionScheduled_; }
+    void compress();
+
+private:
+    TerminalMutex mutex_;
+    GhosttyTerminal vt_{};
+    TerminalSize size_;
+    std::atomic_uint64_t generation_{0};
+    std::unique_ptr<TerminalGraphics> graphics_;
+    TerminalSelection selection_;
+    TerminalSearch search_;
+    std::atomic_bool compressionScheduled_{false};
+    bool compressionUnavailable_ = false;
+    std::optional<uint64_t> compressionActivity_;
+    ULONGLONG idleSince_ = 0;
 };

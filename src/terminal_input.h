@@ -2,7 +2,7 @@
 
 #include "input_queue.h"
 #include "keyboard.h"
-#include "terminal_core.h"
+#include "terminal_types.h"
 
 // All encoder state is accessed under the VT lock.
 class TerminalInput {

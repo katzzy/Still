@@ -127,19 +127,19 @@ std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
     if (!ready_ || !snapshotsAvailable()) return std::nullopt;
     try {
         for (unsigned attempt = 0; attempt < 4 && !stopping_; ++attempt) {
-            SnapshotCodec::SnapshotSave output(terminalMutex_, stopping_);
+            SnapshotCodec::SnapshotSave output(core_.mutex(), stopping_);
             {
-                std::lock_guard lock(terminalMutex_);
+                std::lock_guard lock(core_.mutex());
                 encodingSnapshot_ = true;
                 struct Reset {
                     std::atomic_bool& active;
                     ~Reset() { active = false; }
                 } reset{encodingSnapshot_};
                 if (snapshotLoading() || snapshotIncomplete() || snapshotBlocked_ ||
-                    !terminalGraphics_->atSnapshotBoundary() ||
-                    !still::graphics_protocol::data<bool>(terminal_, GHOSTTY_TERMINAL_DATA_VT_GROUND))
+                    !core_.graphics().atSnapshotBoundary() ||
+                    !still::graphics_protocol::data<bool>(core_.vt(), GHOSTTY_TERMINAL_DATA_VT_GROUND))
                     return std::nullopt;
-                if (SnapshotCodec::encode(terminal_, *terminalGraphics_, output)) return std::move(output.buffer);
+                if (SnapshotCodec::encode(core_.vt(), core_.graphics(), output)) return std::move(output.buffer);
             }
             if (!output.interrupted()) return std::nullopt;
             // Give the UI operation that interrupted the writer time to acquire the terminal.
@@ -258,15 +258,11 @@ SnapshotCodec::PreparedSnapshot SnapshotCodec::prepareSnapshot(SnapshotBuffer bu
 
 bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
     if (!restore || !ready_ || readOnly() || worker_.joinable()) return false;
-    std::lock_guard lock(terminalMutex_);
-    selection_.detach(terminal_);
-    search_.clear();
-    ghostty_terminal_free(terminal_);
+    std::lock_guard lock(core_.mutex());
+    core_.replace(restore->candidate.release(), restore->size);
     releaseScrollbackReservation();
-    terminal_ = restore->candidate.release();
-    appliedSize_ = desiredSize_ = restore->size;
+    desiredSize_ = restore->size;
     snapshots_.adopt(std::move(restore), std::move(name));
-    ++gridGeneration_;
     {
         std::lock_guard statusLock(statusMutex_);
         status_.clear();
@@ -303,15 +299,10 @@ bool SnapshotCodec::advance(GhosttyTerminal vt, TerminalGraphics& graphics, UINT
 
 bool Terminal::loadSnapshotStep() {
     if (!snapshotLoading()) return false;
-    std::lock_guard lock(terminalMutex_);
-    search_.invalidate();
-    if (snapshots_.advance(terminal_, *terminalGraphics_, id_)) return true;
-    const auto next = desiredSize_;
-    if (next != appliedSize_ && ghostty_terminal_resize(terminal_, next.columns, next.rows, next.width, next.height)
-            == GHOSTTY_SUCCESS) {
-        appliedSize_ = next;
-        ++gridGeneration_;
-    }
+    std::lock_guard lock(core_.mutex());
+    core_.invalidateSearch();
+    if (snapshots_.advance(core_.vt(), core_.graphics(), id_)) return true;
+    core_.resize(desiredSize_);
     return false;
 }
 

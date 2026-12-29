@@ -204,17 +204,9 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
       initialDirectory_(std::move(directory)),
       shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
       status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…") {
-    // Allocate before acquiring the native resources below.
-    terminalGraphics_ = std::make_unique<TerminalGraphics>(static_cast<GraphicsEvents&>(*this), id_, stopping_,
-                                                          abortOutput_, gridGeneration_);
+    const bool initialized = core_.initialize(*this, id_, stopping_, abortOutput_);
     control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    ready_ = control_ &&
-        ghostty_terminal_new(nullptr, &terminal_, appliedSize_.columns, appliedSize_.rows) == GHOSTTY_SUCCESS &&
-        ghostty_terminal_resize(terminal_, appliedSize_.columns, appliedSize_.rows,
-                                appliedSize_.width, appliedSize_.height) == GHOSTTY_SUCCESS &&
-        frames_.initialize() &&
-        input_.initialize() &&
-        selection_.initialize();
+    ready_ = control_ && initialized && frames_.initialize() && input_.initialize();
     if (!ready_) {
         done_ = true;
         ++instances_;
@@ -222,11 +214,11 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     }
     if (frames_.enableImages()) {
         const uint64_t imageBudget = still::ImageBytesPerSession;
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageBudget);
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_KITTY_IMAGE_STORAGE_LIMIT, &imageBudget);
         const size_t apcLimit = (still::ImageBytesPerSession + 2) / 3 * 4 + 4096;
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &apcLimit);
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_APC_MAX_BYTES_KITTY, &apcLimit);
     }
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     applyTerminalColors(config, true);
     auto available = extraScrollbackUsed.load();
     const auto requested = std::max(config.scrollback, MinimumScrollback) - MinimumScrollback;
@@ -234,57 +226,57 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         extraScrollback_ = std::min(requested, ExtraScrollbackBudget - available);
     } while (!extraScrollbackUsed.compare_exchange_weak(available, available + extraScrollback_));
     const auto scrollback = MinimumScrollback + extraScrollback_;
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
     if (config.scrollbackLines)
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &config.scrollbackLines);
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &config.scrollbackLines);
     const bool defaultCursorBlink = true;
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &defaultCursorBlink);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &defaultCursorBlink);
     const GhosttyTerminalModeConfig initialCursorBlink{GHOSTTY_MODE_CURSOR_BLINKING, true};
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &initialCursorBlink);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &initialCursorBlink);
     // ConPTY can't repaint rows visible only in our scrollback.
     const bool pullScrollbackOnResize = false;
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pullScrollbackOnResize);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_RESIZE_PULL_SCROLLBACK, &pullScrollbackOnResize);
     // Honor DECKPAM by default. Applications can still enable DEC mode 1035 to request numeric keys.
     GhosttyTerminalModeConfig keypad{};
     keypad.mode = GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK;
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &keypad);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &keypad);
     GhosttyTerminalModeConfig graphemes{};
     graphemes.mode = GHOSTTY_MODE_GRAPHEME_CLUSTER;
     graphemes.value = true;
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_USERDATA, this);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_MODE_DEFAULT, &graphemes);
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_USERDATA, this);
     GhosttyTerminalProgramStatusFn programStatus = [](GhosttyTerminal, void* data,
                                                        const GhosttyTerminalProgramStatus* report) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         try { if (self.programs_.update(*report)) self.notify(); }
         catch (...) { diagnoseException(DiagnosticOperation::ReadOutput, self.id_); }
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, reinterpret_cast<const void*>(programStatus));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_PROGRAM_STATUS, reinterpret_cast<const void*>(programStatus));
     GhosttyTerminalSemanticPromptFn semanticPrompt = [](GhosttyTerminal, void* data,
                                                          const GhosttyTerminalSemanticPrompt* event) {
         auto& self = *static_cast<Terminal*>(data);
         if (self.programs_.updateCommand(*event)) self.notify();
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, reinterpret_cast<const void*>(semanticPrompt));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_SEMANTIC_PROMPT, reinterpret_cast<const void*>(semanticPrompt));
     GhosttyTerminalResetFn reset = [](GhosttyTerminal, void* data) {
         auto& self = *static_cast<Terminal*>(data);
         self.windowResizeRequest_.reset();
         if (self.programs_.reset()) self.notify();
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void*>(reset));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_RESET, reinterpret_cast<const void*>(reset));
     GhosttyTerminalColorSchemeFn scheme = [](GhosttyTerminal term, void*, GhosttyColorScheme* reply) {
         return colorScheme(term, *reply);
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, reinterpret_cast<const void*>(scheme));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_COLOR_SCHEME, reinterpret_cast<const void*>(scheme));
     GhosttyTerminalXtversionFn version = [](GhosttyTerminal, void*) {
         return vtString("Still Terminal " STILL_VERSION_UTF8);
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_XTVERSION, reinterpret_cast<const void*>(version));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_XTVERSION, reinterpret_cast<const void*>(version));
     if (!config.answerback.empty()) {
         GhosttyTerminalEnquiryFn enquiry = [](GhosttyTerminal, void* data) {
             return vtString(static_cast<Terminal*>(data)->config_.answerback);
         };
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_ENQUIRY, reinterpret_cast<const void*>(enquiry));
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_ENQUIRY, reinterpret_cast<const void*>(enquiry));
     }
     if (config.allowWindowResize) {
         GhosttyTerminalResizeWindowFn resize = [](GhosttyTerminal, void* data, const GhosttyTerminalResizeWindow* request) {
@@ -293,14 +285,14 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             self.windowResizeRequest_ = request->value.grid;
             self.notify();
         };
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW, reinterpret_cast<const void*>(resize));
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_RESIZE_WINDOW, reinterpret_cast<const void*>(resize));
     }
     GhosttyTerminalTitleChangedFn titleChanged = [](GhosttyTerminal, void* data) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         self.notices_.titleChanged();
         self.notify();
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, reinterpret_cast<const void*>(titleChanged));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_TITLE_CHANGED, reinterpret_cast<const void*>(titleChanged));
     GhosttyTerminalDeviceAttributesFn attributes = [](GhosttyTerminal, void*, GhosttyDeviceAttributes* reply) {
         *reply = {};
         reply->primary.conformance_level = GHOSTTY_DA_CONFORMANCE_VT220;
@@ -310,7 +302,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         reply->secondary.device_type = GHOSTTY_DA_DEVICE_TYPE_VT220;
         return true;
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, reinterpret_cast<const void*>(attributes));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_DEVICE_ATTRIBUTES, reinterpret_cast<const void*>(attributes));
     GhosttyTerminalSizeFn size = [](GhosttyTerminal terminal, void*, GhosttySizeReportSize* reply) {
         ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_ROWS, &reply->rows);
         ghostty_terminal_get(terminal, GHOSTTY_TERMINAL_DATA_COLS, &reply->columns);
@@ -322,11 +314,11 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         reply->cell_height = height / reply->rows;
         return reply->cell_width && reply->cell_height;
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_SIZE, reinterpret_cast<const void*>(size));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_SIZE, reinterpret_cast<const void*>(size));
     GhosttyTerminalWritePtyFn write = [](GhosttyTerminal, void* data, const uint8_t* bytes, size_t size) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         try {
-            if (self.terminalGraphics_->captureReply(view({bytes, size}))) return;
+            if (self.core_.graphics().captureReply(view({bytes, size}))) return;
             if (self.input_.capturePaste(view({bytes, size}))) return;
         } catch (...) {
             diagnoseException(DiagnosticOperation::WriteInput, self.id_);
@@ -342,20 +334,20 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             }
         }
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
     GhosttyTerminalProgressReportFn progress = [](GhosttyTerminal, void* data,
                                                   const GhosttyTerminalProgressReport* report) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (self.programs_.updateProgress(*report)) self.notify();
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT, reinterpret_cast<const void*>(progress));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_PROGRESS_REPORT, reinterpret_cast<const void*>(progress));
     bellEnabled_ = config.bell;
     {
         GhosttyTerminalBellFn bell = [](GhosttyTerminal, void* data) noexcept {
             auto& self = *static_cast<Terminal*>(data);
             if (self.bellEnabled_ && self.notices_.ring()) self.notify();
         };
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_BELL, reinterpret_cast<const void*>(bell));
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_BELL, reinterpret_cast<const void*>(bell));
     }
     {
         GhosttyTerminalDesktopNotificationFn notification = [](GhosttyTerminal, void* data,
@@ -379,7 +371,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 self.notify();
             } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
         };
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_DESKTOP_NOTIFICATION,
                              reinterpret_cast<const void*>(notification));
     }
     {
@@ -387,7 +379,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                                                        const GhosttyClipboardWrite* request) noexcept {
             auto& self = *static_cast<Terminal*>(data);
             const auto policy = self.clipboardWritePolicy();
-            if (!self.terminalGraphics_->writingClipboard() || policy == ClipboardPolicy::Deny ||
+            if (!self.core_.graphics().writingClipboard() || policy == ClipboardPolicy::Deny ||
                 (policy == ClipboardPolicy::Ask && !self.input_.focused()) ||
                 request->location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) return;
             try {
@@ -411,7 +403,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                 if (queued) self.notify();
             } catch (...) { diagnoseException(DiagnosticOperation::WindowMessage, self.id_); }
         };
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_CLIPBOARD_WRITE,
                              reinterpret_cast<const void*>(clipboard));
     }
     GhosttyTerminalClipboardReadFn clipboardRead = [](GhosttyTerminal, void* data,
@@ -420,12 +412,12 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
         try { self.replyKittyClipboardRead(*request); }
         catch (...) { diagnoseException(DiagnosticOperation::WriteInput, self.id_); }
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_CLIPBOARD_READ,
                          reinterpret_cast<const void*>(clipboardRead));
     GhosttyTerminalRenderHoldFn hold = [](GhosttyTerminal term, void* data, bool active) noexcept {
         auto& self = *static_cast<Terminal*>(data);
         if (active && !self.holdDeadline_) try {
-            self.snapshotBlocked_ = !self.frames_.hold({term, self.appliedSize_}, *self.terminalGraphics_,
+            self.snapshotBlocked_ = !self.frames_.hold({term, self.core_.size()}, self.core_.graphics(),
                                                        self.terminalColors_);
         } catch (...) {
             diagnoseException(DiagnosticOperation::Snapshot, self.id_);
@@ -438,7 +430,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             self.holdDeadline_ = GetTickCount64() + 1000;
         }
     };
-    ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(hold));
+    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_RENDER_HOLD, reinterpret_cast<const void*>(hold));
     ++instances_;
 }
 
@@ -454,12 +446,9 @@ Terminal::~Terminal() {
     stop();
     if (worker_.joinable()) worker_.join();
     if (control_) CloseHandle(control_);
-    selection_.release(terminal_);
-    search_.clear();
     frames_.release();
     snapshots_.stopDecoding();
-    terminalGraphics_.reset();
-    if (terminal_) ghostty_terminal_free(terminal_);
+    core_.close();
     releaseScrollbackReservation();
     --instances_;
 }
@@ -541,28 +530,28 @@ void ClipboardProtocol::replyKitty(const GhosttyClipboardRead& request, bool per
 }
 
 void Terminal::notifyPendingDownload() {
-    std::lock_guard lock(terminalMutex_);
-    if (terminalGraphics_->hasDownload()) notify();
+    std::lock_guard lock(core_.mutex());
+    if (core_.graphics().hasDownload()) notify();
 }
 
 std::optional<Terminal::Download> Terminal::takeDownload() {
-    std::lock_guard lock(terminalMutex_);
-    return terminalGraphics_->takeDownload();
+    std::lock_guard lock(core_.mutex());
+    return core_.graphics().takeDownload();
 }
 
 bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
     if (mode == ConfirmCloseSurface::Never || finished()) return false;
     if (mode == ConfirmCloseSurface::Always) return true;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     bool atPrompt = false;
-    return !terminal_ ||
-           ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) != GHOSTTY_SUCCESS ||
+    return !core_.vt() ||
+           ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) != GHOSTTY_SUCCESS ||
            !atPrompt;
 }
 
 void Terminal::finish(std::wstring status, RecoveryAction recovery) {
     {
-        std::lock_guard lock(terminalMutex_);
+        std::lock_guard lock(core_.mutex());
         {
             std::lock_guard statusLock(statusMutex_);
             status_ = std::move(status);
@@ -648,25 +637,25 @@ std::optional<unsigned> Terminal::reportReady(std::string_view bytes, bool trace
 }
 
 void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
-    std::unique_lock lock(terminalMutex_);
+    std::unique_lock lock(core_.mutex());
 #ifdef STILL_SMOKE_TESTS
     if (outputFixture_) outputFixture_->append(view({bytes, size}));
 #endif
-    terminalGraphics_->write({terminal_, appliedSize_}, view({bytes, size}), lock);
+    core_.write(view({bytes, size}), lock);
     bytesSinceFrame_ += size;
-    const bool reporting = hasMode(terminal_, GHOSTTY_MODE_FOCUS_EVENT);
+    const bool reporting = hasMode(core_.vt(), GHOSTTY_MODE_FOCUS_EVENT);
     if (input_.setReporting(reporting)) sendFocusReport(true);
     reportColorSchemeLocked();
     wakeScrollbackCompressionLocked();
 }
 
 void Terminal::reportColorSchemeLocked() {
-    if (!hasMode(terminal_, GHOSTTY_MODE_REPORT_COLOR_SCHEME)) {
+    if (!hasMode(core_.vt(), GHOSTTY_MODE_REPORT_COLOR_SCHEME)) {
         lastColorScheme_.reset();
         return;
     }
     GhosttyColorScheme scheme{};
-    if (!colorScheme(terminal_, scheme) || lastColorScheme_ == scheme) return;
+    if (!colorScheme(core_.vt(), scheme) || lastColorScheme_ == scheme) return;
     if (!lastColorScheme_) {
         lastColorScheme_ = scheme;
         return;
@@ -680,20 +669,20 @@ void Terminal::reportColorSchemeLocked() {
 
 std::optional<GhosttyTerminalResizeWindowGrid> Terminal::takeWindowResizeRequest() {
     if (!config_.allowWindowResize) return {};
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     return std::exchange(windowResizeRequest_, std::nullopt);
 }
 
 Terminal::ProgramSummary Terminal::programSummary() {
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     return programs_.summary(done_);
 }
 
 std::wstring Terminal::title() {
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     if (readOnly()) return snapshots_.title();
     GhosttyString title{};
-    if (terminal_) ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_TITLE, &title);
+    if (core_.vt()) ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_TITLE, &title);
     auto result = widen(view(title).substr(0, 256));
     for (auto& character : result) if (character < L' ') character = L' ';
     if (profile_) return result.empty() ? profile_->name : result;
@@ -708,9 +697,9 @@ std::wstring Terminal::reportedDirectory() {
     if (readOnly()) return {};
     std::string pwd;
     {
-        std::lock_guard lock(terminalMutex_);
+        std::lock_guard lock(core_.mutex());
         GhosttyString value{};
-        if (terminal_) ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_PWD, &value);
+        if (core_.vt()) ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_PWD, &value);
         pwd = view(value);
     }
     return localDirectory(pwd);
@@ -743,19 +732,19 @@ std::wstring Terminal::status() {
 }
 
 void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcept {
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     config_.scrollOnInput = config.scrollOnInput;
-    if (terminal_) ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
+    if (core_.vt()) ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     bellEnabled_ = config.bell;
     if (!bellEnabled_) notices_.takeBell();
-    if (terminal_ && colorsChanged) applyTerminalColors(config);
+    if (core_.vt() && colorsChanged) applyTerminalColors(config);
 }
 
 void Terminal::applyTerminalColors(const TerminalPalette& colors, bool initial) noexcept {
     const auto set = [&](GhosttyTerminalOption option, uint32_t color, uint32_t previous) {
         if (!initial && color == previous) return;
         const auto value = rgb(color);
-        ghostty_terminal_set(terminal_, option, color == DefaultThemeColor ? nullptr : &value);
+        ghostty_terminal_set(core_.vt(), option, color == DefaultThemeColor ? nullptr : &value);
     };
     set(GHOSTTY_TERMINAL_OPT_COLOR_FOREGROUND, colors.foreground, terminalColors_.foreground);
     set(GHOSTTY_TERMINAL_OPT_COLOR_BACKGROUND, colors.background, terminalColors_.background);
@@ -765,7 +754,7 @@ void Terminal::applyTerminalColors(const TerminalPalette& colors, bool initial) 
         ghostty_color_palette_default(palette.data());
         for (size_t index = 0; index < colors.ansi.size(); ++index)
             if (colors.ansi[index] != DefaultThemeColor) palette[index] = rgb(colors.ansi[index]);
-        ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.data());
+        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.data());
     }
     const bool schemeChanged = colors.background != terminalColors_.background;
     themeRedraw_ |= !initial && colors != terminalColors_;
@@ -776,9 +765,9 @@ void Terminal::applyTerminalColors(const TerminalPalette& colors, bool initial) 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,
                           uint32_t baseCodepoint, unsigned repeat, GhosttyKeyEventWin32 win32, bool interactive) {
     if (!ready_ || done_) return PasteResult::Unavailable;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     TerminalInput::KeyBytes output;
-    const auto result = input_.key(terminal_, key, mods, action, text, baseCodepoint, repeat, win32, output);
+    const auto result = input_.key(core_.vt(), key, mods, action, text, baseCodepoint, repeat, win32, output);
     if (result != PasteResult::Queued || (output.single.empty() && output.repeated.empty())) return result;
     const auto queued = output.repeated.empty() ? send(output.single, output.priority)
                                                  : sendOwned(std::move(output.repeated), output.priority);
@@ -788,7 +777,7 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
 
 PasteResult Terminal::commitText(std::string_view text) {
     if (!ready_ || done_ || text.empty()) return PasteResult::Unavailable;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     const auto result = send(text);
     followInput(result, true);
     return result;
@@ -801,16 +790,16 @@ void Terminal::followInput(PasteResult result, bool interactive) {
     if (config_.scrollOnInput) {
         GhosttyTerminalScrollViewport bottom{};
         bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
-        ghostty_terminal_scroll_viewport(terminal_, bottom);
+        ghostty_terminal_scroll_viewport(core_.vt(), bottom);
     }
 }
 
 bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                      float x, float y, bool held) {
     if (!ready_ || done_ || (mods & GHOSTTY_MODS_SHIFT)) return false;
-    std::lock_guard lock(terminalMutex_);
-    if (!reportsMouse(terminal_)) return false;
-    if (auto bytes = input_.mouse(terminal_, appliedSize_, action, button, mods, x, y, held))
+    std::lock_guard lock(core_.mutex());
+    if (!reportsMouse(core_.vt())) return false;
+    if (auto bytes = input_.mouse(core_.vt(), core_.size(), action, button, mods, x, y, held))
         send(*bytes, action == GHOSTTY_MOUSE_ACTION_RELEASE ? InputPriority::Control : InputPriority::Normal,
              action == GHOSTTY_MOUSE_ACTION_MOTION);
     return true;
@@ -818,8 +807,8 @@ bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, Ghost
 
 bool Terminal::mouseReporting() {
     if (!ready_ || done_) return false;
-    std::lock_guard lock(terminalMutex_);
-    return reportsMouse(terminal_);
+    std::lock_guard lock(core_.mutex());
+    return reportsMouse(core_.vt());
 }
 
 void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool held, bool horizontal) {
@@ -828,10 +817,10 @@ void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool hel
     if (mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mods, x, y, held) || horizontal) return;
     bool alternateScroll = false;
     if (ready_ && !done_ && !(mods & GHOSTTY_MODS_SHIFT)) {
-        std::lock_guard lock(terminalMutex_);
+        std::lock_guard lock(core_.mutex());
         GhosttyTerminalScreen screen{};
-        alternateScroll = hasMode(terminal_, GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL) &&
-            ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
+        alternateScroll = hasMode(core_.vt(), GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL) &&
+            ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_ACTIVE_SCREEN, &screen) == GHOSTTY_SUCCESS &&
             screen == GHOSTTY_TERMINAL_SCREEN_ALTERNATE;
     }
     if (alternateScroll) {
@@ -843,7 +832,7 @@ void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool hel
 
 void Terminal::focus(bool focused) {
     if (!ready_ || done_) return;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     if (!input_.setFocus(focused)) return;
     if (!focused) clipboard_.blur([&] { sendClipboardRead({}); });
     if (input_.reportsFocus()) sendFocusReport(focused);
@@ -859,14 +848,14 @@ void Terminal::sendFocusReport(bool focused) {
 
 bool Terminal::applicationKeypad() {
     if (!ready_ || done_) return false;
-    std::lock_guard lock(terminalMutex_);
-    return hasMode(terminal_, GHOSTTY_MODE_KEYPAD_KEYS) &&
-           !hasMode(terminal_, GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK);
+    std::lock_guard lock(core_.mutex());
+    return hasMode(core_.vt(), GHOSTTY_MODE_KEYPAD_KEYS) &&
+           !hasMode(core_.vt(), GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK);
 }
 
 void Terminal::scroll(int direction, bool byPrompt) {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     GhosttyTerminalScrollViewport scroll{};
     if (byPrompt) {
         scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA_PROMPT;
@@ -875,26 +864,26 @@ void Terminal::scroll(int direction, bool byPrompt) {
         scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
         scroll.value.delta = direction;
     }
-    ghostty_terminal_scroll_viewport(terminal_, scroll);
+    ghostty_terminal_scroll_viewport(core_.vt(), scroll);
 }
 
 void Terminal::scrollPage(int direction) {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     GhosttyTerminalScrollbar range{};
-    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &range) != GHOSTTY_SUCCESS ||
+    if (ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBAR, &range) != GHOSTTY_SUCCESS ||
         range.total <= range.len) return;
     GhosttyTerminalScrollViewport scroll{};
     scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_DELTA;
     scroll.value.delta = static_cast<intptr_t>(range.len) * direction;
-    ghostty_terminal_scroll_viewport(terminal_, scroll);
+    ghostty_terminal_scroll_viewport(core_.vt(), scroll);
 }
 
 void Terminal::scrollTo(double fraction) {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     GhosttyTerminalScrollbar range{};
-    if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBAR, &range) != GHOSTTY_SUCCESS ||
+    if (ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBAR, &range) != GHOSTTY_SUCCESS ||
         range.total <= range.len) return;
     GhosttyTerminalScrollViewport scroll{};
     if (fraction >= 1) {
@@ -903,21 +892,21 @@ void Terminal::scrollTo(double fraction) {
         scroll.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_ROW;
         scroll.value.row = static_cast<uint64_t>(std::max(0., fraction) * (range.total - range.len) + .5);
     }
-    ghostty_terminal_scroll_viewport(terminal_, scroll);
+    ghostty_terminal_scroll_viewport(core_.vt(), scroll);
 }
 std::wstring Terminal::linkAt(int column, int row) {
     if (!ready_ || column < 0 || row < 0) return {};
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     return linkAtLocked(column, row);
 }
 
 std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
-    const int columns = appliedSize_.columns, rows = appliedSize_.rows;
+    const int columns = core_.size().columns, rows = core_.size().rows;
     if (column < 0 || column >= columns || row < 0 || row >= rows) return {};
     const auto index = static_cast<ptrdiff_t>(row) * columns + column;
     const auto cellCount = static_cast<ptrdiff_t>(rows) * columns;
     GhosttyGridRef ref{};
-    if (ghostty_terminal_grid_ref(terminal_, viewportPoint(column, row), &ref) != GHOSTTY_SUCCESS) return {};
+    if (ghostty_terminal_grid_ref(core_.vt(), viewportPoint(column, row), &ref) != GHOSTTY_SUCCESS) return {};
 
     const auto linkCell = [&](GhosttyGridRef& cell, int x, int y) {
         GhosttyCell raw{};
@@ -925,7 +914,7 @@ std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
         if (x > 0 && ghostty_grid_ref_cell(&cell, &raw) == GHOSTTY_SUCCESS &&
             ghostty_cell_get(raw, GHOSTTY_CELL_DATA_WIDE, &wide) == GHOSTTY_SUCCESS &&
             wide == GHOSTTY_CELL_WIDE_SPACER_TAIL)
-            ghostty_terminal_grid_ref(terminal_, viewportPoint(x - 1, y), &cell);
+            ghostty_terminal_grid_ref(core_.vt(), viewportPoint(x - 1, y), &cell);
     };
     auto linked = ref;
     linkCell(linked, column, row);
@@ -947,7 +936,7 @@ std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
                 for (auto next = at + step; next != limit; next += step) {
                     const int x = static_cast<int>(next % columns), y = static_cast<int>(next / columns);
                     GhosttyGridRef neighbor{};
-                    if (ghostty_terminal_grid_ref(terminal_, viewportPoint(x, y), &neighbor)
+                    if (ghostty_terminal_grid_ref(core_.vt(), viewportPoint(x, y), &neighbor)
                             != GHOSTTY_SUCCESS) break;
                     if (next / columns != at / columns) {
                         GhosttyRow line{};
@@ -972,7 +961,7 @@ std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
 
     // Screen coordinates let a soft-wrapped link extend past the viewport edge.
     GhosttyPoint point{GHOSTTY_POINT_TAG_SCREEN, {}};
-    if (ghostty_terminal_point_from_grid_ref(terminal_, &ref, point.tag, &point.value.coordinate)
+    if (ghostty_terminal_point_from_grid_ref(core_.vt(), &ref, point.tag, &point.value.coordinate)
             != GHOSTTY_SUCCESS) return {};
     const auto character = [&](const GhosttyGridRef& cell) -> wchar_t {
         uint32_t codepoint = 0;
@@ -985,20 +974,20 @@ std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
     const auto readNeighbor = [&](GhosttyPoint& cellPoint, int step) -> wchar_t {
         auto& [x, y] = cellPoint.value.coordinate;
         const int next = x + step;
-        if (next < 0 || next >= appliedSize_.columns) {
+        if (next < 0 || next >= core_.size().columns) {
             GhosttyGridRef edge{};
             GhosttyRow line{};
             bool wrapped = false;
             if ((step < 0 && y == 0) ||
-                ghostty_terminal_grid_ref(terminal_, cellPoint, &edge) != GHOSTTY_SUCCESS ||
+                ghostty_terminal_grid_ref(core_.vt(), cellPoint, &edge) != GHOSTTY_SUCCESS ||
                 ghostty_grid_ref_row(&edge, &line) != GHOSTTY_SUCCESS ||
                 ghostty_row_get(line, step < 0 ? GHOSTTY_ROW_DATA_WRAP_CONTINUATION : GHOSTTY_ROW_DATA_WRAP,
                                &wrapped) != GHOSTTY_SUCCESS || !wrapped) return 0;
-            x = step < 0 ? appliedSize_.columns - 1 : 0;
+            x = step < 0 ? core_.size().columns - 1 : 0;
             y = step < 0 ? y - 1 : y + 1;
         } else x = static_cast<uint16_t>(next);
         GhosttyGridRef neighbor{};
-        if (ghostty_terminal_grid_ref(terminal_, cellPoint, &neighbor) != GHOSTTY_SUCCESS) return 0;
+        if (ghostty_terminal_grid_ref(core_.vt(), cellPoint, &neighbor) != GHOSTTY_SUCCESS) return 0;
         return character(neighbor);
     };
 
@@ -1042,100 +1031,99 @@ std::wstring Terminal::linkAtLocked(int column, int row, LinkRange* range) {
 
 void Terminal::select(int x, int y, bool begin, bool word, int scrollDirection, bool line, bool rectangle) {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
-    selection_.select(terminal_, appliedSize_, x, y, begin, word, scrollDirection, line, rectangle);
+    std::lock_guard lock(core_.mutex());
+    core_.selection().select(core_.vt(), core_.size(), x, y, begin, word, scrollDirection, line, rectangle);
 }
 
 void Terminal::selectAll() {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
-    selection_.selectAll(terminal_);
+    std::lock_guard lock(core_.mutex());
+    core_.selection().selectAll(core_.vt());
 }
 
 bool Terminal::trackCommandOutput(POINT cell) {
     if (!ready_) return false;
-    std::lock_guard lock(terminalMutex_);
-    return selection_.track(terminal_, appliedSize_, cell);
+    std::lock_guard lock(core_.mutex());
+    return core_.selection().track(core_.vt(), core_.size(), cell);
 }
 
 std::string Terminal::exportOutput(OutputRange range, GhosttyFormatterFormat format) {
     if (!ready_) return {};
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     GhosttySelection selection{};
     switch (range) {
     case OutputRange::Viewport:
-        if (ghostty_terminal_grid_ref(terminal_, viewportPoint(0, 0), &selection.start) != GHOSTTY_SUCCESS ||
-            ghostty_terminal_grid_ref(terminal_, viewportPoint(appliedSize_.columns - 1, appliedSize_.rows - 1),
+        if (ghostty_terminal_grid_ref(core_.vt(), viewportPoint(0, 0), &selection.start) != GHOSTTY_SUCCESS ||
+            ghostty_terminal_grid_ref(core_.vt(), viewportPoint(core_.size().columns - 1, core_.size().rows - 1),
                                       &selection.end) != GHOSTTY_SUCCESS) return {};
         break;
     case OutputRange::Selection:
-        if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return {};
+        if (ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS) return {};
         break;
     case OutputRange::History:
-        if (ghostty_terminal_select_all(terminal_, &selection) != GHOSTTY_SUCCESS) return {};
+        if (ghostty_terminal_select_all(core_.vt(), &selection) != GHOSTTY_SUCCESS) return {};
         break;
     }
-    return formatOutput(terminal_, selection, format);
+    return formatOutput(core_.vt(), selection, format);
 }
 
 void Terminal::endSelectionGesture() {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
-    selection_.end(terminal_);
+    std::lock_guard lock(core_.mutex());
+    core_.selection().end(core_.vt());
 }
 
 void Terminal::clearSearch() {
     if (!ready_) return;
-    std::lock_guard lock(terminalMutex_);
-    selection_.clearMatch(terminal_);
-    search_.clear();
+    std::lock_guard lock(core_.mutex());
+    core_.clearSearch();
 }
 
 void Terminal::clearScreen() {
     if (!ready_ || readOnly()) return;
-    std::lock_guard lock(terminalMutex_);
-    terminalGraphics_->requestClear({terminal_, appliedSize_});
+    std::lock_guard lock(core_.mutex());
+    core_.graphics().requestClear(core_.surface());
 }
 
 void Terminal::clearScreenLocked() {
-    selection_.clear(terminal_);
-    terminalGraphics_->clearScreen(terminal_);
+    core_.selection().clear(core_.vt());
+    core_.graphics().clearScreen(core_.vt());
     constexpr std::string_view erase = "\x1b[H\x1b[2J";
-    ghostty_terminal_vt_write(terminal_, reinterpret_cast<const uint8_t*>(erase.data()), erase.size());
+    ghostty_terminal_vt_write(core_.vt(), reinterpret_cast<const uint8_t*>(erase.data()), erase.size());
     GhosttyTerminalScrollViewport bottom{};
     bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;
-    ghostty_terminal_scroll_viewport(terminal_, bottom);
+    ghostty_terminal_scroll_viewport(core_.vt(), bottom);
 }
 
 bool Terminal::hasSelection() {
     if (!ready_) return false;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     GhosttySelection selection{};
-    return ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
+    return ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SELECTION, &selection) == GHOSTTY_SUCCESS;
 }
 
 std::wstring Terminal::copy(std::string* html, bool commandOutput) {
     if (html) html->clear();
     if (!ready_) return {};
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     GhosttySelection selection{};
     if (commandOutput) {
-        if (!selection_.command(terminal_, selection)) return {};
-    } else if (ghostty_terminal_get(terminal_, GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS)
+        if (!core_.selection().command(core_.vt(), selection)) return {};
+    } else if (ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_SELECTION, &selection) != GHOSTTY_SUCCESS)
         return {};
-    auto text = widen(formatOutput(terminal_, selection, GHOSTTY_FORMATTER_FORMAT_PLAIN));
+    auto text = widen(formatOutput(core_.vt(), selection, GHOSTTY_FORMATTER_FORMAT_PLAIN));
     if (html && !text.empty()) {
-        *html = formatOutput(terminal_, selection, GHOSTTY_FORMATTER_FORMAT_HTML);
-        inlineHtmlPalette(terminal_, *html);
+        *html = formatOutput(core_.vt(), selection, GHOSTTY_FORMATTER_FORMAT_HTML);
+        inlineHtmlPalette(core_.vt(), *html);
     }
     return text;
 }
 
 bool Terminal::usesKittyPasteEvents() {
     if (!ready_ || done_) return false;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     return input_.focused() && clipboardReadPolicy() != ClipboardPolicy::Deny &&
-           hasMode(terminal_, GHOSTTY_MODE_KITTY_PASTE_EVENTS);
+           hasMode(core_.vt(), GHOSTTY_MODE_KITTY_PASTE_EVENTS);
 }
 
 PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboard) {
@@ -1143,9 +1131,9 @@ PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboar
     if (clipboard.result == still::ClipboardRead::Success ||
         clipboard.result == still::ClipboardRead::Image ||
         clipboard.result == still::ClipboardRead::TooLarge) {
-        std::lock_guard lock(terminalMutex_);
+        std::lock_guard lock(core_.mutex());
         if (input_.focused() && clipboardReadPolicy() != ClipboardPolicy::Deny &&
-            hasMode(terminal_, GHOSTTY_MODE_KITTY_PASTE_EVENTS)) {
+            hasMode(core_.vt(), GHOSTTY_MODE_KITTY_PASTE_EVENTS)) {
             if (clipboard.sequence != GetClipboardSequenceNumber()) return PasteResult::ClipboardUnavailable;
             KittyPaste snapshot{narrow(clipboard.text), {}, clipboard.sequence};
             if (snapshot.text.size() > still::KittyClipboardPayloadLimit) snapshot.text.clear();
@@ -1217,7 +1205,7 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
         }
         bytes.erase(output, bytes.end());
     }
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     auto mime = vtString("text/plain");
     GhosttyPaste paste{};
     paste.size = sizeof(paste);
@@ -1235,7 +1223,7 @@ PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
 
 PasteResult Terminal::encodePaste(const GhosttyPaste& paste) {
     std::string encoded;
-    const auto result = input_.paste(terminal_, paste, encoded);
+    const auto result = input_.paste(core_.vt(), paste, encoded);
     if (result != PasteResult::Queued) return result;
     const auto queued = queueInput(std::move(encoded), InputPriority::Bulk);
     followInput(queued);
@@ -1250,12 +1238,12 @@ std::optional<std::wstring> Terminal::find(std::wstring_view text, bool backward
     }
     auto query = narrow(text);
     {
-        std::lock_guard lock(terminalMutex_);
-        if (!search_.start(terminal_, selection_, std::move(query), backward)) return L"Search unavailable";
+        std::lock_guard lock(core_.mutex());
+        if (!core_.startSearch(std::move(query), backward)) return L"Search unavailable";
     }
     return advanceSearch();
 }
 
 std::optional<std::wstring> Terminal::advanceSearch() {
-    return search_.advance(terminal_, terminalMutex_, selection_);
+    return core_.advanceSearch();
 }

@@ -107,8 +107,8 @@ void Terminal::start() {
             inputQueue_.stop();
             // Run's local process, console and pipe owners are gone before the GUI may join.
             {
-                std::lock_guard lock(terminalMutex_);
-                terminalGraphics_->endOutput({terminal_, appliedSize_});
+                std::lock_guard lock(core_.mutex());
+                core_.endOutput();
                 done_ = true;
             }
             notify();
@@ -253,7 +253,7 @@ void Terminal::run() {
     Win32Handle inputRead, inputWrite, outputRead, outputWrite, job, process, mainThread;
     Size initialSize;
     {
-        std::lock_guard lock(terminalMutex_);
+        std::lock_guard lock(core_.mutex());
         initialSize = desiredSize_;
     }
     COORD size{static_cast<SHORT>(initialSize.columns), static_cast<SHORT>(initialSize.rows)};
@@ -471,41 +471,21 @@ void Terminal::run() {
     }
     if (started) try {
         {
-            std::lock_guard lock(terminalMutex_);
+            std::lock_guard lock(core_.mutex());
             std::lock_guard statusLock(statusMutex_);
             status_.clear();
         }
         notify();
         HANDLE events[]{process.get(), control_};
         constexpr DWORD compressionStepInterval = 250;
-        constexpr DWORD compressionIdleInterval = 1500;
-        compressionScheduled_ = config_.scrollbackCompression;
-        ULONGLONG compressionIdleSince = 0;
+        core_.startCompression(config_.scrollbackCompression);
         while (!stopping_ && !ioFailed_) {
             const auto result = WaitForMultipleObjects(2, events, FALSE,
-                compressionScheduled_ ? compressionStepInterval : INFINITE);
+                core_.compressionScheduled() ? compressionStepInterval : INFINITE);
             if (result == WAIT_TIMEOUT) {
-                std::unique_lock lock(terminalMutex_, std::try_to_lock);
+                std::unique_lock lock(core_.mutex(), std::try_to_lock);
                 if (!lock || stopping_ || snapshotBlocked_) continue;
-                uint64_t activity = 0;
-                if (ghostty_terminal_compression_activity(terminal_, &activity) != GHOSTTY_SUCCESS) {
-                    compressionUnavailable_ = true;
-                    compressionScheduled_ = false;
-                    continue;
-                }
-                const auto now = GetTickCount64();
-                if (compressionActivity_ != activity) {
-                    compressionActivity_ = activity;
-                    compressionIdleSince = now;
-                } else if (now - compressionIdleSince >= compressionIdleInterval) {
-                    GhosttyTerminalCompressionResult step{};
-                    const auto compressed = ghostty_terminal_compress(terminal_,
-                        GHOSTTY_TERMINAL_COMPRESSION_MODE_INCREMENTAL, &step);
-                    compressionUnavailable_ = compressed != GHOSTTY_SUCCESS ||
-                        step == GHOSTTY_TERMINAL_COMPRESSION_RESULT_UNSUPPORTED;
-                    if (compressionUnavailable_ || step == GHOSTTY_TERMINAL_COMPRESSION_RESULT_COMPLETE)
-                        compressionScheduled_ = false;
-                }
+                core_.compress();
                 continue;
             }
             if (result == WAIT_FAILED) {
@@ -565,25 +545,16 @@ void Terminal::run() {
 }
 
 void Terminal::wakeScrollbackCompressionLocked() {
-    if (!config_.scrollbackCompression || compressionUnavailable_ || compressionScheduled_ || done_) return;
-    uint64_t activity = 0;
-    if (ghostty_terminal_compression_activity(terminal_, &activity) != GHOSTTY_SUCCESS ||
-        compressionActivity_ == activity) return;
-    compressionScheduled_ = true;
-    SetEvent(control_);
+    if (config_.scrollbackCompression && !done_ && core_.scheduleCompression()) SetEvent(control_);
 }
 
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
     if (!ready_ || stopping_ || (done_ && !readOnly()) || !columns || !rows || !width || !height) return;
-    std::lock_guard lock(terminalMutex_);
+    std::lock_guard lock(core_.mutex());
     const Size next{columns, rows, width, height};
     if (readOnly()) {
         desiredSize_ = next;
-        if (snapshotLoading() || appliedSize_ == next) return;
-        if (ghostty_terminal_resize(terminal_, columns, rows, width, height) == GHOSTTY_SUCCESS) {
-            appliedSize_ = next;
-            ++gridGeneration_;
-        }
+        if (!snapshotLoading()) core_.resize(next);
         return;
     }
     if (desiredSize_ == next && !resizeFailed_) return;
@@ -593,12 +564,9 @@ void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t 
 }
 
 bool Terminal::resizeGrid(Size size) {
-    std::lock_guard lock(terminalMutex_);
-    if (appliedSize_ == size) return true;
-    if (ghostty_terminal_resize(terminal_, size.columns, size.rows, size.width, size.height) != GHOSTTY_SUCCESS)
-        return false;
-    appliedSize_ = size;
-    ++gridGeneration_;
+    std::lock_guard lock(core_.mutex());
+    if (core_.size() == size) return true;
+    if (!core_.resize(size)) return false;
     wakeScrollbackCompressionLocked();
     return true;
 }
@@ -608,7 +576,7 @@ void Terminal::updateSize(COORD& signalled, HPCON console) {
         Size requested;
         uint64_t generation;
         {
-            std::lock_guard lock(terminalMutex_);
+            std::lock_guard lock(core_.mutex());
             requested = desiredSize_;
             generation = resizeGeneration_;
         }
@@ -639,7 +607,7 @@ void Terminal::updateSize(COORD& signalled, HPCON console) {
             return;
         }
         {
-            std::lock_guard lock(terminalMutex_);
+            std::lock_guard lock(core_.mutex());
             if (generation != resizeGeneration_) return; // The newer request already woke the worker.
         }
         if (attempt < 2) Sleep(50);

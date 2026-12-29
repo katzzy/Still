@@ -28,7 +28,7 @@ struct TerminalTestAccess {
     }
     static uint64_t historyRows(Terminal& terminal) {
         uint64_t rows = 0;
-        ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
+        ghostty_terminal_get(terminal.core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
         return rows;
     }
     static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
@@ -83,9 +83,9 @@ struct TerminalTestAccess {
         return terminal.resizeGrid({columns, rows, width, height});
     }
     static bool atPrompt(Terminal& terminal) {
-        std::lock_guard lock(terminal.terminalMutex_);
+        std::lock_guard lock(terminal.core_.mutex());
         bool atPrompt = false;
-        return ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) ==
+        return ghostty_terminal_get(terminal.core_.vt(), GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) ==
             GHOSTTY_SUCCESS && atPrompt;
     }
 };
