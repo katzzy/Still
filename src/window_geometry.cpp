@@ -119,6 +119,10 @@ void Window::layoutPane(Pane& pane, RECT area) {
         if (sizingWindow_ || width <= 0 || height <= 0) return;
         const auto columns = std::clamp((width - horizontalTextPadding()) / graphics_.cellWidth(), 1, 1000);
         const auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
+        const Pane::Grid grid{columns, rows, graphics_.cellWidth(), graphics_.cellHeight()};
+        if (input_.dividerDrag_ && pane.grid == grid && !pane.terminal->resizeFailed()) return;
+        pane.grid = grid;
+        pane.needsSnapshot = true;
         pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
                               graphics_.cellWidth(), graphics_.cellHeight());
         return;
@@ -155,9 +159,10 @@ ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
 }
 
 void Window::layoutChrome(int width) {
+    headerDirty_ = true;
     int labelWidth = 0;
     if (sessions_.tabs_.size() == 1) {
-        const auto title = tabLabel(sessions_.tabs_[sessions_.active_]);
+        const auto& title = tabLabel(sessions_.tabs_[sessions_.active_]);
         labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
     }
     chrome_ = layoutHeader(width, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);

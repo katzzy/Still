@@ -1163,7 +1163,8 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
         effectiveSettings &= std::wstring_view(overrideText) == L"#876543";
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
-        effectiveSettings &= GetWindowTextLengthW(GetDlgItem(dialog, 205)) == 0;
+        effectiveSettings &= GetDlgItem(dialog, 205) == overrideEdit && GetDlgItem(dialog, 117) == role &&
+                             GetWindowTextLengthW(overrideEdit) == 0;
         const auto navigation = GetDlgItem(dialog, 100);
         SendMessageW(navigation, LB_SETCURSEL, 1, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
@@ -1543,6 +1544,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         if (!require(testScrollRendering(window.graphics_), "Scroll reuse and redraw match direct pixels"))
             return false;
+        if (!require(GraphicsTestAccess::labelCache(window.graphics_),
+                     "UI layouts distinguish width and alignment, retain hot labels and reset with fonts")) return false;
         if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))
             return false;
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
@@ -2268,7 +2271,24 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                            rgb(plus) == (contrast ? highlight : ChromePalette(window.config_, false).hover) &&
                            rgb(close) == (contrast ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
                 };
-                const bool ok = draw(false, false) && draw(true, false) && draw(true, true);
+                const auto cachedHeader = [&](bool contrast) {
+                    window.palette_ = ChromePalette(window.config_, contrast);
+                    window.input_.hover_ = {-1, -1};
+                    window.input_.captionPressed_ = window.input_.captionHot_ = -1;
+                    window.headerDirty_ = true;
+                    if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.paintHeader(client.right);
+                    const auto expected = GraphicsTestAccess::readFrame(window.graphics_);
+                    for (int i = 0; i < 2; ++i) {
+                        if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                        window.compositeHeader(client.right);
+                        if (expected.empty() || expected != GraphicsTestAccess::readFrame(window.graphics_)) return false;
+                    }
+                    return true;
+                };
+                const bool ok = draw(false, false) && draw(true, false) && draw(true, true) &&
+                                cachedHeader(false) && cachedHeader(true);
+                window.headerDirty_ = true;
                 window.palette_ = ChromePalette(window.config_, savedContrast);
                 window.input_.hover_ = savedHover;
                 window.input_.captionHot_ = savedHot;
@@ -2380,6 +2400,65 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
+        const auto testUiInvalidation = [&] {
+            if (window.framePending_) window.finishOutputFrame();
+            const auto plus = window.chrome_.plus;
+            const POINT inside{plus.left + 2, plus.top + 2};
+            window.move(inside);
+            window.paneFrame(*root.first);
+            window.paneFrame(*root.second);
+            const auto before = window.uiCounters_;
+            for (int i = 0; i < 100; ++i) window.move({inside.x + i % 4, inside.y});
+            const auto redundant = window.uiCounters_.redraws - before.redraws;
+            window.move({-1, -1});
+            window.paneFrame(*root.first);
+            window.paneFrame(*root.second);
+            const auto hoverSnapshots = window.uiCounters_.snapshots - before.snapshots;
+            if (redundant || hoverSnapshots || window.uiCounters_.redraws != before.redraws + 1) return false;
+            TerminalTestAccess::output(*root.second->terminal, "\x1b[H#");
+            SendMessageW(hwnd, SessionUpdate, root.second->terminal->id(), 0);
+            if (window.framePending_) window.finishOutputFrame();
+            window.paneFrame(*root.first);
+            const auto& refreshed = window.paneFrame(*root.second);
+            if (refreshed.rows.empty() || refreshed.rows.front().empty() ||
+                refreshed.rows.front().front().text != L"#") return false;
+            const auto captures = window.uiCounters_.snapshots - before.snapshots;
+            if (const auto path = environment(L"STILL_TEST_UI_METRICS"); !path.empty()) {
+                std::ofstream out{std::filesystem::path(path)};
+                out << "metric,value\nsame_target_redraws," << redundant << "\nhover_snapshots," << hoverSnapshots
+                    << "\none_changed_pane_snapshots," << captures << '\n';
+                // Isolate snapshot preparation from Present, shell scheduling and live output.
+                std::array<std::unique_ptr<Pane>, 4> panes;
+                for (auto& pane : panes) {
+                    pane = window.pane({}, Shell::Cmd);
+                    if (!pane->terminal->valid() || window.paneFrame(*pane).rows.empty()) return false;
+                }
+                const auto cycles = [&](bool all) -> ULONG64 {
+                    ULONG64 start{}, end{};
+                    if (!QueryThreadCycleTime(GetCurrentThread(), &start)) return 0;
+                    for (int iteration = 0; iteration < 200; ++iteration) {
+                        TerminalTestAccess::output(*panes.front()->terminal, iteration % 2 ? "\rA" : "\rB");
+                        for (auto& pane : panes) {
+                            pane->needsSnapshot = all || pane == panes.front();
+                            window.paneFrame(*pane);
+                        }
+                    }
+                    return QueryThreadCycleTime(GetCurrentThread(), &end) ? (end - start) / 200 : 0;
+                };
+                std::array<ULONG64, 7> full{}, selective{};
+                for (size_t i = 0; i < full.size(); ++i) {
+                    full[i] = cycles(true);
+                    selective[i] = cycles(false);
+                }
+                std::ranges::sort(full);
+                std::ranges::sort(selective);
+                out << "all_four_snapshot_cycles," << full[3] << "\nselective_snapshot_cycles," << selective[3] << '\n';
+                if (!out || !full[3] || !selective[3]) return false;
+            }
+            return captures == 1;
+        };
+        if (!require(testUiInvalidation(), "Same-target moves skip redraws and only changed panes capture frames"))
+            return false;
         const auto testPaneNotifications = [&] {
             const auto sendNotice = [&](Pane& pane, std::string_view sequence) {
                 TerminalTestAccess::output(*pane.terminal, sequence);
@@ -2470,11 +2549,28 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         mouse(WM_LBUTTONDOWN, root.divider);
         if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
         const auto oldDivider = root.divider.left;
+        const auto beforeDrag = window.uiCounters_;
         auto movedDivider = root.divider;
+        for (int i = 1; i <= 39; ++i) {
+            auto intermediate = root.divider;
+            OffsetRect(&intermediate, window.scale(i), 0);
+            mouse(WM_MOUSEMOVE, intermediate);
+        }
         OffsetRect(&movedDivider, window.scale(40), 0);
         mouse(WM_MOUSEMOVE, movedDivider);
-        if (!require(root.divider.left > oldDivider && root.first->area.right == root.divider.left,
-                     "Dragging a split updates the divider and pane bounds together")) return false;
+        SendMessageW(hwnd, WM_PAINT, 0, 0);
+        const auto dragLayouts = window.uiCounters_.dividerLayouts - beforeDrag.dividerLayouts;
+        if (const auto path = environment(L"STILL_TEST_UI_METRICS"); !path.empty())
+            std::ofstream(std::filesystem::path(path), std::ios::app) << "layouts_for_40_moves," << dragLayouts << '\n';
+        if (!require(root.divider.left > oldDivider && root.first->area.right == root.divider.left &&
+                     dragLayouts == 1, "One paint applies the latest split position and both pane bounds")) return false;
+        const auto painted = root.divider.left;
+        OffsetRect(&movedDivider, -window.scale(25), 0);
+        mouse(WM_MOUSEMOVE, movedDivider);
+        mouse(WM_LBUTTONUP, movedDivider);
+        if (!require(root.divider.left < painted && root.first->area.right == root.divider.left &&
+                     !window.dividerPending_, "Release flushes a pending divider move before the next paint")) return false;
+        mouse(WM_LBUTTONDOWN, root.divider);
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
         if (!require(canceled() && window.focus() == window.sessions_.tabs_[0].root.get() &&

@@ -330,6 +330,8 @@ void Graphics::drawPreview(HDC dc, RECT area, int inset, uint32_t background, ui
 }
 
 void Graphics::clearFontCaches() noexcept {
+    header_.Reset();
+    labels_.clear();
     glyphIndex_.clear();
     glyphs_.clear();
     shapingCache_.clear();
@@ -338,6 +340,7 @@ void Graphics::clearFontCaches() noexcept {
 }
 
 void Graphics::resetDevice() {
+    header_.Reset();
     textAtlas_.reset();
     paneSurfaces_.clear();
     imageBitmaps_.clear();
@@ -442,6 +445,32 @@ bool Graphics::end(LONGLONG* presentStart) {
 }
 
 void Graphics::color(uint32_t value) { brush_->SetColor(D2D1::ColorF(value)); }
+// A single opaque strip per window. A cache hit composites without switching targets.
+bool Graphics::beginHeader(UINT width, UINT height, bool dirty) {
+    if (header_) {
+        const auto size = header_->GetPixelSize();
+        if (size.width != width || size.height != height) header_.Reset();
+    }
+    if (!header_) {
+        constexpr UINT MaxPixels = 1024 * 1024;
+        if (!height || width > MaxPixels / height) return true;
+        const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+        if (FAILED(context_->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0, &props, &header_))) return true;
+    } else if (!dirty) {
+        context_->DrawBitmap(header_.Get());
+        return false;
+    }
+    context_->SetTarget(header_.Get());
+    return true;
+}
+
+void Graphics::endHeader() {
+    if (!header_) return;
+    context_->SetTarget(target_.Get());
+    context_->DrawBitmap(header_.Get());
+}
+
 void Graphics::fill(D2D1_RECT_F rectangle, uint32_t value) {
     color(value);
     context_->FillRectangle(rectangle, brush_.Get());
@@ -462,21 +491,48 @@ void Graphics::line(float x, float y, float x2, float y2, uint32_t value, float 
     color(value);
     context_->DrawLine(D2D1::Point2F(x, y), D2D1::Point2F(x2, y2), brush_.Get(), width);
 }
+IDWriteTextLayout* Graphics::labelLayout(std::wstring_view value, float width, float height, bool centered) {
+    constexpr size_t MaxLabels = 128, MaxLength = 256;
+    if (!ui_ || value.empty() || value.size() > MaxLength) return nullptr;
+    for (auto it = labels_.begin(); it != labels_.end(); ++it) {
+        if (it->width == width && it->height == height && it->centered == centered && it->text == value) {
+            labels_.splice(labels_.begin(), labels_, it);
+            return labels_.front().layout.Get();
+        }
+    }
+    ComPtr<IDWriteTextLayout> layout;
+    if (FAILED(write_->CreateTextLayout(value.data(), static_cast<UINT32>(value.size()), ui_.Get(),
+                                        width, height, &layout))) return nullptr;
+    if (centered && FAILED(layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER))) return nullptr;
+    labels_.push_front({std::wstring(value), width, height, centered, std::move(layout)});
+    if (labels_.size() > MaxLabels) labels_.pop_back();
+    return labels_.front().layout.Get();
+}
+
 void Graphics::label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t ink, bool centered) {
     if (value.empty() || rectangle.right <= rectangle.left || rectangle.bottom <= rectangle.top) return;
     color(ink);
+    const auto options = D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT;
+    if (auto* layout = labelLayout(value, rectangle.right - rectangle.left, rectangle.bottom - rectangle.top, centered)) {
+        context_->DrawTextLayout({rectangle.left, rectangle.top}, layout, brush_.Get(), options);
+        return;
+    }
     if (centered) ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-    context_->DrawText(value.data(), static_cast<UINT32>(value.size()), ui_.Get(), rectangle, brush_.Get(),
-                       D2D1_DRAW_TEXT_OPTIONS_CLIP | D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+    context_->DrawText(value.data(), static_cast<UINT32>(value.size()), ui_.Get(), rectangle, brush_.Get(), options);
     if (centered) ui_->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
 }
-int Graphics::labelWidth(std::wstring_view value) const {
-    ComPtr<IDWriteTextLayout> layout;
+
+int Graphics::labelWidth(std::wstring_view value) {
+    if (!ui_ || value.empty()) return 0;
+    auto* layout = labelLayout(value, 32768.f, 1024.f, false);
+    ComPtr<IDWriteTextLayout> transient;
+    if (!layout) {
+        if (FAILED(write_->CreateTextLayout(value.data(), static_cast<UINT32>(value.size()), ui_.Get(),
+                                            32768.f, 1024.f, &transient))) return 0;
+        layout = transient.Get();
+    }
     DWRITE_TEXT_METRICS metrics{};
-    if (!ui_ || value.empty() ||
-        FAILED(write_->CreateTextLayout(value.data(), static_cast<UINT32>(value.size()), ui_.Get(),
-                                        32768.f, 1024.f, &layout)) || FAILED(layout->GetMetrics(&metrics))) return 0;
-    return static_cast<int>(std::ceil(metrics.width));
+    return SUCCEEDED(layout->GetMetrics(&metrics)) ? static_cast<int>(std::ceil(metrics.width)) : 0;
 }
 void Graphics::clip(D2D1_RECT_F rect) { context_->PushAxisAlignedClip(rect, D2D1_ANTIALIAS_MODE_ALIASED); }
 void Graphics::unclip() { context_->PopAxisAlignedClip(); }

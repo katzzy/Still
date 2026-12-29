@@ -1,6 +1,7 @@
 #include "window.h"
 #include "updates.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -18,6 +19,24 @@ std::wstring progressStatus(TerminalProgress progress) {
 }
 }
 
+const Frame& Window::paneFrame(Pane& pane) {
+    const auto hover = linkHoverCell(pane);
+    const auto& previous = pane.snapshotHover;
+    const bool changed = hover.has_value() != previous.has_value() ||
+                         (hover && previous && (hover->x != previous->x || hover->y != previous->y));
+    // frameDelay returns 1 for an expired retry, synchronized-output hold or animation.
+    if (!pane.needsSnapshot && !changed && pane.terminal->frameDelay() != 1)
+        return pane.terminal->publishedFrame();
+
+    // A deferred producer can write again without posting until finishOutputFrame.
+    pane.needsSnapshot = framePending_ && pane.needsSnapshot;
+    pane.snapshotHover = hover;
+#ifdef STILL_WINDOW_TESTS
+    ++uiCounters_.snapshots;
+#endif
+    return pane.terminal->frame(hover);
+}
+
 void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame) {
     if (!pane.terminal) {
         paintPane(*pane.first, backgroundPane, backgroundFrame);
@@ -28,7 +47,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
     }
     if (pane.terminal->valid()) {
         const auto& frame = &pane == backgroundPane && backgroundFrame ? *backgroundFrame :
-            pane.terminal->frame(linkHoverCell(pane));
+            paneFrame(pane);
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
@@ -154,7 +173,8 @@ void Window::graphicsFailure() {
     scheduleFrameDeadline(delay);
 }
 
-std::wstring Window::tabLabel(const Tab& tab) const {
+const std::wstring& Window::tabLabel(const Tab& tab) const {
+    if (!tab.labelDirty) return tab.label;
     bool encoding = false;
     visitLeaves(*tab.root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
     if (encoding) return tab.label;
@@ -169,8 +189,27 @@ std::wstring Window::tabLabel(const Tab& tab) const {
         }
     });
     auto title = source->title();
+    tab.labelDirty = false;
     tab.label = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
     return tab.label;
+}
+
+void Window::compositeHeader(int width) {
+    // Interactive and animated states never overwrite the stationary header.
+    if (sizingWindow_ || input_.captionHot_ >= 0 || input_.captionPressed_ >= 0 ||
+        (input_.hover_.y >= 0 && input_.hover_.y < header()) ||
+        std::ranges::any_of(sessions_.tabs_, [](const Tab& tab) {
+            return tab.progress.state == TerminalProgress::Indeterminate;
+        })) {
+        paintHeader(width);
+        return;
+    }
+    const bool update = !availableUpdate().empty();
+    if (!graphics_.beginHeader(width, header(), headerDirty_ || headerUpdate_ != update)) return;
+    headerDirty_ = false;
+    paintHeader(width);
+    graphics_.endHeader();
+    headerUpdate_ = update;
 }
 
 void Window::paintHeader(int width) {
@@ -226,6 +265,8 @@ void Window::paintHeader(int width) {
             rect.left += scale(10);
         }
         graphics_.label(tabLabel(tab), rect, tabText);
+        // An encoding session can temporarily supply its previous label.
+        if (tab.labelDirty) headerDirty_ = true;
         paintTabProgress(geometry.hit, tab.progress, now);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             const bool closeHovered = PtInRect(&geometry.close, input_.hover_) != FALSE;
@@ -298,11 +339,9 @@ void Window::paint(HDC dc) {
     GetClientRect(window_, &client);
     if (IsRectEmpty(&client)) return;
     const auto paintFallback = [&] {
-        HBRUSH brush = CreateSolidBrush(winColor(palette_.panel));
-        if (brush) {
-            FillRect(dc, &client, brush);
-            DeleteObject(brush);
-        }
+        const auto previous = SetDCBrushColor(dc, winColor(palette_.panel));
+        FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        SetDCBrushColor(dc, previous);
         if (graphicsFailures_ >= 3) {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, winColor(palette_.ink));
@@ -325,7 +364,7 @@ void Window::paint(HDC dc) {
     BenchmarkPaint timing;
     if (trace) timing.snapshotStart = benchmarkTick();
     const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
-        ? &backgroundPane->terminal->frame(linkHoverCell(*backgroundPane)) : nullptr;
+        ? &paneFrame(*backgroundPane) : nullptr;
     const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
     if (benchmarking) timing.drawStart = benchmarkTick();
     if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
@@ -333,7 +372,7 @@ void Window::paint(HDC dc) {
         paintFallback();
         return;
     }
-    paintHeader(client.right);
+    compositeHeader(client.right);
     if (searching()) {
         const auto& palette = palette_;
         const float corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
@@ -373,12 +412,22 @@ void Window::paint(HDC dc) {
     graphicsRetryAt_ = 0;
     scheduleFrameDeadline(frameDelay_);
     if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, timing);
-    queueAccessibility();
 }
 
-void Window::redraw() {
+void Window::redrawPane(Pane& pane) {
+    pane.needsSnapshot = true;
+    redraw(Refresh::ChangedPanes);
+}
+
+void Window::redraw(Refresh refresh) {
+#ifdef STILL_WINDOW_TESTS
+    ++uiCounters_.redraws;
+#endif
+    if (refresh == Refresh::All) headerDirty_ = true;
+    if (refresh == Refresh::All && !sessions_.tabs_.empty())
+        visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) { pane.needsSnapshot = true; });
     InvalidateRect(window_, nullptr, FALSE);
-    queueAccessibility();
+    if (refresh != Refresh::Visual) queueAccessibility();
 }
 
 void Window::queueAccessibility() {

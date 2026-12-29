@@ -43,6 +43,19 @@ struct GraphicsTestAccess {
         const auto pane = graphics.paneSurfaces_.find(session);
         return pane != graphics.paneSurfaces_.end() && pane->second.valid;
     }
+    static bool labelCache(Graphics& graphics) {
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> hot = graphics.labelLayout(L"Hot", 120, 24, false);
+        if (!hot || graphics.labelLayout(L"Hot", 120, 24, true) == hot.Get() ||
+            graphics.labelLayout(L"Hot", 100, 24, false) == hot.Get()) return false;
+        for (int i = 0; i < 150; ++i) {
+            if (!graphics.labelWidth(std::to_wstring(i)) ||
+                graphics.labelLayout(L"Hot", 120, 24, false) != hot.Get()) return false;
+        }
+        if (graphics.labels_.size() != 128) return false;
+        graphics.clearFontCaches();
+        return graphics.labels_.empty();
+    }
+
     static bool lru(Graphics& graphics) {
         Cell hot{L"A"}, cold{L"B"};
         const auto hotLayout = graphics.glyph(hot), coldLayout = graphics.glyph(cold);
@@ -815,7 +828,10 @@ void Window::advanceTerminalSnapshots() {
     std::vector<Terminal*> loading;
     for (auto& tab : sessions_.tabs_)
         visitLeaves(*tab.root, [&](Pane& pane) {
-            if (pane.terminal->snapshotLoading()) loading.push_back(pane.terminal.get());
+            if (pane.terminal->snapshotLoading()) {
+                tab.labelDirty = true;
+                loading.push_back(pane.terminal.get());
+            }
         });
     const bool changed = !loading.empty();
     bool completed = false;
@@ -1346,7 +1362,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                         terminal.scrollTo(double(wparam - AccessibilitySetScroll) / AccessibilityScrollScale);
                     break;
                 }
-                redraw();
+                redrawPane(*selected);
                 return 0;
             }
             if (selected && wparam == AccessibleItem::Recovery) {
@@ -1407,14 +1423,16 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
         int caption = chrome_.captionAt(point);
-        if (caption != input_.captionHot_) { input_.captionHot_ = caption; redraw(); }
+        if (caption != input_.captionHot_) { input_.captionHot_ = caption; redraw(Refresh::Visual); }
         if (caption >= 0) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window_, 0};
             TrackMouseEvent(&tracking);
         }
         break;
     }
-    case WM_NCMOUSELEAVE: input_.captionHot_ = -1; redraw(); break;
+    case WM_NCMOUSELEAVE:
+        if (std::exchange(input_.captionHot_, -1) >= 0) redraw(Refresh::Visual);
+        break;
     case WM_NCLBUTTONDBLCLK:
         if (wparam == HTCAPTION) {
             ShowWindow(window_, IsZoomed(window_) ? SW_RESTORE : SW_MAXIMIZE);
@@ -1425,7 +1443,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         for (int i = 0; i < 3; ++i) if (wparam == static_cast<WPARAM>(CaptionHit[i])) {
             input_.captionPressed_ = input_.captionHot_ = i;
             SetCapture(window_);
-            redraw();
+            redraw(Refresh::Visual);
             return 0;
         }
         break;
@@ -1473,7 +1491,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
             layout();
-            redraw();
+            redraw(sizingWindow_ ? Refresh::ChangedPanes : Refresh::All);
         }
         return 0;
     case WM_MOVE: queueAccessibility(); break;
@@ -1490,6 +1508,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
             if (framePending_ && GetTickCount64() - lastInteractiveFrame_ >= TypingIdleMs) finishOutputFrame();
+            flushDividerDrag();
             paint(dc);
         }
         return 0;
@@ -1501,33 +1520,28 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             auto* updated = source->terminal.get();
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
             updated->acknowledge();
+            source->needsSnapshot = true;
             const bool interactiveOutput = updated->takeInteractiveOutput();
             auto notices = updated->takeDesktopNotifications();
             const bool bell = updated->takeBell();
             if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
                 source->notificationPending = true;
-                redraw();
-                queueAccessibility();
+                headerDirty_ = true;
+                redraw(Refresh::ChangedPanes);
             }
             for (const auto& notice : notices) showDesktopNotification(window_, notice);
             updateTabProgress(i);
-            if (updated->takeProgramStatusChange()) {
+            const bool statusChanged = updated->takeProgramStatusChange();
+            const bool titleChanged = updated->takeTitleChange();
+            if (statusChanged || titleChanged || updated->finished()) {
+                sessions_.tabs_[i].labelDirty = true;
+                headerDirty_ = true;
                 RECT client{};
-                if (GetClientRect(window_, &client) && !IsIconic(window_)) {
-                    if (sessions_.tabs_.size() == 1) layoutChrome(client.right);
+                if (sessions_.tabs_.size() == 1 && !IsIconic(window_) &&
+                    GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
+                    layoutChrome(client.right);
                     client.bottom = header();
                     InvalidateRect(window_, &client, FALSE);
-                }
-                queueAccessibility();
-            }
-            if (updated->takeTitleChange() && sessions_.tabs_[i].focus->terminal.get() == updated) {
-                if (sessions_.tabs_.size() == 1 && !IsIconic(window_)) {
-                    RECT client{};
-                    if (GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
-                        layoutChrome(client.right);
-                        client.bottom = header();
-                        InvalidateRect(window_, &client, FALSE);
-                    }
                 } else if (i < chrome_.tabs.size()) {
                     InvalidateRect(window_, &chrome_.tabs[i].hit, FALSE);
                 }
@@ -1550,10 +1564,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     lastInteractiveFrame_ = now;
                     // The first batch may be unrelated output. Keep any pending
                     // frame so the actual echo still has its original deadline.
-                    redraw();
+                    redraw(Refresh::ChangedPanes);
                 } else if (!framePending_) {
                     if (!coalesceOutput_) {
-                        redraw();
+                        redraw(Refresh::ChangedPanes);
                     } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
                         framePending_ = true;
                         // Keep small WARP updates batched to avoid saturating the CPU.
@@ -1566,7 +1580,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                         }
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
-                        redraw();
+                        redraw(Refresh::ChangedPanes);
                     }
                 }
                 // A pending frame already covers more output from this pane.
@@ -1597,7 +1611,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
         finishOutputFrame();
-        redraw();
+        redraw(Refresh::ChangedPanes);
         return 0;
     }
     case WM_TIMER:
@@ -1611,26 +1625,26 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             completePaste();
         } else if (wparam == FrameDeadlineTimer) {
             KillTimer(window_, wparam);
-            if (!IsIconic(window_)) redraw();
+            if (!IsIconic(window_)) redraw(Refresh::ChangedPanes);
         } else if (wparam == FrameTimer) {
             if (!framePending_) return 0;
             finishOutputFrame();
-            redraw();
+            redraw(Refresh::ChangedPanes);
         } else if (wparam == StartupTimer) {
             KillTimer(window_, wparam);
             layout();
             redraw();
         } else if (wparam == BlinkTimer) {
             if (activated_ && GetFocus() == window_ && terminal() && !IsIconic(window_)) {
-                auto& cursor = terminal()->frame().cursor;
+                auto& cursor = terminal()->publishedFrame().cursor;
                 if (!cursor.visible || !cursor.viewport_has_value || !cursor.blinking) break;
                 blink_ = !blink_;
-                redraw();
+                redraw(Refresh::Visual);
             }
         } else if (wparam == TextBlinkTimer) {
             if (hasBlinkingText_ && !IsIconic(window_)) {
                 textBlink_ = !textBlink_;
-                redraw();
+                redraw(Refresh::Visual);
             }
         } else if (wparam == SearchTimer) {
             if (searching() && terminal()) {

@@ -35,6 +35,12 @@ struct Pane {
     bool stacked = false;
     double ratio = 0.5;
     bool notificationPending = false;
+    struct Grid {
+        int columns, rows, cellWidth, cellHeight;
+        bool operator==(const Grid&) const = default;
+    } grid{};
+    bool needsSnapshot = true;
+    std::optional<POINT> snapshotHover;
 };
 
 struct Tab {
@@ -43,6 +49,7 @@ struct Tab {
     UINT_PTR id = 0;
     TerminalProgress progress;
     mutable std::wstring label;
+    mutable bool labelDirty = true;
 };
 
 struct ScrollbarLayout {
@@ -239,7 +246,18 @@ private:
     void repeatScrollbarPage();
     void updateTabProgress(size_t index);
     void updateTaskbarProgress();
-    void redraw();
+    // DXGI still needs a complete composite. Only the work before composition is selective.
+    enum class Refresh { Visual, ChangedPanes, All };
+    void redraw(Refresh refresh = Refresh::All);
+    void redrawPane(Pane& pane);
+    const Frame& paneFrame(Pane& pane);
+    void flushDividerDrag();
+    bool dividerPending_ = false;
+#ifdef STILL_WINDOW_TESTS
+    struct UiCounters {
+        size_t redraws = 0, snapshots = 0, dividerLayouts = 0;
+    } uiCounters_;
+#endif
     void finishOutputFrame();
     void queueAccessibility();
     void updateAccessibility();
@@ -260,12 +278,15 @@ private:
     void closeWindowSessions();
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    bool headerDirty_ = true, headerUpdate_ = false;
+    void compositeHeader(int width);
     void paintHeader(int width);
     void paintScrollbar(const Pane& pane, const Frame& frame);
     void paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now);
     RECT recoveryButtonRect(const Pane& pane) const;
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
+    void updateHover(POINT previous, POINT point);
     void release(POINT point, GhosttyMouseButton button);
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
@@ -295,7 +316,7 @@ private:
     HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
-    std::wstring tabLabel(const Tab& tab) const;
+    const std::wstring& tabLabel(const Tab& tab) const;
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();

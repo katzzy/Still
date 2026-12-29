@@ -145,6 +145,7 @@ public:
 
     void start();
     void stop();
+    bool resizeFailed() const { return resizeFailed_; }
     bool finished() const { return done_; }
     bool readOnly() const { return readOnly_; }
     bool canRecover() const { return !readOnly() && finished(); }

@@ -12,6 +12,7 @@
 namespace still {
 namespace {
 using Text = std::wstring;
+constexpr UINT_PTR PreviewTimer = 1;
 constexpr int Navigation = 100, Apply = 101, Reset = 102, Status = 103, Browse = 104, OpenFile = 105,
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
@@ -194,12 +195,17 @@ public:
         paper = winColor(palette.panel);
         field = winColor(palette.field);
         ink = winColor(palette.ink);
-        if (brush) DeleteObject(brush);
-        if (fieldBrush) DeleteObject(fieldBrush);
-        if (activeFieldBrush) DeleteObject(activeFieldBrush);
-        brush = CreateSolidBrush(paper);
-        fieldBrush = CreateSolidBrush(field);
-        activeFieldBrush = CreateSolidBrush(winColor(palette.editor(true, true, false).fill));
+        const auto updateBrush = [](HBRUSH& current, COLORREF color) {
+            LOGBRUSH info{};
+            if (current && GetObjectW(current, sizeof(info), &info) && info.lbColor == color) return;
+            if (auto replacement = CreateSolidBrush(color)) {
+                if (current) DeleteObject(current);
+                current = replacement;
+            }
+        };
+        updateBrush(brush, paper);
+        updateBrush(fieldBrush, field);
+        updateBrush(activeFieldBrush, winColor(palette.editor(true, true, false).fill));
         chrome.update(theme, highContrast);
         previewDirty = true;
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -243,6 +249,10 @@ public:
             command(LOWORD(wparam), HIWORD(wparam));
             return TRUE;
         case WM_CLOSE: close(); return TRUE;
+        case WM_TIMER:
+            if (wparam != PreviewTimer) return FALSE;
+            updatePreview();
+            return TRUE;
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
         case WM_THEMECHANGED:
@@ -609,6 +619,25 @@ private:
     }
 
     void rebuild() {
+        // Reset, save and external reload keep the same Appearance controls and focus.
+        if (page == Page::Appearance && fields.size() == std::size(appearance) + (customizeColors ? 1 : 0)) {
+            loading = true;
+            for (size_t i = 0; i < fields.size(); ++i) {
+                initial[i] = fieldValue(i);
+                if (initial[i] == readField(i)) continue;
+                if (const auto options = specs[i].options) {
+                    for (int index = 0; options[index]; ++index) {
+                        if (same(initial[i], options[index])) SendMessageW(fields[i], CB_SETCURSEL, index, 0);
+                    }
+                } else {
+                    SetWindowTextW(fields[i], initial[i].c_str());
+                }
+            }
+            loading = false;
+            updatePreview();
+            updateActions();
+            return;
+        }
         const auto focus = GetFocus();
         const int id = focus && IsChild(window, focus) ? GetDlgCtrlID(focus) : 0;
         createPage();
@@ -617,6 +646,7 @@ private:
     }
 
     void createPage() {
+        KillTimer(window, PreviewTimer);
         loading = true;
         recording = false;
         const auto oldPreview = previewRect();
@@ -1082,8 +1112,24 @@ private:
                 const auto cue = fieldCue(1);
                 SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
-            if (page == Page::Appearance && (event == EN_CHANGE || event == CBN_SELCHANGE))
+            if (page == Page::Appearance && (event == EN_CHANGE || event == CBN_SELCHANGE)) {
+                // Font discovery is expensive while a family name is still being typed.
+                if (event == EN_CHANGE && id == FirstField && SetTimer(window, PreviewTimer, 120, nullptr)) return;
+                if (event == EN_CHANGE && id != FirstField) {
+                    const auto index = static_cast<size_t>(id - FirstField);
+                    const auto value = readField(index);
+                    if (isThemeColorKey(specs[index].key)) {
+                        if (!value.empty() && parseThemeColor(value) == DefaultThemeColor) return;
+                    } else {
+                        wchar_t* end = nullptr;
+                        const auto number = std::wcstol(value.c_str(), &end, 10);
+                        const bool fontSize = index == 1;
+                        if (end == value.c_str() || *end || number < (fontSize ? MinFontPoints : 0) ||
+                            number > (fontSize ? MaxFontPoints : 40)) return;
+                    }
+                }
                 updatePreview();
+            }
             return;
         }
         if (id == Navigation && event == LBN_SELCHANGE) {
@@ -1164,6 +1210,7 @@ private:
     }
 
     void updatePreview() {
+        KillTimer(window, PreviewTimer);
         if (page != Page::Appearance || fields.size() != specs.size()) return;
         auto values = theme.colorOverrides;
         for (const auto& edit : edits) {
@@ -1189,8 +1236,11 @@ private:
             EnableWindow(GetDlgItem(window, ResetColors), hasOverrides);
         }
         const auto dpi = GetDpiForWindow(window);
-        if (!previewText || previewDpi != dpi || previewStyle.font != draft.font ||
-            previewStyle.points != draft.points || previewStyle.fontLigatures != draft.fontLigatures) {
+        const bool fontChanged = !previewText || previewDpi != dpi || previewStyle.font != draft.font ||
+                                 previewStyle.points != draft.points || previewStyle.fontLigatures != draft.fontLigatures;
+        if (!fontChanged && previewStyle.padding == draft.padding &&
+            static_cast<const ThemeColors&>(previewStyle) == static_cast<const ThemeColors&>(draft)) return;
+        if (fontChanged) {
             Graphics prepared;
             bool ready = prepared.prepareFont(draft, dpi, false);
             if (!ready) {
