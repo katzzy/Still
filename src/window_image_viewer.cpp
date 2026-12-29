@@ -63,6 +63,7 @@ private:
         }
         for (const auto id : {IDC_IMAGE_FIT, IDC_IMAGE_ACTUAL, IDCANCEL}) styleChromeButton(GetDlgItem(dialog_, id));
         setDialogIcon(dialog_);
+        SetPropW(dialog_, ThemeListener, dialog_);
         chrome_.attach(dialog_, config_, highContrast_);
         styleChromeLabel(GetDlgItem(dialog_, IDC_IMAGE_STATUS));
         updateTheme();
@@ -89,7 +90,8 @@ private:
     void arrange() {
         RECT client{};
         GetClientRect(dialog_, &client);
-        const int inset = scale(16), gap = scale(8), height = scale(28), button = scale(72);
+        const int inset = scale(ChromeMetrics::inset), gap = scale(ChromeMetrics::gap);
+        const int height = scale(ChromeMetrics::compactHeight), button = scale(72);
         const LONG footer = std::max(0L, client.bottom - scale(FooterHeight));
         const LONG top = footer + (client.bottom - footer - height) / 2;
         const auto close = std::max(inset, static_cast<int>(client.right) - button - inset);
@@ -113,7 +115,7 @@ private:
     float zoom() const {
         if (!fit_) return zoom_;
         const auto size = viewport();
-        const float edge = static_cast<float>(scale(16));
+        const float edge = static_cast<float>(scale(ChromeMetrics::inset));
         return std::min({1.f, std::max(1.f, size.width - edge) / image_->width,
                          std::max(1.f, size.height - edge) / image_->height});
     }
@@ -204,7 +206,13 @@ private:
             limits.ptMinTrackSize = {scale(440), scale(230)};
             return TRUE;
         }
-        case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE:
+        case WM_NCDESTROY:
+            RemovePropW(dialog_, ThemeListener);
+            break;
+        case ThemeChanged:
+            if (const auto config = activeConfig()) static_cast<ThemeColors&>(config_) = *config;
+            [[fallthrough]];
+        case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
             highContrast_ = highContrastEnabled();
             updateTheme(); return TRUE;
         case WM_TIMER:

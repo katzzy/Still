@@ -1009,7 +1009,7 @@ void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcep
     if (terminal_ && colorsChanged) applyTerminalColors(config);
 }
 
-void Terminal::applyTerminalColors(const ThemeColors& colors, bool initial) noexcept {
+void Terminal::applyTerminalColors(const TerminalPalette& colors, bool initial) noexcept {
     const auto set = [&](GhosttyTerminalOption option, uint32_t color, uint32_t previous) {
         if (!initial && color == previous) return;
         const auto value = rgb(color);
@@ -1026,10 +1026,7 @@ void Terminal::applyTerminalColors(const ThemeColors& colors, bool initial) noex
         ghostty_terminal_set(terminal_, GHOSTTY_TERMINAL_OPT_COLOR_PALETTE, palette.data());
     }
     const bool schemeChanged = colors.background != terminalColors_.background;
-    themeRedraw_ |= !initial && (schemeChanged || colors.foreground != terminalColors_.foreground ||
-        colors.cursor != terminalColors_.cursor || colors.cursorText != terminalColors_.cursorText ||
-        colors.selectionForeground != terminalColors_.selectionForeground ||
-        colors.selectionBackground != terminalColors_.selectionBackground || colors.ansi != terminalColors_.ansi);
+    themeRedraw_ |= !initial && colors != terminalColors_;
     terminalColors_ = colors;
     if (!initial && schemeChanged) reportColorSchemeLocked();
 }

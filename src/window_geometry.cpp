@@ -178,7 +178,7 @@ void Window::layout() {
     int top = header();
     if (searching()) {
         const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
-        const int height = scale(28), gap = scale(6), inset = scale(8);
+        const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
         const int y = top + gap, lineHeight = scale(18);
         searchField_ = sizeRect(inset, y, inputWidth, height);
         MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
@@ -196,9 +196,9 @@ void Window::layout() {
 RECT Window::recoveryButtonRect(const Pane& pane) const {
     if (!pane.terminal || !pane.terminal->canRecover()) return {};
     const LONG left = pane.area.left + scale(19);
-    const LONG top = pane.area.top + scale(16) + scale(31);
+    const LONG top = pane.area.top + scale(ChromeMetrics::inset) + scale(31);
     const RECT button{left, top, std::min(pane.area.right - scale(10), left + scale(153)),
-                      std::min(pane.area.bottom, top + scale(28))};
+                      std::min(pane.area.bottom, top + scale(ChromeMetrics::compactHeight))};
     return IsRectEmpty(&button) ? RECT{} : button;
 }
 }

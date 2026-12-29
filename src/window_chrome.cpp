@@ -1,4 +1,6 @@
 #include "window.h"
+#include "resource.h"
+#include <dwmapi.h>
 
 #include <commctrl.h>
 #include <windowsx.h>
@@ -7,9 +9,21 @@ namespace still {
 namespace {
 constexpr int CaptionClose = 190, CaptionMaximize = 191;
 
-uint32_t systemRgb(int index) {
-    const auto color = GetSysColor(index);
-    return (uint32_t{GetRValue(color)} << 16) | (uint32_t{GetGValue(color)} << 8) | GetBValue(color);
+LRESULT CALLBACK chromeButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
+                                      UINT_PTR id, DWORD_PTR hovered) {
+    if (message == WM_MOUSEMOVE && !hovered) {
+        TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, button, 0};
+        if (TrackMouseEvent(&tracking)) {
+            SetWindowSubclass(button, chromeButtonProcedure, id, TRUE);
+            InvalidateRect(button, nullptr, FALSE);
+        }
+    } else if (message == WM_MOUSELEAVE) {
+        SetWindowSubclass(button, chromeButtonProcedure, id, FALSE);
+        InvalidateRect(button, nullptr, FALSE);
+    } else if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(button, chromeButtonProcedure, id);
+    }
+    return DefSubclassProc(button, message, wparam, lparam);
 }
 
 void fill(HDC dc, const RECT& rect, uint32_t color) {
@@ -96,21 +110,23 @@ void paintScroll(HWND control, const ChromePalette& palette, bool frame) {
                                     : RECT{track.left, buttonEnd, track.right, track.bottom};
             if (state & STATE_SYSTEM_PRESSED) fill(dc, button, palette.pressed);
             else if (state & STATE_SYSTEM_HOTTRACKED) fill(dc, button, palette.hover);
-            SetDCPenColor(dc, winColor(state & STATE_SYSTEM_UNAVAILABLE ? palette.disabled : palette.muted));
+            const bool highlighted = state & (STATE_SYSTEM_PRESSED | STATE_SYSTEM_HOTTRACKED);
+            SetDCPenColor(dc, winColor(state & STATE_SYSTEM_UNAVAILABLE ? palette.disabled :
+                highlighted ? palette.selectedInk : palette.muted));
             const int y = (button.top + button.bottom) / 2;
             const int bend = top ? radius / 2 : -radius / 2;
             const POINT arrow[]{{x - radius, y + bend}, {x, y - bend}, {x + radius, y + bend}};
             Polyline(dc, arrow, 3);
         }
         if (!(info.rgstate[3] & (STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE))) {
-            const RECT thumb{track.left + 3, std::max<long>(buttonStart, track.top + info.xyThumbTop),
-                             track.right - 3, std::min<long>(buttonEnd, track.top + info.xyThumbBottom)};
+            const RECT thumb{track.left + radius, std::max<long>(buttonStart, track.top + info.xyThumbTop),
+                             track.right - radius, std::min<long>(buttonEnd, track.top + info.xyThumbBottom)};
             if (!IsRectEmpty(&thumb)) {
                 const auto state = info.rgstate[3];
                 SelectObject(dc, GetStockObject(NULL_PEN));
                 SelectObject(dc, GetStockObject(DC_BRUSH));
-                SetDCBrushColor(dc, winColor(state & (STATE_SYSTEM_PRESSED | STATE_SYSTEM_HOTTRACKED)
-                    ? palette.focus : palette.muted));
+                SetDCBrushColor(dc, winColor(palette.scrollThumb((state & STATE_SYSTEM_HOTTRACKED) != 0,
+                    (state & STATE_SYSTEM_PRESSED) != 0, GetFocus() == control)));
                 RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, radius * 2, radius * 2);
             }
         }
@@ -142,18 +158,103 @@ LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lp
 }
 }
 
-ChromePalette::ChromePalette(const ThemeColors& theme, bool contrast)
-    : window(theme.chromeBackground), panel(blend(window, theme.chromeForeground, 4)),
-      field(blend(window, theme.chromeForeground, 7)), hover(blend(window, theme.chromeForeground, 13)),
-      selected(blend(window, theme.accent, 16)), pressed(blend(window, theme.accent, 24)),
-      ink(theme.chromeForeground), muted(theme.chromeMuted), disabled(blend(window, ink, 46)),
-      selectedInk(ink), edge(theme.border), focus(theme.accent), highContrast(contrast) {
-    if (!highContrast) return;
-    window = panel = field = systemRgb(COLOR_WINDOW);
-    hover = selected = pressed = focus = systemRgb(COLOR_HIGHLIGHT);
-    ink = muted = edge = systemRgb(COLOR_WINDOWTEXT);
-    selectedInk = systemRgb(COLOR_HIGHLIGHTTEXT);
-    disabled = systemRgb(COLOR_GRAYTEXT);
+COLORREF winColor(uint32_t color) {
+    return RGB(color >> 16, color >> 8, color);
+}
+
+bool highContrastEnabled() {
+    HIGHCONTRASTW contrast{sizeof(contrast)};
+    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
+           (contrast.dwFlags & HCF_HIGHCONTRASTON);
+}
+
+void setDialogIcon(HWND dialog) {
+    for (const auto type : {ICON_SMALL, ICON_BIG}) {
+        const auto metric = type == ICON_SMALL ? SM_CXSMICON : SM_CXICON;
+        const auto size = GetSystemMetricsForDpi(metric, GetDpiForWindow(dialog));
+        const auto icon = LoadImageW(instance, MAKEINTRESOURCEW(IDI_STILL), IMAGE_ICON, size, size, LR_SHARED);
+        SendMessageW(dialog, WM_SETICON, type, reinterpret_cast<LPARAM>(icon));
+    }
+}
+
+void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink) {
+    const BOOL immersiveDark = dark;
+    if (FAILED(DwmSetWindowAttribute(dialog, 20, &immersiveDark, sizeof(immersiveDark))))
+        DwmSetWindowAttribute(dialog, 19, &immersiveDark, sizeof(immersiveDark));
+    DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &paper, sizeof(paper));
+    DwmSetWindowAttribute(dialog, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
+}
+
+void styleChromeButton(HWND button) {
+    SetWindowSubclass(button, chromeButtonProcedure, 1, FALSE);
+}
+
+bool chromeButtonHovered(HWND button) {
+    DWORD_PTR hovered = FALSE;
+    GetWindowSubclass(button, chromeButtonProcedure, 1, &hovered);
+    return hovered != FALSE;
+}
+
+void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary) {
+    const bool disabled = (button.itemState & ODS_DISABLED) != 0;
+    const bool pressed = !disabled && (button.itemState & ODS_SELECTED) != 0;
+    const bool focused = !disabled && (button.itemState & ODS_FOCUS) != 0;
+    const bool hot = !disabled && (pressed || chromeButtonHovered(button.hwndItem));
+    const auto colors = palette.button(!disabled, hot, pressed, focused, primary);
+    drawChromeButton(button, winColor(palette.panel), winColor(colors.fill), winColor(colors.edge), winColor(colors.ink));
+}
+
+void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink) {
+    const auto dc = button.hDC;
+    const auto saved = SaveDC(dc);
+    if (!saved) return;
+    auto rect = button.rcItem;
+    const auto brush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+    SetDCBrushColor(dc, surface);
+    FillRect(dc, &rect, brush);
+    SelectObject(dc, brush);
+    SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCBrushColor(dc, fill);
+    SetDCPenColor(dc, edge);
+    const int diameter = MulDiv(2 * ChromeMetrics::panelRadius, GetDpiForWindow(button.hwndItem), 96);
+    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
+    auto font = SendMessageW(button.hwndItem, WM_GETFONT, 0, 0);
+    if (font) SelectObject(dc, reinterpret_cast<HFONT>(font));
+    wchar_t label[64]{};
+    GetWindowTextW(button.hwndItem, label, 64);
+    SetBkMode(dc, TRANSPARENT);
+    SetTextColor(dc, ink);
+    DrawTextW(dc, label, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER |
+              ((button.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0));
+    RestoreDC(dc, saved);
+}
+
+ControlColors ChromePalette::editor(bool enabled, bool hot, bool focused) const {
+    if (!enabled) return {field, disabled, disabled};
+    return {!highContrast && (hot || focused) ? hover : field, ink, focused ? focus : edge};
+}
+
+ControlColors ChromePalette::tab(bool active, bool hot) const {
+    return {active ? selected : hot ? panel : window, active ? selectedInk : muted, edge};
+}
+
+ControlColors ChromePalette::button(bool enabled, bool hot, bool down, bool focused, bool primary) const {
+    if (!enabled) return {field, disabled, edge};
+    if (highContrast && down) return {ink, window, window};
+    const bool highlighted = hot || primary || down;
+    const auto surface = down ? pressed : hot ? hover : primary ? selected : field;
+    const auto outline = focused && highContrast && highlighted ? selectedInk : focused ? focus : edge;
+    return {surface, highlighted ? selectedInk : ink, outline};
+}
+
+ControlColors ChromePalette::caption(bool close, bool hot, bool down, bool active) const {
+    if (!hot && !down) return {window, active ? ink : muted, edge};
+    if (close && !highContrast) return {SemanticPalette::danger, SemanticPalette::onDanger, edge};
+    return button(true, hot, down, false, false);
+}
+
+uint32_t ChromePalette::scrollThumb(bool hot, bool down, bool focused) const {
+    return down ? scrollPressed : hot ? scrollHot : focused ? scrollFocused : scroll;
 }
 
 void styleChromeLabel(HWND label) {
@@ -165,7 +266,7 @@ void styleChromeScroll(HWND control, const ChromePalette& palette, bool frame) {
     if (control) SetWindowSubclass(control, scrollProc, frame ? 2 : 1, reinterpret_cast<DWORD_PTR>(&palette));
 }
 
-int DialogChrome::height() const { return caption_ ? MulDiv(34, GetDpiForWindow(dialog_), 96) : 0; }
+int DialogChrome::height() const { return caption_ ? MulDiv(ChromeMetrics::captionHeight, GetDpiForWindow(dialog_), 96) : 0; }
 
 void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContrast) {
     dialog_ = dialog;
@@ -210,7 +311,7 @@ void DialogChrome::update(const ThemeColors& theme, bool highContrast) {
 void DialogChrome::arrange() {
     RECT client{};
     GetClientRect(dialog_, &client);
-    const int buttonWidth = MulDiv(41, GetDpiForWindow(dialog_), 96);
+    const int buttonWidth = MulDiv(ChromeMetrics::captionButton, GetDpiForWindow(dialog_), 96);
     const int heightPx = height();
     int right = client.right;
     auto positions = BeginDeferWindowPos(maximize_ ? 3 : 2);
@@ -241,17 +342,9 @@ void DialogChrome::paint(HWND control, HDC dc) {
     const bool pressed = !isCaption && (SendMessageW(control, BM_GETSTATE, 0, 0) & BST_PUSHED);
     const bool hot = !isCaption && (pressed || chromeButtonHovered(control));
     const bool focused = !isCaption && GetFocus() == control;
-    auto fillColor = palette_.window;
-    auto ink = active_ ? palette_.ink : palette_.muted;
-    if (hot) {
-        fillColor = pressed ? palette_.pressed : palette_.hover;
-        ink = palette_.selectedInk;
-        if (isClose && !palette_.highContrast) {
-            fillColor = 0xc42b1c;
-            ink = 0xffffff;
-        }
-    }
-    fill(dc, rect, fillColor);
+    const auto colors = palette_.caption(isClose, hot, pressed, active_);
+    const auto ink = colors.ink;
+    fill(dc, rect, colors.fill);
     fill(dc, {rect.left, rect.bottom - 1, rect.right, rect.bottom}, palette_.edge);
     if (isCaption) {
         const int iconSize = scale(16);
@@ -270,24 +363,15 @@ void DialogChrome::paint(HWND control, HDC dc) {
         SelectObject(dc, GetStockObject(DC_PEN));
         SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
         SetDCPenColor(dc, winColor(ink));
-        const int x = rect.right / 2, y = rect.bottom / 2, d = scale(4);
-        if (isClose) {
-            const POINT first[]{{x - d, y - d}, {x + d + 1, y + d + 1}};
-            const POINT second[]{{x + d, y - d}, {x - d - 1, y + d + 1}};
-            Polyline(dc, first, 2);
-            Polyline(dc, second, 2);
-        } else if (IsZoomed(dialog_)) {
-            const int offset = scale(2);
-            const POINT back[]{{x - d + offset, y - d}, {x - d + offset, y - d - offset},
-                               {x + d + offset, y - d - offset}, {x + d + offset, y + d - offset},
-                               {x + d, y + d - offset}};
-            Polyline(dc, back, static_cast<int>(std::size(back)));
-            Rectangle(dc, x - d, y - d, x + d + 1, y + d + 1);
-        } else {
-            Rectangle(dc, x - d, y - d, x + d + 1, y + d + 1);
-        }
+        drawCaptionGlyph(isClose ? HTCLOSE : HTMAXBUTTON, IsZoomed(dialog_) != FALSE,
+            rect.right / 2, rect.bottom / 2, scale(ChromeMetrics::glyphRadius), scale(ChromeMetrics::restoreOffset),
+            [dc](int x, int y, int endX, int endY) {
+                MoveToEx(dc, x, y, nullptr);
+                LineTo(dc, endX + (endX > x) - (endX < x), endY + (endY > y) - (endY < y));
+            },
+            [dc](int left, int top, int right, int bottom) { Rectangle(dc, left, top, right + 1, bottom + 1); });
         if (focused) {
-            SetDCPenColor(dc, winColor(palette_.focus));
+            SetDCPenColor(dc, winColor(hot && palette_.highContrast ? ink : palette_.focus));
             InflateRect(&rect, -2, -2);
             Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
         }
@@ -344,6 +428,9 @@ LRESULT CALLBACK DialogChrome::dispatch(HWND window, UINT message, WPARAM wparam
             self.paint(item.hwndItem, item.hDC);
             return TRUE;
         }
+        break;
+    case WM_DPICHANGED:
+        self.arrange();
         break;
     case WM_SIZE:
         if (wparam != SIZE_MINIMIZED) self.arrange();

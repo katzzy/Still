@@ -398,6 +398,27 @@ void testUnicodeSelection(HWND window, const Config& config) {
             ("Copy This Command's Output omits command text and adjacent prompts. Actual bytes: [" + output + "]").c_str());
 }
 
+void testThemeRegistry() {
+    Config config;
+    for (const auto& preset : ThemePresets) {
+        applyAppearance(config, {{L"theme", preset.key}});
+        require(&config.preset() == &preset && static_cast<const ThemeColors&>(config) == preset.colors,
+                "Each theme key resolves to its own preset without stale overrides");
+        Settings values{{L"theme", preset.key}};
+        for (size_t i = 0; i < ThemeColorCount; ++i) values.emplace_back(themeColorKey(i), L"#123456");
+        applyAppearance(config, values);
+        for (size_t i = 0; i < ThemeColorCount; ++i)
+            require(themeColorAt(config, i) == 0x123456, "Every settings color role accepts an override");
+    }
+    applyAppearance(config, {{L"theme", L"STILL-LIGHT"}, {L"ANSI-15", L"invalid"},
+                             {L"ansi-15", L"000000"}, {L"ansi-15", L"123456"}});
+    require(config.ansi[15] == 0 && config.background == 0xf8f5ef && !isThemeColorKey(L"ansi-16") &&
+            !isThemeColorKey(L"ansi-00"), "Theme keys ignore case and the first valid color override wins");
+    applyAppearance(config, {{L"theme", L"unknown"}});
+    require(config.colorOverrides.empty() && static_cast<const ThemeColors&>(config) == ThemeColors{},
+            "Unknown themes restore the default colors");
+}
+
 void testLiveTheme(HWND window, Config config) {
     Terminal term(window, 17, config, config.directory);
     require(TerminalTestAccess::resizeGrid(term, 12, 4), "Resize terminal for theme regression");
@@ -2735,6 +2756,7 @@ int wmain(int argc, wchar_t** argv) {
         checkInstalledCodex(window, config, scratch / L"codex-home");
         testKittyGraphics(window, config);
         testUnicodeSelection(window, config);
+        testThemeRegistry();
         testLiveTheme(window, config);
         testTerminalReports(window, config);
         testProgramStatus(window, config);

@@ -175,6 +175,7 @@ Still is a native Windows x64 application written in C++20. Win32 handles window
 | Windows, layout, input, and session UI | [window.cpp](../src/window.cpp) and the `src/window_*.cpp` modules |
 | Terminal state and ConPTY session workers | [terminal.cpp](../src/terminal.cpp) and [terminal_session.cpp](../src/terminal_session.cpp) |
 | Rendering and glyphs | [graphics.cpp](../src/graphics.cpp) and [text_atlas.cpp](../src/text_atlas.cpp) |
+| Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/theme.cpp), [window_chrome.cpp](../src/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
 | Configuration and settings UI | [config.cpp](../src/config.cpp), [config_document.cpp](../src/config_document.cpp), and [window_settings.cpp](../src/window_settings.cpp) |
 | Update checks | [updates.cpp](../src/updates.cpp) |
 | Tests, installer, and CI | [tests/](../tests/), [installer/](../installer/), and [Windows CI](../.github/workflows/windows-ci.yml) |

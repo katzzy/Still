@@ -37,11 +37,15 @@ struct Field {
     const wchar_t* const* options = nullptr;
 };
 
-constexpr const wchar_t* themes[] = {L"still-dark", L"still-light", nullptr};
+constexpr auto themes = [] {
+    std::array<const wchar_t*, std::size(ThemePresets) + 1> keys{};
+    for (size_t i = 0; i < std::size(ThemePresets); ++i) keys[i] = ThemePresets[i].key;
+    return keys;
+}();
 constexpr Field appearance[] = {
     {L"font", L"&Font family", DefaultTerminalFont}, {L"font-size", L"Font &size (pt)", L"12"},
     {L"font-ligatures", L"&Ligatures", L"on", toggle}, {L"padding", L"&Padding (DIP)", L"12"},
-    {L"theme", L"&Theme", themes[0], themes},
+    {L"theme", L"&Theme", themes[0], themes.data()},
 };
 constexpr Field startup[] = {
     {L"shell", L"Default &shell", L"powershell", shells}, {L"default-profile", L"Default &profile"},
@@ -82,7 +86,7 @@ Text terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"font-size") return std::to_wstring(static_cast<int>(config.points));
     if (key == L"font-ligatures") return toggleValue(config.fontLigatures);
     if (key == L"padding") return std::to_wstring(config.padding);
-    if (key == L"theme") return themes[config.lightTheme ? 1 : 0];
+    if (key == L"theme") return config.preset().key;
     if (key == L"shell") return shellKey(config.shell);
     if (key == L"default-profile") return config.defaultProfile;
     if (key == L"directory") return config.directory;
@@ -113,8 +117,7 @@ Text terminalValue(const Config& config, std::wstring_view key) {
 
 const wchar_t* choiceLabel(std::wstring_view value) {
     if (value.empty()) return L"Inherit";
-    if (value == L"still-dark") return L"Still Dark";
-    if (value == L"still-light") return L"Still Light";
+    if (const auto index = findThemePreset(value)) return ThemePresets[*index].label;
     if (value == L"on") return L"On";
     if (value == L"off") return L"Off";
     if (value == L"auto") return L"Automatic (match installed version)";
@@ -175,7 +178,7 @@ public:
         SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
         for (const auto* label : pages) SendMessageW(navigation, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         SendMessageW(navigation, LB_SETCURSEL, 0, 0);
-        status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 17);
+        status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 13);
         button(L"&Reset field", Reset, 11, 287, 76);
         button(L"&Apply", Apply, 245, 287, 60);
         button(L"&OK", IDOK, 311, 287, 60);
@@ -196,7 +199,7 @@ public:
         if (activeFieldBrush) DeleteObject(activeFieldBrush);
         brush = CreateSolidBrush(paper);
         fieldBrush = CreateSolidBrush(field);
-        activeFieldBrush = CreateSolidBrush(winColor(highContrast ? palette.field : palette.hover));
+        activeFieldBrush = CreateSolidBrush(winColor(palette.editor(true, true, false).fill));
         chrome.update(theme, highContrast);
         previewDirty = true;
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
@@ -242,6 +245,7 @@ public:
         case WM_CLOSE: close(); return TRUE;
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
+        case WM_THEMECHANGED:
             updateTheme();
             break;
         case WM_DPICHANGED:
@@ -284,10 +288,10 @@ public:
             const auto child = reinterpret_cast<HWND>(lparam);
             if ((message == WM_CTLCOLORSTATIC || message == WM_CTLCOLOREDIT) && isEdit(child)) {
                 auto dc = reinterpret_cast<HDC>(wparam);
-                SetTextColor(dc, IsWindowEnabled(child) ? ink : winColor(palette.disabled));
-                const bool active = editActive(child) && !highContrast;
-                SetBkColor(dc, active ? winColor(palette.hover) : field);
-                return reinterpret_cast<INT_PTR>(active ? activeFieldBrush : fieldBrush);
+                const auto colors = editorColors(child);
+                SetTextColor(dc, winColor(colors.ink));
+                SetBkColor(dc, winColor(colors.fill));
+                return reinterpret_cast<INT_PTR>(colors.fill == palette.field ? fieldBrush : activeFieldBrush);
             }
             auto dc = reinterpret_cast<HDC>(wparam);
             const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX ||
@@ -338,9 +342,9 @@ private:
             MapDialogRect(window, &fieldSize);
             SendMessageW(child.window, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
                          std::max(1L, fieldSize.bottom - scale(6)));
-            SendMessageW(child.window, CB_SETITEMHEIGHT, 0, scale(28));
+            SendMessageW(child.window, CB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
         } else if (isEdit(child.window)) {
-            SendMessageW(child.window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(scale(8), scale(8)));
+            SendMessageW(child.window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(scale(ChromeMetrics::gap), scale(ChromeMetrics::gap)));
         }
         SetWindowPos(child.window, nullptr, rectangle.left, rectangle.top, rectangle.right - rectangle.left,
                      rectangle.bottom - rectangle.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -445,8 +449,9 @@ private:
         return result;
     }
 
-    static bool editActive(HWND edit) {
-        return IsWindowEnabled(edit) && (GetFocus() == edit || chromeButtonHovered(edit));
+    ControlColors editorColors(HWND control, bool open = false) const {
+        return palette.editor(IsWindowEnabled(control) != FALSE, chromeButtonHovered(control),
+                              open || GetFocus() == control);
     }
 
     void drawEditFrame(HWND edit) const {
@@ -462,11 +467,10 @@ private:
         FillRect(dc, &frame, brush);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, editActive(edit) && !highContrast ? winColor(palette.hover) : field);
-        const bool focused = GetFocus() == edit;
-        const bool enabled = IsWindowEnabled(edit) != FALSE;
-        SetDCPenColor(dc, winColor(focused ? palette.focus : enabled ? palette.edge : palette.disabled));
-        RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, scale(8), scale(8));
+        const auto colors = editorColors(edit);
+        SetDCBrushColor(dc, winColor(colors.fill));
+        SetDCPenColor(dc, winColor(colors.edge));
+        RoundRect(dc, frame.left, frame.top, frame.right, frame.bottom, scale(2 * ChromeMetrics::fieldRadius), scale(2 * ChromeMetrics::fieldRadius));
         ReleaseDC(edit, dc);
     }
 
@@ -484,23 +488,22 @@ private:
         RECT rect{};
         GetClientRect(combo, &rect);
         const bool open = SendMessageW(combo, CB_GETDROPPEDSTATE, 0, 0) != 0;
-        const bool focused = GetFocus() == combo || open;
-        const bool enabled = IsWindowEnabled(combo) != FALSE;
-        const auto edge = winColor(focused ? palette.focus : palette.edge);
-        const auto textColor = enabled ? ink : winColor(palette.disabled);
+        const auto colors = editorColors(combo, open);
+        const auto edge = winColor(colors.edge);
+        const auto textColor = winColor(colors.ink);
         const int saved = SaveDC(dc);
         FillRect(dc, &rect, brush);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, enabled && !highContrast && (focused || chromeButtonHovered(combo)) ? winColor(palette.hover) : field);
+        SetDCBrushColor(dc, winColor(colors.fill));
         SetDCPenColor(dc, edge);
-        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(8), scale(8));
+        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(2 * ChromeMetrics::fieldRadius), scale(2 * ChromeMetrics::fieldRadius));
         SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(combo, WM_GETFONT, 0, 0)));
         SetBkMode(dc, TRANSPARENT);
         SetTextColor(dc, textColor);
         auto label = rect;
         label.left += scale(9);
-        label.right -= scale(28);
+        label.right -= scale(ChromeMetrics::compactHeight);
         const auto index = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
         const auto value = index == CB_ERR ? getText(combo) : itemText(combo, index, CB_GETLBTEXTLEN, CB_GETLBTEXT);
         DrawTextW(dc, value.c_str(), -1, &label, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
@@ -525,7 +528,7 @@ private:
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SelectObject(dc, GetStockObject(NULL_PEN));
             SetDCBrushColor(dc, winColor(palette.selected));
-            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(8), scale(8));
+            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(2 * ChromeMetrics::fieldRadius), scale(2 * ChromeMetrics::fieldRadius));
             if (navigationItem) {
                 SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
                 const RECT mark{rect.left + scale(3), rect.top + scale(5), rect.left + scale(5), rect.bottom - scale(5)};
@@ -538,7 +541,7 @@ private:
         }
         rect = item.rcItem;
         rect.left += scale(navigationItem ? 14 : 10);
-        rect.right -= scale(8);
+        rect.right -= scale(ChromeMetrics::gap);
         const auto label = itemText(item.hwndItem, static_cast<int>(item.itemID),
             navigationItem ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, navigationItem ? LB_GETTEXT : CB_GETLBTEXT);
         SetTextColor(dc, selected ? winColor(palette.selectedInk) : ink);
@@ -815,8 +818,7 @@ private:
     }
 
     void updateColorSpec() {
-        colorKey = colorRole < std::size(ThemeColorFields) ? ThemeColorFields[colorRole].key :
-            ansiColorKey(colorRole - std::size(ThemeColorFields));
+        colorKey = themeColorKey(colorRole);
         colorSpecs.back() = {colorKey.c_str(), L"Override (#RRGGBB)"};
     }
 
@@ -868,6 +870,18 @@ private:
         EnableWindow(GetDlgItem(window, Reset),
             lastField >= 0 && static_cast<size_t>(lastField) < fields.size() &&
             (page != Page::Profiles || (lastField >= 2 && static_cast<size_t>(lastField) < ProfileEnvironment)));
+    }
+
+    void captureField(size_t index) {
+        const auto value = readField(index);
+        if (value == initial[index]) return;
+        const auto* key = specs[index].key;
+        if (page == Page::Shortcuts && index == 1)
+            editValue(L"shortcuts", Text(shortcutName(action)), value.empty() ? std::nullopt : std::optional(value));
+        else if (value.empty() && (same(key, L"font") || (page == Page::Appearance && isThemeColorKey(key))))
+            editValue(Text(TerminalSection), key, std::nullopt);
+        else editValue(Text(TerminalSection), key, value);
+        initial[index] = value;
     }
 
     bool capture() {
@@ -926,16 +940,7 @@ private:
                         })) editValue(environmentSection, key, value);
             }
         } else {
-            for (size_t index = 0; index < fields.size(); ++index) {
-                auto value = readField(index);
-                if (value == initial[index]) continue;
-                if (page == Page::Shortcuts && index == 1)
-                    editValue(L"shortcuts", Text(shortcutName(action)), value.empty() ? std::nullopt : std::optional(value));
-                else if (value.empty() && (same(specs[index].key, L"font") ||
-                         (page == Page::Appearance && isThemeColorKey(specs[index].key))))
-                    editValue(Text(TerminalSection), specs[index].key, std::nullopt);
-                else editValue(Text(TerminalSection), specs[index].key, std::move(value));
-            }
+            for (size_t index = 0; index < fields.size(); ++index) captureField(index);
         }
         return true;
     }
@@ -1035,12 +1040,10 @@ private:
             }
             auto& edit = changes[conflict.index];
             const auto description = error + L"\r\n\r\nOn disk: " + display(conflict.onDisk) +
-                L"\r\nYour edit: " + display(edit.after) +
-                L"\r\n\r\nChoose Yes to keep your edit or No to use the file value.";
-            const auto response = MessageBoxW(window, description.c_str(), L"Settings changed on disk",
-                                              MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON3);
+                L"\r\nYour edit: " + display(edit.after);
+            const auto response = reviewSettingsConflict(window, description.c_str());
             if (!IsWindow(window)) return false;
-            if (response == IDYES) edit.before = std::move(conflict.onDisk);
+            if (response == IDOK) edit.before = std::move(conflict.onDisk);
             else if (response == IDNO) changes.erase(changes.begin() + conflict.index);
             else { setStatus(error); return false; }
         }
@@ -1053,7 +1056,7 @@ private:
         requestConfigReload();
         if (!saveWarning.empty()) {
             const auto settingsWindow = window;
-            MessageBoxW(settingsWindow, saveWarning.c_str(), L"Settings changed on disk", MB_OK | MB_ICONWARNING);
+            showNotice(settingsWindow, L"Settings changed on disk", saveWarning.c_str());
             if (!IsWindow(settingsWindow)) return false;
         }
         return true;
@@ -1061,8 +1064,8 @@ private:
 
     void close() {
         if (!capture() || !edits.empty()) {
-            if (MessageBoxW(window, L"Discard unsaved settings?", L"Still Terminal Settings",
-                            MB_YESNO | MB_ICONQUESTION | MB_DEFBUTTON2) != IDYES) return;
+            if (!showNotice(window, L"Discard unsaved settings?", L"Changes since the last save will be lost.",
+                            L"&Discard") || !IsWindow(window)) return;
         }
         DestroyWindow(window);
     }
@@ -1098,7 +1101,10 @@ private:
             rebuild();
         } else if (id == ColorRole && event == CBN_SELCHANGE) {
             const auto selected = SendDlgItemMessageW(window, ColorRole, CB_GETCURSEL, 0, 0);
-            if (selected == CB_ERR || !capture()) return;
+            if (selected == CB_ERR) return;
+            // Only the override control is being rebound. Leave the other live fields alone.
+            captureField(fields.size() - 1);
+            lastField = static_cast<int>(fields.size()) - 1;
             colorRole = static_cast<size_t>(selected);
             updateColorSpec();
             initial.back() = fieldValue(fields.size() - 1);
@@ -1109,10 +1115,8 @@ private:
             updateActions();
         } else if (id == ResetColors && event == BN_CLICKED) {
             if (!capture()) return;
-            for (const auto& roleField : ThemeColorFields)
-                editValue(Text(TerminalSection), roleField.key, std::nullopt);
-            for (size_t index = 0; index < std::size(AnsiColorNames); ++index)
-                editValue(Text(TerminalSection), ansiColorKey(index), std::nullopt);
+            for (size_t index = 0; index < ThemeColorCount; ++index)
+                editValue(Text(TerminalSection), themeColorKey(index), std::nullopt);
             rebuild();
         } else if (id == ProfileList && event == CBN_SELCHANGE) {
             const auto index = SendDlgItemMessageW(window, ProfileList, CB_GETCURSEL, 0, 0);
@@ -1172,31 +1176,18 @@ private:
             std::erase_if(values, [&](const auto& value) { return same(value.first, key); });
             values.emplace_back(key, readField(index));
         }
+        Config draft;
+        applyAppearance(draft, values);
         if (customizeColors) {
-            Config preset;
-            applyAppearance(preset, {{L"theme", readField(std::size(appearance) - 1)}});
-            uint32_t inherited;
-            if (colorRole < std::size(ThemeColorFields)) {
-                inherited = preset.*ThemeColorFields[colorRole].member;
-                if (inherited == DefaultThemeColor)
-                    inherited = colorRole == 2 ? preset.foreground : preset.background;
-            } else {
-                const auto index = colorRole - std::size(ThemeColorFields);
-                inherited = preset.ansi[index];
-                if (inherited == DefaultThemeColor) {
-                    std::array<GhosttyColorRgb, 256> ansiPalette{};
-                    ghostty_color_palette_default(ansiPalette.data());
-                    const auto value = ansiPalette[index];
-                    inherited = (uint32_t{value.r} << 16) | (uint32_t{value.g} << 8) | value.b;
-                }
-            }
+            const auto inherited = themeColorAt(draft.preset().colors, colorRole);
             wchar_t label[48]{};
             swprintf_s(label, L"Preset #%06X%s", inherited, readField(fields.size() - 1).empty() ? L"" : L"  ·  Override");
             SetDlgItemTextW(window, PresetColor, label);
+            const bool hasOverrides = std::ranges::any_of(values, [](const auto& entry) {
+                return isThemeColorKey(entry.first) && !entry.second.empty();
+            });
+            EnableWindow(GetDlgItem(window, ResetColors), hasOverrides);
         }
-        Config draft;
-        applyAppearance(draft, values);
-        if (customizeColors) EnableWindow(GetDlgItem(window, ResetColors), !draft.colorOverrides.empty());
         const auto dpi = GetDpiForWindow(window);
         if (!previewText || previewDpi != dpi || previewStyle.font != draft.font ||
             previewStyle.points != draft.points || previewStyle.fontLigatures != draft.fontLigatures) {
@@ -1252,55 +1243,60 @@ private:
     }
 
     void drawPreviewSurface(HDC dc, const RECT& rect) {
-        const auto systemColor = [](int id) {
-            const auto color = GetSysColor(id);
-            return (static_cast<uint32_t>(GetRValue(color)) << 16) | (GetGValue(color) << 8) | GetBValue(color);
-        };
-        const int inset = MulDiv(previewStyle.padding, previewDpi, 96);
-        const int margin = MulDiv(12, previewDpi, 96);
-        const int left = rect.left + margin, right = rect.right - margin;
-        const bool showSwatches = right - left >= 32 && rect.bottom - rect.top >= 4 * margin;
-        const auto background = highContrast ? systemColor(COLOR_WINDOW) : previewStyle.background;
-        const auto foreground = highContrast ? systemColor(COLOR_WINDOWTEXT) : previewStyle.foreground;
-        const auto swatchBrush = static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        // Keep D2D's DC target above the GDI samples, including on a partial repaint.
-        auto textArea = rect;
-        const auto previous = SetDCBrushColor(dc, winColor(background));
-        FillRect(dc, &rect, swatchBrush);
-        SetDCBrushColor(dc, previous);
-        if (showSwatches) textArea.bottom -= 2 * margin;
-        previewGraphics.drawPreview(dc, textArea, inset, background, foreground, previewText.Get());
-        if (!showSwatches) return;
+        const ChromePalette colors(previewStyle, highContrast);
         const auto saved = SaveDC(dc);
         if (!saved) return;
-        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)));
-        std::array<GhosttyColorRgb, 256> ansiPalette{};
-        ghostty_color_palette_default(ansiPalette.data());
-        for (size_t index = 0; index < previewStyle.ansi.size(); ++index) {
-            const auto value = ansiPalette[index];
-            const auto custom = previewStyle.ansi[index];
-            const auto swatchColor = custom == DefaultThemeColor ? RGB(value.r, value.g, value.b) : winColor(custom);
-            const int x = left + (right - left) * static_cast<int>(index) / 16;
-            const RECT tile{x, rect.bottom - 2 * margin,
-                            left + (right - left) * static_cast<int>(index + 1) / 16 - 1, rect.bottom - margin};
-            SetDCBrushColor(dc, highContrast ? GetSysColor(index < 8 ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : swatchColor);
-            FillRect(dc, &tile, swatchBrush);
-        }
-        const int y = rect.bottom - 4 * margin + MulDiv(5, previewDpi, 96);
-        const auto sample = [&](const wchar_t* text, int x, COLORREF background, COLORREF foreground) {
-            SetBkMode(dc, OPAQUE);
-            SetBkColor(dc, background);
-            SetTextColor(dc, foreground);
-            TextOutW(dc, x, y, text, static_cast<int>(wcslen(text)));
+        const auto fill = [&](RECT area, uint32_t color) {
+            SetDCBrushColor(dc, winColor(color));
+            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         };
-        sample(L" Selected ", left,
-               highContrast ? GetSysColor(COLOR_HIGHLIGHT) : winColor(previewStyle.selectionBackground),
-               highContrast ? GetSysColor(COLOR_HIGHLIGHTTEXT) : winColor(previewStyle.selectionForeground));
-        sample(L" Cursor ", left + (right - left) / 2,
-               highContrast ? GetSysColor(COLOR_WINDOWTEXT) :
-                   winColor(previewStyle.cursor == DefaultThemeColor ? previewStyle.foreground : previewStyle.cursor),
-               highContrast ? GetSysColor(COLOR_WINDOW) :
-                   winColor(previewStyle.cursorText == DefaultThemeColor ? previewStyle.background : previewStyle.cursorText));
+        const auto label = [&](const wchar_t* text, RECT area, uint32_t color) {
+            SetTextColor(dc, winColor(color));
+            DrawTextW(dc, text, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        };
+        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)));
+        SetBkMode(dc, TRANSPARENT);
+        const int width = rect.right - rect.left, height = rect.bottom - rect.top;
+        const int margin = std::min(scale(ChromeMetrics::margin), height / 6);
+        const int gap = std::max(1, margin / 3);
+        const int top = rect.top + std::min(scale(ChromeMetrics::tabHeight), height / 3);
+        const int bottom = rect.bottom - 2 * margin - gap;
+        const int split = rect.left + width * 3 / 5;
+        const auto background = highContrast ? colors.window : previewStyle.background;
+        const auto foreground = highContrast ? colors.ink : previewStyle.foreground;
+        fill(rect, background);
+        fill({rect.left, rect.top, rect.right, top}, colors.window);
+        const int tab = std::min(width / 3, scale(96));
+        RECT active{rect.left + gap, rect.top + gap, rect.left + tab, top - 1};
+        const auto selected = colors.tab(true, false);
+        fill(active, selected.fill);
+        label(L"Terminal", active, selected.ink);
+        fill({active.left, top - scale(ChromeMetrics::indicator), active.right, top}, colors.focus);
+        label(L"Shell", {active.right, rect.top, active.right + tab, top}, colors.tab(false, false).ink);
+        label(L"+", {rect.right - 2 * margin, rect.top, rect.right, top}, colors.ink);
+        fill({rect.left, top, rect.right, top + 1}, colors.edge);
+        fill({split, top + 1, split + gap, bottom}, colors.divider);
+        const RECT pane{split + gap, top + 1, rect.right, bottom};
+        RECT content = pane;
+        content.right -= scale(ChromeMetrics::indicator);
+        fill(paneIndicator(pane, content, previewDpi, scale(previewStyle.padding)), colors.activePane);
+        const RECT textArea{rect.left, top + 1, split, bottom};
+        previewGraphics.drawPreview(dc, textArea, scale(previewStyle.padding), background, foreground, previewText.Get());
+        const int center = (top + bottom) / 2;
+        const int half = std::min(margin, std::max(1, (bottom - top) / 3));
+        const int middle = split + (rect.right - split) / 2;
+        const RECT selection{split + 2 * gap, center - half, middle, center + half};
+        const RECT cursor{middle + gap, center - half, rect.right - gap, center + half};
+        fill(selection, highContrast ? colors.selected : previewStyle.selectionBackground);
+        label(L"Selected", selection, highContrast ? colors.selectedInk : previewStyle.selectionForeground);
+        fill(cursor, highContrast ? colors.ink : previewStyle.cursor);
+        label(L"Cursor", cursor, highContrast ? colors.window : previewStyle.cursorText);
+        const int left = rect.left + margin, right = rect.right - margin;
+        for (int index = 0; index < 16; ++index) {
+            const RECT tile{left + (right - left) * index / 16, rect.bottom - 2 * margin,
+                            left + (right - left) * (index + 1) / 16 - 1, rect.bottom - margin};
+            fill(tile, highContrast ? (index < 8 ? colors.ink : colors.focus) : previewStyle.ansi[index]);
+        }
         RestoreDC(dc, saved);
     }
 

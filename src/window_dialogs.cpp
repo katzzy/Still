@@ -4,7 +4,6 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
-#include <dwmapi.h>
 #include <windowsx.h>
 #include <algorithm>
 #include <cmath>
@@ -61,6 +60,7 @@ struct ReviewDialog {
     const wchar_t* heading = nullptr;
     const wchar_t* note = nullptr;
     const wchar_t* acceptLabel = nullptr;
+    bool conflict = false;
     float points;
     ThemeColors theme;
     ChromePalette palette;
@@ -85,23 +85,6 @@ void centerReviewDialog(HWND dialog) {
     SetWindowPos(dialog, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-LRESULT CALLBACK chromeButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
-                                      UINT_PTR id, DWORD_PTR hovered) {
-    if (message == WM_MOUSEMOVE && !hovered) {
-        TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, button, 0};
-        if (TrackMouseEvent(&tracking)) {
-            SetWindowSubclass(button, chromeButtonProcedure, id, TRUE);
-            InvalidateRect(button, nullptr, FALSE);
-        }
-    } else if (message == WM_MOUSELEAVE) {
-        SetWindowSubclass(button, chromeButtonProcedure, id, FALSE);
-        InvalidateRect(button, nullptr, FALSE);
-    } else if (message == WM_NCDESTROY) {
-        RemoveWindowSubclass(button, chromeButtonProcedure, id);
-    }
-    return DefSubclassProc(button, message, wparam, lparam);
-}
-
 LRESULT CALLBACK closeReviewButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
                                           UINT_PTR id, DWORD_PTR) {
     if (message == WM_GETDLGCODE && lparam) {
@@ -117,70 +100,6 @@ LRESULT CALLBACK closeReviewButtonProcedure(HWND button, UINT message, WPARAM wp
 }
 }
 
-void styleChromeButton(HWND button) {
-    SetWindowSubclass(button, chromeButtonProcedure, 1, FALSE);
-}
-
-bool chromeButtonHovered(HWND button) {
-    DWORD_PTR hovered = FALSE;
-    GetWindowSubclass(button, chromeButtonProcedure, 1, &hovered);
-    return hovered != FALSE;
-}
-
-void setDialogIcon(HWND dialog) {
-    for (const auto type : {ICON_SMALL, ICON_BIG}) {
-        const auto metric = type == ICON_SMALL ? SM_CXSMICON : SM_CXICON;
-        const auto size = GetSystemMetricsForDpi(metric, GetDpiForWindow(dialog));
-        const auto icon = LoadImageW(instance, MAKEINTRESOURCEW(IDI_STILL), IMAGE_ICON, size, size, LR_SHARED);
-        SendMessageW(dialog, WM_SETICON, type, reinterpret_cast<LPARAM>(icon));
-    }
-}
-
-void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink) {
-    const BOOL immersiveDark = dark;
-    if (FAILED(DwmSetWindowAttribute(dialog, 20, &immersiveDark, sizeof(immersiveDark))))
-        DwmSetWindowAttribute(dialog, 19, &immersiveDark, sizeof(immersiveDark));
-    DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &paper, sizeof(paper));
-    DwmSetWindowAttribute(dialog, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
-}
-
-void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary) {
-    const bool disabled = (button.itemState & ODS_DISABLED) != 0;
-    const bool pressed = !disabled && (button.itemState & ODS_SELECTED) != 0;
-    const bool focused = !disabled && (button.itemState & ODS_FOCUS) != 0;
-    const bool hot = !disabled && (pressed || chromeButtonHovered(button.hwndItem));
-    const bool highlighted = hot || (primary && !disabled);
-    drawChromeButton(button, winColor(palette.panel),
-        winColor(pressed ? palette.pressed : hot ? palette.hover : highlighted ? palette.selected : palette.field),
-        winColor(focused ? palette.focus : palette.edge),
-        winColor(disabled ? palette.disabled : highlighted ? palette.selectedInk : palette.ink));
-}
-
-void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink) {
-    const auto dc = button.hDC;
-    const auto saved = SaveDC(dc);
-    if (!saved) return;
-    auto rect = button.rcItem;
-    const auto brush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-    SetDCBrushColor(dc, surface);
-    FillRect(dc, &rect, brush);
-    SelectObject(dc, brush);
-    SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCBrushColor(dc, fill);
-    SetDCPenColor(dc, edge);
-    const int diameter = MulDiv(12, GetDpiForWindow(button.hwndItem), 96);
-    RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
-    auto font = SendMessageW(button.hwndItem, WM_GETFONT, 0, 0);
-    if (font) SelectObject(dc, reinterpret_cast<HFONT>(font));
-    wchar_t label[64]{};
-    GetWindowTextW(button.hwndItem, label, 64);
-    SetBkMode(dc, TRANSPARENT);
-    SetTextColor(dc, ink);
-    DrawTextW(dc, label, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_CENTER |
-              ((button.itemState & ODS_NOACCEL) ? DT_HIDEPREFIX : 0));
-    RestoreDC(dc, saved);
-}
-
 INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM lparam) try {
     if (message == WM_INITDIALOG) {
         auto& review = *reinterpret_cast<ReviewDialog*>(lparam);
@@ -188,6 +107,13 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         if (review.action == ReviewAction::Close || review.action == ReviewAction::Notice) {
             SetDlgItemTextW(dialog, IDC_REVIEW_HEADING, review.heading);
             if (review.action == ReviewAction::Notice) {
+                if (const auto alternative = GetDlgItem(dialog, IDNO)) {
+                    if (review.conflict) {
+                        styleChromeButton(alternative);
+                        SetWindowSubclass(alternative, closeReviewButtonProcedure, 1, 0);
+                    } else ShowWindow(alternative, SW_HIDE);
+                    styleChromeScroll(GetDlgItem(dialog, IDC_REVIEW_NOTE), review.palette);
+                }
                 SetDlgItemTextW(dialog, IDC_REVIEW_NOTE, review.note);
                 if (review.acceptLabel) SetDlgItemTextW(dialog, IDC_REVIEW_ACCEPT, review.acceptLabel);
                 else ShowWindow(GetDlgItem(dialog, IDCANCEL), SW_HIDE);
@@ -204,9 +130,11 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         wchar_t title[64]{};
         GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, title, 64);
         SetWindowTextW(dialog, title);
+        SetPropW(dialog, ThemeListener, dialog);
         centerReviewDialog(dialog);
         review.setFonts(dialog, GetDpiForWindow(dialog));
-        for (const auto id : {IDC_REVIEW_HEADING, IDC_REVIEW_NOTE}) styleChromeLabel(GetDlgItem(dialog, id));
+        styleChromeLabel(GetDlgItem(dialog, IDC_REVIEW_HEADING));
+        if (!GetDlgItem(dialog, IDNO)) styleChromeLabel(GetDlgItem(dialog, IDC_REVIEW_NOTE));
         styleChromeButton(GetDlgItem(dialog, IDCANCEL));
         styleChromeButton(GetDlgItem(dialog, IDC_REVIEW_ACCEPT));
         const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
@@ -234,9 +162,16 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
     auto* review = reinterpret_cast<ReviewDialog*>(GetWindowLongPtrW(dialog, DWLP_USER));
     if (!review) return FALSE;
 
-    const auto edit = GetDlgItem(dialog, IDC_PASTE_TEXT);
+    const bool details = GetDlgItem(dialog, IDNO) != nullptr;
+    const auto edit = GetDlgItem(dialog, details ? IDC_REVIEW_NOTE : IDC_PASTE_TEXT);
     switch (message) {
-    case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE:
+    case WM_NCDESTROY:
+        RemovePropW(dialog, ThemeListener);
+        break;
+    case ThemeChanged:
+        if (const auto config = activeConfig()) review->theme = *config;
+        [[fallthrough]];
+    case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
         review->palette = ChromePalette(review->theme, highContrastEnabled());
         RedrawWindow(dialog, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
         break;
@@ -264,7 +199,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
     case WM_CTLCOLORSTATIC: {
         const auto dc = reinterpret_cast<HDC>(wparam);
         const bool editing = reinterpret_cast<HWND>(lparam) == edit;
-        const bool note = GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_REVIEW_NOTE;
+        const bool note = !editing && GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_REVIEW_NOTE;
         SetTextColor(dc, winColor(note ? review->palette.muted : review->palette.ink));
         SetBkMode(dc, editing ? OPAQUE : TRANSPARENT);
         const auto surface = winColor(editing ? review->palette.field : review->palette.panel);
@@ -273,7 +208,11 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
     }
     case WM_COMMAND:
-        if (edit && LOWORD(wparam) == IDC_PASTE_TEXT &&
+        if (review->conflict && LOWORD(wparam) == IDNO) {
+            EndDialog(dialog, IDNO);
+            return TRUE;
+        }
+        if (edit && reinterpret_cast<HWND>(lparam) == edit &&
             (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)) {
             RECT area{};
             GetWindowRect(edit, &area);
@@ -359,15 +298,29 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
     return showReview(owner, text, config, points, ReviewAction::Paste, &text);
 }
 
-bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action) {
-    const auto config = Window::settingsConfig(owner).value_or(Config{});
+static INT_PTR noticeDialog(HWND owner, const wchar_t* heading, const wchar_t* message,
+                            const wchar_t* action, bool conflict) {
+    const auto* current = activeConfig();
+    const auto config = Window::settingsConfig(owner).value_or(current ? *current : Config{});
     ReviewDialog review(config, config.points);
     review.action = ReviewAction::Notice;
     review.heading = heading;
     review.note = message;
     review.acceptLabel = action;
-    return DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_NOTICE), owner, reviewDialog,
-                           reinterpret_cast<LPARAM>(&review)) == IDOK;
+    review.conflict = conflict;
+    const bool details = conflict || wcslen(message) > 110 || wcschr(message, L'\n');
+    return DialogBoxParamW(instance, MAKEINTRESOURCEW(details ? IDD_DETAILS : IDD_NOTICE),
+                           owner, reviewDialog, reinterpret_cast<LPARAM>(&review));
+}
+
+INT_PTR reviewSettingsConflict(HWND owner, const wchar_t* description) {
+    return noticeDialog(owner, L"Settings changed on disk", description, L"&Keep my edit", true);
+}
+
+bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action) {
+    const auto result = noticeDialog(owner, heading, message, action, false);
+    if (result == -1 && !action) MessageBoxW(owner, message, heading, MB_OK | MB_ICONWARNING);
+    return result == IDOK;
 }
 
 bool Window::reviewClose(const wchar_t* heading) {
@@ -567,7 +520,7 @@ void Window::showPasteResult(PasteResult result) {
     default:
         break;
     }
-    MessageBoxW(window_, message, L"Paste failed", MB_OK | MB_ICONWARNING);
+    showNotice(window_, L"Paste failed", message);
 }
 
 bool Window::locateBash() {
@@ -584,14 +537,12 @@ bool Window::locateBash() {
     path.resize(std::wcslen(path.c_str()));
     const auto name = std::wstring_view(path).substr(path.find_last_of(L"/\\") + 1);
     if (_wcsicmp(name.data(), L"bash.exe") || !isWindowsExecutable(path)) {
-        MessageBoxW(window_, L"Select a valid bin\\bash.exe from Git for Windows.",
-                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+        showNotice(window_, L"Git Bash", L"Select a valid bin\\bash.exe from Git for Windows.");
         return false;
     }
     config_.bash = path;
     if (!saveBashPath(path))
-        MessageBoxW(window_, L"The path will be used in this window. The settings file could not be written.",
-                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+        showNotice(window_, L"Git Bash", L"The path will be used in this window. The settings file could not be written.");
     return true;
 }
 

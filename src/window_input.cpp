@@ -358,7 +358,7 @@ void Window::openImage(ViewerImage image, std::wstring path) {
     cancelDrag();
     cancelPaste();
     releaseKeys();
-    showImageViewer(window_, config_, highContrast_, std::move(image), std::move(path));
+    showImageViewer(window_, config_, palette_.highContrast, std::move(image), std::move(path));
 }
 
 std::optional<POINT> Window::linkHoverCell(const Pane& pane) const {
@@ -813,7 +813,7 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     case ShortcutAction::CopyDiagnostics: {
         const auto report = diagnosticSummary();
         if (!writeClipboard(window_, report))
-            MessageBoxW(window_, report.c_str(), L"Still Terminal diagnostics", MB_OK | MB_ICONINFORMATION);
+            showNotice(window_, L"Still Terminal diagnostics", report.c_str());
         break;
     }
     case ShortcutAction::Copy:

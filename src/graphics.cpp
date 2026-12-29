@@ -305,7 +305,12 @@ void Graphics::drawPreview(HDC dc, RECT area, int inset, uint32_t background, ui
     FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     SetDCBrushColor(dc, previous);
     const auto width = area.right - area.left, height = area.bottom - area.top;
-    if (!layout || width <= 2 * inset || height <= 2 * inset) return;
+    if (!layout || width <= 0 || height <= 0) return;
+    DWRITE_TEXT_METRICS metrics{};
+    if (FAILED(layout->GetMetrics(&metrics)) || metrics.height <= 0 || metrics.width <= 0) return;
+    // Keep the complete sample visible even at maximum padding and font size.
+    const float margin = std::min({static_cast<float>(inset), width / 8.f, height / 6.f});
+    const float fit = std::min({1.f, (width - 2 * margin) / metrics.width, (height - 2 * margin) / metrics.height});
     if (!previewTarget_) {
         if (!factory_ && FAILED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf()))) return;
         const auto props = D2D1::RenderTargetProperties(D2D1_RENDER_TARGET_TYPE_DEFAULT,
@@ -317,11 +322,10 @@ void Graphics::drawPreview(HDC dc, RECT area, int inset, uint32_t background, ui
     if (FAILED(previewTarget_->CreateSolidColorBrush(D2D1::ColorF(foreground), &brush))) return;
     previewTarget_->BeginDraw();
     previewTarget_->Clear(D2D1::ColorF(background));
-    const float margin = static_cast<float>(inset);
-    previewTarget_->PushAxisAlignedClip(D2D1::RectF(margin, margin, static_cast<float>(width) - margin,
-                                                    static_cast<float>(height) - margin), D2D1_ANTIALIAS_MODE_ALIASED);
-    previewTarget_->DrawTextLayout(D2D1::Point2F(margin, margin), layout, brush.Get());
-    previewTarget_->PopAxisAlignedClip();
+    previewTarget_->SetTransform(D2D1::Matrix3x2F::Scale(fit, fit) *
+        D2D1::Matrix3x2F::Translation(margin, (height - metrics.height * fit) / 2));
+    previewTarget_->DrawTextLayout(D2D1::Point2F(), layout, brush.Get());
+    previewTarget_->SetTransform(D2D1::Matrix3x2F::Identity());
     if (FAILED(previewTarget_->EndDraw())) previewTarget_.Reset();
 }
 
@@ -757,7 +761,7 @@ void Graphics::terminal(UINT_PTR session, const Frame& frame, RECT area, int pad
                     if (cell.selected || cell.flags & GHOSTTY_STYLE_FLAG_INVISIBLE) continue;
                     const auto bg = cell.background;
                     const auto brightness = 299 * ((bg >> 16) & 255) + 587 * ((bg >> 8) & 255) + 114 * (bg & 255);
-                    cell.foreground = systemLinkColor.value_or(brightness < 128000 ? 0x69aaff : 0x0059b3);
+                    cell.foreground = systemLinkColor.value_or(brightness < 128000 ? SemanticPalette::linkOnDark : SemanticPalette::linkOnLight);
                     if (systemLinkColor && !cell.underline) cell.underline = GHOSTTY_SGR_UNDERLINE_SINGLE;
                     cell.underlineColor = cell.foreground;
                 }

@@ -305,9 +305,9 @@ private:
 
     HWND window_;
     UINT_PTR id_;
-    void applyTerminalColors(const ThemeColors& colors, bool initial = false) noexcept;
+    void applyTerminalColors(const TerminalPalette& colors, bool initial = false) noexcept;
     SessionConfig config_;
-    ThemeColors terminalColors_;
+    TerminalPalette terminalColors_;
     bool themeRedraw_ = false;
     std::optional<std::wstring> executable_;
     size_t extraScrollback_ = 0;

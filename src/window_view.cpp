@@ -6,11 +6,6 @@
 
 namespace still {
 namespace {
-uint32_t systemColor(int index) {
-    const auto color = GetSysColor(index);
-    return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
-}
-
 std::wstring progressStatus(TerminalProgress progress) {
     switch (progress.state) {
     case TerminalProgress::Normal: return std::to_wstring(progress.percent) + L"% complete";
@@ -28,8 +23,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         paintPane(*pane.first, backgroundPane, backgroundFrame);
         paintPane(*pane.second, backgroundPane, backgroundFrame);
         const bool hot = PtInRect(&pane.divider, input_.hover_) != FALSE;
-        graphics_.fill(bounds(pane.divider), highContrast_ ? systemColor(hot ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT) :
-                       hot ? config_.accent : config_.divider);
+        graphics_.fill(bounds(pane.divider), hot ? palette_.focus : palette_.divider);
         return;
     }
     if (pane.terminal->valid()) {
@@ -39,45 +33,48 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
                            activated_ && GetFocus() == window_, blink_, textBlink_,
-                           highContrast_ ? std::optional{systemColor(COLOR_HOTLIGHT)} : std::nullopt);
+                           palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
         if (!IsRectEmpty(&pane.area) && &pane == focus() && sessions_.tabs_[sessions_.active_].root.get() != &pane) {
-            const auto area = bounds(pane.area);
-            graphics_.fill({area.left, area.top, area.right, area.top + scale(2)},
-                           highContrast_ ? systemColor(COLOR_HIGHLIGHT) : config_.activePane);
+            const auto marker = paneIndicator(pane.area, content, dpi_, padding());
+            if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
         }
         if (const auto delay = pane.terminal->frameDelay())
             frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;
     }
     if (const auto* warning = pane.terminal->warning(); warning && !pane.terminal->finished()) {
         auto area = bounds(paneContent(pane));
-        area.top = std::max(area.top, area.bottom - scale(28));
-        graphics_.fill(area, config_.background);
-        graphics_.label(warning, area, config_.foreground);
+        area.top = std::max(area.top, area.bottom - scale(ChromeMetrics::compactHeight));
+        graphics_.fill(area, palette_.panel);
+        graphics_.label(warning, area, palette_.highContrast ? palette_.ink : palette_.semantic.warning);
     }
     if (auto status = pane.terminal->status(); !status.empty()) {
         auto area = bounds(paneContent(pane));
-        float x = area.left + scale(19), y = area.top + scale(16);
-        graphics_.label(status, {x, y, area.right - scale(12), y + scale(28)}, config_.foreground);
         const auto button = recoveryButtonRect(pane);
+        const float x = area.left + scale(19), y = area.top + scale(ChromeMetrics::inset);
+        const auto bottom = IsRectEmpty(&button) ? y + scale(ChromeMetrics::compactHeight) :
+            static_cast<float>(button.bottom + scale(ChromeMetrics::gap));
+        area.bottom = std::min(area.bottom, bottom);
+        graphics_.fill(area, palette_.panel);
+        graphics_.label(status, {x, y, area.right - scale(ChromeMetrics::margin), y + scale(ChromeMetrics::compactHeight)}, palette_.ink);
         if (!IsRectEmpty(&button)) {
             auto label = bounds(button);
-            const auto corner = static_cast<float>(scale(6));
+            const auto corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
             const bool hovered = PtInRect(&button, input_.hover_) != FALSE;
-            graphics_.round(label, corner, blend(config_.background, config_.foreground, hovered ? 21 : 14));
-            graphics_.roundOutline(label, corner, blend(config_.background, config_.foreground, 24));
-            label.left += scale(9);
+            const auto colors = palette_.button(true, hovered, false, false, true);
+            graphics_.round(label, corner, colors.fill);
+            graphics_.roundOutline(label, corner, colors.edge);
+            label.left += scale(ChromeMetrics::tabInset);
             label.right -= scale(2);
             if (label.left < label.right)
-                graphics_.label(recoveryLabel(pane.terminal->recovery()), label, config_.foreground);
+                graphics_.label(recoveryLabel(pane.terminal->recovery()), label, colors.ink);
         }
     }
     if (pane.notificationPending) {
         const auto area = bounds(paneContent(pane));
         const float size = static_cast<float>(scale(6));
         const float right = area.right - scale(4), top = area.top + scale(4);
-        graphics_.round({right - size, top, right, top + size}, size / 2,
-                        highContrast_ ? systemColor(COLOR_HOTLIGHT) : config_.foreground);
+        graphics_.round({right - size, top, right, top + size}, size / 2, palette_.link);
     }
 }
 
@@ -85,34 +82,31 @@ void Window::paintScrollbar(const Pane& pane, const Frame& frame) {
     const RECT gutter{paneContent(pane).right, pane.area.top, pane.area.right, pane.area.bottom};
     const auto bar = scrollbarLayout(pane);
     const bool shown = !IsRectEmpty(&bar.track);
-    const auto surface = shown && highContrast_ ? systemColor(COLOR_WINDOW) : frame.background;
+    const auto surface = shown ? palette_.window : frame.background;
     graphics_.fill(bounds(gutter), surface);
     if (!shown) return;
     const bool hot = PtInRect(&bar.track, input_.hover_) || input_.scrollbarPane_ == &pane;
     const bool pressed = input_.scrollbarPane_ == &pane && !input_.scrollbarPage_;
     const bool focused = &pane == focus() && activated_ && GetFocus() == window_;
-    const auto track = highContrast_ ? systemColor(COLOR_WINDOWTEXT) :
-        blend(surface, frame.foreground, hot ? 19 : 10);
-    const auto ink = highContrast_ ? systemColor(hot || focused ? COLOR_HIGHLIGHT : COLOR_WINDOWTEXT) :
-        blend(surface, frame.foreground, pressed ? 86 : hot ? 67 : focused ? 49 : 39);
+    const auto track = palette_.highContrast ? palette_.ink : hot ? palette_.hover : palette_.field;
+    const auto ink = palette_.scrollThumb(hot, pressed, focused);
     auto lane = bar.track, thumb = bar.thumb;
     const auto inset = scale(2);
     InflateRect(&lane, -inset, 0);
     InflateRect(&thumb, -inset, 0);
-    if (highContrast_) graphics_.roundOutline(bounds(lane), static_cast<float>(inset), track);
+    if (palette_.highContrast) graphics_.roundOutline(bounds(lane), static_cast<float>(inset), track);
     else graphics_.round(bounds(lane), static_cast<float>(inset), track);
     graphics_.round(bounds(thumb), static_cast<float>(inset), ink);
 }
 
-void Window::paintTabProgress(RECT tab, TerminalProgress progress, uint32_t background, uint32_t foreground,
-                              ULONGLONG now) {
+void Window::paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now) {
     if (progress.state == TerminalProgress::None) return;
     auto bar = bounds(tab);
-    if (highContrast_) {
+    if (palette_.highContrast) {
         // Keep the progress track legible over the selected tab's highlight.
         auto backing = bar;
         backing.top = backing.bottom - scale(6);
-        graphics_.fill(backing, systemColor(COLOR_WINDOW));
+        graphics_.fill(backing, palette_.window);
     }
     bar.left += scale(5);
     bar.right -= scale(5);
@@ -120,14 +114,10 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress, uint32_t back
     bar.top = bar.bottom - scale(2);
     const float width = bar.right - bar.left;
     if (width <= 0) return;
-    const auto track = highContrast_ ? systemColor(COLOR_WINDOWTEXT) : blend(background, foreground, 21);
-    const auto brightness = [](uint32_t color) {
-        return 3 * ((color >> 16) & 255) + 6 * ((color >> 8) & 255) + (color & 255);
-    };
-    const bool light = brightness(background) > brightness(foreground);
-    const auto color = highContrast_ ? systemColor(COLOR_HIGHLIGHT) :
-        progress.state == TerminalProgress::Error ? (light ? 0xa02125 : 0xe88385) :
-        progress.state == TerminalProgress::Paused ? (light ? 0x734b06 : 0xe4b76f) : foreground;
+    const auto track = palette_.progressTrack;
+    const auto color = palette_.highContrast ? palette_.focus :
+        progress.state == TerminalProgress::Error ? palette_.semantic.error :
+        progress.state == TerminalProgress::Paused ? palette_.semantic.warning : palette_.ink;
     graphics_.fill(bar, track);
     if (progress.state == TerminalProgress::Indeterminate) {
         float position = .5f;
@@ -183,16 +173,15 @@ std::wstring Window::tabLabel(const Tab& tab) const {
     return tab.label;
 }
 
-void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
-    const ChromePalette palette(config_, highContrast_);
+void Window::paintHeader(int width) {
+    const auto& palette = palette_;
     const auto chromeBackground = palette.window;
     const auto chromeText = palette.ink;
-    const auto highlight = palette.selected;
     const auto highlightText = palette.selectedInk;
     const auto muted = palette.muted;
     graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
     const auto chromeEdge = palette.edge;
-    const float corner = static_cast<float>(scale(6));
+    const float corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
     const auto now = GetTickCount64();
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
         const auto& tab = sessions_.tabs_[i];
@@ -200,26 +189,24 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
         if (IsRectEmpty(&geometry.hit)) continue;
         const bool hovered = PtInRect(&geometry.hit, input_.hover_) != FALSE;
         const bool selected = i == sessions_.active_;
-        const auto tabText = selected ? highlightText : muted;
-        if (selected) {
-            graphics_.round(bounds(geometry.hit), corner, highlight);
-            graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
-        } else if (hovered) {
-            if (highContrast_) graphics_.roundOutline(bounds(geometry.hit), corner, chromeEdge);
-            else graphics_.round(bounds(geometry.hit), corner, palette.panel);
-        }
+        const auto colors = palette.tab(selected, hovered);
+        const auto tabText = colors.ink;
+        if (selected || (hovered && !palette.highContrast))
+            graphics_.round(bounds(geometry.hit), corner, colors.fill);
+        if (selected || (hovered && palette.highContrast))
+            graphics_.roundOutline(bounds(geometry.hit), corner, colors.edge);
         auto rect = bounds(geometry.hit);
-        rect.left += scale(9);
-        rect.right = IsRectEmpty(&geometry.close) ? rect.right - scale(9) : static_cast<float>(geometry.close.left);
+        rect.left += scale(ChromeMetrics::tabInset);
+        rect.right = IsRectEmpty(&geometry.close) ? rect.right - scale(ChromeMetrics::tabInset) : static_cast<float>(geometry.close.left);
         if (rect.right - rect.left >= scale(50)) {
             const float x = std::floor(rect.left + 0.5f) + 0.5f;
             const float y = std::floor((rect.top + rect.bottom) / 2.f) + 0.5f;
-            const auto ink = selected && !highContrast_ ? blend(background, foreground, 82) : tabText;
+            const auto ink = selected ? palette.tabGlyph : tabText;
             const bool paused = tab.progress.state == TerminalProgress::Paused;
             const bool error = tab.progress.state == TerminalProgress::Error;
             if (paused) {
                 graphics_.fill({x + scale(3), y - scale(4), x + scale(5), y + scale(4)}, ink);
-                graphics_.fill({x + scale(7), y - scale(4), x + scale(9), y + scale(4)}, ink);
+                graphics_.fill({x + scale(7), y - scale(4), x + scale(ChromeMetrics::tabInset), y + scale(4)}, ink);
             } else if (error) {
                 graphics_.fill({x + scale(5), y - scale(5), x + scale(7), y + scale(1)}, ink);
                 graphics_.fill({x + scale(5), y + scale(3), x + scale(7), y + scale(5)}, ink);
@@ -228,25 +215,25 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
                                        static_cast<float>(scale(2)), ink);
                 graphics_.line(x + scale(3), y - scale(2), x + scale(5), y, ink);
                 graphics_.line(x + scale(5), y, x + scale(3), y + scale(2), ink);
-                graphics_.line(x + scale(7), y + scale(2), x + scale(9), y + scale(2), ink);
+                graphics_.line(x + scale(7), y + scale(2), x + scale(ChromeMetrics::tabInset), y + scale(2), ink);
             }
             rect.left += scale(19);
         }
         if (hasPendingNotification(*tab.root)) {
             const float y = (rect.top + rect.bottom) / 2;
             graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
-                            static_cast<float>(scale(3)), highContrast_ ? tabText : foreground);
+                            static_cast<float>(scale(3)), palette_.highContrast ? tabText : palette.ink);
             rect.left += scale(10);
         }
         graphics_.label(tabLabel(tab), rect, tabText);
-        paintTabProgress(geometry.hit, tab.progress, background, foreground, now);
+        paintTabProgress(geometry.hit, tab.progress, now);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             const bool closeHovered = PtInRect(&geometry.close, input_.hover_) != FALSE;
-            auto ink = highContrast_ ? tabText : muted;
+            auto ink = palette_.highContrast ? tabText : muted;
             if (closeHovered) {
                 graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
-                                highContrast_ && selected ? chromeBackground : palette.hover);
-                if (highContrast_) ink = selected ? chromeText : highlightText;
+                                palette_.highContrast && selected ? chromeBackground : palette.hover);
+                if (palette_.highContrast) ink = selected ? chromeText : highlightText;
             }
             float x = (geometry.close.left + geometry.close.right) / 2.f;
             float y = (geometry.close.top + geometry.close.bottom) / 2.f;
@@ -284,37 +271,24 @@ void Window::paintHeader(int width, uint32_t background, uint32_t foreground) {
         const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
         const float dot = static_cast<float>(scale(2));
         graphics_.round({x - dot, y - dot, x + dot, y + dot}, dot,
-                        highContrast_ ? (menuHovered ? highlightText : chromeText) : foreground);
+                        palette_.highContrast ? (menuHovered ? highlightText : chromeText) : palette.semantic.success);
     }
     graphics_.label(L"‹", bounds(chrome_.previous), muted);
     graphics_.label(L"›", bounds(chrome_.next), muted);
     for (int i = 0; i < 3; ++i) {
         auto button = bounds(chrome_.caption[i]);
-        float x = std::floor((button.left + button.right) / 2.f) + 0.5f;
-        float y = std::floor((button.top + button.bottom) / 2.f) + 0.5f;
-        float d = static_cast<float>(scale(4));
-        uint32_t ink = muted;
-        if (input_.captionHot_ == i) {
-            const bool pressed = input_.captionPressed_ == i;
-            if (highContrast_) {
-                graphics_.fill(button, pressed ? chromeText : highlight);
-                ink = pressed ? chromeBackground : highlightText;
-            } else {
-                graphics_.fill(button, i == 2 ? 0xc42b1c : pressed ? palette.pressed : palette.hover);
-                ink = i == 2 ? 0xffffff : foreground;
-            }
-        }
-        if (i == 0) graphics_.line(x - d, y, x + d, y, ink);
-        if (i == 1 && !IsZoomed(window_)) graphics_.outline({x - d, y - d, x + d, y + d}, ink);
-        if (i == 1 && IsZoomed(window_)) {
-            graphics_.line(x - d + 2, y - d - 2, x + d + 2, y - d - 2, ink);
-            graphics_.line(x + d + 2, y - d - 2, x + d + 2, y + d - 2, ink);
-            graphics_.outline({x - d, y - d, x + d, y + d}, ink);
-        }
-        if (i == 2) {
-            graphics_.line(x - d, y - d, x + d, y + d, ink);
-            graphics_.line(x - d, y + d, x + d, y - d, ink);
-        }
+        const auto colors = palette.caption(CaptionHit[i] == HTCLOSE, input_.captionHot_ == i,
+                                            input_.captionPressed_ == i && input_.captionHot_ == i, activated_);
+        if (input_.captionHot_ == i) graphics_.fill(button, colors.fill);
+        const auto& rect = chrome_.caption[i];
+        drawCaptionGlyph(CaptionHit[i], i == 1 && IsZoomed(window_), (rect.left + rect.right) / 2,
+            (rect.top + rect.bottom) / 2, scale(ChromeMetrics::glyphRadius), scale(ChromeMetrics::restoreOffset),
+            [&](int x, int y, int endX, int endY) {
+                graphics_.line(x + .5f, y + .5f, endX + .5f, endY + .5f, colors.ink);
+            },
+            [&](int left, int top, int right, int bottom) {
+                graphics_.outline({left + .5f, top + .5f, right + .5f, bottom + .5f}, colors.ink);
+            });
     }
 }
 
@@ -324,14 +298,14 @@ void Window::paint(HDC dc) {
     GetClientRect(window_, &client);
     if (IsRectEmpty(&client)) return;
     const auto paintFallback = [&] {
-        HBRUSH brush = CreateSolidBrush(highContrast_ ? GetSysColor(COLOR_WINDOW) : winColor(config_.background));
+        HBRUSH brush = CreateSolidBrush(winColor(palette_.panel));
         if (brush) {
             FillRect(dc, &client, brush);
             DeleteObject(brush);
         }
         if (graphicsFailures_ >= 3) {
             SetBkMode(dc, TRANSPARENT);
-            SetTextColor(dc, highContrast_ ? GetSysColor(COLOR_WINDOWTEXT) : winColor(config_.foreground));
+            SetTextColor(dc, winColor(palette_.ink));
             constexpr wchar_t error[] = L"Graphics unavailable. Still Terminal is retrying.";
             TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
         }
@@ -353,17 +327,16 @@ void Window::paint(HDC dc) {
     const Frame* backgroundFrame = backgroundPane && backgroundPane->terminal->valid()
         ? &backgroundPane->terminal->frame(linkHoverCell(*backgroundPane)) : nullptr;
     const auto background = backgroundFrame ? backgroundFrame->background : config_.background;
-    const auto foreground = backgroundFrame ? backgroundFrame->foreground : config_.foreground;
     if (benchmarking) timing.drawStart = benchmarkTick();
     if (!graphicsReady_ || !graphics_.begin(client.right, client.bottom, background)) {
         graphicsFailure();
         paintFallback();
         return;
     }
-    paintHeader(client.right, config_.chromeBackground, config_.chromeForeground);
+    paintHeader(client.right);
     if (searching()) {
-        const ChromePalette palette(config_, highContrast_);
-        const float corner = static_cast<float>(scale(6));
+        const auto& palette = palette_;
+        const float corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
         const auto bottom = searchField_.bottom + scale(6);
         graphics_.fill(bounds({0, header(), client.right, bottom}), palette.panel);
         const auto field = bounds(searchField_);
@@ -376,9 +349,9 @@ void Window::paint(HDC dc) {
     if (!sessions_.tabs_.empty())
         paintPane(*sessions_.tabs_[sessions_.active_].root, backgroundPane, backgroundFrame);
     if (sessions_.shutdownWarning_) {
-        const auto banner = bounds(sizeRect(0, client.bottom - scale(28), client.right, scale(28)));
-        graphics_.fill(banner, background);
-        graphics_.label(L"A terminal session is taking longer than expected to close.", banner, foreground);
+        const auto banner = bounds(sizeRect(0, client.bottom - scale(ChromeMetrics::compactHeight), client.right, scale(ChromeMetrics::compactHeight)));
+        graphics_.fill(banner, palette_.panel);
+        graphics_.label(L"A terminal session is taking longer than expected to close.", banner, palette_.ink);
     }
     if (hasBlinkingText_ != hadBlinkingText) {
         if (hasBlinkingText_) SetTimer(window_, TextBlinkTimer, 500, nullptr);

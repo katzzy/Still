@@ -1,0 +1,36 @@
+#pragma once
+
+#include "theme.h"
+#include <windows.h>
+
+namespace still {
+COLORREF winColor(uint32_t color);
+bool highContrastEnabled();
+class DialogChrome {
+public:
+    void attach(HWND dialog, const ThemeColors& theme, bool highContrast);
+    void update(const ThemeColors& theme, bool highContrast);
+    int height() const;
+private:
+    void arrange();
+    void paint(HWND control, HDC dc);
+    static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                     UINT_PTR id, DWORD_PTR data);
+    static LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
+                                        UINT_PTR id, DWORD_PTR data);
+    HWND dialog_{}, caption_{}, maximize_{}, close_{};
+    ChromePalette palette_;
+    bool active_ = false, maximized_ = false;
+};
+
+inline constexpr UINT ThemeChanged = WM_APP + 41;
+inline constexpr wchar_t ThemeListener[] = L"Still.ThemeListener";
+void styleChromeButton(HWND button);
+void styleChromeLabel(HWND label);
+void styleChromeScroll(HWND control, const ChromePalette& palette, bool frame = false);
+void setDialogIcon(HWND dialog);
+void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink);
+void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary);
+bool chromeButtonHovered(HWND button);
+void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
+}

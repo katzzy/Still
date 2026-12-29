@@ -110,7 +110,7 @@ endfunction()
 
 # These sources use the same definitions in Still and both smoke executables.
 add_library(still-common OBJECT
-  src/benchmark.cpp src/clipboard.cpp src/config.cpp src/diagnostics.cpp src/keyboard.cpp
+  src/benchmark.cpp src/clipboard.cpp src/config.cpp src/theme.cpp src/diagnostics.cpp src/keyboard.cpp
   src/kitty_image.cpp src/png.cpp src/sixel.cpp src/terminal_runtime.cpp third_party/puff/puff.c)
 configure_still_compiler(still-common)
 target_compile_definitions(still-common PUBLIC GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
@@ -214,7 +214,7 @@ if(BUILD_TESTING)
   set_tests_properties(codex-interaction PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
   add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
   add_test(NAME clipboard-paste COMMAND still-smoke --clipboard-paste)
-  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config.cpp src/config_document.cpp)
+  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config.cpp src/theme.cpp src/config_document.cpp)
   configure_still_compiler(still-config-fuzz)
   target_include_directories(still-config-fuzz PRIVATE src "${GHOSTTY_INCLUDE}")
   target_link_libraries(still-config-fuzz PRIVATE bcrypt shell32 version "${GHOSTTY_IMPORT}")

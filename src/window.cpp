@@ -217,26 +217,6 @@ static void cancelShutdownDeadline() {
     ReleaseSRWLockExclusive(&shutdownLock);
 }
 
-uint32_t blend(uint32_t base, uint32_t ink, unsigned amount) {
-    uint32_t color = 0;
-    for (unsigned shift : {0u, 8u, 16u}) {
-        auto first = (base >> shift) & 255u;
-        auto second = (ink >> shift) & 255u;
-        color |= ((first * (100 - amount) + second * amount) / 100) << shift;
-    }
-    return color;
-}
-
-COLORREF winColor(uint32_t color) {
-    return RGB(color >> 16, color >> 8, color);
-}
-
-bool highContrastEnabled() {
-    HIGHCONTRASTW contrast{sizeof(contrast)};
-    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
-           (contrast.dwFlags & HCF_HIGHCONTRASTON);
-}
-
 struct PopupMenu {
     struct Item {
         std::wstring label;
@@ -296,7 +276,7 @@ struct PopupMenu {
     void draw(const DRAWITEMSTRUCT& draw) const {
         if (draw.itemID >= items.size()) return;
         const auto& item = items[draw.itemID];
-        const bool selected = (draw.itemState & ODS_SELECTED) != 0;
+        const bool selected = item.enabled && (draw.itemState & ODS_SELECTED) != 0;
         const auto dc = draw.hDC;
         RECT row = draw.rcItem;
         FillRect(dc, &row, brush);
@@ -306,7 +286,7 @@ struct PopupMenu {
         SelectObject(dc, GetStockObject(NULL_PEN));
         const auto colorBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
         if (draw.itemID == dividerIndex) {
-            const RECT divider{row.left + scale(8), row.top, row.right - scale(8), row.top + 1};
+            const RECT divider{row.left + scale(ChromeMetrics::gap), row.top, row.right - scale(ChromeMetrics::gap), row.top + 1};
             SetDCBrushColor(dc, edge);
             FillRect(dc, &divider, colorBrush);
         }
@@ -359,7 +339,7 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
     MONITORINFO monitor{sizeof(monitor)};
     if (!GetMonitorInfoW(MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST), &monitor)) return false;
     const auto& work = monitor.rcWork;
-    const int row = scale(28), inset = scale(4);
+    const int row = scale(ChromeMetrics::compactHeight), inset = scale(4);
     const int visible = std::clamp<int>((work.bottom - work.top - 2 * inset) / row, 1,
                                         static_cast<int>(items.size()));
     const bool scroll = visible < static_cast<int>(items.size());
@@ -440,11 +420,28 @@ LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam
         popup.close(true);
         return 0;
     }
+    if (message == WM_KEYDOWN && (wparam == VK_UP || wparam == VK_DOWN || wparam == VK_HOME || wparam == VK_END)) {
+        const int count = static_cast<int>(popup.items.size());
+        const int step = wparam == VK_UP || wparam == VK_END ? -1 : 1;
+        auto index = static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0));
+        if (wparam == VK_HOME || wparam == VK_END || index == LB_ERR) index = step > 0 ? -1 : count;
+        for (index += step; index >= 0 && index < count; index += step) {
+            if (!popup.items[index].enabled) continue;
+            SendMessageW(list, LB_SETCURSEL, index, 0);
+            break;
+        }
+        return 0;
+    }
     const bool clicked = message == WM_LBUTTONUP || message == WM_RBUTTONUP;
     if (message == WM_MOUSEMOVE || clicked) {
         const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
         if (!HIWORD(hit)) {
             const auto index = LOWORD(hit);
+            if (index >= popup.items.size() || !popup.items[index].enabled) {
+                SendMessageW(list, LB_SETCURSEL, index, 0);
+                if (clicked && GetCapture() == list) ReleaseCapture();
+                return 0;
+            }
             if (index != SendMessageW(list, LB_GETCURSEL, 0, 0)) SendMessageW(list, LB_SETCURSEL, index, 0);
         }
         if (clicked && HIWORD(hit)) return DefSubclassProc(list, message, wparam, lparam);
@@ -506,7 +503,7 @@ std::wstring chooseFolder(HWND owner) {
     std::wstring folder;
     const auto result = pick(folder);
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        MessageBoxW(owner, L"Could not open the folder picker.", L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(owner, L"Still Terminal", L"Could not open the folder picker.");
     return folder;
 }
 
@@ -605,7 +602,7 @@ void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
     };
     const auto result = save();
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        MessageBoxW(owner, L"Could not save the terminal download.", L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(owner, L"Still Terminal", L"Could not save the terminal download.");
 }
 
 void Window::saveTerminalOutput(OutputRange range) {
@@ -649,7 +646,7 @@ void Window::saveTerminalOutput(OutputRange range) {
     };
     const auto result = save();
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        MessageBoxW(window_, L"Could not save the requested terminal output.", L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(window_, L"Still Terminal", L"Could not save the requested terminal output.");
 }
 
 void Window::saveTerminalSnapshot() {
@@ -677,10 +674,9 @@ void Window::saveTerminalSnapshot() {
     };
     const auto result = save();
     if (result == HRESULT_FROM_WIN32(ERROR_BUSY))
-        MessageBoxW(window_, L"Another snapshot is still saving. Try again when it finishes.",
-                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+        showNotice(window_, L"Still Terminal", L"Another snapshot is still saving. Try again when it finishes.");
     else if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        MessageBoxW(window_, L"Could not save the terminal snapshot.", L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(window_, L"Still Terminal", L"Could not save the terminal snapshot.");
 }
 
 Window::SnapshotWrite Window::writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes) {
@@ -744,11 +740,9 @@ void Window::openTerminalSnapshot() {
     };
     const auto result = open();
     if (result == HRESULT_FROM_WIN32(ERROR_BUSY))
-        MessageBoxW(window_, L"Another snapshot is still opening. Try again when it finishes.",
-                    L"Still Terminal", MB_OK | MB_ICONINFORMATION);
+        showNotice(window_, L"Still Terminal", L"Another snapshot is still opening. Try again when it finishes.");
     else if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
-        MessageBoxW(window_, L"Could not open the terminal snapshot. Check its size and Still version.",
-                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(window_, L"Still Terminal", L"Could not open the terminal snapshot. Check its size and Still version.");
 }
 
 HRESULT Window::startSnapshotRead(std::wstring path) {
@@ -843,8 +837,7 @@ void Window::advanceTerminalSnapshots() {
         const auto* message = opened == E_OUTOFMEMORY
             ? L"Could not open the terminal snapshot. Close other snapshot tabs to free memory, then try again."
             : L"Could not open the terminal snapshot. Check its size and Still version.";
-        MessageBoxW(window_, message,
-                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(window_, L"Still Terminal", message);
         return;
     }
     if (!destroyed_ && snapshotWrite_.valid() &&
@@ -852,7 +845,7 @@ void Window::advanceTerminalSnapshots() {
         const auto owner = window_;
         const auto written = finishSnapshotWrite();
         if (FAILED(written) && written != HRESULT_FROM_WIN32(ERROR_CANCELLED) && ownsWindow(owner, this) && !destroyed_)
-            MessageBoxW(owner, L"Could not save the terminal snapshot.", L"Still Terminal", MB_OK | MB_ICONERROR);
+            showNotice(owner, L"Still Terminal", L"Could not save the terminal snapshot.");
         if (ownsWindow(owner, this) && !snapshotWrite_.valid() && std::exchange(closeAfterSnapshotWrite_, false))
             closeWindowSessions();
     }
@@ -1064,12 +1057,18 @@ void openConfigFile(HWND owner) {
     const auto file = configPath();
     if (!ensureConfigFile(file)) {
         const auto message = L"Could not create the configuration file:\n" + file;
-        MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(owner, L"Still Terminal", message.c_str());
         return;
     }
     if (openInNotepad(owner, file)) return;
     const auto message = L"Could not open the configuration file in Notepad:\n" + file;
-    MessageBoxW(owner, message.c_str(), L"Still Terminal", MB_OK | MB_ICONERROR);
+    showNotice(owner, L"Still Terminal", message.c_str());
+}
+
+void Window::updateCaption() {
+    const auto color = palette_.window;
+    const bool dark = 299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255) < 128000;
+    setDialogCaptionColors(window_, !palette_.highContrast && dark, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
 }
 
 void Window::openConfig() {
@@ -1188,16 +1187,19 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
             window.graphics_.adoptFont(*update.font);
             window.points_ = update.points;
         }
-        const bool captionChanged = window.config_.lightTheme != update.config.lightTheme;
         window.config_ = std::move(update.config);
-        if (captionChanged)
-            setDialogCaptionColors(window.window_, !window.highContrast_ && !window.config_.lightTheme,
-                                   DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
+        if (update.colorsChanged) window.palette_ = ChromePalette(window.config_, window.palette_.highContrast);
         window.bindings_ = std::move(update.bindings);
         for (const auto& tab : window.sessions_.tabs_)
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(window.config_, update.colorsChanged); });
     }
     if (active) *active = std::move(*nextActive);
+    if (std::ranges::any_of(updates, [](const Update& update) { return update.colorsChanged; })) {
+        EnumThreadWindows(GetCurrentThreadId(), [](HWND dialog, LPARAM) -> BOOL {
+            if (GetPropW(dialog, ThemeListener)) SendMessageW(dialog, ThemeChanged, 0, 0);
+            return TRUE;
+        }, 0);
+    }
     setUpdatePreferences(config.automaticUpdateChecks, config.updateChannel);
 
     for (const auto& update : updates) {
@@ -1206,6 +1208,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
             auto& window = *update.window;
             if (window.popup_ && window.popup_->window) window.popup_->close(false);
             if (!current(update)) continue;
+            if (update.colorsChanged) window.updateCaption();
             if (update.colorsChanged && window.searchInput_) InvalidateRect(window.searchInput_, nullptr, TRUE);
             if (update.layoutChanged) window.layout();
             window.redraw();
@@ -1273,8 +1276,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
             const auto* name = wparam == LaunchCodex ? CodexProfileName : ClaudeProfileName;
             if (const auto profile = resolveLaunchProfile(config_, name)) newTab({}, std::nullopt, &*profile);
-            else MessageBoxW(window_, (std::wstring(name) + L" is no longer available.").c_str(),
-                             L"Still Terminal", MB_OK | MB_ICONERROR);
+            else showNotice(window_, L"Still Terminal", (std::wstring(name) + L" is no longer available.").c_str());
         } else {
             WPARAM command = 0;
             for (const auto shell : BuiltinShells) {
@@ -1360,14 +1362,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_CREATE: {
         taskbarButtonCreated_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
-        highContrast_ = highContrastEnabled();
+        palette_ = ChromePalette(config_, highContrastEnabled());
+        updateCaption();
         BOOL animations = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
         animateProgress_ = animations != FALSE;
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
         applyStartupSize(sessions_.initialLaunch_.windowGrid);
-        setDialogCaptionColors(window_, !highContrast_ && !config_.lightTheme, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
         cancelShutdownDeadline();
         ++windows;
         counted_ = true;
@@ -1672,7 +1674,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         [[fallthrough]];
     case WM_SYSCOLORCHANGE:
     case WM_THEMECHANGED: {
-        highContrast_ = highContrastEnabled();
+        if (popup_ && popup_->window) popup_->close(false);
+        palette_ = ChromePalette(config_, highContrastEnabled());
+        updateCaption();
         BOOL animations = TRUE;
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
         animateProgress_ = animations != FALSE;
@@ -1683,7 +1687,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_CTLCOLOREDIT:
         if (searchInput_ && reinterpret_cast<HWND>(lparam) == searchInput_) {
             const auto dc = reinterpret_cast<HDC>(wparam);
-            const ChromePalette palette(config_, highContrast_);
+            const auto& palette = palette_;
             SetTextColor(dc, winColor(palette.ink));
             const auto background = winColor(palette.field);
             SetBkColor(dc, background);
@@ -1694,7 +1698,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_DRAWITEM: {
         const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
         if (button.hwndItem != searchNext_ && button.hwndItem != searchClose_) break;
-        drawDialogButton(button, ChromePalette(config_, highContrast_), button.hwndItem == searchNext_);
+        drawDialogButton(button, palette_, button.hwndItem == searchNext_);
         return TRUE;
     }
     case WM_COMMAND:
