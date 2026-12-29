@@ -117,7 +117,7 @@ void TerminalGraphics::endOutput(Terminal& session) {
     if (clearRequested_) requestClear(session);
 }
 
-void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::unique_lock<Terminal::TerminalMutex>& lock) {
+void TerminalGraphics::write(Terminal& session, std::string_view bytes, std::unique_lock<TerminalMutex>& lock) {
     auto terminal = session.terminal_;
     completeInlineImages(terminal);
     const auto intercept = [&](const GhosttyTerminalWriteStop& stop) {
@@ -408,7 +408,7 @@ void TerminalGraphics::handleDcs(Terminal& session, std::string_view sequence) {
     if (!image.bgra.empty()) place(session, std::move(image), width, height, true, displayMode_);
 }
 
-void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock) {
+void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock) {
     if (sequence.starts_with("52;")) {
         auto fields = sequence.substr(3);
         if (fields.find(';') == fields.npos) return;
@@ -462,7 +462,7 @@ void TerminalGraphics::handleOsc(Terminal& session, std::string_view sequence, s
 }
 
 void TerminalGraphics::inlineImage(Terminal& session, std::string_view args, std::string_view payload,
-                                   std::string& storage, bool multipart, std::unique_lock<Terminal::TerminalMutex>& lock) {
+                                   std::string& storage, bool multipart, std::unique_lock<TerminalMutex>& lock) {
     std::string_view widthValue, heightValue, name;
     bool display = false, preserve = true, keepCursor = false;
     while (!args.empty()) {

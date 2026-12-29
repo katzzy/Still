@@ -68,7 +68,7 @@ bool supportedKittyValue(char action, char key, std::string_view value) {
 
 }
 
-void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock) {
+void TerminalGraphics::handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock) {
     auto payload = sequence;
     auto control = part(payload, ';');
     auto keys = kittyKeys(control);

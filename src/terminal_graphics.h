@@ -9,7 +9,7 @@
 
 class TerminalGraphics {
 public:
-    void write(Terminal& session, std::string_view bytes, std::unique_lock<Terminal::TerminalMutex>& lock);
+    void write(Terminal& session, std::string_view bytes, std::unique_lock<TerminalMutex>& lock);
     void requestClear(Terminal& session);
     void endOutput(Terminal& session);
     void clearScreen(GhosttyTerminal terminal);
@@ -72,10 +72,10 @@ private:
     };
 
     enum class State { Text, Escape, Csi, ApcHeader, Kitty, DcsHeader, Dcs, OscHeader, Osc, Tmux, Delegate };
-    void handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock);
+    void handleKitty(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock);
     bool handleCsi(Terminal& session, std::string_view sequence);
     void handleDcs(Terminal& session, std::string_view sequence);
-    void handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<Terminal::TerminalMutex>& lock);
+    void handleOsc(Terminal& session, std::string_view sequence, std::unique_lock<TerminalMutex>& lock);
     void place(Terminal& session, still::RasterImage image, uint32_t width, uint32_t height, bool sixel,
                bool keepCursor, still::AnimatedRaster animation = {}, std::unique_ptr<PendingImage> pending = {});
     void writeText(Terminal& session, std::string_view text);
@@ -88,7 +88,7 @@ private:
     void prune(GhosttyTerminal terminal);
     bool reserveImages(GhosttyTerminal terminal, size_t requestedBytes, bool adding = false);
     void inlineImage(Terminal& session, std::string_view args, std::string_view payload,
-                     std::string& storage, bool multipart, std::unique_lock<Terminal::TerminalMutex>& lock);
+                     std::string& storage, bool multipart, std::unique_lock<TerminalMutex>& lock);
     template<class Work>
     static auto startImageJob(UINT_PTR session, Work work)
         -> std::future<std::invoke_result_t<Work>> {

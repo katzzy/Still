@@ -254,9 +254,8 @@ Terminal::PreparedSnapshot Terminal::prepareSnapshot(SnapshotBuffer buffer, bool
 bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
     if (!restore || !ready_ || readOnly_ || worker_.joinable()) return false;
     std::lock_guard lock(terminalMutex_);
-    if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
-    if (search_) ghostty_search_free(std::exchange(search_, nullptr));
-    ghostty_selection_gesture_reset(selectionGesture_, terminal_);
+    selection_.detach(terminal_);
+    search_.clear();
     ghostty_terminal_free(terminal_);
     releaseScrollbackReservation();
     terminal_ = restore->candidate.release();
@@ -278,7 +277,7 @@ bool Terminal::loadSnapshotStep() {
     std::lock_guard lock(terminalMutex_);
     auto& state = *snapshotRestore_;
     const auto result = ghostty_snapshot_decoder_next(state.decoder.get());
-    searchNeedsFeed_ = true;
+    search_.invalidate();
     if (result == GHOSTTY_SUCCESS) return true;
     state.decoder.reset();
     snapshotIncomplete_ = result != GHOSTTY_NO_VALUE || state.offset != state.vtEnd;

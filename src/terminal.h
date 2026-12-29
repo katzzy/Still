@@ -5,6 +5,7 @@
 #include "keyboard.h"
 #include "input_queue.h"
 #include "terminal_events.h"
+#include "terminal_text.h"
 #include "png.h"
 #include <ghostty/vt.h>
 #include <array>
@@ -89,23 +90,6 @@ enum class OutputRange { Viewport, Selection, History };
 
 class Terminal {
     class SnapshotSave;
-    class TerminalMutex {
-    public:
-        void lock() {
-            if (GetCurrentThreadId() == owner_) {
-                if (mutex_.try_lock()) return;
-                ++interrupt_;
-            }
-            mutex_.lock();
-        }
-        bool try_lock() { return mutex_.try_lock(); }
-        void unlock() { mutex_.unlock(); }
-        uint64_t interrupt() const { return interrupt_.load(); }
-    private:
-        const DWORD owner_ = GetCurrentThreadId();
-        std::atomic_uint64_t interrupt_{0};
-        std::mutex mutex_;
-    };
     struct SnapshotRestore;
     class SnapshotMemory {
     public:
@@ -275,14 +259,8 @@ private:
     PasteResult encodePaste(const GhosttyPaste& paste);
     void sendFocusReport(bool focused);
     void reportColorSchemeLocked();
-    void clearSearchSelectionLocked();
-    bool commandSelectionLocked(GhosttyTrackedGridRef cell, GhosttySelection& selection);
     void clearScreenLocked();
-    struct Size {
-        uint16_t columns = 80, rows = 24;
-        uint32_t width = 8, height = 16;
-        bool operator==(const Size&) const = default;
-    };
+    using Size = TerminalSize;
     bool resizeGrid(Size size);
     void updateSize(COORD& size, HPCON console);
     void wakeScrollbackCompressionLocked();
@@ -334,15 +312,11 @@ private:
     std::optional<Download> download_;
     std::string* kittyReply_ = nullptr;
     std::shared_ptr<const Frame::ImageBatch> snapshotImages_;
-    GhosttySearch search_{};
     SessionKeyboard keyboard_;
     GhosttyMouseEncoder mouseEncoder_{};
     GhosttyMouseEvent mouseEvent_{};
-    GhosttySelectionGesture selectionGesture_{};
-    GhosttyTrackedGridRef commandCell_{};
-    GhosttySelectionGestureEvent selectionPress_{}, selectionDrag_{}, selectionScroll_{};
-    std::string needle_;
-    bool searchNeedsFeed_ = false, searchBackward_ = false, searchSelection_ = false;
+    TerminalSelection selection_;
+    TerminalSearch search_;
     Frame frame_;
     bool bulkOutput_ = false;
     uint64_t rowRevision_ = 0;
