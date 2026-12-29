@@ -302,7 +302,7 @@ std::vector<uint8_t> runImageProcess(ImageOperation operation, std::span<const u
                         CREATE_NO_WINDOW | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr,
                         &startup.StartupInfo, &child)) return failure(GetLastError());
     const Win32Handle process(child.hProcess), thread(child.hThread);
-    DWORD timeout = operation == ImageOperation::Media ? 10000 : 1000;
+    DWORD timeout = operation == ImageOperation::Media ? MediaDecodeTimeoutMs : 1000;
 #ifdef STILL_SMOKE_TESTS
     if (GetEnvironmentVariableW(L"STILL_TEST_STALLED_IMAGE_WORKER", nullptr, 0)) timeout = 500;
 #endif

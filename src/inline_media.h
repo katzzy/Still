@@ -8,6 +8,7 @@
 
 namespace still {
 
+inline constexpr uint32_t MediaDecodeTimeoutMs = 10000;
 inline constexpr std::wstring_view ImageWorkerArgument = L"--image-worker ";
 AnimatedRaster decodeInlineMedia(std::span<const uint8_t> bytes, const std::atomic_bool& cancelled,
                                  std::uintptr_t session);

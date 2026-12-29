@@ -851,8 +851,16 @@ void testInlineMedia(HWND window, const Config& config) {
         TerminalTestAccess::output(session, "\x1b[H\x1b]1337;File=inline=1;doNotMoveCursor=1:" +
                                            std::string(encoded) + "\x07");
     };
+    // Allow the worker its full watchdog interval plus process startup and frame publication.
+    const auto waitForMedia = [&](const char* timeout, const char* missing) {
+        waitUntil([&] {
+            if (!session.frame().images().empty()) return true;
+            require(session.frameDelay() != 0, missing);
+            return false;
+        }, timeout, still::MediaDecodeTimeoutMs + 1000);
+    };
     show(encodeImageFixture(makePdfFixture()));
-    waitUntil([&] { return !session.frame().images().empty(); }, "The PDF finishes decoding");
+    waitForMedia("The PDF finishes decoding", "PDF decoding ended without publishing an image");
     const auto pdf = session.frame().images();
     require(!pdf.empty() && pdf[0].pixels->width >= 32 && pdf[0].pixels->bgra[2] == 255,
             "iTerm2 rasterizes the first PDF page in the terminal");
@@ -862,7 +870,7 @@ void testInlineMedia(HWND window, const Config& config) {
     std::ifstream input(std::filesystem::path(reference), std::ios::binary);
     require(static_cast<bool>(input), "Open the reference video");
     show(encodeImageFixture(std::string(std::istreambuf_iterator<char>(input), {})));
-    waitUntil([&] { return !session.frame().images().empty(); }, "The video finishes decoding", 11000);
+    waitForMedia("The video finishes decoding", "Video decoding ended without publishing an image");
     const auto video = session.frame().images();
     require(!video.empty() && session.frameDelay() > 0, "The reference video produces timed inline frames");
     const auto first = video[0].pixels;
