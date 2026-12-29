@@ -23,8 +23,7 @@ public:
     virtual void receive(const uint8_t* bytes, DWORD count, bool trace) = 0;
     virtual void endOutput() = 0;
     virtual void notify() noexcept = 0;
-    virtual void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart) = 0;
-    virtual std::pair<TerminalSize, uint64_t> requestedGrid() = 0;
+    virtual void settlePrograms() = 0;
     virtual bool resizeGrid(TerminalSize size) = 0;
     virtual bool compressionPending() const = 0;
     virtual void compress() = 0;
@@ -33,9 +32,34 @@ protected:
     ~SessionEvents() = default;
 };
 
+// The UI publishes requests while the worker may be blocked inside ConPTY.
+// Never keep this lock across a console call or a callback into the VT.
+class GridRequests {
+public:
+    struct Request {
+        TerminalSize size;
+        uint64_t generation = 0;
+    };
+    bool publish(TerminalSize next, bool retry) {
+        std::lock_guard lock(mutex_);
+        if (current_.size == next && !retry) return false;
+        current_.size = next;
+        ++current_.generation;
+        return true;
+    }
+    Request latest() const {
+        std::lock_guard lock(mutex_);
+        return current_;
+    }
+
+private:
+    mutable std::mutex mutex_;
+    Request current_;
+};
+
 class SessionRuntime {
 public:
-    SessionRuntime(UINT_PTR id, SessionEvents& events, InputQueue& input);
+    SessionRuntime(UINT_PTR id, SessionEvents& events, InputQueue& input, std::wstring name);
     ~SessionRuntime();
     SessionRuntime(const SessionRuntime&) = delete;
     SessionRuntime& operator=(const SessionRuntime&) = delete;
@@ -54,9 +78,27 @@ public:
     bool reportOverdueShutdown();
     bool resizeFailed() const { return resizeFailed_; }
     bool ioFailed() const { return ioFailed_; }
-    std::wstring failureMessage() const;
+    void requestGrid(TerminalSize size) {
+        if (grid_.publish(size, resizeFailed())) wake();
+    }
+    std::wstring status() const;
+    RecoveryAction recovery() const {
+        std::lock_guard lock(statusMutex_);
+        return recovery_;
+    }
+    void openSnapshot() {
+        std::lock_guard lock(statusMutex_);
+        status_.clear();
+        done_ = true;
+    }
 
 private:
+    void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
+    std::wstring failureMessage() const;
+    GridRequests grid_;
+    mutable std::mutex statusMutex_;
+    std::wstring status_;
+    RecoveryAction recovery_ = RecoveryAction::Restart;
     void run(const SessionLaunch& launch);
     void updateSize(COORD& signalled, HPCON console);
     UINT_PTR id_;

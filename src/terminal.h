@@ -105,7 +105,7 @@ public:
     std::wstring status();
     const wchar_t* warning() const;
     bool applicationKeypad();
-    RecoveryAction recovery() const { return recovery_; }
+    RecoveryAction recovery() const { return runtime_.recovery(); }
     PasteResult key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text = {},
                     uint32_t baseCodepoint = 0, unsigned repeat = 1, GhosttyKeyEventWin32 win32 = {},
                     bool interactive = false);
@@ -144,7 +144,6 @@ private:
     void endOutput() override;
     bool compressionPending() const override { return core_.compressionScheduled(); }
     void compress() override;
-    std::pair<TerminalSize, uint64_t> requestedGrid() override;
     void notify() noexcept override;
     UINT windowDpi() const override { return GetDpiForWindow(window_); }
     void replyGraphics(std::string_view bytes) override { send(bytes, InputPriority::Reply); }
@@ -159,7 +158,7 @@ private:
     }
     void followInput(PasteResult result, bool interactive = false);
     std::wstring reportedDirectory();
-    void finish(std::wstring status, RecoveryAction recovery) override;
+    void settlePrograms() override;
     void consumeOutput(const uint8_t* bytes, size_t size);
     void requestClipboardRead() override;
     void sendClipboardRead(std::wstring_view text);
@@ -182,9 +181,7 @@ private:
     std::wstring initialDirectory_;
     Shell shell_;
     std::optional<LaunchProfile> profile_;
-    std::wstring status_;
     std::atomic_bool encodingSnapshot_{false};
-    std::mutex statusMutex_;
     InputQueue inputQueue_;
     SessionRuntime runtime_;
     // The restore allocator must outlive the VT. Acquire core_.mutex() before frames_.lock().
@@ -192,8 +189,6 @@ private:
     TerminalCore core_;
     TerminalFrameBuilder frames_;
     TerminalInput input_;
-    Size desiredSize_;
-    uint64_t resizeGeneration_ = 0;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
     ProgramStatus programs_;
@@ -213,6 +208,5 @@ private:
     static inline bool failNextTerminalFinalNotification_ = false;
     bool failFinalNotification_ = std::exchange(failNextTerminalFinalNotification_, false);
 #endif
-    std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
     SessionBenchmark benchmark_;
 };

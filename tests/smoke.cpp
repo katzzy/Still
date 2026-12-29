@@ -2602,6 +2602,7 @@ int wmain(int argc, wchar_t** argv) {
         const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
         if (testMode == L"--components") {
             testInputQueueLeases();
+            testGridRequests();
             testFrameScheduler();
             testWorkspace();
             testTerminalEvents();

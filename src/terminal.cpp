@@ -200,8 +200,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     : window_(window), id_(id), config_(config), executable_(std::move(executable)),
       initialDirectory_(std::move(directory)),
       shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
-      status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…"),
-      runtime_(id, *this, inputQueue_) {
+      runtime_(id, *this, inputQueue_, profile_ ? profile_->name : std::wstring(shellName(shell_))) {
     const bool initialized = core_.initialize(*this, id_, runtime_.stopping(), runtime_.abortOutput());
     ready_ = runtime_.valid() && initialized && frames_.initialize() && input_.initialize();
     if (!ready_) {
@@ -518,17 +517,9 @@ bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
            !atPrompt;
 }
 
-void Terminal::finish(std::wstring status, RecoveryAction recovery) {
-    {
-        std::lock_guard lock(core_.mutex());
-        {
-            std::lock_guard statusLock(statusMutex_);
-            status_ = std::move(status);
-        }
-        recovery_ = recovery;
-        if (programs_.settle()) notify();
-    }
-    inputQueue_.stop();
+void Terminal::settlePrograms() {
+    std::lock_guard lock(core_.mutex());
+    if (programs_.settle()) notify();
 }
 
 PasteResult Terminal::send(std::string_view bytes, InputPriority priority, bool motion) noexcept {
@@ -644,10 +635,8 @@ std::wstring Terminal::retryDirectory() {
 }
 
 std::wstring Terminal::status() {
-    std::lock_guard lock(statusMutex_);
     if (!ready_) return L"Could not initialize the terminal.";
-    if (runtime_.ioFailed() && finished()) return runtime_.failureMessage();
-    return status_;
+    return runtime_.status();
 }
 
 void Terminal::applyLiveConfig(const Config& config, bool colorsChanged) noexcept {

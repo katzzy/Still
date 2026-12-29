@@ -41,6 +41,8 @@ public:
     static bool encode(GhosttyTerminal vt, const TerminalGraphics& graphics, SnapshotSave& output);
     bool advance(GhosttyTerminal vt, TerminalGraphics& graphics, UINT_PTR id);
     bool loading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
+    void deferResize(TerminalSize size) { snapshotRestore_->size = size; }
+    TerminalSize restoreSize() const { return snapshotRestore_->size; }
     bool incomplete() const { return snapshotIncomplete_; }
     bool opened() const { return snapshotRestore_ != nullptr; }
     void stopDecoding() { if (snapshotRestore_) snapshotRestore_->decoder.reset(); }

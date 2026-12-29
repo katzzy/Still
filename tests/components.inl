@@ -1,3 +1,17 @@
+void testGridRequests() {
+    GridRequests grid;
+    const auto initial = grid.latest();
+    require(!grid.publish(initial.size, false), "An unchanged grid needs no wakeup");
+    auto next = initial.size;
+    ++next.columns;
+    require(grid.publish(next, false), "Publish a resize while an earlier request is in flight");
+    const auto pending = grid.latest();
+    require(pending.size == next && pending.generation != initial.generation,
+            "A new grid supersedes an earlier resize attempt");
+    require(grid.publish(next, true) && grid.latest().generation != pending.generation,
+            "Retrying a failed resize wakes the worker even for the same size");
+}
+
 void testInputQueueLeases() {
     InputQueue queue;
     using Priority = InputQueue::Priority;

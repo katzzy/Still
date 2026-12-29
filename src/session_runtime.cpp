@@ -99,8 +99,9 @@ std::wstring powerShellIntegrationArguments() {
 }
 }
 
-SessionRuntime::SessionRuntime(UINT_PTR id, SessionEvents& events, InputQueue& input)
-    : id_(id), events_(events), inputQueue_(input), control_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
+SessionRuntime::SessionRuntime(UINT_PTR id, SessionEvents& events, InputQueue& input, std::wstring name)
+    : status_(L"Starting " + name + L"…"), id_(id), events_(events), inputQueue_(input),
+      control_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
 
 SessionRuntime::~SessionRuntime() {
     if (worker_.joinable()) {
@@ -112,6 +113,21 @@ SessionRuntime::~SessionRuntime() {
 
 void SessionRuntime::join() {
     if (worker_.joinable()) worker_.join();
+}
+
+std::wstring SessionRuntime::status() const {
+    std::lock_guard lock(statusMutex_);
+    if (ioFailed() && finished()) return failureMessage();
+    return status_;
+}
+
+void SessionRuntime::finish(std::wstring status, RecoveryAction recovery) {
+    {
+        std::lock_guard lock(statusMutex_);
+        status_ = std::move(status);
+        recovery_ = recovery;
+    }
+    events_.settlePrograms();
 }
 
 std::wstring SessionRuntime::failureMessage() const {
@@ -176,7 +192,7 @@ bool SessionRuntime::reportOverdueShutdown() {
 
 void SessionRuntime::run(const SessionLaunch& launch) {
     if (stopping_) {
-        events_.finish(L"Session stopped before launch.");
+        finish(L"Session stopped before launch.");
         return;
     }
     // Startup errors belong in the session status, including on unattended desktops.
@@ -188,12 +204,12 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
     if (executable.empty()) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_FILE_NOT_FOUND, id_);
-        events_.finish(name + L" was not found.", executableRecovery);
+        finish(name + L" was not found.", executableRecovery);
         return;
     }
     if (!directoryExists(launch.directory)) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_DIRECTORY, id_);
-        events_.finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
+        finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
         return;
     }
 
@@ -202,16 +218,16 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
         if (error == ERROR_DIRECTORY || !directoryExists(launch.directory)) {
-            events_.finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
+            finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
         } else if (alias && !launch.profile && launch.shell == Shell::PowerShell7) {
-            events_.finish(L"Could not start the PowerShell 7 app execution alias" + detail +
+            finish(L"Could not start the PowerShell 7 app execution alias" + detail +
                    L" Enable the PowerShell alias in Windows Settings or install PowerShell 7.");
         } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
-            events_.finish(L"The " + name + L" executable was not found" + detail, executableRecovery);
+            finish(L"The " + name + L" executable was not found" + detail, executableRecovery);
         } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
-            events_.finish(L"The " + name + L" executable is incompatible" + detail, executableRecovery);
+            finish(L"The " + name + L" executable is incompatible" + detail, executableRecovery);
         } else {
-            events_.finish(L"Could not start " + name + detail);
+            finish(L"Could not start " + name + detail);
         }
     };
     const bool batch = launch.profile && isBatchScript(executable);
@@ -235,7 +251,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         if (error == ERROR_BAD_FORMAT || error == ERROR_BAD_EXE_FORMAT ||
             error == ERROR_INVALID_EXE_SIGNATURE || error == ERROR_EXE_MARKED_INVALID) {
             diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
-            events_.finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
+            finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
         } else {
             reportLaunchError(error);
         }
@@ -243,20 +259,20 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     }
     if (!alias && binaryType != SCS_32BIT_BINARY && binaryType != SCS_64BIT_BINARY) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_BAD_EXE_FORMAT, id_);
-        events_.finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
+        finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
         return;
     }
 
     // On startup failure the pipe owners must close before the pseudoconsole.
     Pseudoconsole console;
     Win32Handle inputRead, inputWrite, outputRead, outputWrite, job, process, mainThread;
-    const auto initialSize = events_.requestedGrid().first;
+    const auto initialSize = grid_.latest().size;
     COORD size{static_cast<SHORT>(initialSize.columns), static_cast<SHORT>(initialSize.rows)};
     if (!CreatePipe(inputRead.put(), inputWrite.put(), nullptr, 0) ||
         !CreatePipe(outputRead.put(), outputWrite.put(), nullptr, 0)) {
         const auto error = GetLastError();
         diagnose(DiagnosticOperation::CreatePipes, DiagnosticDomain::Win32, error, id_);
-        events_.finish(L"Could not create console pipes (Windows error " + std::to_wstring(error) + L").");
+        finish(L"Could not create console pipes (Windows error " + std::to_wstring(error) + L").");
         return;
     }
     const auto createdConsole = still::checkConpty() ? conptyApi().create(size, inputRead.get(), outputWrite.get(),
@@ -264,7 +280,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
                                               : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
     if (FAILED(createdConsole)) {
         diagnose(DiagnosticOperation::CreatePseudoconsole, DiagnosticDomain::HResult, createdConsole, id_);
-        events_.finish(L"Could not create a Windows pseudoconsole. Copy diagnostics for the error code.");
+        finish(L"Could not create a Windows pseudoconsole. Copy diagnostics for the error code.");
         return;
     }
     inputRead.reset();
@@ -274,12 +290,12 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     outputWrite.reset();
     // The child may draw its first frame immediately after ResumeThread.
     if (!events_.resizeGrid(initialSize)) {
-        events_.finish(L"Could not initialize the terminal grid.");
+        finish(L"Could not initialize the terminal grid.");
         return;
     }
     Attributes attributes;
     if (!attributes.init(console.value)) {
-        events_.finish(L"Could not prepare the " + name + L" process.");
+        finish(L"Could not prepare the " + name + L" process.");
         return;
     }
     job.reset(CreateJobObjectW(nullptr, nullptr));
@@ -287,7 +303,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
                                                &limits, sizeof(limits))) {
-        events_.finish(L"Could not create the " + name + L" session job.");
+        finish(L"Could not create the " + name + L" session job.");
         return;
     }
 
@@ -347,7 +363,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     mainThread.reset(child.hThread);
     if (!AssignProcessToJobObject(job.get(), process.get())) {
         TerminateProcess(process.get(), 1);
-        events_.finish(L"Could not contain the " + name + L" process tree.");
+        finish(L"Could not contain the " + name + L" process tree.");
         return;
     }
 
@@ -443,6 +459,10 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         started = false;
     }
     if (started) try {
+        {
+            std::lock_guard lock(statusMutex_);
+            status_.clear();
+        }
         events_.started();
         HANDLE events[]{process.get(), control_};
         constexpr DWORD compressionStepInterval = 250;
@@ -502,16 +522,16 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         }
     }
     shutdownStage_ = ShutdownStage::SessionWorker;
-    if (resizeMismatch_) events_.finish(L"Terminal and console sizes diverged. Restart the shell.");
-    else if (cancelled) events_.finish(name + L" session stopped.");
-    else if (!started) events_.finish(L"Could not start the " + name + L" session.");
-    else if (exited) events_.finish(name + L" exited (" + std::to_wstring(exitCode) + L").");
-    else events_.finish(name + L" ended. Its exit code is unavailable.");
+    if (resizeMismatch_) finish(L"Terminal and console sizes diverged. Restart the shell.");
+    else if (cancelled) finish(name + L" session stopped.");
+    else if (!started) finish(L"Could not start the " + name + L" session.");
+    else if (exited) finish(name + L" exited (" + std::to_wstring(exitCode) + L").");
+    else finish(name + L" ended. Its exit code is unavailable.");
 }
 
 void SessionRuntime::updateSize(COORD& signalled, HPCON console) {
     for (int attempt = 0; attempt < 3 && !stopping_ && !ioFailed_; ++attempt) {
-        const auto [requested, generation] = events_.requestedGrid();
+        const auto [requested, generation] = grid_.latest();
         const COORD next{static_cast<SHORT>(requested.columns), static_cast<SHORT>(requested.rows)};
         bool sent = signalled.X == next.X && signalled.Y == next.Y;
         if (!sent) {
@@ -538,7 +558,7 @@ void SessionRuntime::updateSize(COORD& signalled, HPCON console) {
             events_.notify();
             return;
         }
-        if (generation != events_.requestedGrid().second) return; // A newer request woke the worker.
+        if (generation != grid_.latest().generation) return; // A newer request woke the worker.
         if (attempt < 2) Sleep(50);
     }
     if (stopping_ || ioFailed_) return;

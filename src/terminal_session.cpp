@@ -15,11 +15,6 @@ void Terminal::stop() {
 }
 
 void Terminal::started() {
-    {
-        std::lock_guard lock(core_.mutex());
-        std::lock_guard statusLock(statusMutex_);
-        status_.clear();
-    }
     notify();
     core_.startCompression(config_.scrollbackCompression);
 }
@@ -33,11 +28,6 @@ void Terminal::endOutput() {
 void Terminal::compress() {
     std::unique_lock lock(core_.mutex(), std::try_to_lock);
     if (lock && !runtime_.stopping() && !frames_.blocked()) core_.compress();
-}
-
-std::pair<TerminalSize, uint64_t> Terminal::requestedGrid() {
-    std::lock_guard lock(core_.mutex());
-    return {desiredSize_, resizeGeneration_};
 }
 
 void Terminal::receive(const uint8_t* bytes, DWORD count, bool trace) {
@@ -84,17 +74,14 @@ void Terminal::wakeScrollbackCompressionLocked() {
 
 void Terminal::resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
     if (!ready_ || runtime_.stopping() || (runtime_.finished() && !readOnly()) || !columns || !rows || !width || !height) return;
-    std::lock_guard lock(core_.mutex());
     const Size next{columns, rows, width, height};
-    if (readOnly()) {
-        desiredSize_ = next;
-        if (!snapshotLoading()) core_.resize(next);
+    if (!readOnly()) {
+        runtime_.requestGrid(next);
         return;
     }
-    if (desiredSize_ == next && !runtime_.resizeFailed()) return;
-    desiredSize_ = next;
-    ++resizeGeneration_;
-    runtime_.wake();
+    std::lock_guard lock(core_.mutex());
+    if (snapshotLoading()) snapshots_.deferResize(next);
+    else core_.resize(next);
 }
 
 bool Terminal::resizeGrid(Size size) {
