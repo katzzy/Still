@@ -80,8 +80,8 @@ Pane* paneAt(Pane& pane, POINT point) {
 
 void Window::applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request) {
     if (IsZoomed(window_) || IsIconic(window_) || sizingWindow_ || !graphicsReady_ ||
-        sessions_.tabs_.empty() || !sessions_.tabs_[sessions_.active_].root->terminal) return;
-    const auto& pane = *sessions_.tabs_[sessions_.active_].root;
+        workspace_.tabs().empty() || !workspace_.tabs()[workspace_.active()].root->terminal) return;
+    const auto& pane = *workspace_.tabs()[workspace_.active()].root;
     RECT window{};
     MONITORINFO monitor{sizeof(monitor)};
     if (!GetWindowRect(window_, &window) ||
@@ -120,7 +120,7 @@ void Window::layoutPane(Pane& pane, RECT area) {
         const auto columns = std::clamp((width - horizontalTextPadding()) / graphics_.cellWidth(), 1, 1000);
         const auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
         const Pane::Grid grid{columns, rows, graphics_.cellWidth(), graphics_.cellHeight()};
-        if (input_.dividerDrag_ && pane.grid == grid && !pane.terminal->resizeFailed()) return;
+        if (input_.gesture().dividerDrag && pane.grid == grid && !pane.terminal->resizeFailed()) return;
         pane.grid = grid;
         pane.needsSnapshot = true;
         pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
@@ -161,11 +161,11 @@ ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
 void Window::layoutChrome(int width) {
     headerDirty_ = true;
     int labelWidth = 0;
-    if (sessions_.tabs_.size() == 1) {
-        const auto& title = tabLabel(sessions_.tabs_[sessions_.active_]);
+    if (workspace_.tabs().size() == 1) {
+        const auto& title = workspace_.tabs()[workspace_.active()].label();
         labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
     }
-    chrome_ = layoutHeader(width, dpi_, sessions_.tabs_.size(), sessions_.active_, chrome_.offset, labelWidth);
+    chrome_ = layoutHeader(width, dpi_, workspace_.tabs().size(), workspace_.active(), chrome_.offset, labelWidth);
 }
 
 void Window::layout() {
@@ -177,25 +177,28 @@ void Window::layout() {
         return;
     }
     layoutChrome(client.right);
-    for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-        visitLeaves(*sessions_.tabs_[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == sessions_.active_); });
+    for (size_t i = 0; i < workspace_.tabs().size(); ++i) {
+        visitLeaves(*workspace_.tabs()[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == workspace_.active()); });
     }
     int top = header();
-    if (searching()) {
-        const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
-        const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
-        const int y = top + gap, lineHeight = scale(18);
-        searchField_ = sizeRect(inset, y, inputWidth, height);
-        MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
-                   inputWidth - inset * 2, lineHeight, TRUE);
-        int x = searchField_.right + gap;
-        MoveWindow(searchNext_, x, y, scale(54), height, TRUE);
-        x += scale(54) + gap;
-        MoveWindow(searchClose_, x, y, scale(54), height, TRUE);
-        searchResult_ = {x + scale(64), y, client.right - inset, y + height};
-        top += height + 2 * gap;
-    }
-    if (!sessions_.tabs_.empty()) layoutPane(*sessions_.tabs_[sessions_.active_].root, sizeRect(0, top, client.right, client.bottom - top));
+    if (searching()) top = searchBar_.layout(client, top, dpi_);
+    if (!workspace_.tabs().empty()) layoutPane(*workspace_.tabs()[workspace_.active()].root, sizeRect(0, top, client.right, client.bottom - top));
+}
+
+int SearchBar::layout(RECT client, int top, UINT dpi) {
+    const auto scale = [dpi](int dip) { return MulDiv(dip, dpi, 96); };
+    const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
+    const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
+    const int y = top + gap, lineHeight = scale(18);
+    searchField_ = sizeRect(inset, y, inputWidth, height);
+    MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
+               inputWidth - inset * 2, lineHeight, TRUE);
+    int x = searchField_.right + gap;
+    MoveWindow(searchNext_, x, y, scale(54), height, TRUE);
+    x += scale(54) + gap;
+    MoveWindow(searchClose_, x, y, scale(54), height, TRUE);
+    searchResult_ = {x + scale(64), y, client.right - inset, y + height};
+    return top + height + 2 * gap;
 }
 
 RECT Window::recoveryButtonRect(const Pane& pane) const {

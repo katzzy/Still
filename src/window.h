@@ -1,6 +1,9 @@
 #pragma once
 
+#include "terminal.h"
 #include "clipboard.h"
+#include "window_controllers.h"
+#include "frame_scheduler.h"
 
 #include "graphics.h"
 #include "accessibility.h"
@@ -28,109 +31,8 @@ extern int windows, closingWindows;
 extern bool timerFallback;
 void armShutdownDeadline();
 
-struct Pane {
-    std::shared_ptr<Terminal> terminal;
-    std::unique_ptr<Pane> first, second;
-    RECT area{}, divider{};
-    bool stacked = false;
-    double ratio = 0.5;
-    bool notificationPending = false;
-    struct Grid {
-        int columns, rows, cellWidth, cellHeight;
-        bool operator==(const Grid&) const = default;
-    } grid{};
-    bool needsSnapshot = true;
-    std::optional<POINT> snapshotHover;
-};
-
-struct Tab {
-    std::unique_ptr<Pane> root;
-    Pane* focus = nullptr;
-    UINT_PTR id = 0;
-    TerminalProgress progress;
-    mutable std::wstring label;
-    mutable bool labelDirty = true;
-};
-
 struct ScrollbarLayout {
     RECT track{}, thumb{};
-};
-
-inline Pane* findSessionPane(Pane& pane, UINT_PTR id) {
-    if (pane.terminal) return pane.terminal->id() == id ? &pane : nullptr;
-    if (auto* first = findSessionPane(*pane.first, id)) return first;
-    return findSessionPane(*pane.second, id);
-}
-
-inline Terminal* findSession(Pane& pane, UINT_PTR id) {
-    const auto* found = findSessionPane(pane, id);
-    return found ? found->terminal.get() : nullptr;
-}
-
-inline bool hasPendingNotification(const Pane& pane) {
-    if (pane.terminal) return pane.notificationPending;
-    return hasPendingNotification(*pane.first) || hasPendingNotification(*pane.second);
-}
-
-template <typename Visit>
-void visitLeaves(Pane& pane, const Visit& visit) {
-    if (pane.terminal) visit(pane);
-    else {
-        visitLeaves(*pane.first, visit);
-        visitLeaves(*pane.second, visit);
-    }
-}
-
-struct WindowSessions {
-    LaunchOptions initialLaunch_;
-    std::vector<Tab> tabs_;
-    std::vector<std::shared_ptr<Terminal>> retired_;
-    size_t active_ = 0;
-    bool reapFallback_ = false, shutdownWarning_ = false;
-
-    Pane* focus() { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
-};
-
-struct WindowInputState {
-    size_t tabDrag_ = SIZE_MAX;
-    POINT dragStart_{}, hover_{-1, -1};
-    Pane* dividerDrag_ = nullptr;
-    Pane* scrollbarPane_ = nullptr;
-    double scrollbarGrab_ = 0;
-    int scrollbarPage_ = 0;
-    Pane* pointerPane_ = nullptr;
-    std::wstring pressedLink_;
-    std::shared_ptr<const RasterImage> pressedImage_;
-    GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
-    bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
-    bool rectangleSelection_ = false;
-    UINT_PTR doubleClickSession_ = 0;
-    DWORD doubleClickTime_ = 0;
-    POINT doubleClickPoint_{};
-    std::bitset<256> shortcutKeys_;
-    bool imeComposing_ = false;
-    UINT_PTR imeSession_ = 0;
-    wchar_t highSurrogate_ = 0;
-    unsigned surrogateScan_ = 0, surrogateRepeat_ = 1;
-    int wheelDelta_ = 0, zoomWheelDelta_ = 0;
-    UINT_PTR wheelTarget_ = 0;
-    bool wheelHorizontal_ = false;
-    GhosttyMods wheelMods_ = 0;
-    std::bitset<8> pointerButtons_;
-    int captionHot_ = -1, captionPressed_ = -1;
-    GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
-    GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
-    GhosttyMods textMods_ = 0;
-    uint32_t textBase_ = 0;
-    GhosttyKeyEventWin32 textWin32_{};
-    struct PressedKey {
-        GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
-        GhosttyMods mods = 0;
-        uint32_t codepoint = 0;
-        GhosttyKeyEventWin32 win32{};
-    };
-    std::array<PressedKey, 768> pressedKeys_{};
-    std::optional<size_t> pendingTextKey_;
 };
 
 enum class ShortcutAction {
@@ -215,7 +117,7 @@ private:
     int horizontalTextPadding() const { return padding() + std::max(0, padding() - scrollbarWidth()); }
     void applyStartupSize(std::optional<WindowGrid> grid);
     void saveWindowSize() const;
-    Pane* focus() { return sessions_.focus(); }
+    Pane* focus() { return workspace_.focus(); }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
     std::shared_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
                                       std::optional<std::wstring> executable = std::nullopt);
@@ -309,30 +211,23 @@ private:
     void openTerminalSnapshot();
     HRESULT startSnapshotRead(std::wstring path);
     HRESULT finishSnapshotRead();
-    struct SnapshotWrite;
+    using SnapshotWrite = WindowSnapshotTasks::SnapshotWrite;
+    using SnapshotFile = WindowSnapshotTasks::SnapshotFile;
     HRESULT startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session);
     static SnapshotWrite writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes);
     HRESULT startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged);
     HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
-    const std::wstring& tabLabel(const Tab& tab) const;
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
     void cancelPaste();
-    struct PendingClipboardRead {
-        std::shared_ptr<ClipboardReadRequest> request;
-        std::optional<ClipboardPolicy> policy;
-        UINT_PTR session;
-        ULONGLONG deadline;
-        bool timerFallback;
-        DWORD sequence = 0;
-    };
+    using PendingClipboardRead = WindowClipboardController::PendingClipboardRead;
     PendingClipboardRead takeClipboardRead();
     static bool ownsWindow(HWND owner, const Window* expected);
     Terminal* focusedSession(UINT_PTR id);
-    bool clipboardTimerFallback() const { return clipboardRead_ && clipboardRead_->timerFallback; }
+    bool clipboardTimerFallback() const { return clipboard_.timerFallback(); }
     void startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy = std::nullopt);
     void replyClipboardRead(UINT_PTR session, std::wstring_view text = {});
     void handleClipboardRequests(Terminal& requester, bool foreground);
@@ -343,67 +238,46 @@ private:
     void recover();
     void readAccessibility(AccessibilitySnapshot& snapshot);
     void toggleSearch(bool show);
-    void setSearchFont();
     void search(bool reverse);
     void resetSearch();
     void showSearchResult(std::optional<std::wstring> result);
-    bool searching() const { return searchInput_ && IsWindowVisible(searchInput_); }
+    bool searching() const { return searchBar_.visible(); }
     bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr, bool repeat = false);
     void updateCaption();
     void openConfig();
     void zoomFont(int delta);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
-    HWND window_{}, searchInput_{}, searchNext_{}, searchClose_{};
-    HFONT searchFont_{};
-    RECT searchField_{}, searchResult_{};
+    HWND window_{};
+    SearchBar searchBar_;
     Config config_;
     std::vector<ShortcutBinding> bindings_;
     Graphics graphics_;
     float points_;
     bool rememberSize_;
     float zoomOffset_ = 0;
-    WindowSessions sessions_;
-    struct SnapshotFile {
-        HRESULT status;
-        std::wstring name;
-        Terminal::PreparedSnapshot restore;
-    };
-    std::future<SnapshotFile> snapshotRead_;
-    struct SnapshotWrite {
-        HRESULT status;
-        std::wstring target;
-        std::unique_ptr<StagedFile> staged;
-    };
-    std::future<SnapshotWrite> snapshotWrite_;
-    bool closeAfterSnapshotWrite_ = false;
-    size_t nextSnapshotRestore_ = 0;
-    WindowInputState input_;
+    LaunchOptions initialLaunch_;
+    Workspace workspace_;
+    SessionReaper reaper_;
+    bool reapFallback_ = false;
+    WindowSnapshotTasks snapshots_;
+    WindowInputController input_;
     HeaderLayout chrome_;
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();
-    Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;
-    std::optional<TerminalProgress> taskbarProgress_;
-    UINT taskbarButtonCreated_ = 0;
-    bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
-    bool coalesceOutput_ = false;
-    ULONGLONG lastOutputUpdate_ = 0;
-    ULONGLONG lastInteractiveFrame_ = 0;
-    std::chrono::steady_clock::time_point frameWakeLimit_{};
+    TaskbarController taskbar_;
+    bool blink_ = true, activated_ = false, graphicsReady_ = false;
+    FrameScheduler scheduler_;
     bool textBlink_ = true, hasBlinkingText_ = false;
     ChromePalette palette_;
     bool animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
-    ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
-    std::optional<PendingClipboardRead> clipboardRead_;
-    bool clipboardReviewActive_ = false;
+    GraphicsRecovery recovery_;
+    WindowClipboardController clipboard_;
     bool closeReviewActive_ = false;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
-    int graphicsFailures_ = 0;
-    UINT frameDelay_ = 0;
     std::unique_ptr<PopupMenu> popup_;
     std::weak_ptr<const RasterImage> menuImage_;
-    std::wstring searchStatus_;
     int benchmarkFrame_ = -1;
 };
 }

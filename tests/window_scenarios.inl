@@ -1363,21 +1363,21 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(hwnd, WM_CLOSE, 0, 0);
         // Exercise the normal maintenance path after simulating a failed window timer.
         KillTimer(hwnd, ReapTimer);
-        window.sessions_.reapFallback_ = true;
+        window.reapFallback_ = true;
         const auto isolationDeadline = GetTickCount64() + SessionShutdownGraceMs + 250;
         while (IsWindow(hwnd) && IsWindow(other) && GetTickCount64() < isolationDeadline) {
             Window::maintainWindows();
             Sleep(40);
         }
-        if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.sessions_.retired_.empty() ||
-            !window.sessions_.retired_.front()->shutdownOverdue() ||
+        if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.reaper_.pending().empty() ||
+            !window.reaper_.pending().front()->shutdownOverdue() ||
             diagnosticSummary().find(L"Closing ConPTY") == std::wstring::npos ||
             last.terminal()->paste(L"echo STILL-SHUTDOWN-ISOLATED", false) != PasteResult::Queued) {
             std::fputs("A stalled session should stay isolated while another window accepts input.\n", stderr);
             return 3;
         }
         last.newTab();
-        if (last.sessions_.tabs_.size() != 2) {
+        if (last.workspace_.tabs().size() != 2) {
             std::fputs("Another window should still be able to open a session after a shutdown timeout.\n", stderr);
             return 3;
         }
@@ -1400,9 +1400,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         return success;
     };
     const auto canceled = [&] {
-        return window.input_.tabDrag_ == SIZE_MAX && !window.input_.draggingTab_ && !window.input_.dividerDrag_ &&
-               !window.input_.scrollbarPane_ &&
-               !window.input_.pointerPane_ && !window.input_.selectionDrag_ && !window.input_.selectionStarted_ && window.input_.pointerButtons_.none() &&
+        return window.input_.gesture().tabDrag == SIZE_MAX && !window.input_.gesture().draggingTab && !window.input_.gesture().dividerDrag &&
+               !window.input_.gesture().scrollbarPane &&
+               !window.input_.gesture().pointerPane && !window.input_.gesture().selectionDrag && !window.input_.gesture().selectionStarted && window.input_.gesture().pointerButtons.none() &&
                GetCapture() != hwnd;
     };
     const auto mouse = [&](UINT message, RECT area) {
@@ -1452,27 +1452,27 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             state.config_.confirmCloseSurface = ConfirmCloseSurface::Always;
             state.split(false);
             const auto pane = state.terminal()->id();
-            const bool split = state.sessions_.tabs_.front().root->first &&
+            const bool split = state.workspace_.tabs().front().root->first &&
                 testCloseReview(owner, L"Close this split?", false, [&] { state.closePane(); }) &&
                 state.terminal()->id() == pane &&
                 testCloseReview(owner, L"Close this split?", true, [&] { state.closePane(); }) &&
-                state.terminal()->id() != pane && !state.sessions_.tabs_.front().root->first;
+                state.terminal()->id() != pane && !state.workspace_.tabs().front().root->first;
             state.newTab({}, Shell::Cmd);
             const auto active = state.terminal()->id();
-            const bool tab = state.sessions_.tabs_.size() == 2 &&
+            const bool tab = state.workspace_.tabs().size() == 2 &&
                 testCloseReview(owner, L"Close this tab?", false, [&] { state.closeTab(0); }) &&
-                state.sessions_.tabs_.size() == 2 &&
+                state.workspace_.tabs().size() == 2 &&
                 testCloseReview(owner, L"Close this tab?", true, [&] { state.closeTab(0); }) &&
-                state.sessions_.tabs_.size() == 1 && state.terminal()->id() == active;
+                state.workspace_.tabs().size() == 1 && state.terminal()->id() == active;
             const auto close = [&] { SendMessageW(owner, WM_CLOSE, 0, 0); };
             const bool windowed = testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
             ShowWindow(owner, SW_MAXIMIZE);
             const bool maximized = IsZoomed(owner) &&
                 testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
             std::promise<Window::SnapshotWrite> pendingSave;
-            state.snapshotWrite_ = pendingSave.get_future();
+            state.snapshots_.writeForTest() = pendingSave.get_future();
             state.closeTab(0);
-            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.closeAfterSnapshotWrite_;
+            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.snapshots_.closeDeferred();
             pendingSave.set_value({S_OK, {}, {}});
             const bool closed = IsWindow(owner) &&
                 testCloseReview(owner, L"Close this window?", true, [&] { state.advanceTerminalSnapshots(); });
@@ -1557,7 +1557,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
-            const auto shellLabel = shellName(window.sessions_.tabs_[0].focus->terminal->shell());
+            const auto shellLabel = shellName(window.workspace_.tabs()[0].focus->terminal->shell());
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
                    tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
                    window.chrome_.plus.right == window.chrome_.shellMenu.left && window.chrome_.shellMenu.right < window.chrome_.caption[0].left &&
@@ -1760,32 +1760,31 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      EqualRect(&paneBeforeTitle, &window.focus()->area),
                      "A single tab responds to its title without changing the pane bounds")) return false;
         auto clipboardFixture = std::make_shared<ClipboardReadRequest>();
-        window.clipboardRead_.emplace(Window::PendingClipboardRead{
+        window.clipboard_.start(Window::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Ask, originalSession, GetTickCount64() + 1000, true});
         TerminalTestAccess::failNextTerminalFinalNotification();
         window.newTab((configFolder / L"missing").wstring());
-        if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
+        if (!require(!window.clipboard_.pending() && !window.clipboardTimerFallback(),
                      "Switching tabs cancels a pending Ask clipboard read and its timer fallback")) return false;
-        window.clipboardRead_.emplace(Window::PendingClipboardRead{
+        window.clipboard_.start(Window::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Allow, originalSession, GetTickCount64() + 1000, true});
         window.completePaste();
-        if (!require(window.clipboardRead_ && window.clipboardTimerFallback(),
+        if (!require(window.clipboard_.pending() && window.clipboardTimerFallback(),
                      "An Allow read can wait in the background until it completes")) return false;
         clipboardFixture->completedAt = GetTickCount64();
         window.completePaste();
-        if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
+        if (!require(!window.clipboard_.pending() && !window.clipboardTimerFallback(),
                      "A background read completion takes and clears its entire request")) return false;
         if (!require(WaitForSingleObject(Terminal::updateFallbackEvent(), 3000) == WAIT_OBJECT_0 &&
                      window.terminal()->finished() && window.terminal()->needsUpdateDispatch(),
                      "A failed final session notification wakes the UI independently of queued messages")) return false;
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         KillTimer(hwnd, FrameTimer);
-        window.framePending_ = false;
-        window.lastOutputUpdate_ = 0;
+        window.scheduler_.reset();
         ValidateRect(hwnd, nullptr);
         Window::dispatchPendingSessionUpdates();
         RECT pendingPaint{}, client{};
-        if (!require(!window.framePending_ && GetUpdateRect(hwnd, &pendingPaint, FALSE) && GetClientRect(hwnd, &client) &&
+        if (!require(!window.scheduler_.pending() && GetUpdateRect(hwnd, &pendingPaint, FALSE) && GetClientRect(hwnd, &client) &&
                      EqualRect(&pendingPaint, &client) && !window.terminal()->needsUpdateDispatch() &&
                      window.terminal()->recovery() == RecoveryAction::ChooseFolder && !window.terminal()->status().empty(),
                      "Fallback dispatch consumes the final update and invalidates the entire recovery frame")) return false;
@@ -1794,12 +1793,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "Fallback dispatch acknowledges each pending session once")) return false;
         const auto failedSession = window.terminal()->id();
-        window.framePending_ = true;
+        window.scheduler_.simulatePending();
         SendMessageW(hwnd, SessionUpdate, failedSession, 0);
         if (!require(TerminalTestAccess::outputNotificationDeferred(*window.terminal()),
                      "A pending frame covers further output from the updated pane")) return false;
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
-        if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
+        if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
                      GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame timer requests a paint and re-enables output notifications")) return false;
         ValidateRect(hwnd, nullptr);
@@ -1807,50 +1806,50 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "A late fallback timer does not repaint an already dispatched frame")) return false;
         frameWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
-        window.framePending_ = true;
+        window.scheduler_.simulatePending();
         scheduleFrameWake(hwnd);
         if (!require(frameOwner == hwnd && WaitForSingleObject(frameWake.get(), 1000) == WAIT_OBJECT_0,
                      "The frame wake signals for the scheduled window")) return false;
         dispatchFrameWake();
-        if (!require(!frameOwner && !window.framePending_ && GetUpdateRect(hwnd, nullptr, FALSE),
+        if (!require(!frameOwner && !window.scheduler_.pending() && GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame wake consumes the pending frame exactly once")) return false;
         ValidateRect(hwnd, nullptr);
-        window.framePending_ = true;
+        window.scheduler_.simulatePending();
         scheduleFrameWake(hwnd);
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
-        if (!require(!frameOwner && !window.framePending_, "Fallback dispatch cancels the precise wake")) return false;
+        if (!require(!frameOwner && !window.scheduler_.pending(), "Fallback dispatch cancels the precise wake")) return false;
         ValidateRect(hwnd, nullptr);
         const auto testOutputWake = [&] {
             using Clock = std::chrono::steady_clock;
             auto& session = *window.terminal();
-            window.framePending_ = true;
+            window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
             // Use a synthetic timestamp so scheduler jitter cannot turn a busy check into a quiet one.
-            window.frameWakeLimit_ = Clock::now() + std::chrono::seconds(5);
-            TerminalTestAccess::setOutputTime(session, window.frameWakeLimit_);
+            window.scheduler_.simulatePending(Clock::now() + std::chrono::seconds(5));
+            TerminalTestAccess::setOutputTime(session, window.scheduler_.deadline());
             SendMessageW(hwnd, FrameProbe, 0, 0);
-            if (!require(frameOwner == hwnd && window.framePending_ &&
+            if (!require(frameOwner == hwnd && window.scheduler_.pending() &&
                          TerminalTestAccess::outputNotificationDeferred(session) && !GetUpdateRect(hwnd, nullptr, FALSE),
                          "Recent output reschedules the quiet check without releasing the batch")) return false;
-            window.frameWakeLimit_ = Clock::now();
+            window.scheduler_.simulatePending(Clock::now());
             dispatchFrameWake();
-            if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session) &&
+            if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session) &&
                          GetUpdateRect(hwnd, nullptr, FALSE), "Continuous output cannot postpone the frame deadline"))
                 return false;
             ValidateRect(hwnd, nullptr);
-            window.framePending_ = true;
+            window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
-            window.frameWakeLimit_ = Clock::now() + std::chrono::seconds(5);
+            window.scheduler_.simulatePending(Clock::now() + std::chrono::seconds(5));
             TerminalTestAccess::setOutputTime(session, Clock::now() - std::chrono::seconds(1));
             SendMessageW(hwnd, FrameProbe, 0, 0);
-            if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session) &&
+            if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session) &&
                          GetUpdateRect(hwnd, nullptr, FALSE), "Quiet output is painted before the frame deadline"))
                 return false;
-            window.framePending_ = true;
+            window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
             scheduleFrameWake(hwnd);
             UpdateWindow(hwnd);
-            return require(!frameOwner && !window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session),
+            return require(!frameOwner && !window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session),
                            "An intervening paint consumes the pending batch and restores notifications");
         };
         if (!testOutputWake()) return false;
@@ -1897,7 +1896,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return item.kind == AccessibleItem::Recovery && item.id == recoveryPane->terminal->id() &&
                        EqualRect(&item.screen, &expectedButton);
             });
-        window.closeTab(window.sessions_.active_);
+        window.closeTab(window.workspace_.active());
         ValidateRect(hwnd, nullptr);
         SendMessageW(hwnd, SessionUpdate, failedSession, 0);
         const bool staleUpdateIgnored = !GetUpdateRect(hwnd, nullptr, FALSE);
@@ -1927,8 +1926,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             TerminalTestAccess::output(*peerSource, "Snapshot in a second window");
             const bool savedBoth = SUCCEEDED(window.startSnapshotWrite(path, source)) &&
                 SUCCEEDED(peer.startSnapshotWrite(peerPath, peerSource)) &&
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
-                peer.snapshotWrite_.wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                peer.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
                 SUCCEEDED(window.finishSnapshotWrite()) && SUCCEEDED(peer.finishSnapshotWrite());
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             const auto peerDeadline = GetTickCount64() + 3000;
@@ -1938,22 +1937,22 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             }
             if (!require(savedBoth && !IsWindow(peerWindow), "Two windows save snapshots independently")) return false;
             if (FAILED(window.startSnapshotWrite(path, source)) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
             {
-                auto collision = window.snapshotWrite_.get();
+                auto collision = window.snapshots_.writeForTest().get();
                 if (!downloadTargetExists(collision.status) || !collision.staged) return false;
                 // Closing the staged result without approval leaves the original file available to open.
             }
             if (FAILED(window.startSnapshotWrite(path, source)) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
-            auto approved = window.snapshotWrite_.get();
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            auto approved = window.snapshots_.writeForTest().get();
             if (!downloadTargetExists(approved.status) || !approved.staged ||
                 FAILED(window.startSnapshotReplace(std::move(approved.target), std::move(approved.staged))) ||
-                window.snapshotWrite_.wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
+                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
                 FAILED(window.finishSnapshotWrite())) return false;
             if (FAILED(window.startSnapshotRead(path)) ||
                 window.startSnapshotRead(path) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
-                window.snapshotRead_.wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+                window.snapshots_.readForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
             window.advanceTerminalSnapshots();
             auto* snapshot = window.terminal();
             if (!snapshot || !snapshot->readOnly()) return false;
@@ -2012,7 +2011,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return item.kind == AccessibleItem::Recovery && item.id == id;
             });
             ShowWindow(hwnd, SW_HIDE);
-            window.closeTab(window.sessions_.active_);
+            window.closeTab(window.workspace_.active());
             return !hasRecovery && rectangle == std::vector<std::wstring>{L"中b", L"語d"} && linear.size() == 1 &&
                 linear.front().starts_with(L"中bXYZ") && linear.front().ends_with(L"\r\nc語d") &&
                 window.terminal()->id() == originalSession;
@@ -2060,9 +2059,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(SetKeyboardState(keys), "Simulate right Alt")) return false;
         MSG keyMessage{hwnd, WM_SYSKEYDOWN, 'T', 1};
         const bool rightAltPasses = !window.pretranslate(keyMessage) &&
-                                    (window.input_.textMods_ & GHOSTTY_MODS_ALT_SIDE);
+                                    (window.input_.textKeyState().mods & GHOSTTY_MODS_ALT_SIDE);
         keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
-        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.input_.textMods_ == 0;
+        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.input_.textKeyState().mods == 0;
         keys[VK_CONTROL] = keys[VK_LCONTROL] = keys[VK_RMENU] = 0;
         keys[VK_LMENU] = 0x80;
         const bool leftAltSet = SetKeyboardState(keys) != FALSE;
@@ -2071,9 +2070,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         const auto original = window.terminal()->id();
         keyMessage.wParam = 'T';
         const bool leftAltHandled = leftAltSet && window.pretranslate(keyMessage);
-        const auto tabsAfterPress = window.sessions_.tabs_.size();
+        const auto tabsAfterPress = window.workspace_.tabs().size();
         keyMessage.lParam |= 1 << 30;
-        const bool repeatHandled = window.pretranslate(keyMessage) && window.sessions_.tabs_.size() == tabsAfterPress;
+        const bool repeatHandled = window.pretranslate(keyMessage) && window.workspace_.tabs().size() == tabsAfterPress;
         const bool restored = SetKeyboardState(originalKeys) != FALSE;
         keyMessage.message = WM_SYSKEYUP;
         const bool releaseHandled = window.pretranslate(keyMessage);
@@ -2081,37 +2080,36 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      repeatHandled && restored && releaseHandled,
                      "Key routing preserves right Alt, AltGr, and Alt+Space, and runs one-shot shortcuts once")) return false;
         const auto second = window.terminal()->id();
-        if (!require(window.sessions_.tabs_.size() == 2 && second != original, "New tab is active")) return false;
+        if (!require(window.workspace_.tabs().size() == 2 && second != original, "New tab is active")) return false;
         constexpr LPARAM f24Press = (0x76 << 16) | 1;
         const MSG f24{hwnd, WM_KEYDOWN, VK_F24, f24Press};
         const auto f24Slot = keySlot(f24.wParam, f24.lParam);
-        if (!require(window.pretranslate(f24) && window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_F24,
+        if (!require(window.pretranslate(f24) && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_F24,
                      "The active pane owns an extended physical key")) return false;
         const MSG pending{hwnd, WM_KEYDOWN, 'A', (0x1e << 16) | 1};
-        if (!require(!window.pretranslate(pending) && window.input_.pendingTextKey_.has_value(),
+        if (!require(!window.pretranslate(pending) && window.input_.textKeyState().slot.has_value(),
                      "A printable key is pending Windows translation")) return false;
         window.selectTab(0);
-        if (!require(!window.input_.pendingTextKey_ && window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(!window.input_.textKeyState().slot && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_UNIDENTIFIED,
                      "Switching panes releases physical keys and drops pending translated text")) return false;
         SendMessageW(hwnd, WM_CHAR, 'a', pending.lParam);
         SendMessageW(hwnd, WM_KEYUP, VK_F24, f24Press | (1ull << 31));
-        if (!require(window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_UNIDENTIFIED,
                      "Late text and key-up do not become owned by the new pane")) return false;
         window.selectTab(1);
-        TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\a");
-        TerminalTestAccess::output(*window.sessions_.tabs_[0].focus->terminal, "\x1b]9;4;2;25\a");
+        TerminalTestAccess::output(*window.workspace_.tabs()[0].focus->terminal, "\a");
+        TerminalTestAccess::output(*window.workspace_.tabs()[0].focus->terminal, "\x1b]9;4;2;25\a");
         SendMessageW(hwnd, SessionUpdate, original, 0);
-        if (!require(hasPendingNotification(*window.sessions_.tabs_[0].root) &&
-                     !hasPendingNotification(*window.sessions_.tabs_[1].root) &&
-                     window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
-                     window.sessions_.tabs_[1].progress.state == TerminalProgress::None,
+        if (!require(hasPendingNotification(*window.workspace_.tabs()[0].root) &&
+                     !hasPendingNotification(*window.workspace_.tabs()[1].root) &&
+                     window.workspace_.tabs()[0].progress == TerminalProgress{TerminalProgress::Error, 25} &&
+                     window.workspace_.tabs()[1].progress.state == TerminalProgress::None,
                      "A background session updates only its own tab's attention and progress")) return false;
         const auto testTaskbarProgress = [&] {
             const auto taskbar = Microsoft::WRL::Make<TestTaskbar>();
             if (!taskbar) return false;
             taskbar->calls.reserve(16);
-            auto previousTaskbar = std::exchange(window.taskbar_, Microsoft::WRL::ComPtr<ITaskbarList3>(taskbar));
-            window.taskbarProgress_.reset();
+            auto previousTaskbar = window.taskbar_.replace(Microsoft::WRL::ComPtr<ITaskbarList3>(taskbar));
             const auto report = [&](std::string_view sequence) {
                 TerminalTestAccess::output(*window.terminal(), sequence);
                 SendMessageW(hwnd, SessionUpdate, second, 0);
@@ -2126,8 +2124,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             SendMessageW(hwnd, SessionUpdate, second, 0);
             report("\x1b]9;4;1;70\a");
             report("\x1b]9;4;0\a");
-            window.taskbar_ = std::move(previousTaskbar);
-            window.taskbarProgress_.reset();
+            window.taskbar_.replace(std::move(previousTaskbar));
             window.updateTaskbarProgress();
             constexpr auto value = TBPF_NOPROGRESS;
             return taskbar->calls == std::vector<TestTaskbar::Call>{
@@ -2136,7 +2133,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 {TBPF_NORMAL}, {value, 60, 100}, {value, 70, 100}, {TBPF_NOPROGRESS},
             };
         };
-        auto& backgroundTerminal = *window.sessions_.tabs_[0].focus->terminal;
+        auto& backgroundTerminal = *window.workspace_.tabs()[0].focus->terminal;
         backgroundTerminal.acknowledge();
         MSG titleMessage{};
         while (PeekMessageW(&titleMessage, hwnd, SessionUpdate, SessionUpdate, PM_REMOVE)) {
@@ -2200,11 +2197,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 colors.foreground = foreground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
+                const auto tab = window.chrome_.tabs[window.workspace_.active()].hit;
                 const POINT thumb{(bar.thumb.left + bar.thumb.right) / 2, (bar.thumb.top + bar.thumb.bottom) / 2};
                 const POINT progress{tab.left + (tab.right - tab.left) / 4, tab.bottom - window.scale(3)};
                 const bool savedContrast = window.palette_.highContrast, savedActive = window.activated_;
-                const POINT savedHover = window.input_.hover_;
+                const POINT savedHover = window.input_.hover();
                 const auto systemRgb = [](int index) {
                     const auto color = GetSysColor(index);
                     return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
@@ -2213,7 +2210,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                 uint32_t thumbColor, uint32_t progressColor) {
                     window.palette_ = ChromePalette(window.config_, contrast);
                     window.activated_ = false;
-                    window.input_.hover_ = hovered ? thumb : POINT{-1, -1};
+                    window.input_.hoverAt(hovered ? thumb : POINT{-1, -1});
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintScrollbar(*window.focus(), colors);
                     window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
@@ -2228,7 +2225,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     draw(true, true, true, systemRgb(COLOR_HIGHLIGHT), systemRgb(COLOR_HIGHLIGHT));
                 window.palette_ = ChromePalette(window.config_, savedContrast);
                 window.activated_ = savedActive;
-                window.input_.hover_ = savedHover;
+                window.input_.hoverAt(savedHover);
                 return ok;
             };
             if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
@@ -2237,7 +2234,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto background = window.config_.chromeBackground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
+                const auto tab = window.chrome_.tabs[window.workspace_.active()].hit;
                 const auto offset = window.scale(5);
                 const POINT tabFill{(tab.left + tab.right) / 2, tab.top + window.scale(3)};
                 const POINT plus{window.chrome_.plus.left + offset, window.chrome_.plus.top + offset};
@@ -2247,14 +2244,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
                 };
                 const bool savedContrast = window.palette_.highContrast;
-                const auto savedHover = window.input_.hover_;
-                const auto savedHot = window.input_.captionHot_, savedPressed = window.input_.captionPressed_;
+                const auto savedHover = window.input_.hover();
+                const auto savedHot = window.input_.captionHot(), savedPressed = window.input_.captionPressed();
                 const auto screenshots = environment(L"STILL_TEST_HEADER_SCREENSHOTS");
                 const auto draw = [&](bool contrast, bool pressed) {
                     window.palette_ = ChromePalette(window.config_, contrast);
-                    window.input_.hover_ = plus;
-                    window.input_.captionHot_ = 2;
-                    window.input_.captionPressed_ = pressed ? 2 : -1;
+                    window.input_.hoverAt(plus);
+                    window.input_.simulateCaption(2, pressed ? 2 : -1);
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintHeader(client.right);
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
@@ -2273,8 +2269,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 };
                 const auto cachedHeader = [&](bool contrast) {
                     window.palette_ = ChromePalette(window.config_, contrast);
-                    window.input_.hover_ = {-1, -1};
-                    window.input_.captionPressed_ = window.input_.captionHot_ = -1;
+                    window.input_.hoverAt({-1, -1});
+                    window.input_.simulateCaption(-1, -1);
                     window.headerDirty_ = true;
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintHeader(client.right);
@@ -2302,15 +2298,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                 cachedHeader(false) && cachedHeader(true);
                 window.headerDirty_ = true;
                 window.palette_ = ChromePalette(window.config_, savedContrast);
-                window.input_.hover_ = savedHover;
-                window.input_.captionHot_ = savedHot;
-                window.input_.captionPressed_ = savedPressed;
+                window.input_.hoverAt(savedHover);
+                window.input_.simulateCaption(savedHot, savedPressed);
                 return ok;
             };
             if (!require(testHeaderColors(), "Title bar uses system colors for selected, hovered and pressed states"))
                 return false;
             mouse(WM_LBUTTONDOWN, bar.thumb);
-            if (window.input_.scrollbarPane_ != window.focus() || GetCapture() != hwnd) return false;
+            if (window.input_.gesture().scrollbarPane != window.focus() || GetCapture() != hwnd) return false;
             SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(bar.thumb.left + 1, bar.track.top));
             mouse(WM_LBUTTONUP, bar.track);
             if (!canceled() || current.frame().scrollbar.offset != 0) return false;
@@ -2365,20 +2360,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.config_.shortcutStyle = ShortcutStyle::Mac;
 
         mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
-        if (!require(window.input_.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
+        if (!require(window.input_.gesture().tabDrag == 0, "Mouse down starts tab drag")) return false;
         SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
-        if (!require(canceled() && window.sessions_.tabs_[0].focus->terminal->id() == original,
+        if (!require(canceled() && window.workspace_.tabs()[0].focus->terminal->id() == original,
                      "Capture loss canceled drag and prevented reorder")) return false;
 
         mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
-        if (!require(window.sessions_.active_ == 1 && window.terminal()->id() == original &&
-                     window.sessions_.tabs_[0].focus->terminal->id() == second,
+        if (!require(window.workspace_.active() == 1 && window.terminal()->id() == original &&
+                     window.workspace_.tabs()[0].focus->terminal->id() == second,
                      "Dragging reorders tabs and keeps the dragged session active")) return false;
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[0].hit);
-        if (!require(canceled() && window.sessions_.tabs_.size() == 1 && window.terminal()->id() == second && compactHeader(),
+        if (!require(canceled() && window.workspace_.tabs().size() == 1 && window.terminal()->id() == second && compactHeader(),
                      "Closing a dragged tab restores focus and cancels capture")) return false;
 
         ShowWindow(hwnd, SW_SHOWMINNOACTIVE);
@@ -2386,24 +2381,24 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         window.newTab({}, Shell::Cmd);
         if (!require(window.chrome_.tabs.empty(), "Adding a minimized tab does not reuse old geometry")) return false;
-        window.closeTab(window.sessions_.active_);
+        window.closeTab(window.workspace_.active());
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         if (!require(!IsIconic(hwnd) && window.chrome_.tabs.size() == 1 && compactHeader(),
                      "Restoring rebuilds the header for the remaining tab")) return false;
         ShowWindow(hwnd, SW_HIDE);
 
         window.shortcut('D', shortcut);
-        auto& root = *window.sessions_.tabs_[0].root;
+        auto& root = *window.workspace_.tabs()[0].root;
         if (!require(root.second && !root.stacked && window.focus() == root.second.get(),
                      "Alt+D splits right and focuses the new pane")) return false;
         TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;2;30\a");
         TerminalTestAccess::output(*root.second->terminal, "\x1b]9;4;1;70\a");
         SendMessageW(hwnd, SessionUpdate, root.first->terminal->id(), 0);
-        if (!require(window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Error, 30},
+        if (!require(window.workspace_.tabs()[0].progress == TerminalProgress{TerminalProgress::Error, 30},
                      "A background pane's error takes precedence over the focused pane's progress")) return false;
         TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;1;30\a");
         SendMessageW(hwnd, SessionUpdate, root.first->terminal->id(), 0);
-        if (!require(window.sessions_.tabs_[0].progress == TerminalProgress{TerminalProgress::Normal, 70},
+        if (!require(window.workspace_.tabs()[0].progress == TerminalProgress{TerminalProgress::Normal, 70},
                      "The focused pane wins when two panes have the same progress state")) return false;
         TerminalTestAccess::output(*root.first->terminal, "\x1b]9;4;0\a");
         TerminalTestAccess::output(*root.second->terminal, "\x1b]9;4;0\a");
@@ -2413,7 +2408,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
         const auto testUiInvalidation = [&] {
-            if (window.framePending_) window.finishOutputFrame();
+            if (window.scheduler_.pending()) window.finishOutputFrame();
             const auto plus = window.chrome_.plus;
             const POINT inside{plus.left + 2, plus.top + 2};
             window.move(inside);
@@ -2429,7 +2424,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (redundant || hoverSnapshots || window.uiCounters_.redraws != before.redraws + 1) return false;
             TerminalTestAccess::output(*root.second->terminal, "\x1b[H#");
             SendMessageW(hwnd, SessionUpdate, root.second->terminal->id(), 0);
-            if (window.framePending_) window.finishOutputFrame();
+            if (window.scheduler_.pending()) window.finishOutputFrame();
             window.paneFrame(*root.first);
             const auto& refreshed = window.paneFrame(*root.second);
             if (refreshed.rows.empty() || refreshed.rows.front().empty() ||
@@ -2538,9 +2533,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002h\x1b[?1006h");
         window.click(right, GHOSTTY_MOUSE_BUTTON_LEFT, false);
         window.click(right, GHOSTTY_MOUSE_BUTTON_RIGHT, false);
-        const bool twoButtons = window.input_.pointerButtons_.count() == 2;
+        const bool twoButtons = window.input_.gesture().pointerButtons.count() == 2;
         window.release(right, GHOSTTY_MOUSE_BUTTON_LEFT);
-        const bool retained = window.input_.pointerButtons_.count() == 1 && window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
+        const bool retained = window.input_.gesture().pointerButtons.count() == 1 && window.input_.gesture().pointerButtons.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
         window.release(right, GHOSTTY_MOUSE_BUTTON_RIGHT);
         LPARAM rightClick = MAKELPARAM(right.x, right.y);
         window.inputMessage(WM_RBUTTONDOWN, MK_RBUTTON, rightClick);
@@ -2556,10 +2551,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         ClientToScreen(hwnd, &right);
         window.wheel(left, WHEEL_DELTA / 2);
         window.wheel(right, WHEEL_DELTA / 2);
-        if (!require(window.input_.wheelTarget_ == root.second->terminal->id() && window.input_.wheelDelta_ == WHEEL_DELTA / 2,
+        if (!require(window.input_.wheelTarget() == root.second->terminal->id() && window.input_.wheelRemainder() == WHEEL_DELTA / 2,
                      "Precision wheel fractions cannot trigger a step in another pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
-        if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
+        if (!require(window.input_.gesture().dividerDrag == &root, "Clicking divider starts pane drag")) return false;
         const auto oldDivider = root.divider.left;
         const auto beforeDrag = window.uiCounters_;
         auto movedDivider = root.divider;
@@ -2585,12 +2580,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         mouse(WM_LBUTTONDOWN, root.divider);
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
-        if (!require(canceled() && window.focus() == window.sessions_.tabs_[0].root.get() &&
+        if (!require(canceled() && window.focus() == window.workspace_.tabs()[0].root.get() &&
                      window.terminal()->id() == second,
                      "Closing split cancels divider drag and restores focus to the surviving pane")) return false;
 
         window.shortcut('D', shifted);
-        if (!require(window.sessions_.tabs_[0].root->second && window.sessions_.tabs_[0].root->stacked,
+        if (!require(window.workspace_.tabs()[0].root->second && window.workspace_.tabs()[0].root->stacked,
                      "Alt+Shift+D splits down")) return false;
         window.shortcut('W', shortcut);
 
@@ -2611,8 +2606,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 terminal.frame().scrollbar.offset != scrollPosition) return false;
             TerminalTestAccess::output(terminal, "\x1b[?1002h\x1b[?1006h");
             window.click(point, GHOSTTY_MOUSE_BUTTON_LEFT, false);
-            const bool appOwnsClick = window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_LEFT) &&
-                                      !window.input_.pressedImage_;
+            const bool appOwnsClick = window.input_.gesture().pointerButtons.test(GHOSTTY_MOUSE_BUTTON_LEFT) &&
+                                      !window.input_.gesture().pressedImage;
             window.release(point, GHOSTTY_MOUSE_BUTTON_LEFT);
             BYTE keyboard[256]{}, modKeys[256]{};
             if (!GetKeyboardState(keyboard)) return false;
@@ -2682,8 +2677,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             window.config_.shortcutStyle = style;
             SetKeyboardState(mouseKeys);
             mouse(WM_LBUTTONDOWN, cell);
-            const bool pressed = window.input_.pressedLink_ == L"https://example.test" &&
-                                 window.input_.pointerButtons_.none();
+            const bool pressed = window.input_.gesture().pressedLink == L"https://example.test" &&
+                                 window.input_.gesture().pointerButtons.none();
             mouse(WM_MOUSEMOVE, end);
             mouse(WM_LBUTTONUP, end);
             SetKeyboardState(originalKeys);
@@ -2696,7 +2691,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                  startsLink(ShortcutStyle::Tui, VK_LCONTROL, VK_LSHIFT);
         TerminalTestAccess::output(*window.terminal(), "\x1b[?1000l");
         window.config_.shortcutStyle = ShortcutStyle::Mac;
-        if (!require(linkPresets && window.input_.pressedLink_.empty() && canceled(),
+        if (!require(linkPresets && window.input_.gesture().pressedLink.empty() && canceled(),
                      "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
 
         ShowWindow(hwnd, SW_SHOWNORMAL);
@@ -2753,7 +2748,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Selecting a menu action restores terminal focus and targets the session that opened it")) return false;
         window.toggleSearch(true);
         RECT edit{};
-        GetWindowRect(window.searchInput_, &edit);
+        GetWindowRect(window.searchBar_.input(), &edit);
         MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
         const auto searchColors = [&] {
             const auto savedContrast = window.palette_.highContrast;
@@ -2763,7 +2758,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             for (bool contrast : {false, true}) {
                 window.palette_ = ChromePalette(window.config_, contrast);
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
-                                                reinterpret_cast<LPARAM>(window.searchInput_));
+                                                reinterpret_cast<LPARAM>(window.searchBar_.input()));
                 const ChromePalette palette(window.config_, contrast);
                 const auto background = winColor(palette.field);
                 const auto foreground = winColor(palette.ink);
@@ -2775,43 +2770,43 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             DeleteDC(dc);
             return matches;
         };
-        if (!require(window.searching() && window.searchFont_ && searchColors() &&
-                     !(GetWindowLongPtrW(window.searchInput_, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) &&
-                     edit.left > window.searchField_.left && edit.top > window.searchField_.top &&
-                     edit.right < window.searchField_.right && edit.bottom < window.searchField_.bottom &&
-                     (GetWindowLongPtrW(window.searchNext_, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
-                     (GetWindowLongPtrW(window.searchClose_, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
+        if (!require(window.searching() && window.searchBar_.font() && searchColors() &&
+                     !(GetWindowLongPtrW(window.searchBar_.input(), GWL_EXSTYLE) & WS_EX_CLIENTEDGE) &&
+                     edit.left > window.searchBar_.field().left && edit.top > window.searchBar_.field().top &&
+                     edit.right < window.searchBar_.field().right && edit.bottom < window.searchBar_.field().bottom &&
+                     (GetWindowLongPtrW(window.searchBar_.next(), GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
+                     (GetWindowLongPtrW(window.searchBar_.closeButton(), GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
                      "Search uses an inset native editor and styled buttons")) return false;
-        SendMessageW(window.searchInput_, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
-        SendMessageW(window.searchNext_, BM_CLICK, 0, 0);
-        if (!require(!window.searchStatus_.empty(), "Find displays a search result or progress")) return false;
-        const MSG escapeSearch{window.searchInput_, WM_KEYDOWN, VK_ESCAPE, 1};
-        if (!require(window.pretranslate(escapeSearch) && !window.searching() && window.searchStatus_.empty(),
+        SendMessageW(window.searchBar_.input(), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
+        SendMessageW(window.searchBar_.next(), BM_CLICK, 0, 0);
+        if (!require(!window.searchBar_.status().empty(), "Find displays a search result or progress")) return false;
+        const MSG escapeSearch{window.searchBar_.input(), WM_KEYDOWN, VK_ESCAPE, 1};
+        if (!require(window.pretranslate(escapeSearch) && !window.searching() && window.searchBar_.status().empty(),
                      "Escape closes search and clears its status")) return false;
         window.toggleSearch(true);
-        const MSG closeSearch{window.searchClose_, WM_KEYDOWN, VK_RETURN, 1};
-        if (!require(window.searching() && GetWindowTextLengthW(window.searchInput_) == 12 &&
+        const MSG closeSearch{window.searchBar_.closeButton(), WM_KEYDOWN, VK_RETURN, 1};
+        if (!require(window.searching() && GetWindowTextLengthW(window.searchBar_.input()) == 12 &&
                      window.pretranslate(closeSearch) && !window.searching(),
                      "Search keeps its query when reopened and Close responds to Enter")) return false;
 
         const auto repaint = [&] {
-            window.graphicsRetryAt_ = 0;
+            window.recovery_.expire();
             InvalidateRect(hwnd, nullptr, FALSE);
             UpdateWindow(hwnd);
         };
         window.graphicsReady_ = false;
         GraphicsTestAccess::failInitialize(window.graphics_);
         repaint();
-        if (!require(window.graphicsFailures_ == 1 && window.graphicsRetryAt_ > GetTickCount64(),
+        if (!require(!window.recovery_.preferSoftware() && window.recovery_.waiting(GetTickCount64()),
                      "Graphics initialization failure schedules recovery")) return false;
         GraphicsTestAccess::failBegin(window.graphics_);
         repaint();
         GraphicsTestAccess::failPresent(window.graphics_);
         repaint();
-        if (!require(window.graphicsFailures_ == 3,
+        if (!require(window.recovery_.preferSoftware(),
                      "A successful Begin does not clear earlier failures when Present fails")) return false;
         repaint();
-        if (!require(window.graphicsFailures_ == 0 && window.graphics_.software(),
+        if (!require(!window.recovery_.preferSoftware() && window.graphics_.software(),
                      "Recovery presents through WARP and resets the failure count")) return false;
         if (!require(testScrollRendering(window.graphics_), "WARP scroll reuse and redraw match direct pixels"))
             return false;

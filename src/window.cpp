@@ -96,18 +96,17 @@ struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view bytes) {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
-    static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
+    static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.runtime_.shutdownDelay_ = delay; }
     static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
-    static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.outputNotificationDeferred_; }
+    static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.updates_.deferred(); }
     static void setOutputTime(Terminal& terminal, std::chrono::steady_clock::time_point time) {
-        terminal.lastOutputTime_ = time;
+        terminal.updates_.setOutputTime(time);
     }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
     static auto requestedSize(Terminal& terminal) {
-        std::lock_guard lock(terminal.terminalMutex_);
-        return terminal.desiredSize_;
+        return terminal.runtime_.grid_.latest().size;
     }
 };
 #endif
@@ -167,10 +166,8 @@ static Win32Handle frameWake;
 static HWND frameOwner = nullptr;
 
 static constexpr UINT FrameProbe = WM_APP + 12;
-static constexpr auto OutputQuietTime = std::chrono::milliseconds(2);
-static constexpr ULONGLONG TypingIdleMs = 250;
 
-static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = OutputQuietTime) {
+static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = FrameScheduler::QuietTime) {
     if (!frameWake) return;
     using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
     LARGE_INTEGER due{};
@@ -682,7 +679,7 @@ void Window::saveTerminalSnapshot() {
         std::wstring path;
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
         if (destroyed_ || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        if (snapshotWrite_.valid()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+        if (snapshots_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         return startSnapshotWrite(std::move(path), focus()->terminal);
     };
     const auto result = save();
@@ -701,8 +698,34 @@ Window::SnapshotWrite Window::writeSnapshotFile(std::wstring path, std::span<con
     return {moved, {}, {}};
 }
 
+template<class Work>
+HRESULT WindowSnapshotTasks::startRead(HWND window, Work work) {
+    return startWindowFileJob(window, SnapshotTimer, snapshotRead_, std::move(work));
+}
+
+template<class Work>
+HRESULT WindowSnapshotTasks::startWrite(HWND window, Work work) {
+    return startWindowFileJob(window, SnapshotTimer, snapshotWrite_, std::move(work));
+}
+
+bool WindowSnapshotTasks::advance(std::vector<Terminal*>& loading) {
+    bool completed = false;
+    const auto started = std::chrono::steady_clock::now();
+    while (!loading.empty()) {
+        nextSnapshotRestore_ %= loading.size();
+        if (loading[nextSnapshotRestore_]->loadSnapshotStep()) {
+            ++nextSnapshotRestore_;
+        } else {
+            loading.erase(loading.begin() + nextSnapshotRestore_);
+            completed = true;
+        }
+        if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(4)) break;
+    }
+    return completed;
+}
+
 HRESULT Window::startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session) {
-    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
+    return snapshots_.startWrite(window_,
         [path = std::move(path), session = std::move(session)]() mutable -> SnapshotWrite {
             auto snapshot = session->encodeSnapshot();
             session.reset();
@@ -712,7 +735,7 @@ HRESULT Window::startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> 
 }
 
 HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged) {
-    return startWindowFileJob(window_, SnapshotTimer, snapshotWrite_,
+    return snapshots_.startWrite(window_,
         [path = std::move(path), staged = std::move(staged)]() -> SnapshotWrite {
             return {moveTerminalDownload(*staged, path, MOVEFILE_REPLACE_EXISTING), {}, {}};
         });
@@ -721,7 +744,7 @@ HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFi
 HRESULT Window::finishSnapshotWrite() {
     const auto owner = window_;
     try {
-        auto result = snapshotWrite_.get();
+        auto result = snapshots_.takeWrite();
         if (!result.staged) return result.status;
         const auto message = L"Replace the existing file?\n\n" + result.target;
         if (MessageBoxW(owner, message.c_str(), L"Save terminal snapshot",
@@ -761,7 +784,7 @@ void Window::openTerminalSnapshot() {
 HRESULT Window::startSnapshotRead(std::wstring path) {
     if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
-    return startWindowFileJob(window_, SnapshotTimer, snapshotRead_,
+    return snapshots_.startRead(window_,
         [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
         Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
@@ -790,7 +813,7 @@ HRESULT Window::startSnapshotRead(std::wstring path) {
 
 HRESULT Window::finishSnapshotRead() {
     try {
-        auto file = snapshotRead_.get();
+        auto file = snapshots_.takeRead();
         if (FAILED(file.status)) return file.status;
         // Other tabs or windows may have filled the process session limit during the read.
         if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
@@ -799,10 +822,8 @@ HRESULT Window::finishSnapshotRead() {
         auto& session = *leaf->terminal;
         if (!session.openSnapshot(std::move(file.restore), std::move(file.name)))
             return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
-        sessions_.tabs_.reserve(sessions_.tabs_.size() + 1);
         beginSessionSwitch();
-        sessions_.tabs_.push_back({std::move(root), leaf, session.id()});
-        sessions_.active_ = sessions_.tabs_.size() - 1;
+        workspace_.add(std::move(root));
         layout();
         finishSessionSwitch();
         return S_OK;
@@ -816,37 +837,25 @@ HRESULT Window::finishSnapshotRead() {
 
 void Window::advanceTerminalSnapshots() {
     if (destroyed_) {
-        snapshotRead_ = {};
-        snapshotWrite_ = {};
+        snapshots_.cancel();
         KillTimer(window_, SnapshotTimer);
         return;
     }
     HRESULT opened = S_OK;
-    if (snapshotRead_.valid() && snapshotRead_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
+    if (snapshots_.readReady())
         opened = finishSnapshotRead();
 
     std::vector<Terminal*> loading;
-    for (auto& tab : sessions_.tabs_)
+    for (auto& tab : workspace_.tabs())
         visitLeaves(*tab.root, [&](Pane& pane) {
             if (pane.terminal->snapshotLoading()) {
-                tab.labelDirty = true;
+                tab.invalidateLabel();
                 loading.push_back(pane.terminal.get());
             }
         });
     const bool changed = !loading.empty();
-    bool completed = false;
-    const auto started = std::chrono::steady_clock::now();
-    while (!loading.empty()) {
-        nextSnapshotRestore_ %= loading.size();
-        if (loading[nextSnapshotRestore_]->loadSnapshotStep()) {
-            ++nextSnapshotRestore_;
-        } else {
-            loading.erase(loading.begin() + nextSnapshotRestore_);
-            completed = true;
-        }
-        if (std::chrono::steady_clock::now() - started >= std::chrono::milliseconds(4)) break;
-    }
-    if (loading.empty() && !snapshotRead_.valid() && !snapshotWrite_.valid()) KillTimer(window_, SnapshotTimer);
+    const bool completed = snapshots_.advance(loading);
+    if (loading.empty() && snapshots_.idle()) KillTimer(window_, SnapshotTimer);
     if (completed) layout();
     if (changed) redraw();
     if (FAILED(opened)) {
@@ -856,13 +865,12 @@ void Window::advanceTerminalSnapshots() {
         showNotice(window_, L"Still Terminal", message);
         return;
     }
-    if (!destroyed_ && snapshotWrite_.valid() &&
-        snapshotWrite_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    if (!destroyed_ && snapshots_.writeReady()) {
         const auto owner = window_;
         const auto written = finishSnapshotWrite();
         if (FAILED(written) && written != HRESULT_FROM_WIN32(ERROR_CANCELLED) && ownsWindow(owner, this) && !destroyed_)
             showNotice(owner, L"Still Terminal", L"Could not save the terminal snapshot.");
-        if (ownsWindow(owner, this) && !snapshotWrite_.valid() && std::exchange(closeAfterSnapshotWrite_, false))
+        if (ownsWindow(owner, this) && snapshots_.takeClose())
             closeWindowSessions();
     }
 }
@@ -920,7 +928,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
 }
 
 void Window::openTerminalMenu(POINT screenPoint) {
-    if (destroyed_ || sessions_.tabs_.empty()) return;
+    if (destroyed_ || workspace_.tabs().empty()) return;
     auto* pane = focus();
     ViewerImage targetImage;
     POINT cell{-1, -1};
@@ -931,7 +939,7 @@ void Window::openTerminalMenu(POINT screenPoint) {
     } else {
         auto point = screenPoint;
         if (!ScreenToClient(window_, &point)) return;
-        pane = paneAt(*sessions_.tabs_[sessions_.active_].root, point);
+        pane = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
         if (pane) {
             const auto bar = scrollbarLayout(*pane);
             if (PtInRect(&bar.track, point)) return;
@@ -986,9 +994,9 @@ void Window::recover() {
     }
 }
 
-void Window::setSearchFont() {
+void SearchBar::setFont(int height) {
     LOGFONTW description{};
-    description.lfHeight = -scale(13);
+    description.lfHeight = -height;
     description.lfWeight = FW_NORMAL;
     wcscpy_s(description.lfFaceName, L"Segoe UI");
     const auto font = CreateFontIndirectW(&description);
@@ -999,21 +1007,20 @@ void Window::setSearchFont() {
     searchFont_ = font;
 }
 
-void Window::toggleSearch(bool show) {
-    cancelDrag();
+bool SearchBar::show(HWND owner, bool show, int height) {
     if (show && !searchInput_) {
         searchInput_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
-            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
+            0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
         searchNext_ = CreateWindowExW(0, L"BUTTON", L"Find", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
+            0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
         searchClose_ = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
+            0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
         if (!searchInput_ || !searchNext_ || !searchClose_) {
             for (auto* child : {&searchInput_, &searchNext_, &searchClose_})
                 if (*child) DestroyWindow(std::exchange(*child, nullptr));
-            return;
+            return false;
         }
-        setSearchFont();
+        setFont(height);
         styleChromeButton(searchNext_);
         styleChromeButton(searchClose_);
         SendMessageW(searchInput_, EM_SETLIMITTEXT, 2048, 0);
@@ -1022,7 +1029,20 @@ void Window::toggleSearch(bool show) {
     if (show) {
         SetFocus(searchInput_);
         SendMessageW(searchInput_, EM_SETSEL, 0, -1);
-    } else {
+    }
+    return true;
+}
+
+std::wstring SearchBar::query() const {
+    std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
+    query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
+    return query;
+}
+
+void Window::toggleSearch(bool show) {
+    cancelDrag();
+    if (!searchBar_.show(window_, show, scale(13))) return;
+    if (!show) {
         resetSearch();
         SetFocus(window_);
     }
@@ -1032,8 +1052,7 @@ void Window::toggleSearch(bool show) {
 
 void Window::search(bool reverse) {
     if (!searching() || !terminal()) return;
-    std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
-    query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
+    auto query = searchBar_.query();
     KillTimer(window_, SearchTimer);
     auto result = terminal()->find(query, reverse);
     if (!result && !SetTimer(window_, SearchTimer, 10, nullptr))
@@ -1044,16 +1063,12 @@ void Window::search(bool reverse) {
 void Window::resetSearch() {
     KillTimer(window_, SearchTimer);
     if (terminal()) terminal()->clearSearch();
-    searchStatus_.clear();
+    searchBar_.clear();
 }
 
 void Window::showSearchResult(std::optional<std::wstring> result) {
-    if (result) {
-        KillTimer(window_, SearchTimer);
-        searchStatus_ = std::move(*result);
-    } else {
-        searchStatus_ = L"Searching…";
-    }
+    if (result) KillTimer(window_, SearchTimer);
+    searchBar_.showResult(std::move(result));
     redraw();
 }
 
@@ -1206,7 +1221,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         window.config_ = std::move(update.config);
         if (update.colorsChanged) window.palette_ = ChromePalette(window.config_, window.palette_.highContrast);
         window.bindings_ = std::move(update.bindings);
-        for (const auto& tab : window.sessions_.tabs_)
+        for (const auto& tab : window.workspace_.tabs())
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->applyLiveConfig(window.config_, update.colorsChanged); });
     }
     if (active) *active = std::move(*nextActive);
@@ -1225,7 +1240,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
             if (window.popup_ && window.popup_->window) window.popup_->close(false);
             if (!current(update)) continue;
             if (update.colorsChanged) window.updateCaption();
-            if (update.colorsChanged && window.searchInput_) InvalidateRect(window.searchInput_, nullptr, TRUE);
+            if (update.colorsChanged && window.searchBar_.input()) InvalidateRect(window.searchBar_.input(), nullptr, TRUE);
             if (update.layoutChanged) window.layout();
             window.redraw();
         } catch (...) {
@@ -1258,25 +1273,17 @@ void Window::finishOutputFrame() {
     if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
     KillTimer(window_, FrameTimer);
     cancelFrameWake(window_);
-    framePending_ = false;
-    if (!sessions_.tabs_.empty()) {
-        visitLeaves(*sessions_.tabs_[sessions_.active_].root, [](Pane& pane) {
+    scheduler_.finish();
+    if (!workspace_.tabs().empty()) {
+        visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) {
             pane.terminal->deferOutputNotification(false);
         });
     }
 }
 
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
-    if (taskbarButtonCreated_ && message == taskbarButtonCreated_) {
-        if (destroyed_) return 0;
-        taskbar_.Reset();
-        taskbarProgress_.reset();
-        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                                       IID_PPV_ARGS(taskbar_.GetAddressOf()))) && SUCCEEDED(taskbar_->HrInit())) {
-            updateTaskbarProgress();
-        } else {
-            taskbar_.Reset();
-        }
+    if (taskbar_.created(message)) {
+        if (!destroyed_ && taskbar_.connect()) updateTaskbarProgress();
         return 0;
     }
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
@@ -1341,13 +1348,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case AccessibilityScroll:
     case AccessibilityInvoke:
-        if (destroyed_ || sessions_.tabs_.empty()) return 0;
+        if (destroyed_ || workspace_.tabs().empty()) return 0;
         if (message == AccessibilityInvoke && wparam == AccessibleItem::Tab) {
-            for (size_t index = 0; index < sessions_.tabs_.size(); ++index)
-                if (sessions_.tabs_[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
+            for (size_t index = 0; index < workspace_.tabs().size(); ++index)
+                if (workspace_.tabs()[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
         } else {
             Pane* selected = nullptr;
-            visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+            visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
                 if (pane.terminal->id() == static_cast<UINT_PTR>(lparam)) selected = &pane;
             });
             if (selected && message == AccessibilityScroll) {
@@ -1377,7 +1384,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CREATE: {
-        taskbarButtonCreated_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
+        taskbar_.listen();
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
         BOOL animations = TRUE;
@@ -1385,11 +1392,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         animateProgress_ = animations != FALSE;
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
-        applyStartupSize(sessions_.initialLaunch_.windowGrid);
+        applyStartupSize(initialLaunch_.windowGrid);
         cancelShutdownDeadline();
         ++windows;
         counted_ = true;
-        auto launch = std::move(sessions_.initialLaunch_);
+        auto launch = std::move(initialLaunch_);
         const auto* profile = launch.resolvedProfile ? &*launch.resolvedProfile : findLaunchProfile(config_, launch.profile);
         newTab(std::move(launch.directory), launch.shell, profile,
                std::move(launch.executable));
@@ -1423,7 +1430,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
         int caption = chrome_.captionAt(point);
-        if (caption != input_.captionHot_) { input_.captionHot_ = caption; redraw(Refresh::Visual); }
+        if (input_.hoverCaption(caption)) redraw(Refresh::Visual);
         if (caption >= 0) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window_, 0};
             TrackMouseEvent(&tracking);
@@ -1431,7 +1438,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     }
     case WM_NCMOUSELEAVE:
-        if (std::exchange(input_.captionHot_, -1) >= 0) redraw(Refresh::Visual);
+        if (input_.hoverCaption(-1)) redraw(Refresh::Visual);
         break;
     case WM_NCLBUTTONDBLCLK:
         if (wparam == HTCAPTION) {
@@ -1441,7 +1448,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case WM_NCLBUTTONDOWN:
         for (int i = 0; i < 3; ++i) if (wparam == static_cast<WPARAM>(CaptionHit[i])) {
-            input_.captionPressed_ = input_.captionHot_ = i;
+            input_.pressCaption(i);
             SetCapture(window_);
             redraw(Refresh::Visual);
             return 0;
@@ -1461,7 +1468,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wparam);
-        if (searchInput_) setSearchFont();
+        if (searchBar_.input()) searchBar_.setFont(scale(13));
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
             OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
         auto& rect = *reinterpret_cast<RECT*>(lparam);
@@ -1481,14 +1488,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) {
-            if (input_.scrollbarPane_) cancelDrag();
+            if (input_.gesture().scrollbarPane) cancelDrag();
             layout();
             queueAccessibility();
             KillTimer(window_, FrameTimer);
             cancelFrameWake(window_);
-            framePending_ = false;
-            lastOutputUpdate_ = 0;
-            for (auto& tab : sessions_.tabs_) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
+            scheduler_.reset();
+            for (auto& tab : workspace_.tabs()) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
             layout();
             redraw(sizingWindow_ ? Refresh::ChangedPanes : Refresh::All);
@@ -1507,15 +1513,15 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (!IsIconic(window_)) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
-            if (framePending_ && GetTickCount64() - lastInteractiveFrame_ >= TypingIdleMs) finishOutputFrame();
+            if (scheduler_.pending() && scheduler_.typingIdle(GetTickCount64())) finishOutputFrame();
             flushDividerDrag();
             paint(dc);
         }
         return 0;
     }
     case SessionUpdate: {
-        for (size_t i = 0; i < sessions_.tabs_.size(); ++i) {
-            auto* source = findSessionPane(*sessions_.tabs_[i].root, wparam);
+        for (size_t i = 0; i < workspace_.tabs().size(); ++i) {
+            auto* source = findSessionPane(*workspace_.tabs()[i].root, wparam);
             if (!source) continue;
             auto* updated = source->terminal.get();
             const bool foreground = terminal() == updated && GetForegroundWindow() == window_;
@@ -1534,10 +1540,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             const bool statusChanged = updated->takeProgramStatusChange();
             const bool titleChanged = updated->takeTitleChange();
             if (statusChanged || titleChanged || updated->finished()) {
-                sessions_.tabs_[i].labelDirty = true;
+                workspace_.tabs()[i].invalidateLabel();
                 headerDirty_ = true;
                 RECT client{};
-                if (sessions_.tabs_.size() == 1 && !IsIconic(window_) &&
+                if (workspace_.tabs().size() == 1 && !IsIconic(window_) &&
                     GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
                     layoutChrome(client.right);
                     client.bottom = header();
@@ -1549,42 +1555,23 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
-            if (i == sessions_.active_ && !IsIconic(window_)) {
-                constexpr ULONGLONG outputIdleMs = 32;
-                constexpr ULONGLONG burstIdleMs = 100;
-                constexpr ULONGLONG interactiveFrameIntervalMs = 32;
+            if (i == workspace_.active() && !IsIconic(window_)) {
                 const auto now = GetTickCount64();
-                const auto outputGap = now - lastOutputUpdate_;
-                // Keep coalescing across the short pauses between groups of output in a burst.
-                if (!lastOutputUpdate_ || outputGap >= burstIdleMs) coalesceOutput_ = false;
-                else if (outputGap < outputIdleMs) coalesceOutput_ = true;
-                lastOutputUpdate_ = now;
-                if (interactiveOutput && coalesceOutput_ && foreground && GetFocus() == window_ &&
-                    now - lastInteractiveFrame_ >= interactiveFrameIntervalMs) {
-                    lastInteractiveFrame_ = now;
-                    // The first batch may be unrelated output. Keep any pending
-                    // frame so the actual echo still has its original deadline.
+                const auto action = scheduler_.output(now, interactiveOutput && foreground && GetFocus() == window_);
+                if (action == FrameScheduler::Action::Redraw) {
                     redraw(Refresh::ChangedPanes);
-                } else if (!framePending_) {
-                    if (!coalesceOutput_) {
-                        redraw(Refresh::ChangedPanes);
-                    } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
-                        framePending_ = true;
-                        // Keep small WARP updates batched to avoid saturating the CPU.
-                        // A busy pane cannot extend this deadline or the fallback timer.
-                        const bool bulk = updated->bulkOutput();
-                        if (activated_ && now - lastInteractiveFrame_ >= TypingIdleMs && (bulk || !graphics_.software())) {
-                            const auto budget = bulk ? 16 : 7;
-                            frameWakeLimit_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+                } else if (action == FrameScheduler::Action::ArmTimer) {
+                    if (SetTimer(window_, FrameTimer, 10, nullptr)) {
+                        if (scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
+                                           updated->bulkOutput(), graphics_.software()))
                             scheduleFrameWake(window_);
-                        }
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw(Refresh::ChangedPanes);
                     }
                 }
                 // A pending frame already covers more output from this pane.
-                if (framePending_) updated->deferOutputNotification(true);
+                if (scheduler_.pending()) updated->deferOutputNotification(true);
             }
             const auto owner = window_;
             handleClipboardRequests(*updated, foreground);
@@ -1597,15 +1584,15 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case FrameProbe: {
-        if (!framePending_) return 0;
+        if (!scheduler_.pending()) return 0;
         std::chrono::steady_clock::time_point last{};
-        if (!sessions_.tabs_.empty()) {
-            visitLeaves(*sessions_.tabs_[sessions_.active_].root, [&](Pane& pane) {
+        if (!workspace_.tabs().empty()) {
+            visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
                 last = std::max(last, pane.terminal->lastOutputTime());
             });
         }
         const auto now = std::chrono::steady_clock::now();
-        const auto target = std::min(last + OutputQuietTime, frameWakeLimit_);
+        const auto target = scheduler_.target(last);
         if (now < target) {
             scheduleFrameWake(window_, target - now);
             return 0;
@@ -1627,7 +1614,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             KillTimer(window_, wparam);
             if (!IsIconic(window_)) redraw(Refresh::ChangedPanes);
         } else if (wparam == FrameTimer) {
-            if (!framePending_) return 0;
+            if (!scheduler_.pending()) return 0;
             finishOutputFrame();
             redraw(Refresh::ChangedPanes);
         } else if (wparam == StartupTimer) {
@@ -1695,11 +1682,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
         animateProgress_ = animations != FALSE;
         redraw();
-        if (searchInput_) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        if (searchBar_.input()) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         break;
     }
     case WM_CTLCOLOREDIT:
-        if (searchInput_ && reinterpret_cast<HWND>(lparam) == searchInput_) {
+        if (searchBar_.input() && reinterpret_cast<HWND>(lparam) == searchBar_.input()) {
             const auto dc = reinterpret_cast<HDC>(wparam);
             const auto& palette = palette_;
             SetTextColor(dc, winColor(palette.ink));
@@ -1711,8 +1698,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case WM_DRAWITEM: {
         const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
-        if (button.hwndItem != searchNext_ && button.hwndItem != searchClose_) break;
-        drawDialogButton(button, palette_, button.hwndItem == searchNext_);
+        if (button.hwndItem != searchBar_.next() && button.hwndItem != searchBar_.closeButton()) break;
+        drawDialogButton(button, palette_, button.hwndItem == searchBar_.next());
         return TRUE;
     }
     case WM_COMMAND:
@@ -1781,17 +1768,17 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
     if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
     auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state) return TRUE;
-    if (state->frameFallbackAt_ && state->frameFallbackAt_ <= GetTickCount64()) {
-        state->frameFallbackAt_ = 0;
+    if (state->scheduler_.fallback() && state->scheduler_.fallback() <= GetTickCount64()) {
+        state->scheduler_.setFallback(0);
         SendMessageW(window, WM_TIMER, FrameDeadlineTimer, 0);
     }
     if (state->clipboardTimerFallback()) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state) return TRUE;
-    if (state->sessions_.reapFallback_ || (state->destroyed_ && !state->sessions_.retired_.empty()))
+    if (state->reapFallback_ || (state->destroyed_ && !state->reaper_.pending().empty()))
         SendMessageW(window, WM_TIMER, ReapTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (state && (state->sessions_.reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback()))
+    if (state && (state->reapFallback_ || state->scheduler_.fallback() || state->clipboardTimerFallback()))
         *reinterpret_cast<bool*>(fallback) = true;
     return TRUE;
 }
@@ -1800,7 +1787,7 @@ BOOL CALLBACK Window::reportShutdownTimeouts(HWND window, LPARAM timedOut) {
     if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
     const auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state || !state->destroyed_) return TRUE;
-    for (const auto& session : state->sessions_.retired_) {
+    for (const auto& session : state->reaper_.pending()) {
         if (session->finished()) continue;
         *reinterpret_cast<bool*>(timedOut) = true;
         session->reportOverdueShutdown();
@@ -1830,7 +1817,7 @@ BOOL CALLBACK Window::dispatchPendingSessionUpdates(HWND window, LPARAM) {
     // Clipboard and download prompts can run a nested message loop. Save IDs before dispatch.
     std::array<UINT_PTR, SessionLimit> pending{};
     size_t count = 0;
-    for (const auto& tab : state->sessions_.tabs_) {
+    for (const auto& tab : state->workspace_.tabs()) {
         visitLeaves(*tab.root, [&](const Pane& pane) {
             if (pane.terminal->needsUpdateDispatch()) pending[count++] = pane.terminal->id();
         });
@@ -1880,14 +1867,10 @@ void openWindow(LaunchOptions options, Config config) {
 Window::Window(LaunchOptions options, Config config, bool rememberSize) :
     config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
     rememberSize_(rememberSize && !options.windowGrid) {
-    sessions_.initialLaunch_ = std::move(options);
-    sessions_.tabs_.reserve(SessionLimit);
-    sessions_.retired_.reserve(SessionLimit);
+    initialLaunch_ = std::move(options);
 }
 
-Window::~Window() {
-    if (searchFont_) DeleteObject(searchFont_);
-}
+Window::~Window() = default;
 
 bool registerWindowClass(HINSTANCE module) {
     instance = module;

@@ -123,8 +123,9 @@ function(configure_still_target target)
   configure_still_compiler(${target})
   target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
   target_sources(${target} PRIVATE src/inline_media.cpp src/kitty_protocol.cpp
-    src/terminal.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
-    src/terminal_session.cpp src/terminal_snapshot.cpp)
+    src/input_queue.cpp src/terminal_events.cpp src/terminal_text.cpp src/terminal_input.cpp
+    src/terminal.cpp src/terminal_core.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
+    src/session_runtime.cpp src/terminal_session.cpp src/terminal_snapshot.cpp)
   target_link_libraries(${target} PRIVATE still-common "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
     ole32 oleaut32 runtimeobject mfplat mfreadwrite mfuuid shlwapi)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
@@ -146,7 +147,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILE
 function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config_document.cpp src/graphics.cpp src/text_atlas.cpp
     src/accessibility.cpp src/accessibility_text.cpp src/window.cpp src/window_layout.cpp
-    src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
+    src/window_geometry.cpp src/window_input.cpp src/workspace.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
     src/window_chrome.cpp
     src/window_config.cpp src/window_settings.cpp src/window_image_viewer.cpp src/updates.cpp
     src/window_benchmark.cpp
@@ -198,7 +199,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer-files.iss" CONTENT "
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-smoke tests/smoke.cpp src/config_document.cpp)
+  add_executable(still-smoke tests/smoke.cpp src/config_document.cpp src/workspace.cpp)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration still-runtime)
   set(smoke_watchdog_seconds 80)
@@ -206,6 +207,8 @@ if(BUILD_TESTING)
   target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS STILL_SMOKE_WATCHDOG_SECONDS=${smoke_watchdog_seconds})
   target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32 ws2_32)
+  add_test(NAME ownership-boundaries COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ownership.cmake")
+  add_test(NAME components COMMAND still-smoke --components)
   add_test(NAME git-bash-integration COMMAND still-smoke)
   add_test(NAME graphics-transport COMMAND still-smoke --graphics-transport)
   set_tests_properties(graphics-transport PROPERTIES TIMEOUT 30)

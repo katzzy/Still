@@ -1,6 +1,8 @@
 #include <winsock2.h>
 
 #include "terminal.h"
+#include "workspace.h"
+#include "frame_scheduler.h"
 #include "terminal_graphics.h"
 #include "inline_media.h"
 #include "terminal_graphics_util.h"
@@ -28,69 +30,63 @@ struct TerminalTestAccess {
     }
     static uint64_t historyRows(Terminal& terminal) {
         uint64_t rows = 0;
-        ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
+        ghostty_terminal_get(terminal.core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
         return rows;
     }
-    static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
+    static size_t extraScrollback(const Terminal& terminal) { return terminal.core_.reservedScrollback(); }
     static auto reserveSnapshotMemory(size_t length) {
-        Terminal::SnapshotMemory memory;
+        SnapshotCodec::SnapshotMemory memory;
         if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
         return memory;
     }
-    static void failFrame(Terminal& terminal) { terminal.failNextFrame_ = true; }
+    static void failFrame(Terminal& terminal) { terminal.frames_.failNextFrame(); }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
-        terminal.failResizeAttempts_ = attempts;
+        terminal.runtime_.failResizeAttempts_ = attempts;
     }
-    static bool resizeFailed(Terminal& terminal) { return terminal.resizeFailed_; }
-    static void failRead(Terminal& terminal) { terminal.failNextRead_ = true; }
+    static bool resizeFailed(Terminal& terminal) { return terminal.resizeFailed(); }
+    static void failRead(Terminal& terminal) { terminal.runtime_.failNextRead_ = true; }
     static void useRcFile(Terminal& terminal, const std::filesystem::path& path) {
-        terminal.smokeRcPath_ = path.generic_wstring();
+        terminal.runtime_.smokeRcPath_ = path.generic_wstring();
     }
-    static void holdOutputWriter(Terminal& terminal) { terminal.holdOutputWriter_ = true; }
+    static void holdOutputWriter(Terminal& terminal) { terminal.runtime_.holdOutputWriter_ = true; }
     static void expireHoldWithFailure(Terminal& terminal) {
-        terminal.holdDeadline_ = GetTickCount64();
-        terminal.failNextHoldRelease_ = true;
+        terminal.frames_.expireHoldWithFailure();
     }
     struct InputView {
-        const std::deque<Terminal::Input>& queue;
+        const std::deque<InputQueue::Input>& queue;
         bool empty() const { return queue.empty(); }
         size_t size() const { return queue.size(); }
         const auto& front() const { return queue.front().bytes; }
         const auto& back() const { return queue.back().bytes; }
         const auto& operator[](size_t index) const { return queue[index].bytes; }
     };
-    static InputView input(Terminal& terminal) { return {terminal.input_}; }
+    static InputView input(Terminal& terminal) { return {terminal.inputQueue_.itemsForTest()}; }
     static std::string takeInput(Terminal& terminal) {
-        std::lock_guard lock(terminal.queueMutex_);
-        if (terminal.input_.empty()) return {};
-        auto bytes = std::move(terminal.input_.front().bytes);
-        terminal.input_.pop_front();
-        terminal.inputBytes_ -= bytes.size();
-        return bytes;
+        if (terminal.inputQueue_.itemsForTest().empty()) return {};
+        return std::move(terminal.inputQueue_.waitNext().bytes);
     }
     static size_t pendingInputBytes(Terminal& terminal) {
-        std::lock_guard lock(terminal.queueMutex_);
-        return terminal.inputBytes_ + terminal.writingBytes_;
+        return terminal.inputQueue_.pendingBytes();
     }
     static PasteResult bulkInput(Terminal& terminal, std::string text) {
         return terminal.queueInput(std::move(text), Terminal::InputPriority::Bulk);
     }
     static void setClipboardReadFixture(Terminal& terminal, std::wstring text) {
-        terminal.clipboardReadFixture_ = std::move(text);
+        terminal.clipboard_.fixture = std::move(text);
     }
     static void recordOutput(Terminal& terminal, std::string& output) {
         terminal.outputFixture_ = &output;
     }
     static void useDesktop(Terminal& terminal, std::wstring desktop) {
-        terminal.smokeDesktop_ = std::move(desktop);
+        terminal.runtime_.smokeDesktop_ = std::move(desktop);
     }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width = 8, uint32_t height = 16) {
         return terminal.resizeGrid({columns, rows, width, height});
     }
     static bool atPrompt(Terminal& terminal) {
-        std::lock_guard lock(terminal.terminalMutex_);
+        std::lock_guard lock(terminal.core_.mutex());
         bool atPrompt = false;
-        return ghostty_terminal_get(terminal.terminal_, GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) ==
+        return ghostty_terminal_get(terminal.core_.vt(), GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) ==
             GHOSTTY_SUCCESS && atPrompt;
     }
 };
@@ -1942,7 +1938,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
     require(!stopped.needsCloseConfirmation(ConfirmCloseSurface::Always), "A finished session can close immediately");
 }
 
-void testTerminalState(HWND window, const Config& config) {
+void testTerminalClearAndInput(HWND window, const Config& config) {
     {
         Terminal term(window, 95, config, config.directory);
         TerminalTestAccess::output(term, "before\xe4\xb8");
@@ -1982,6 +1978,9 @@ void testTerminalState(HWND window, const Config& config) {
         input.stop();
         require(TerminalTestAccess::input(input).empty(), "Stopping immediately discards pending input");
     }
+}
+
+void testTerminalReflowAndScroll(HWND window, const Config& config) {
     {
         Terminal reflow(window, 7, config, config.directory);
         require(TerminalTestAccess::resizeGrid(reflow, 40, 3), "Create a small ConPTY-style renderer grid");
@@ -2017,6 +2016,9 @@ void testTerminalState(HWND window, const Config& config) {
                 after.rowStates[4].revision != before.rowStates[7].revision,
                 "A short scroll preserves unchanged rows and invalidates a recolored row");
     }
+}
+
+void testTerminalReportsAndScrollback(HWND window, const Config& config) {
     {
         Terminal progress(window, 7, config, config.directory);
         const auto report = [&](std::string_view value, TerminalProgress expected, const char* message) {
@@ -2331,6 +2333,8 @@ void testSessionRecovery(HWND window, const Config& config, const std::filesyste
             "Malformed image is rejected before launching a Windows process");
 }
 
+#include "components.inl"
+
 void testInputQueueCapacity(HWND window, const Config& config) {
     Terminal buffered(window, 2, config, config.directory);
     // No writer is running, so queue capacity stays deterministic between pastes.
@@ -2602,6 +2606,16 @@ int wmain(int argc, wchar_t** argv) {
     try {
         require(still::checkVt(), "Verified libghostty-vt features");
         const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (testMode == L"--components") {
+            testInputQueueLeases();
+            testGridRequests();
+            testGraphicsRecovery();
+            testFrameScheduler();
+            testWorkspace();
+            testTerminalEvents();
+            testClipboardProtocol();
+            return 0;
+        }
         if (testMode == L"--codex-interaction" && environment(L"STILL_TEST_CODEX").empty()) {
             std::cout << "Set STILL_TEST_CODEX to the native Codex CLI executable to run interaction checks.\n";
             return 77;
@@ -2767,7 +2781,9 @@ int wmain(int argc, wchar_t** argv) {
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);
-        testTerminalState(window, config);
+        testTerminalClearAndInput(window, config);
+        testTerminalReflowAndScroll(window, config);
+        testTerminalReportsAndScrollback(window, config);
         testTerminalLinks(window, config);
         testTerminalClipboardAndTitle(window, config);
         testTerminalProtocols(window, config);

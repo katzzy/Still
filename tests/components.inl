@@ -1,0 +1,160 @@
+void testGridRequests() {
+    GridRequests grid;
+    const auto initial = grid.latest();
+    require(!grid.publish(initial.size, false), "An unchanged grid needs no wakeup");
+    auto next = initial.size;
+    ++next.columns;
+    require(grid.publish(next, false), "Publish a resize while an earlier request is in flight");
+    const auto pending = grid.latest();
+    require(pending.size == next && pending.generation != initial.generation,
+            "A new grid supersedes an earlier resize attempt");
+    require(grid.publish(next, true) && grid.latest().generation != pending.generation,
+            "Retrying a failed resize wakes the worker even for the same size");
+}
+
+void testInputQueueLeases() {
+    InputQueue queue;
+    using Priority = InputQueue::Priority;
+    require(queue.enqueue(std::string(InputQueue::Capacity, 'x'), Priority::Bulk) == PasteResult::Queued,
+            "Fill the queue without a terminal");
+    {
+        auto lease = queue.waitNext();
+        require(lease && queue.enqueue("x", Priority::Bulk) == PasteResult::QueueFull,
+                "An in-flight write retains the paste budget");
+        require(queue.enqueue("interrupt", Priority::Interrupt) == PasteResult::Queued && lease.interrupted(),
+                "Interrupt cancels the active paste");
+    }
+    require(queue.pendingBytes() == 9, "Releasing a write preserves newly queued bytes");
+    queue.stop();
+    require(!queue.waitNext() && !queue.pendingBytes(), "Stopping discards pending writes");
+    InputQueue waiting;
+    bool released = false;
+    std::thread writer([&] { released = !waiting.waitNext(); });
+    waiting.stop();
+    writer.join();
+    require(released, "Stop releases a waiting writer");
+}
+
+void testGraphicsRecovery() {
+    still::GraphicsRecovery recovery;
+    require(recovery.failed(100) == 100 && recovery.waiting(199) && !recovery.waiting(200),
+            "Retry starts at the deadline");
+    require(recovery.failed(200) == 200 && !recovery.preferSoftware() &&
+            recovery.failed(400) == 400 && recovery.preferSoftware(),
+            "Three consecutive failures trigger software rendering");
+    for (unsigned attempt = 0; attempt < 10; ++attempt) recovery.failed(10000);
+    require(recovery.waiting(13199) && !recovery.waiting(13200), "Retry delay caps at 3200 ms");
+    recovery.presented();
+    require(!recovery.waiting(10001) && !recovery.preferSoftware() && recovery.failed(10002) == 100,
+            "Successful presentation clears the deadline and backoff");
+}
+
+void testFrameScheduler() {
+    using still::FrameScheduler;
+    FrameScheduler timing;
+    using Action = FrameScheduler::Action;
+    const auto start = FrameScheduler::Clock::time_point{};
+    require(timing.output(1000, false) == Action::Redraw &&
+            timing.output(1010, false) == Action::ArmTimer &&
+            timing.arm(1010, start, true, false, false) &&
+            timing.output(1011, false) == Action::Defer &&
+            timing.output(1012, true) == Action::Redraw && timing.pending() &&
+            timing.target(start + std::chrono::seconds(1)) == start + std::chrono::milliseconds(7),
+            "Interactive echo preserves the pending frame deadline");
+    timing.finish();
+    require(timing.output(1200, false) == Action::Redraw && !timing.pending(),
+            "An idle gap ends output coalescing");
+    require(!timing.arm(1500, start, true, false, true) && timing.pending(),
+            "Small software frames use the fallback timer");
+    timing.request(33);
+    timing.request(12);
+    timing.request(16);
+    require(timing.delay() == 12, "The earliest requested redraw wins");
+    timing.beginPaint();
+    require(!timing.delay(), "Each paint computes its own deadline");
+}
+
+void testWorkspace() {
+    // No HWND, shell or session worker is needed to exercise the tree.
+    still::Workspace workspace;
+    const auto pane = [](UINT_PTR id) {
+        auto item = std::make_unique<still::Pane>();
+        item->terminal = std::make_shared<Terminal>(nullptr, id, Config{}, L"");
+        require(item->terminal->valid(), "Initialize a windowless terminal");
+        return item;
+    };
+    workspace.add(pane(1));
+    workspace.add(pane(2));
+    workspace.add(pane(3));
+    workspace.select(1);
+    const auto* original = workspace.focus();
+    workspace.moveTab(0, 2);
+    require(workspace.focus() == original && workspace.active() == 0,
+            "Moving an inactive tab preserves the focused session");
+    workspace.moveTab(0, 2);
+    workspace.removeTab(1);
+    require(workspace.focus() == original && workspace.active() == 1,
+            "Removing a preceding tab keeps the moved tab active");
+    workspace.focusPane(workspace.tabs().front().focus);
+    require(workspace.focus() == original, "Focus cannot cross tab boundaries");
+    const auto& tab = workspace.tabs()[workspace.active()];
+    TerminalTestAccess::output(*original->terminal, "\x1b]2;Original\x07\x1b]9;4;2;25\x07");
+    require(tab.label() == L"Original" && !tab.labelDirty(), "Reading the tab title fills its cache");
+    workspace.split(std::make_unique<still::Pane>(), pane(4), true);
+    TerminalTestAccess::output(*workspace.focus()->terminal, "\x1b]2;Split\x07\x1b]9;4;1;70\x07");
+    require(tab.labelDirty() && tab.label() == L"Split", "A split invalidates the cached title");
+    require(workspace.refreshProgress(workspace.active()) && tab.progress.state == TerminalProgress::Error &&
+            !workspace.refreshProgress(workspace.active()), "An error in another pane outranks focused progress");
+    workspace.focusPane(tab.root->first.get());
+    require(tab.label() == L"Original", "Changing focus refreshes the title without a window");
+    workspace.focusPane(tab.root->second.get());
+    workspace.split(std::make_unique<still::Pane>(), pane(5), false);
+    require(workspace.removeFocusedPane()->terminal->id() == 5 && workspace.focus()->terminal->id() == 4,
+            "Closing a nested split promotes its sibling");
+    workspace.removeFocusedPane();
+    require(workspace.focus()->terminal->id() == 2, "Unsplit restores the original terminal");
+    workspace.focus()->notificationPending = true;
+    workspace.focus()->needsSnapshot = false;
+    workspace.replaceFocusedSession(pane(6)->terminal);
+    require(tab.labelDirty() && workspace.focus()->needsSnapshot && !workspace.focus()->notificationPending &&
+            workspace.focus()->terminal->id() == 6, "A replacement session discards stale pane state");
+    workspace.removeTab(1);
+    workspace.removeTab(0);
+    require(workspace.tabs().empty() && !workspace.focus() && !workspace.active(),
+            "Removing the last tab leaves an empty workspace");
+}
+
+void testTerminalEvents() {
+    ProgramStatus status;
+    GhosttyTerminalProgressReport progress{};
+    progress.state = GHOSTTY_TERMINAL_PROGRESS_STATE_PAUSE;
+    require(status.updateProgress(progress) && status.progress() == TerminalProgress{TerminalProgress::Paused, 10} &&
+            !status.updateProgress(progress), "Paused progress has a visible minimum and coalesces identical reports");
+    GhosttyTerminalSemanticPrompt command{};
+    command.kind = GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START;
+    require(status.updateCommand(command) && !status.updateCommand(command) && status.takeChanged() &&
+            status.summary(false).label == L"Command running", "Command state produces one wakeup per transition");
+    require(status.reset() && status.summary(false).label.empty(), "Reset clears command state");
+    TerminalNotifications notices;
+    require(notices.ring() && !notices.ring() && notices.takeBell() && !notices.takeBell(),
+            "Bell delivery coalesces until consumed");
+    for (int i = 0; i < 18; ++i) notices.publish({std::to_wstring(i), {}});
+    const auto batch = notices.takeDesktopNotifications();
+    require(batch.size() == 16 && batch.front().title == L"2" && notices.takeDesktopNotifications().empty(),
+            "Desktop notifications drop the oldest entry at capacity");
+}
+
+void testClipboardProtocol() {
+    ClipboardProtocol protocol;
+    unsigned denied = 0;
+    auto deny = [&](std::wstring_view) { ++denied; };
+    require(!protocol.request(ClipboardPolicy::Ask, false, deny) && denied == 1,
+            "Unfocused clipboard prompts return an empty reply");
+    require(protocol.request(ClipboardPolicy::Ask, true, deny) &&
+            !protocol.request(ClipboardPolicy::Ask, true, deny), "Only one read may be outstanding");
+    protocol.queueWrite(L"pending", ClipboardPolicy::Ask);
+    protocol.blur([&] { ++denied; });
+    require(denied == 2 && !protocol.takeRead() && !protocol.takeWrite(), "Blur revokes pending clipboard prompts");
+    protocol.complete([&] { ++denied; });
+    require(denied == 2, "A cancelled clipboard request cannot reply twice");
+}

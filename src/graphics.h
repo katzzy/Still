@@ -1,6 +1,7 @@
 #pragma once
 
-#include "terminal.h"
+#include "config.h"
+#include "frame.h"
 #include "text_atlas.h"
 #include <d2d1_1.h>
 #include <d3d11.h>
@@ -61,7 +62,9 @@ private:
     IDWriteTextLayout* labelLayout(std::wstring_view value, float width, float height, bool centered);
     void clearFontCaches() noexcept;
     bool createTypography(IDWriteTypography** typography, bool ligatures);
+#ifdef STILL_WINDOW_TESTS
     friend struct GraphicsTestAccess;
+#endif
     struct PaneSurface {
         Microsoft::WRL::ComPtr<ID2D1Bitmap1> bitmap;
         D2D1_SIZE_U size{};

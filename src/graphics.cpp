@@ -1,4 +1,5 @@
 #include "graphics.h"
+#include "benchmark.h"
 #include "diagnostics.h"
 #include "resource.h"
 
