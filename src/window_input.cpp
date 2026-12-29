@@ -774,8 +774,6 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
     auto mod = modifiers();
     auto* selected = input_.gesture().pointerButtons.any() ? input_.gesture().pointerPane : paneAt(*workspace_.tabs()[workspace_.active()].root, point);
     const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
-    const auto bar = target ? scrollbarLayout(*selected) : ScrollbarLayout{};
-    const bool overScrollbar = !input_.gesture().pointerButtons.any() && PtInRect(&bar.track, point);
     if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
         (config_.shortcutStyle != ShortcutStyle::Tui || !target ||
          (mod & GHOSTTY_MODS_SHIFT) || !selected->terminal->mouseReporting())) {
@@ -784,7 +782,9 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
         return;
     }
     int steps = input_.wheelSteps(target, horizontal, mod, delta);
-    if (!steps) return;
+    if (!steps || !selected || !selected->terminal) return;
+    const auto bar = scrollbarLayout(*selected);
+    const bool overScrollbar = !input_.gesture().pointerButtons.any() && PtInRect(&bar.track, point);
     const auto [x, y] = contentPoint(*selected, point);
     while (steps) {
         bool up = steps > 0;

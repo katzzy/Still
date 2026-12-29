@@ -222,7 +222,8 @@ public:
     bool writeReady() const { return ready(snapshotWrite_); }
     bool deferClose() {
         if (!writing()) return false;
-        return closeAfterSnapshotWrite_ = true;
+        closeAfterSnapshotWrite_ = true;
+        return true;
     }
     bool takeClose() { return !writing() && std::exchange(closeAfterSnapshotWrite_, false); }
     void cancel() { snapshotRead_ = {}; snapshotWrite_ = {}; }

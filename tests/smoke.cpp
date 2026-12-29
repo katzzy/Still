@@ -1938,7 +1938,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
     require(!stopped.needsCloseConfirmation(ConfirmCloseSurface::Always), "A finished session can close immediately");
 }
 
-void testTerminalState(HWND window, const Config& config) {
+void testTerminalClearAndInput(HWND window, const Config& config) {
     {
         Terminal term(window, 95, config, config.directory);
         TerminalTestAccess::output(term, "before\xe4\xb8");
@@ -1978,6 +1978,9 @@ void testTerminalState(HWND window, const Config& config) {
         input.stop();
         require(TerminalTestAccess::input(input).empty(), "Stopping immediately discards pending input");
     }
+}
+
+void testTerminalReflowAndScroll(HWND window, const Config& config) {
     {
         Terminal reflow(window, 7, config, config.directory);
         require(TerminalTestAccess::resizeGrid(reflow, 40, 3), "Create a small ConPTY-style renderer grid");
@@ -2013,6 +2016,9 @@ void testTerminalState(HWND window, const Config& config) {
                 after.rowStates[4].revision != before.rowStates[7].revision,
                 "A short scroll preserves unchanged rows and invalidates a recolored row");
     }
+}
+
+void testTerminalReportsAndScrollback(HWND window, const Config& config) {
     {
         Terminal progress(window, 7, config, config.directory);
         const auto report = [&](std::string_view value, TerminalProgress expected, const char* message) {
@@ -2775,7 +2781,9 @@ int wmain(int argc, wchar_t** argv) {
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
         testInputInterrupt(window, config, scratch);
-        testTerminalState(window, config);
+        testTerminalClearAndInput(window, config);
+        testTerminalReflowAndScroll(window, config);
+        testTerminalReportsAndScrollback(window, config);
         testTerminalLinks(window, config);
         testTerminalClipboardAndTitle(window, config);
         testTerminalProtocols(window, config);
