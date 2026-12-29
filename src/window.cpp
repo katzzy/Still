@@ -1431,7 +1431,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
         int caption = chrome_.captionAt(point);
-        if (caption != input_.captionHot_) { input_.captionHot_ = caption; redraw(Refresh::Visual); }
+        if (input_.hoverCaption(caption)) redraw(Refresh::Visual);
         if (caption >= 0) {
             TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window_, 0};
             TrackMouseEvent(&tracking);
@@ -1439,7 +1439,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     }
     case WM_NCMOUSELEAVE:
-        if (std::exchange(input_.captionHot_, -1) >= 0) redraw(Refresh::Visual);
+        if (input_.hoverCaption(-1)) redraw(Refresh::Visual);
         break;
     case WM_NCLBUTTONDBLCLK:
         if (wparam == HTCAPTION) {
@@ -1449,7 +1449,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case WM_NCLBUTTONDOWN:
         for (int i = 0; i < 3; ++i) if (wparam == static_cast<WPARAM>(CaptionHit[i])) {
-            input_.captionPressed_ = input_.captionHot_ = i;
+            input_.pressCaption(i);
             SetCapture(window_);
             redraw(Refresh::Visual);
             return 0;
@@ -1489,7 +1489,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_SIZE:
         if (wparam == SIZE_MINIMIZED) {
-            if (input_.scrollbarPane_) cancelDrag();
+            if (input_.gesture().scrollbarPane) cancelDrag();
             layout();
             queueAccessibility();
             KillTimer(window_, FrameTimer);

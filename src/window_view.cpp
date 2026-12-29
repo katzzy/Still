@@ -41,7 +41,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
     if (!pane.terminal) {
         paintPane(*pane.first, backgroundPane, backgroundFrame);
         paintPane(*pane.second, backgroundPane, backgroundFrame);
-        const bool hot = PtInRect(&pane.divider, input_.hover_) != FALSE;
+        const bool hot = PtInRect(&pane.divider, input_.hover()) != FALSE;
         graphics_.fill(bounds(pane.divider), hot ? palette_.focus : palette_.divider);
         return;
     }
@@ -79,7 +79,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         if (!IsRectEmpty(&button)) {
             auto label = bounds(button);
             const auto corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
-            const bool hovered = PtInRect(&button, input_.hover_) != FALSE;
+            const bool hovered = PtInRect(&button, input_.hover()) != FALSE;
             const auto colors = palette_.button(true, hovered, false, false, true);
             graphics_.round(label, corner, colors.fill);
             graphics_.roundOutline(label, corner, colors.edge);
@@ -104,8 +104,8 @@ void Window::paintScrollbar(const Pane& pane, const Frame& frame) {
     const auto surface = shown ? palette_.window : frame.background;
     graphics_.fill(bounds(gutter), surface);
     if (!shown) return;
-    const bool hot = PtInRect(&bar.track, input_.hover_) || input_.scrollbarPane_ == &pane;
-    const bool pressed = input_.scrollbarPane_ == &pane && !input_.scrollbarPage_;
+    const bool hot = PtInRect(&bar.track, input_.hover()) || input_.gesture().scrollbarPane == &pane;
+    const bool pressed = input_.gesture().scrollbarPane == &pane && !input_.gesture().scrollbarPage;
     const bool focused = &pane == focus() && activated_ && GetFocus() == window_;
     const auto track = palette_.highContrast ? palette_.ink : hot ? palette_.hover : palette_.field;
     const auto ink = palette_.scrollThumb(hot, pressed, focused);
@@ -196,8 +196,8 @@ const std::wstring& Window::tabLabel(const Tab& tab) const {
 
 void Window::compositeHeader(int width) {
     // Interactive and animated states never overwrite the stationary header.
-    if (sizingWindow_ || input_.captionHot_ >= 0 || input_.captionPressed_ >= 0 ||
-        (input_.hover_.y >= 0 && input_.hover_.y < header()) ||
+    if (sizingWindow_ || input_.captionHot() >= 0 || input_.captionPressed() >= 0 ||
+        (input_.hover().y >= 0 && input_.hover().y < header()) ||
         std::ranges::any_of(workspace_.tabs(), [](const Tab& tab) {
             return tab.progress.state == TerminalProgress::Indeterminate;
         })) {
@@ -226,7 +226,7 @@ void Window::paintHeader(int width) {
         const auto& tab = workspace_.tabs()[i];
         const auto& geometry = chrome_.tabs[i];
         if (IsRectEmpty(&geometry.hit)) continue;
-        const bool hovered = PtInRect(&geometry.hit, input_.hover_) != FALSE;
+        const bool hovered = PtInRect(&geometry.hit, input_.hover()) != FALSE;
         const bool selected = i == workspace_.active();
         const auto colors = palette.tab(selected, hovered);
         const auto tabText = colors.ink;
@@ -269,7 +269,7 @@ void Window::paintHeader(int width) {
         if (tab.labelDirty) headerDirty_ = true;
         paintTabProgress(geometry.hit, tab.progress, now);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
-            const bool closeHovered = PtInRect(&geometry.close, input_.hover_) != FALSE;
+            const bool closeHovered = PtInRect(&geometry.close, input_.hover()) != FALSE;
             auto ink = palette_.highContrast ? tabText : muted;
             if (closeHovered) {
                 graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
@@ -283,8 +283,8 @@ void Window::paintHeader(int width) {
             graphics_.line(x - radius, y + radius, x + radius, y - radius, ink);
         }
     }
-    const bool plusHovered = PtInRect(&chrome_.plus, input_.hover_) != FALSE;
-    const bool menuHovered = PtInRect(&chrome_.shellMenu, input_.hover_) != FALSE;
+    const bool plusHovered = PtInRect(&chrome_.plus, input_.hover()) != FALSE;
+    const bool menuHovered = PtInRect(&chrome_.shellMenu, input_.hover()) != FALSE;
     if (plusHovered || menuHovered) {
         auto hover = bounds(plusHovered ? chrome_.plus : chrome_.shellMenu);
         hover.left += 1;
@@ -318,9 +318,9 @@ void Window::paintHeader(int width) {
     graphics_.label(L"›", bounds(chrome_.next), muted);
     for (int i = 0; i < 3; ++i) {
         auto button = bounds(chrome_.caption[i]);
-        const auto colors = palette.caption(CaptionHit[i] == HTCLOSE, input_.captionHot_ == i,
-                                            input_.captionPressed_ == i && input_.captionHot_ == i, activated_);
-        if (input_.captionHot_ == i) graphics_.fill(button, colors.fill);
+        const auto colors = palette.caption(CaptionHit[i] == HTCLOSE, input_.captionHot() == i,
+                                            input_.captionPressed() == i && input_.captionHot() == i, activated_);
+        if (input_.captionHot() == i) graphics_.fill(button, colors.fill);
         const auto& rect = chrome_.caption[i];
         drawCaptionGlyph(CaptionHit[i], i == 1 && IsZoomed(window_), (rect.left + rect.right) / 2,
             (rect.top + rect.bottom) / 2, scale(ChromeMetrics::glyphRadius), scale(ChromeMetrics::restoreOffset),

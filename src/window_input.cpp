@@ -364,29 +364,25 @@ void Window::openImage(ViewerImage image, std::wstring path) {
 
 std::optional<POINT> Window::linkHoverCell(const Pane& pane) const {
     const auto content = paneContent(pane);
-    if (!activated_ || GetFocus() != window_ || input_.selectionDrag_ || input_.pointerButtons_.any() ||
-        input_.dividerDrag_ || input_.scrollbarPane_ || input_.tabDrag_ != SIZE_MAX ||
-        !PtInRect(&content, input_.hover_) || !linkModifiers(config_.shortcutStyle, modifiers())) return {};
-    const auto [x, y] = contentPoint(pane, input_.hover_);
+    if (!activated_ || GetFocus() != window_ || input_.gesture().selectionDrag || input_.gesture().pointerButtons.any() ||
+        input_.gesture().dividerDrag || input_.gesture().scrollbarPane || input_.gesture().tabDrag != SIZE_MAX ||
+        !PtInRect(&content, input_.hover()) || !linkModifiers(config_.shortcutStyle, modifiers())) return {};
+    const auto [x, y] = contentPoint(pane, input_.hover());
     if (x < 0 || y < 0) return {};
     return POINT{x / graphics_.cellWidth(), y / graphics_.cellHeight()};
 }
 
 bool Window::pastDragThreshold(POINT point) const {
-    return std::abs(point.x - input_.dragStart_.x) >= std::max(2, GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) ||
-           std::abs(point.y - input_.dragStart_.y) >= std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_));
+    return std::abs(point.x - input_.gesture().dragStart.x) >= std::max(2, GetSystemMetricsForDpi(SM_CXDRAG, dpi_)) ||
+           std::abs(point.y - input_.gesture().dragStart.y) >= std::max(2, GetSystemMetricsForDpi(SM_CYDRAG, dpi_));
 }
 
 bool Window::startScrollbar(Pane& pane, POINT point, GhosttyMouseButton button) {
     const auto bar = scrollbarLayout(pane);
     if (!PtInRect(&bar.track, point)) return false;
     if (button != GHOSTTY_MOUSE_BUTTON_LEFT) return true;
-    input_.scrollbarPane_ = &pane;
-    if (PtInRect(&bar.thumb, point)) {
-        input_.scrollbarGrab_ = double(point.y - bar.thumb.top) / (bar.thumb.bottom - bar.thumb.top);
-    } else {
-        input_.scrollbarPage_ = point.y < bar.thumb.top ? -1 : 1;
-        pane.terminal->scrollPage(input_.scrollbarPage_);
+    if (input_.beginScrollbar(pane, point, bar.thumb)) {
+        pane.terminal->scrollPage(input_.gesture().scrollbarPage);
         SetTimer(window_, ScrollPageTimer, GetDoubleClickTime(), nullptr);
     }
     SetCapture(window_);
@@ -396,41 +392,40 @@ bool Window::startScrollbar(Pane& pane, POINT point, GhosttyMouseButton button) 
 }
 
 void Window::repeatScrollbarPage() {
-    if (!input_.scrollbarPane_ || !input_.scrollbarPage_) {
+    if (!input_.gesture().scrollbarPane || !input_.gesture().scrollbarPage) {
         KillTimer(window_, ScrollPageTimer);
         return;
     }
     SetTimer(window_, ScrollPageTimer, 60, nullptr);
-    auto& pane = *input_.scrollbarPane_;
+    auto& pane = *input_.gesture().scrollbarPane;
     const auto bar = scrollbarLayout(pane);
     if (IsRectEmpty(&bar.track)) {
         cancelDrag();
         return;
     }
-    const auto point = input_.hover_;
+    const auto point = input_.hover();
     if (PtInRect(&bar.track, point) &&
-        (input_.scrollbarPage_ < 0 ? point.y < bar.thumb.top : point.y >= bar.thumb.bottom)) {
-        pane.terminal->scrollPage(input_.scrollbarPage_);
+        (input_.gesture().scrollbarPage < 0 ? point.y < bar.thumb.top : point.y >= bar.thumb.bottom)) {
+        pane.terminal->scrollPage(input_.gesture().scrollbarPage);
         redrawPane(pane);
     }
 }
 
 void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
-    const auto previousDoubleClick = std::exchange(input_.doubleClickSession_, 0);
-    if (input_.scrollbarPane_) return;
-    if (input_.pointerButtons_.any()) {
-        const auto [x, y] = contentPoint(*input_.pointerPane_, point);
-        if (!input_.pointerButtons_.test(button) &&
-            input_.pointerPane_->terminal->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, modifiers(),
+    const auto previousDoubleClick = input_.takeDoubleClick();
+    if (input_.gesture().scrollbarPane) return;
+    if (input_.gesture().pointerButtons.any()) {
+        const auto [x, y] = contentPoint(*input_.gesture().pointerPane, point);
+        if (!input_.gesture().pointerButtons.test(button) &&
+            input_.gesture().pointerPane->terminal->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, modifiers(),
                                           static_cast<float>(x), static_cast<float>(y), true)) {
-            input_.pointerButtons_.set(button);
-            input_.pointerButton_ = button;
+            input_.holdButton(button);
         }
-        input_.hover_ = point;
+        input_.hoverAt(point);
         return;
     }
     cancelDrag();
-    input_.hover_ = point;
+    input_.hoverAt(point);
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.plus, point)) { newTab(); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.shellMenu, point)) { openShellMenu(); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.previous, point)) {
@@ -447,8 +442,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
             button == GHOSTTY_MOUSE_BUTTON_MIDDLE) closeTab(i);
         else if (button == GHOSTTY_MOUSE_BUTTON_LEFT && workspace_.tabs().size() > 1) {
             selectTab(i);
-            input_.tabDrag_ = workspace_.active();
-            input_.dragStart_ = point;
+            input_.beginTabDrag(workspace_.active(), point);
             SetCapture(window_);
         }
         return;
@@ -459,7 +453,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     if (!selected->terminal) {
         SetFocus(window_);
         if (button == GHOSTTY_MOUSE_BUTTON_LEFT) {
-            input_.dividerDrag_ = selected;
+            input_.beginDividerDrag(selected);
             SetCapture(window_);
         }
         return;
@@ -479,86 +473,69 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
         auto link = linkAt(*selected, point);
         if (!link.empty()) {
             if (!doubleClick) {
-                input_.pressedLink_ = std::move(link);
-                input_.pointerPane_ = selected;
-                input_.dragStart_ = point;
+                input_.pressLink(selected, point, std::move(link));
                 SetCapture(window_);
             }
             return;
         }
     }
-    input_.pointerPane_ = selected;
-    input_.pointerButton_ = button;
+    input_.pressPane(selected, button);
     const bool plainClick = !(mods & (GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER));
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !doubleClick &&
         (linkClick || (plainClick && !terminal()->mouseReporting()))) {
-        input_.pressedImage_ = imageAt(*selected, point);
-        if (input_.pressedImage_) {
-            input_.dragStart_ = point;
+        if (input_.pressImage(imageAt(*selected, point), point)) {
             if (linkClick) { SetCapture(window_); return; }
         }
     }
     const bool appMouse = terminal()->mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mods,
                                             static_cast<float>(x), static_cast<float>(y), true);
-    if (appMouse) input_.pointerButtons_.set(button);
-    const auto now = static_cast<DWORD>(GetMessageTime());
-    const bool line = !doubleClick && previousDoubleClick == terminal()->id() &&
-        now - input_.doubleClickTime_ <= GetDoubleClickTime() &&
-        std::abs(point.x - input_.doubleClickPoint_.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
-        std::abs(point.y - input_.doubleClickPoint_.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
-    input_.rectangleSelection_ = (mods & GHOSTTY_MODS_ALT) != 0;
-    input_.selectionDrag_ = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse && !doubleClick && !line;
-    if (input_.selectionDrag_) input_.dragStart_ = point;
+    if (appMouse) input_.holdButton(button);
+    const bool line = input_.beginSelection(terminal()->id(), previousDoubleClick, point, button,
+                                            mods, doubleClick, appMouse);
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse) {
         if (searching()) resetSearch();
-        if (doubleClick) {
-            input_.doubleClickSession_ = terminal()->id();
-            input_.doubleClickTime_ = now;
-            input_.doubleClickPoint_ = point;
-        }
         terminal()->select(x, y, true, doubleClick, 0, line);
     }
-    if (input_.selectionDrag_ || appMouse) SetCapture(window_);
+    if (input_.gesture().selectionDrag || appMouse) SetCapture(window_);
     redrawPane(*selected);
 }
 
 void Window::move(POINT point) {
     TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, window_, 0};
     TrackMouseEvent(&tracking);
-    const auto previous = input_.hover_;
-    input_.hover_ = point;
-    if (auto* pane = input_.scrollbarPane_) {
+    const auto previous = input_.hover();
+    input_.hoverAt(point);
+    if (auto* pane = input_.gesture().scrollbarPane) {
         const auto bar = scrollbarLayout(*pane);
         if (IsRectEmpty(&bar.track)) {
             cancelDrag();
             return;
         }
-        if (!input_.scrollbarPage_) {
+        if (!input_.gesture().scrollbarPage) {
             const LONG length = bar.thumb.bottom - bar.thumb.top;
             const LONG travel = bar.track.bottom - bar.track.top - length;
-            pane->terminal->scrollTo((point.y - bar.track.top - input_.scrollbarGrab_ * length) / travel);
+            pane->terminal->scrollTo((point.y - bar.track.top - input_.gesture().scrollbarGrab * length) / travel);
             redrawPane(*pane);
         }
         return;
     }
-    if (!input_.pressedLink_.empty()) {
+    if (!input_.gesture().pressedLink.empty()) {
         if (pastDragThreshold(point)) cancelDrag();
         return;
     }
-    if (input_.pressedImage_ && pastDragThreshold(point)) input_.pressedImage_.reset();
-    if (input_.tabDrag_ != SIZE_MAX) {
-        if (std::abs(point.x - input_.dragStart_.x) > GetSystemMetrics(SM_CXDRAG)) input_.draggingTab_ = true;
-        for (size_t i = 0; input_.draggingTab_ && i < chrome_.tabs.size(); ++i) {
-            if (i == input_.tabDrag_ || !PtInRect(&chrome_.tabs[i].hit, point)) continue;
-            workspace_.moveTab(input_.tabDrag_, i);
-            input_.tabDrag_ = i;
+    if (input_.gesture().pressedImage && pastDragThreshold(point)) input_.cancelImage();
+    if (input_.gesture().tabDrag != SIZE_MAX) {
+        input_.trackTabDrag(point);
+        for (size_t i = 0; input_.gesture().draggingTab && i < chrome_.tabs.size(); ++i) {
+            if (i == input_.gesture().tabDrag || !PtInRect(&chrome_.tabs[i].hit, point)) continue;
+            input_.moveTab(workspace_, i);
             layout();
             redraw();
             break;
         }
     }
-    if (input_.dividerDrag_) {
-        auto& pane = *input_.dividerDrag_;
+    if (input_.gesture().dividerDrag) {
+        auto& pane = *input_.gesture().dividerDrag;
         int offset = pane.stacked ? point.y - pane.area.top : point.x - pane.area.left;
         int extent = pane.stacked ? pane.area.bottom - pane.area.top : pane.area.right - pane.area.left;
         const auto ratio = std::clamp(static_cast<double>(offset) / std::max(1, extent), 0.1, 0.9);
@@ -568,20 +545,20 @@ void Window::move(POINT point) {
         }
         return;
     }
-    const bool appMouse = input_.pointerButtons_.any();
-    auto* selected = input_.selectionDrag_ || appMouse ? input_.pointerPane_ : focus();
-    if (selected && (input_.selectionDrag_ || appMouse ||
+    const bool appMouse = input_.gesture().pointerButtons.any();
+    auto* selected = input_.gesture().selectionDrag || appMouse ? input_.gesture().pointerPane : focus();
+    if (selected && (input_.gesture().selectionDrag || appMouse ||
                      (PtInRect(&selected->area, point) && point.x < paneContent(*selected).right))) {
         const auto [x, y] = contentPoint(*selected, point);
-        if (input_.selectionDrag_) {
-            if (!input_.selectionStarted_ && !pastDragThreshold(point)) return;
-            input_.selectionStarted_ = true;
+        if (input_.gesture().selectionDrag) {
+            if (!input_.gesture().selectionStarted && !pastDragThreshold(point)) return;
+            input_.startSelection();
             const int scrollDirection = point.y < selected->area.top ? -1 : point.y >= selected->area.bottom ? 1 : 0;
-            selected->terminal->select(x, y, false, false, scrollDirection, false, input_.rectangleSelection_);
+            selected->terminal->select(x, y, false, false, scrollDirection, false, input_.gesture().rectangleSelection);
             redrawPane(*selected);
         } else {
             selected->terminal->mouse(GHOSTTY_MOUSE_ACTION_MOTION,
-                appMouse ? input_.pointerButton_ : GHOSTTY_MOUSE_BUTTON_UNKNOWN, modifiers(),
+                appMouse ? input_.gesture().pointerButton : GHOSTTY_MOUSE_BUTTON_UNKNOWN, modifiers(),
                 static_cast<float>(x), static_cast<float>(y), appMouse);
         }
     }
@@ -589,8 +566,8 @@ void Window::move(POINT point) {
 }
 
 void Window::flushDividerDrag() {
-    if (!std::exchange(dividerPending_, false) || !input_.dividerDrag_) return;
-    auto& pane = *input_.dividerDrag_;
+    if (!std::exchange(dividerPending_, false) || !input_.gesture().dividerDrag) return;
+    auto& pane = *input_.gesture().dividerDrag;
     layoutPane(pane, pane.area);
 #ifdef STILL_WINDOW_TESTS
     ++uiCounters_.dividerLayouts;
@@ -635,31 +612,30 @@ void Window::updateHover(POINT previous, POINT point) {
 }
 
 void Window::release(POINT point, GhosttyMouseButton button) {
-    input_.hover_ = point;
-    if (input_.scrollbarPane_) {
+    input_.hoverAt(point);
+    if (input_.gesture().scrollbarPane) {
         if (button == GHOSTTY_MOUSE_BUTTON_LEFT) cancelDrag();
         return;
     }
-    if (!input_.pressedLink_.empty()) {
+    if (!input_.gesture().pressedLink.empty()) {
         if (button != GHOSTTY_MOUSE_BUTTON_LEFT) return;
-        auto* pane = input_.pointerPane_;
-        const bool open = !pastDragThreshold(point) && linkAt(*pane, point) == input_.pressedLink_;
-        auto link = std::exchange(input_.pressedLink_, {});
+        auto* pane = input_.gesture().pointerPane;
+        const bool open = !pastDragThreshold(point) && linkAt(*pane, point) == input_.gesture().pressedLink;
+        auto link = input_.takeLink();
         cancelDrag();
         if (open) openTerminalLink(link, *pane->terminal);
         return;
     }
-    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && input_.pressedImage_ && !pastDragThreshold(point) &&
-        imageAt(*input_.pointerPane_, point) == input_.pressedImage_) {
-        openImage(input_.pressedImage_);
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && input_.gesture().pressedImage && !pastDragThreshold(point) &&
+        imageAt(*input_.gesture().pointerPane, point) == input_.gesture().pressedImage) {
+        openImage(input_.gesture().pressedImage);
         return;
     }
-    if (input_.pointerButtons_.any()) {
-        if (!input_.pointerButtons_.test(button)) return;
+    if (input_.gesture().pointerButtons.any()) {
+        if (!input_.gesture().pointerButtons.test(button)) return;
         releaseAppButton(point, button);
-        if (input_.pointerButtons_.any()) {
-            for (auto held : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
-                if (input_.pointerButtons_.test(held)) { input_.pointerButton_ = held; break; }
+        if (input_.gesture().pointerButtons.any()) {
+            input_.resumeHeldButton();
             return;
         }
     }
@@ -668,19 +644,84 @@ void Window::release(POINT point, GhosttyMouseButton button) {
 }
 
 void Window::releaseAppButton(POINT point, GhosttyMouseButton button) {
-    input_.pointerButtons_.reset(button);
-    const auto [x, y] = contentPoint(*input_.pointerPane_, point);
-    input_.pointerPane_->terminal->mouse(GHOSTTY_MOUSE_ACTION_RELEASE, button, modifiers() & ~GHOSTTY_MODS_SHIFT,
-                                  static_cast<float>(x), static_cast<float>(y), input_.pointerButtons_.any());
+    input_.releaseButton(button);
+    const auto [x, y] = contentPoint(*input_.gesture().pointerPane, point);
+    input_.gesture().pointerPane->terminal->mouse(GHOSTTY_MOUSE_ACTION_RELEASE, button, modifiers() & ~GHOSTTY_MODS_SHIFT,
+                                  static_cast<float>(x), static_cast<float>(y), input_.gesture().pointerButtons.any());
+}
+
+bool WindowInputController::prepareKey(const MSG& message, GhosttyMods mods, bool repeat, Terminal* target) {
+    const auto key = message.wParam;
+    textKeyState_.physical = physicalKey(key, message.lParam);
+    textKeyState_.mods = mods;
+    textKeyState_.base = textKeyState_.physical == GHOSTTY_KEY_UNIDENTIFIED ? 0 : baseCodepoint(key);
+    textKeyState_.win32 = {static_cast<uint16_t>(key), static_cast<uint16_t>((message.lParam >> 16) & 0xff),
+                  (message.lParam & (1 << 24)) != 0};
+    textKeyState_.action = repeat ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
+    const bool keypad = textKeyState_.physical >= GHOSTTY_KEY_NUMPAD_0 && textKeyState_.physical <= GHOSTTY_KEY_NUMPAD_PAGE_DOWN;
+    const bool appKeypad = keypad && target && target->applicationKeypad();
+    textKeyState_.slot.reset();
+    if (key != VK_PACKET) highSurrogate_ = 0;
+    if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL) && !appKeypad) ||
+        key == VK_PROCESSKEY || composing()) {
+        if (!composing() && textKeyState_.physical != GHOSTTY_KEY_UNIDENTIFIED)
+            textKeyState_.slot = keySlot(key, message.lParam);
+        return true;
+    }
+    return false;
+}
+
+size_t WindowInputController::decodeCharacter(wchar_t character, unsigned scan, unsigned& repeat, wchar_t (&text)[2]) {
+    if (IS_HIGH_SURROGATE(character)) {
+        highSurrogate_ = character;
+        surrogateScan_ = scan;
+        surrogateRepeat_ = repeat;
+        return 0;
+    }
+    text[0] = character;
+    size_t length = 1;
+    const auto leading = std::exchange(highSurrogate_, L'\0');
+    if (IS_LOW_SURROGATE(character)) {
+        if (!leading || surrogateScan_ != scan) return 0;
+        text[0] = leading;
+        text[1] = character;
+        length = 2;
+        repeat = std::min(repeat, surrogateRepeat_);
+    }
+    return length;
+}
+
+bool WindowInputController::beginScrollbar(Pane& pane, POINT point, const RECT& thumb) {
+    gesture_.scrollbarPane = &pane;
+    if (PtInRect(&thumb, point)) {
+        gesture_.scrollbarGrab = double(point.y - thumb.top) / (thumb.bottom - thumb.top);
+    } else {
+        gesture_.scrollbarPage = point.y < thumb.top ? -1 : 1;
+        return true;
+    }
+    return false;
+}
+
+bool WindowInputController::beginSelection(UINT_PTR session, UINT_PTR previousDoubleClick, POINT point,
+                                           GhosttyMouseButton button, GhosttyMods mods, bool doubleClick, bool appMouse) {
+    const auto now = static_cast<DWORD>(GetMessageTime());
+    const bool line = !doubleClick && previousDoubleClick == session &&
+        now - doubleClickTime_ <= GetDoubleClickTime() &&
+        std::abs(point.x - doubleClickPoint_.x) <= GetSystemMetrics(SM_CXDOUBLECLK) / 2 &&
+        std::abs(point.y - doubleClickPoint_.y) <= GetSystemMetrics(SM_CYDOUBLECLK) / 2;
+    gesture_.rectangleSelection = (mods & GHOSTTY_MODS_ALT) != 0;
+    gesture_.selectionDrag = button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse && !doubleClick && !line;
+    if (gesture_.selectionDrag) gesture_.dragStart = point;
+    if (doubleClick && button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse) {
+        doubleClickSession_ = session;
+        doubleClickTime_ = now;
+        doubleClickPoint_ = point;
+    }
+    return line;
 }
 
 void WindowInputController::endDrag() {
-    dividerDrag_ = pointerPane_ = nullptr;
-    pressedLink_.clear();
-    pressedImage_.reset();
-    pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
-    selectionDrag_ = selectionStarted_ = draggingTab_ = false;
-    tabDrag_ = SIZE_MAX;
+    gesture_ = {};
 }
 
 int WindowInputController::zoomSteps(int delta) {
@@ -714,28 +755,27 @@ void WindowInputController::releaseKeys(Terminal* current) {
 
 void Window::cancelDrag() {
     flushDividerDrag();
-    if (std::exchange(input_.scrollbarPane_, nullptr)) {
-        input_.scrollbarPage_ = 0;
+    if (input_.endScrollbar()) {
         KillTimer(window_, ScrollPageTimer);
         redraw();
     }
     for (auto button : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
-        if (input_.pointerButtons_.test(button)) releaseAppButton(input_.hover_, button);
-    if (input_.selectionDrag_) input_.pointerPane_->terminal->endSelectionGesture();
+        if (input_.gesture().pointerButtons.test(button)) releaseAppButton(input_.hover(), button);
+    if (input_.gesture().selectionDrag) input_.gesture().pointerPane->terminal->endSelectionGesture();
     input_.endDrag();
-    if (std::exchange(input_.captionPressed_, -1) >= 0) redraw(Refresh::Visual);
+    if (input_.releaseCaption()) redraw(Refresh::Visual);
     if (GetCapture() == window_) ReleaseCapture();
 }
 
 void Window::wheel(POINT point, int delta, bool horizontal) {
     if (workspace_.tabs().empty()) return;
-    if (!input_.pressedLink_.empty() || input_.pressedImage_) cancelDrag();
+    if (!input_.gesture().pressedLink.empty() || input_.gesture().pressedImage) cancelDrag();
     ScreenToClient(window_, &point);
     auto mod = modifiers();
-    auto* selected = input_.pointerButtons_.any() ? input_.pointerPane_ : paneAt(*workspace_.tabs()[workspace_.active()].root, point);
+    auto* selected = input_.gesture().pointerButtons.any() ? input_.gesture().pointerPane : paneAt(*workspace_.tabs()[workspace_.active()].root, point);
     const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
     const auto bar = target ? scrollbarLayout(*selected) : ScrollbarLayout{};
-    const bool overScrollbar = !input_.pointerButtons_.any() && PtInRect(&bar.track, point);
+    const bool overScrollbar = !input_.gesture().pointerButtons.any() && PtInRect(&bar.track, point);
     if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
         (config_.shortcutStyle != ShortcutStyle::Tui || !target ||
          (mod & GHOSTTY_MODS_SHIFT) || !selected->terminal->mouseReporting())) {
@@ -752,7 +792,7 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
             if (!horizontal) selected->terminal->scroll(up ? -3 : 3);
         } else {
             selected->terminal->wheel(up, mod, static_cast<float>(x), static_cast<float>(y),
-                                      input_.pointerButtons_.any(), horizontal);
+                                      input_.gesture().pointerButtons.any(), horizontal);
         }
         steps += up ? -1 : 1;
     }
@@ -922,9 +962,8 @@ bool Window::pretranslate(const MSG& message) try {
     if (message.hwnd == window_ && (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU) &&
         (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
          message.message == WM_KEYUP || message.message == WM_SYSKEYUP)) redraw(Refresh::Visual);
-    const bool trackKey = key < input_.shortcutKeys_.size();
-    if ((message.message == WM_KEYUP || message.message == WM_SYSKEYUP) && trackKey && input_.shortcutKeys_[key]) {
-        input_.shortcutKeys_.reset(key);
+    if ((message.message == WM_KEYUP || message.message == WM_SYSKEYUP) && input_.shortcutHeld(key)) {
+        input_.trackShortcut(key, false);
         return true;
     }
     if (message.message != WM_KEYDOWN && message.message != WM_SYSKEYDOWN) return false;
@@ -937,15 +976,15 @@ bool Window::pretranslate(const MSG& message) try {
 
     // A focus change can send the release to a different window. A fresh press clears the old record.
     const bool repeat = (message.lParam & (1 << 30)) != 0;
-    if (trackKey && !repeat) input_.shortcutKeys_.reset(key);
-    if (key == VK_OEM_COMMA && input_.shortcutKeys_[key]) return true;
-    if ((!repeat || (trackKey && input_.shortcutKeys_[key])) &&
+    if (!repeat) input_.trackShortcut(key, false);
+    if (key == VK_OEM_COMMA && input_.shortcutHeld(key)) return true;
+    if ((!repeat || (input_.shortcutHeld(key))) &&
         (message.hwnd == window_ || config_.shortcutStyle == ShortcutStyle::Mac || key == VK_OEM_COMMA) &&
         shortcut(key, mods, message.hwnd, repeat)) {
-        if (trackKey) input_.shortcutKeys_.set(key);
+        input_.trackShortcut(key, true);
         return true;
     }
-    if (trackKey && input_.shortcutKeys_[key]) return true;
+    if (input_.shortcutHeld(key)) return true;
     if (message.hwnd != window_) {
         if (!searching()) return false;
         if (key == VK_ESCAPE) { toggleSearch(false); return true; }
@@ -961,25 +1000,11 @@ bool Window::pretranslate(const MSG& message) try {
         if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
         return false;
     }
-    input_.textPhysical_ = physicalKey(key, message.lParam);
-    input_.textMods_ = mods;
-    input_.textBase_ = input_.textPhysical_ == GHOSTTY_KEY_UNIDENTIFIED ? 0 : baseCodepoint(key);
-    input_.textWin32_ = {static_cast<uint16_t>(key), static_cast<uint16_t>((message.lParam >> 16) & 0xff),
-                         (message.lParam & (1 << 24)) != 0};
-    input_.textAction_ = repeat ? GHOSTTY_KEY_ACTION_REPEAT : GHOSTTY_KEY_ACTION_PRESS;
-    const bool keypad = input_.textPhysical_ >= GHOSTTY_KEY_NUMPAD_0 && input_.textPhysical_ <= GHOSTTY_KEY_NUMPAD_PAGE_DOWN;
-    const bool appKeypad = keypad && terminal() && terminal()->applicationKeypad();
-    input_.pendingTextKey_.reset();
-    if (key != VK_PACKET) input_.highSurrogate_ = 0;
-    if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL) && !appKeypad) ||
-        key == VK_PROCESSKEY || input_.composing()) {
-        if (!input_.composing() && input_.textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED)
-            input_.pendingTextKey_ = keySlot(key, message.lParam);
-        return false;
-    }
-    if (terminal() && input_.textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED) {
-        sendKey(keySlot(key, message.lParam), input_.textPhysical_, mods, input_.textAction_, input_.textBase_,
-                {}, std::max<unsigned>(1, LOWORD(message.lParam)), input_.textWin32_);
+    if (input_.prepareKey(message, mods, repeat, terminal())) return false;
+    const auto& textKey = input_.textKeyState();
+    if (terminal() && textKey.physical != GHOSTTY_KEY_UNIDENTIFIED) {
+        sendKey(keySlot(key, message.lParam), textKey.physical, mods, textKey.action, textKey.base,
+                {}, std::max<unsigned>(1, LOWORD(message.lParam)), textKey.win32);
         return true;
     }
     return false;
@@ -1006,14 +1031,14 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         }
         break;
     case WM_MOUSEMOVE:
-        if (input_.captionPressed_ >= 0) {
+        if (input_.captionPressed() >= 0) {
             const int hot = chrome_.captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
-            if (std::exchange(input_.captionHot_, hot) != hot) redraw(Refresh::Visual);
+            if (input_.hoverCaption(hot)) redraw(Refresh::Visual);
         } else move({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
         return 0;
     case WM_MOUSELEAVE: {
-        const auto previous = std::exchange(input_.hover_, POINT{-1, -1});
-        updateHover(previous, input_.hover_);
+        const auto previous = input_.hoverAt({-1, -1});
+        updateHover(previous, input_.hover());
         return 0;
     }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
@@ -1022,8 +1047,8 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
               message == WM_LBUTTONDBLCLK);
         return 0;
     case WM_LBUTTONUP: case WM_RBUTTONUP: case WM_MBUTTONUP: {
-        if (message == WM_LBUTTONUP && input_.captionPressed_ >= 0) {
-            int button = input_.captionPressed_;
+        if (message == WM_LBUTTONUP && input_.captionPressed() >= 0) {
+            int button = input_.captionPressed();
             bool commit = chrome_.captionAt({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}) == button;
             ReleaseCapture();
             if (commit) {
@@ -1033,9 +1058,9 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
             return 0;
         }
         const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        const bool contextMenu = message == WM_RBUTTONUP && input_.pointerButtons_.none() &&
-            input_.pointerButton_ == GHOSTTY_MOUSE_BUTTON_RIGHT && input_.pointerPane_ &&
-            PtInRect(&input_.pointerPane_->area, point);
+        const bool contextMenu = message == WM_RBUTTONUP && input_.gesture().pointerButtons.none() &&
+            input_.gesture().pointerButton == GHOSTTY_MOUSE_BUTTON_RIGHT && input_.gesture().pointerPane &&
+            PtInRect(&input_.gesture().pointerPane->area, point);
         release(point, message == WM_RBUTTONUP ? GHOSTTY_MOUSE_BUTTON_RIGHT :
                 message == WM_MBUTTONUP ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT);
         if (contextMenu) break; // DefWindowProc sends WM_CONTEXTMENU for this release.
@@ -1066,28 +1091,16 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         if (character < L' ' || character == 0x7f) return 0;
         const auto scan = keyScan(lparam);
         auto repeat = std::max<unsigned>(1, LOWORD(lparam));
-        if (IS_HIGH_SURROGATE(character)) {
-            input_.highSurrogate_ = character;
-            input_.surrogateScan_ = scan;
-            input_.surrogateRepeat_ = repeat;
-            return 0;
-        }
-        wchar_t text[]{character, 0};
-        size_t length = 1;
-        const auto leading = std::exchange(input_.highSurrogate_, L'\0');
-        if (IS_LOW_SURROGATE(character)) {
-            if (!leading || input_.surrogateScan_ != scan) return 0;
-            text[0] = leading;
-            text[1] = character;
-            length = 2;
-            repeat = std::min(repeat, input_.surrogateRepeat_);
-        }
-        if (input_.pendingTextKey_ && (!scan || scan == *input_.pendingTextKey_)) {
-            auto win32 = input_.textWin32_;
+        wchar_t text[2]{};
+        const auto length = input_.decodeCharacter(character, scan, repeat, text);
+        if (!length) return 0;
+        const auto& textKey = input_.textKeyState();
+        if (textKey.slot && (!scan || scan == *textKey.slot)) {
+            auto win32 = textKey.win32;
             win32.has_unicode_char = true;
             win32.unicode_char = text[0];
-            sendKey(*input_.pendingTextKey_, input_.textPhysical_, input_.textMods_, input_.textAction_,
-                    input_.textBase_, narrow({text, length}), repeat, win32);
+            sendKey(*textKey.slot, textKey.physical, textKey.mods, textKey.action,
+                    textKey.base, narrow({text, length}), repeat, win32);
             return 0;
         }
         if (!scan && message == WM_CHAR) insertText({text, length}, repeat);

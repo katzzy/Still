@@ -10,40 +10,106 @@
 
 namespace still {
 
-struct WindowInputController {
-    size_t tabDrag_ = SIZE_MAX;
-    POINT dragStart_{}, hover_{-1, -1};
-    Pane* dividerDrag_ = nullptr;
-    Pane* scrollbarPane_ = nullptr;
-    double scrollbarGrab_ = 0;
-    int scrollbarPage_ = 0;
-    Pane* pointerPane_ = nullptr;
-    std::wstring pressedLink_;
-    std::shared_ptr<const RasterImage> pressedImage_;
-    GhosttyMouseButton pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
-    bool selectionDrag_ = false, selectionStarted_ = false, draggingTab_ = false;
-    bool rectangleSelection_ = false;
-    UINT_PTR doubleClickSession_ = 0;
-    DWORD doubleClickTime_ = 0;
-    POINT doubleClickPoint_{};
-    std::bitset<256> shortcutKeys_;
-    wchar_t highSurrogate_ = 0;
-    unsigned surrogateScan_ = 0, surrogateRepeat_ = 1;
-    std::bitset<8> pointerButtons_;
-    int captionHot_ = -1, captionPressed_ = -1;
-    GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
-    GhosttyKeyAction textAction_ = GHOSTTY_KEY_ACTION_PRESS;
-    GhosttyMods textMods_ = 0;
-    uint32_t textBase_ = 0;
-    GhosttyKeyEventWin32 textWin32_{};
+class WindowInputController {
+public:
     struct PressedKey {
         GhosttyKey key = GHOSTTY_KEY_UNIDENTIFIED;
         GhosttyMods mods = 0;
         uint32_t codepoint = 0;
         GhosttyKeyEventWin32 win32{};
     };
-    std::optional<size_t> pendingTextKey_;
 
+    struct TextKey {
+        GhosttyKey physical = GHOSTTY_KEY_UNIDENTIFIED;
+        GhosttyKeyAction action = GHOSTTY_KEY_ACTION_PRESS;
+        GhosttyMods mods = 0;
+        uint32_t base = 0;
+        GhosttyKeyEventWin32 win32{};
+        std::optional<size_t> slot;
+    };
+    const TextKey& textKeyState() const { return textKeyState_; }
+
+    struct PointerGesture {
+        size_t tabDrag = SIZE_MAX;
+        POINT dragStart{};
+        Pane* dividerDrag = nullptr;
+        Pane* scrollbarPane = nullptr;
+        double scrollbarGrab = 0;
+        int scrollbarPage = 0;
+        Pane* pointerPane = nullptr;
+        std::wstring pressedLink;
+        std::shared_ptr<const RasterImage> pressedImage;
+        GhosttyMouseButton pointerButton = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+        bool selectionDrag = false, selectionStarted = false, draggingTab = false;
+        bool rectangleSelection = false;
+        std::bitset<8> pointerButtons;
+    };
+    const PointerGesture& gesture() const { return gesture_; }
+
+    auto captionHot() const { return captionHot_; }
+    auto captionPressed() const { return captionPressed_; }
+    auto hover() const { return hover_; }
+
+    bool prepareKey(const MSG& message, GhosttyMods mods, bool repeat, Terminal* target);
+    size_t decodeCharacter(wchar_t character, unsigned scan, unsigned& repeat, wchar_t (&text)[2]);
+    bool shortcutHeld(WPARAM key) const { return key < shortcutKeys_.size() && shortcutKeys_[key]; }
+    void trackShortcut(WPARAM key, bool held) {
+        if (key < shortcutKeys_.size()) shortcutKeys_.set(key, held);
+    }
+
+    POINT hoverAt(POINT point) { return std::exchange(hover_, point); }
+    bool hoverCaption(int index) { return std::exchange(captionHot_, index) != index; }
+    void pressCaption(int index) { captionPressed_ = captionHot_ = index; }
+    bool releaseCaption() { return std::exchange(captionPressed_, -1) >= 0; }
+#ifdef STILL_WINDOW_TESTS
+    void simulateCaption(int hot, int pressed) { captionHot_ = hot; captionPressed_ = pressed; }
+#endif
+    bool beginScrollbar(Pane& pane, POINT point, const RECT& thumb);
+    bool endScrollbar() {
+        gesture_.scrollbarPage = 0;
+        return std::exchange(gesture_.scrollbarPane, nullptr) != nullptr;
+    }
+    UINT_PTR takeDoubleClick() { return std::exchange(doubleClickSession_, 0); }
+    bool beginSelection(UINT_PTR session, UINT_PTR previousDoubleClick, POINT point,
+                        GhosttyMouseButton button, GhosttyMods mods, bool doubleClick, bool appMouse);
+    void startSelection() { gesture_.selectionStarted = true; }
+    void holdButton(GhosttyMouseButton button) {
+        gesture_.pointerButtons.set(button);
+        gesture_.pointerButton = button;
+    }
+    void releaseButton(GhosttyMouseButton button) { gesture_.pointerButtons.reset(button); }
+    void resumeHeldButton() {
+        for (auto held : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
+            if (gesture_.pointerButtons.test(held)) { gesture_.pointerButton = held; break; }
+    }
+    void beginTabDrag(size_t index, POINT point) {
+        gesture_.tabDrag = index;
+        gesture_.dragStart = point;
+    }
+    void trackTabDrag(POINT point) {
+        if (std::abs(point.x - gesture_.dragStart.x) > GetSystemMetrics(SM_CXDRAG)) gesture_.draggingTab = true;
+    }
+    void moveTab(Workspace& workspace, size_t index) {
+        workspace.moveTab(gesture_.tabDrag, index);
+        gesture_.tabDrag = index;
+    }
+    void beginDividerDrag(Pane* pane) { gesture_.dividerDrag = pane; }
+    void pressLink(Pane* pane, POINT point, std::wstring link) {
+        gesture_.pressedLink = std::move(link);
+        gesture_.pointerPane = pane;
+        gesture_.dragStart = point;
+    }
+    std::wstring takeLink() { return std::exchange(gesture_.pressedLink, {}); }
+    void pressPane(Pane* pane, GhosttyMouseButton button) {
+        gesture_.pointerPane = pane;
+        gesture_.pointerButton = button;
+    }
+    bool pressImage(std::shared_ptr<const RasterImage> image, POINT point) {
+        gesture_.pressedImage = std::move(image);
+        if (gesture_.pressedImage) gesture_.dragStart = point;
+        return gesture_.pressedImage != nullptr;
+    }
+    void cancelImage() { gesture_.pressedImage.reset(); }
     void endDrag();
     int zoomSteps(int delta);
     int wheelSteps(UINT_PTR target, bool horizontal, GhosttyMods mod, int delta);
@@ -53,7 +119,7 @@ struct WindowInputController {
     void pressKey(size_t slot, PressedKey key) { pressedKeys_[slot] = key; }
     GhosttyKey pressedKey(size_t slot) const { return pressedKeys_[slot].key; }
     PressedKey releaseKey(size_t slot) {
-        if (pendingTextKey_ == slot) pendingTextKey_.reset();
+        if (textKeyState_.slot == slot) textKeyState_.slot.reset();
         return std::exchange(pressedKeys_[slot], {});
     }
     void releaseKeys(Terminal* current);
@@ -62,7 +128,7 @@ struct WindowInputController {
     void beginIme(UINT_PTR session) {
         imeComposing_ = true;
         imeSession_ = session;
-        pendingTextKey_.reset();
+        textKeyState_.slot.reset();
         highSurrogate_ = 0;
     }
     void endIme() {
@@ -70,13 +136,23 @@ struct WindowInputController {
         imeSession_ = 0;
     }
     bool cancelText() {
-        pendingTextKey_.reset();
+        textKeyState_.slot.reset();
         highSurrogate_ = 0;
         imeSession_ = 0;
         return std::exchange(imeComposing_, false);
     }
 
 private:
+    PointerGesture gesture_;
+    TextKey textKeyState_;
+    POINT hover_{-1, -1};
+    UINT_PTR doubleClickSession_ = 0;
+    DWORD doubleClickTime_ = 0;
+    POINT doubleClickPoint_{};
+    std::bitset<256> shortcutKeys_;
+    wchar_t highSurrogate_ = 0;
+    unsigned surrogateScan_ = 0, surrogateRepeat_ = 1;
+    int captionHot_ = -1, captionPressed_ = -1;
     std::array<PressedKey, 768> pressedKeys_{};
     bool imeComposing_ = false;
     UINT_PTR imeSession_ = 0;

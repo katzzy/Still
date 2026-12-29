@@ -1400,9 +1400,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         return success;
     };
     const auto canceled = [&] {
-        return window.input_.tabDrag_ == SIZE_MAX && !window.input_.draggingTab_ && !window.input_.dividerDrag_ &&
-               !window.input_.scrollbarPane_ &&
-               !window.input_.pointerPane_ && !window.input_.selectionDrag_ && !window.input_.selectionStarted_ && window.input_.pointerButtons_.none() &&
+        return window.input_.gesture().tabDrag == SIZE_MAX && !window.input_.gesture().draggingTab && !window.input_.gesture().dividerDrag &&
+               !window.input_.gesture().scrollbarPane &&
+               !window.input_.gesture().pointerPane && !window.input_.gesture().selectionDrag && !window.input_.gesture().selectionStarted && window.input_.gesture().pointerButtons.none() &&
                GetCapture() != hwnd;
     };
     const auto mouse = [&](UINT message, RECT area) {
@@ -2069,9 +2069,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(SetKeyboardState(keys), "Simulate right Alt")) return false;
         MSG keyMessage{hwnd, WM_SYSKEYDOWN, 'T', 1};
         const bool rightAltPasses = !window.pretranslate(keyMessage) &&
-                                    (window.input_.textMods_ & GHOSTTY_MODS_ALT_SIDE);
+                                    (window.input_.textKeyState().mods & GHOSTTY_MODS_ALT_SIDE);
         keys[VK_CONTROL] = keys[VK_LCONTROL] = 0x80;
-        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.input_.textMods_ == 0;
+        const bool altGrPasses = SetKeyboardState(keys) && !window.pretranslate(keyMessage) && window.input_.textKeyState().mods == 0;
         keys[VK_CONTROL] = keys[VK_LCONTROL] = keys[VK_RMENU] = 0;
         keys[VK_LMENU] = 0x80;
         const bool leftAltSet = SetKeyboardState(keys) != FALSE;
@@ -2097,10 +2097,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.pretranslate(f24) && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_F24,
                      "The active pane owns an extended physical key")) return false;
         const MSG pending{hwnd, WM_KEYDOWN, 'A', (0x1e << 16) | 1};
-        if (!require(!window.pretranslate(pending) && window.input_.pendingTextKey_.has_value(),
+        if (!require(!window.pretranslate(pending) && window.input_.textKeyState().slot.has_value(),
                      "A printable key is pending Windows translation")) return false;
         window.selectTab(0);
-        if (!require(!window.input_.pendingTextKey_ && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(!window.input_.textKeyState().slot && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_UNIDENTIFIED,
                      "Switching panes releases physical keys and drops pending translated text")) return false;
         SendMessageW(hwnd, WM_CHAR, 'a', pending.lParam);
         SendMessageW(hwnd, WM_KEYUP, VK_F24, f24Press | (1ull << 31));
@@ -2211,7 +2211,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const POINT thumb{(bar.thumb.left + bar.thumb.right) / 2, (bar.thumb.top + bar.thumb.bottom) / 2};
                 const POINT progress{tab.left + (tab.right - tab.left) / 4, tab.bottom - window.scale(3)};
                 const bool savedContrast = window.palette_.highContrast, savedActive = window.activated_;
-                const POINT savedHover = window.input_.hover_;
+                const POINT savedHover = window.input_.hover();
                 const auto systemRgb = [](int index) {
                     const auto color = GetSysColor(index);
                     return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
@@ -2220,7 +2220,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                 uint32_t thumbColor, uint32_t progressColor) {
                     window.palette_ = ChromePalette(window.config_, contrast);
                     window.activated_ = false;
-                    window.input_.hover_ = hovered ? thumb : POINT{-1, -1};
+                    window.input_.hoverAt(hovered ? thumb : POINT{-1, -1});
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintScrollbar(*window.focus(), colors);
                     window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
@@ -2235,7 +2235,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     draw(true, true, true, systemRgb(COLOR_HIGHLIGHT), systemRgb(COLOR_HIGHLIGHT));
                 window.palette_ = ChromePalette(window.config_, savedContrast);
                 window.activated_ = savedActive;
-                window.input_.hover_ = savedHover;
+                window.input_.hoverAt(savedHover);
                 return ok;
             };
             if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
@@ -2254,14 +2254,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
                 };
                 const bool savedContrast = window.palette_.highContrast;
-                const auto savedHover = window.input_.hover_;
-                const auto savedHot = window.input_.captionHot_, savedPressed = window.input_.captionPressed_;
+                const auto savedHover = window.input_.hover();
+                const auto savedHot = window.input_.captionHot(), savedPressed = window.input_.captionPressed();
                 const auto screenshots = environment(L"STILL_TEST_HEADER_SCREENSHOTS");
                 const auto draw = [&](bool contrast, bool pressed) {
                     window.palette_ = ChromePalette(window.config_, contrast);
-                    window.input_.hover_ = plus;
-                    window.input_.captionHot_ = 2;
-                    window.input_.captionPressed_ = pressed ? 2 : -1;
+                    window.input_.hoverAt(plus);
+                    window.input_.simulateCaption(2, pressed ? 2 : -1);
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintHeader(client.right);
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
@@ -2280,8 +2279,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 };
                 const auto cachedHeader = [&](bool contrast) {
                     window.palette_ = ChromePalette(window.config_, contrast);
-                    window.input_.hover_ = {-1, -1};
-                    window.input_.captionPressed_ = window.input_.captionHot_ = -1;
+                    window.input_.hoverAt({-1, -1});
+                    window.input_.simulateCaption(-1, -1);
                     window.headerDirty_ = true;
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintHeader(client.right);
@@ -2309,15 +2308,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                 cachedHeader(false) && cachedHeader(true);
                 window.headerDirty_ = true;
                 window.palette_ = ChromePalette(window.config_, savedContrast);
-                window.input_.hover_ = savedHover;
-                window.input_.captionHot_ = savedHot;
-                window.input_.captionPressed_ = savedPressed;
+                window.input_.hoverAt(savedHover);
+                window.input_.simulateCaption(savedHot, savedPressed);
                 return ok;
             };
             if (!require(testHeaderColors(), "Title bar uses system colors for selected, hovered and pressed states"))
                 return false;
             mouse(WM_LBUTTONDOWN, bar.thumb);
-            if (window.input_.scrollbarPane_ != window.focus() || GetCapture() != hwnd) return false;
+            if (window.input_.gesture().scrollbarPane != window.focus() || GetCapture() != hwnd) return false;
             SendMessageW(hwnd, WM_MOUSEMOVE, MK_LBUTTON, MAKELPARAM(bar.thumb.left + 1, bar.track.top));
             mouse(WM_LBUTTONUP, bar.track);
             if (!canceled() || current.frame().scrollbar.offset != 0) return false;
@@ -2372,7 +2370,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.config_.shortcutStyle = ShortcutStyle::Mac;
 
         mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
-        if (!require(window.input_.tabDrag_ == 0, "Mouse down starts tab drag")) return false;
+        if (!require(window.input_.gesture().tabDrag == 0, "Mouse down starts tab drag")) return false;
         SendMessageW(hwnd, WM_CAPTURECHANGED, 0, 0);
         mouse(WM_MOUSEMOVE, window.chrome_.tabs[1].hit);
         if (!require(canceled() && window.workspace_.tabs()[0].focus->terminal->id() == original,
@@ -2545,9 +2543,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         TerminalTestAccess::output(*root.second->terminal, "\x1b[?1002h\x1b[?1006h");
         window.click(right, GHOSTTY_MOUSE_BUTTON_LEFT, false);
         window.click(right, GHOSTTY_MOUSE_BUTTON_RIGHT, false);
-        const bool twoButtons = window.input_.pointerButtons_.count() == 2;
+        const bool twoButtons = window.input_.gesture().pointerButtons.count() == 2;
         window.release(right, GHOSTTY_MOUSE_BUTTON_LEFT);
-        const bool retained = window.input_.pointerButtons_.count() == 1 && window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
+        const bool retained = window.input_.gesture().pointerButtons.count() == 1 && window.input_.gesture().pointerButtons.test(GHOSTTY_MOUSE_BUTTON_RIGHT);
         window.release(right, GHOSTTY_MOUSE_BUTTON_RIGHT);
         LPARAM rightClick = MAKELPARAM(right.x, right.y);
         window.inputMessage(WM_RBUTTONDOWN, MK_RBUTTON, rightClick);
@@ -2566,7 +2564,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.input_.wheelTarget() == root.second->terminal->id() && window.input_.wheelRemainder() == WHEEL_DELTA / 2,
                      "Precision wheel fractions cannot trigger a step in another pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
-        if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
+        if (!require(window.input_.gesture().dividerDrag == &root, "Clicking divider starts pane drag")) return false;
         const auto oldDivider = root.divider.left;
         const auto beforeDrag = window.uiCounters_;
         auto movedDivider = root.divider;
@@ -2618,8 +2616,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 terminal.frame().scrollbar.offset != scrollPosition) return false;
             TerminalTestAccess::output(terminal, "\x1b[?1002h\x1b[?1006h");
             window.click(point, GHOSTTY_MOUSE_BUTTON_LEFT, false);
-            const bool appOwnsClick = window.input_.pointerButtons_.test(GHOSTTY_MOUSE_BUTTON_LEFT) &&
-                                      !window.input_.pressedImage_;
+            const bool appOwnsClick = window.input_.gesture().pointerButtons.test(GHOSTTY_MOUSE_BUTTON_LEFT) &&
+                                      !window.input_.gesture().pressedImage;
             window.release(point, GHOSTTY_MOUSE_BUTTON_LEFT);
             BYTE keyboard[256]{}, modKeys[256]{};
             if (!GetKeyboardState(keyboard)) return false;
@@ -2689,8 +2687,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             window.config_.shortcutStyle = style;
             SetKeyboardState(mouseKeys);
             mouse(WM_LBUTTONDOWN, cell);
-            const bool pressed = window.input_.pressedLink_ == L"https://example.test" &&
-                                 window.input_.pointerButtons_.none();
+            const bool pressed = window.input_.gesture().pressedLink == L"https://example.test" &&
+                                 window.input_.gesture().pointerButtons.none();
             mouse(WM_MOUSEMOVE, end);
             mouse(WM_LBUTTONUP, end);
             SetKeyboardState(originalKeys);
@@ -2703,7 +2701,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                                  startsLink(ShortcutStyle::Tui, VK_LCONTROL, VK_LSHIFT);
         TerminalTestAccess::output(*window.terminal(), "\x1b[?1000l");
         window.config_.shortcutStyle = ShortcutStyle::Mac;
-        if (!require(linkPresets && window.input_.pressedLink_.empty() && canceled(),
+        if (!require(linkPresets && window.input_.gesture().pressedLink.empty() && canceled(),
                      "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
 
         ShowWindow(hwnd, SW_SHOWNORMAL);

@@ -120,7 +120,7 @@ void Window::layoutPane(Pane& pane, RECT area) {
         const auto columns = std::clamp((width - horizontalTextPadding()) / graphics_.cellWidth(), 1, 1000);
         const auto rows = std::clamp((height - 2 * padding()) / graphics_.cellHeight(), 1, 1000);
         const Pane::Grid grid{columns, rows, graphics_.cellWidth(), graphics_.cellHeight()};
-        if (input_.dividerDrag_ && pane.grid == grid && !pane.terminal->resizeFailed()) return;
+        if (input_.gesture().dividerDrag && pane.grid == grid && !pane.terminal->resizeFailed()) return;
         pane.grid = grid;
         pane.needsSnapshot = true;
         pane.terminal->resize(static_cast<uint16_t>(columns), static_cast<uint16_t>(rows),
