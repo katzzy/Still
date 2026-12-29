@@ -6,6 +6,30 @@
 
 namespace still {
 
+// Only a successful Present ends a run of device failures.
+class GraphicsRecovery {
+public:
+    unsigned failed(uint64_t now) {
+        failures_ = std::min(failures_ + 1, 6u);
+        const unsigned delay = 50u << failures_;
+        retryAt_ = now + delay;
+        return delay;
+    }
+    bool waiting(uint64_t now) const { return now < retryAt_; }
+    bool preferSoftware() const { return failures_ >= 3; }
+    void presented() {
+        failures_ = 0;
+        retryAt_ = 0;
+    }
+#ifdef STILL_WINDOW_TESTS
+    void expire() { retryAt_ = 0; }
+#endif
+
+private:
+    unsigned failures_ = 0;
+    uint64_t retryAt_ = 0;
+};
+
 class FrameScheduler {
 public:
     using Clock = std::chrono::steady_clock;

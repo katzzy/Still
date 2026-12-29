@@ -166,10 +166,8 @@ void Window::scheduleFrameDeadline(UINT delay) {
 
 void Window::graphicsFailure() {
     graphics_.resetDevice();
-    graphicsFailures_ = std::min(graphicsFailures_ + 1, 6);
-    if (graphicsFailures_ >= 3) graphics_.preferSoftware();
-    const UINT delay = 50u << graphicsFailures_;
-    graphicsRetryAt_ = GetTickCount64() + delay;
+    const auto delay = recovery_.failed(GetTickCount64());
+    if (recovery_.preferSoftware()) graphics_.preferSoftware();
     scheduleFrameDeadline(delay);
 }
 
@@ -342,14 +340,14 @@ void Window::paint(HDC dc) {
         const auto previous = SetDCBrushColor(dc, winColor(palette_.panel));
         FillRect(dc, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         SetDCBrushColor(dc, previous);
-        if (graphicsFailures_ >= 3) {
+        if (recovery_.preferSoftware()) {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, winColor(palette_.ink));
             constexpr wchar_t error[] = L"Graphics unavailable. Still Terminal is retrying.";
             TextOutW(dc, scale(14), header() + scale(12), error, ARRAYSIZE(error) - 1);
         }
     };
-    if (GetTickCount64() < graphicsRetryAt_) {
+    if (recovery_.waiting(GetTickCount64())) {
         paintFallback();
         return;
     }
@@ -408,8 +406,7 @@ void Window::paint(HDC dc) {
         paintFallback();
         return;
     }
-    graphicsFailures_ = 0;
-    graphicsRetryAt_ = 0;
+    recovery_.presented();
     scheduleFrameDeadline(scheduler_.delay());
     if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, timing);
 }

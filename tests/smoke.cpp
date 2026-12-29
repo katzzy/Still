@@ -2603,6 +2603,7 @@ int wmain(int argc, wchar_t** argv) {
         if (testMode == L"--components") {
             testInputQueueLeases();
             testGridRequests();
+            testGraphicsRecovery();
             testFrameScheduler();
             testWorkspace();
             testTerminalEvents();

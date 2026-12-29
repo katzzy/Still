@@ -45,7 +45,9 @@ private:
     std::string* kittyReply_ = nullptr;
     bool osc52Write_ = false;
 
+#if defined(STILL_SMOKE_TESTS) || defined(STILL_WINDOW_TESTS)
     friend struct TerminalTestAccess;
+#endif
     struct TrackedCell {
         void operator()(std::remove_pointer_t<GhosttyTrackedGridRef>* pin) const {
             ghostty_tracked_grid_ref_free(pin);

@@ -1,8 +1,23 @@
 #include "workspace.h"
+#include "terminal.h"
 
 #include <algorithm>
 
 namespace still {
+
+Pane* findSessionPane(Pane& pane, UINT_PTR id) {
+    if (pane.terminal) return pane.terminal->id() == id ? &pane : nullptr;
+    if (auto* first = findSessionPane(*pane.first, id)) return first;
+    return findSessionPane(*pane.second, id);
+}
+
+Terminal* findSession(Pane& pane, UINT_PTR id) {
+    const auto* found = findSessionPane(pane, id);
+    return found ? found->terminal.get() : nullptr;
+}
+
+Workspace::Workspace() { tabs_.reserve(SessionLimit); }
+SessionReaper::SessionReaper() { retired_.reserve(SessionLimit); }
 
 void Workspace::add(std::unique_ptr<Pane> root) {
     auto* leaf = root.get();

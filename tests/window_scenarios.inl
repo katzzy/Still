@@ -2790,23 +2790,23 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Search keeps its query when reopened and Close responds to Enter")) return false;
 
         const auto repaint = [&] {
-            window.graphicsRetryAt_ = 0;
+            window.recovery_.expire();
             InvalidateRect(hwnd, nullptr, FALSE);
             UpdateWindow(hwnd);
         };
         window.graphicsReady_ = false;
         GraphicsTestAccess::failInitialize(window.graphics_);
         repaint();
-        if (!require(window.graphicsFailures_ == 1 && window.graphicsRetryAt_ > GetTickCount64(),
+        if (!require(!window.recovery_.preferSoftware() && window.recovery_.waiting(GetTickCount64()),
                      "Graphics initialization failure schedules recovery")) return false;
         GraphicsTestAccess::failBegin(window.graphics_);
         repaint();
         GraphicsTestAccess::failPresent(window.graphics_);
         repaint();
-        if (!require(window.graphicsFailures_ == 3,
+        if (!require(window.recovery_.preferSoftware(),
                      "A successful Begin does not clear earlier failures when Present fails")) return false;
         repaint();
-        if (!require(window.graphicsFailures_ == 0 && window.graphics_.software(),
+        if (!require(!window.recovery_.preferSoftware() && window.graphics_.software(),
                      "Recovery presents through WARP and resets the failure count")) return false;
         if (!require(testScrollRendering(window.graphics_), "WARP scroll reuse and redraw match direct pixels"))
             return false;

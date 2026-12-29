@@ -1,6 +1,6 @@
 #pragma once
 
-#include "terminal.h"
+#include "frame.h"
 
 #include <d2d1_3.h>
 #include <dwrite.h>

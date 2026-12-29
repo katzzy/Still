@@ -1,6 +1,10 @@
 #pragma once
 
 #include "workspace.h"
+#include "config.h"
+#include "png.h"
+#include "snapshot_codec.h"
+#include <array>
 #include "clipboard.h"
 #include "win32_resource.h"
 #include <bitset>
@@ -200,7 +204,7 @@ public:
     struct SnapshotFile {
         HRESULT status;
         std::wstring name;
-        Terminal::PreparedSnapshot restore;
+        SnapshotCodec::PreparedSnapshot restore;
     };
     struct SnapshotWrite {
         HRESULT status;
@@ -243,6 +247,9 @@ private:
 
 class SearchBar {
 public:
+    SearchBar() = default;
+    SearchBar(const SearchBar&) = delete;
+    SearchBar& operator=(const SearchBar&) = delete;
     ~SearchBar() { if (searchFont_) DeleteObject(searchFont_); }
     bool show(HWND owner, bool show, int height);
     void setFont(int height);

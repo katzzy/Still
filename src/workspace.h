@@ -1,7 +1,10 @@
 #pragma once
 
-#include "terminal.h"
+#include "terminal_events.h"
+#include <memory>
 #include <vector>
+
+class Terminal;
 
 namespace still {
 
@@ -29,16 +32,8 @@ struct Tab {
     mutable bool labelDirty = true;
 };
 
-inline Pane* findSessionPane(Pane& pane, UINT_PTR id) {
-    if (pane.terminal) return pane.terminal->id() == id ? &pane : nullptr;
-    if (auto* first = findSessionPane(*pane.first, id)) return first;
-    return findSessionPane(*pane.second, id);
-}
-
-inline Terminal* findSession(Pane& pane, UINT_PTR id) {
-    const auto* found = findSessionPane(pane, id);
-    return found ? found->terminal.get() : nullptr;
-}
+Pane* findSessionPane(Pane& pane, UINT_PTR id);
+Terminal* findSession(Pane& pane, UINT_PTR id);
 
 inline bool hasPendingNotification(const Pane& pane) {
     if (pane.terminal) return pane.notificationPending;
@@ -57,7 +52,7 @@ void visitLeaves(Pane& pane, const Visit& visit) {
 // All topology mutations run on the UI thread, after cancelling gestures.
 class Workspace {
 public:
-    Workspace() { tabs_.reserve(SessionLimit); }
+    Workspace();
     const std::vector<Tab>& tabs() const { return tabs_; }
     size_t active() const { return active_; }
     Pane* focus() const { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
@@ -77,7 +72,7 @@ private:
 
 class SessionReaper {
 public:
-    SessionReaper() { retired_.reserve(SessionLimit); }
+    SessionReaper();
     bool retire(std::unique_ptr<Pane> item);
     bool reap();
     bool delayed() const { return delayed_; }

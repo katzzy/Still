@@ -138,7 +138,9 @@ public:
     bool benchmarkStress() const { return benchmark_.stress(); }
 
 private:
+#if defined(STILL_SMOKE_TESTS) || defined(STILL_WINDOW_TESTS)
     friend struct TerminalTestAccess;
+#endif
     void started() override;
     void receive(const uint8_t* bytes, DWORD count, bool trace) override;
     void endOutput() override;

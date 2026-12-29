@@ -35,6 +35,20 @@ void testInputQueueLeases() {
     require(released, "Stop releases a waiting writer");
 }
 
+void testGraphicsRecovery() {
+    still::GraphicsRecovery recovery;
+    require(recovery.failed(100) == 100 && recovery.waiting(199) && !recovery.waiting(200),
+            "Retry starts at the deadline");
+    require(recovery.failed(200) == 200 && !recovery.preferSoftware() &&
+            recovery.failed(400) == 400 && recovery.preferSoftware(),
+            "Three consecutive failures trigger software rendering");
+    for (unsigned attempt = 0; attempt < 10; ++attempt) recovery.failed(10000);
+    require(recovery.waiting(13199) && !recovery.waiting(13200), "Retry delay caps at 3200 ms");
+    recovery.presented();
+    require(!recovery.waiting(10001) && !recovery.preferSoftware() && recovery.failed(10002) == 100,
+            "Successful presentation clears the deadline and backoff");
+}
+
 void testFrameScheduler() {
     using still::FrameScheduler;
     FrameScheduler timing;

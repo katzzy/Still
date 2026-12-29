@@ -1,5 +1,6 @@
 #pragma once
 
+#include "terminal.h"
 #include "clipboard.h"
 #include "window_controllers.h"
 #include "frame_scheduler.h"
@@ -271,12 +272,11 @@ private:
     ChromePalette palette_;
     bool animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
-    ULONGLONG graphicsRetryAt_ = 0;
+    GraphicsRecovery recovery_;
     WindowClipboardController clipboard_;
     bool closeReviewActive_ = false;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
-    int graphicsFailures_ = 0;
     std::unique_ptr<PopupMenu> popup_;
     std::weak_ptr<const RasterImage> menuImage_;
     int benchmarkFrame_ = -1;
