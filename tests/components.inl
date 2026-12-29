@@ -97,12 +97,27 @@ void testWorkspace() {
             "Removing a preceding tab keeps the moved tab active");
     workspace.focusPane(workspace.tabs().front().focus);
     require(workspace.focus() == original, "Focus cannot cross tab boundaries");
+    const auto& tab = workspace.tabs()[workspace.active()];
+    TerminalTestAccess::output(*original->terminal, "\x1b]2;Original\x07\x1b]9;4;2;25\x07");
+    require(tab.label() == L"Original" && !tab.labelDirty(), "Reading the tab title fills its cache");
     workspace.split(std::make_unique<still::Pane>(), pane(4), true);
+    TerminalTestAccess::output(*workspace.focus()->terminal, "\x1b]2;Split\x07\x1b]9;4;1;70\x07");
+    require(tab.labelDirty() && tab.label() == L"Split", "A split invalidates the cached title");
+    require(workspace.refreshProgress(workspace.active()) && tab.progress.state == TerminalProgress::Error &&
+            !workspace.refreshProgress(workspace.active()), "An error in another pane outranks focused progress");
+    workspace.focusPane(tab.root->first.get());
+    require(tab.label() == L"Original", "Changing focus refreshes the title without a window");
+    workspace.focusPane(tab.root->second.get());
     workspace.split(std::make_unique<still::Pane>(), pane(5), false);
     require(workspace.removeFocusedPane()->terminal->id() == 5 && workspace.focus()->terminal->id() == 4,
             "Closing a nested split promotes its sibling");
     workspace.removeFocusedPane();
     require(workspace.focus()->terminal->id() == 2, "Unsplit restores the original terminal");
+    workspace.focus()->notificationPending = true;
+    workspace.focus()->needsSnapshot = false;
+    workspace.replaceFocusedSession(pane(6)->terminal);
+    require(tab.labelDirty() && workspace.focus()->needsSnapshot && !workspace.focus()->notificationPending &&
+            workspace.focus()->terminal->id() == 6, "A replacement session discards stale pane state");
     workspace.removeTab(1);
     workspace.removeTab(0);
     require(workspace.tabs().empty() && !workspace.focus() && !workspace.active(),

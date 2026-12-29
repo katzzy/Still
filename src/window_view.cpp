@@ -171,27 +171,6 @@ void Window::graphicsFailure() {
     scheduleFrameDeadline(delay);
 }
 
-const std::wstring& Window::tabLabel(const Tab& tab) const {
-    if (!tab.labelDirty) return tab.label;
-    bool encoding = false;
-    visitLeaves(*tab.root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
-    if (encoding) return tab.label;
-    auto* source = tab.focus->terminal.get();
-    auto summary = source->programSummary();
-    visitLeaves(*tab.root, [&](Pane& pane) {
-        if (pane.terminal.get() == tab.focus->terminal.get()) return;
-        auto candidate = pane.terminal->programSummary();
-        if (candidate.priority > summary.priority) {
-            source = pane.terminal.get();
-            summary = std::move(candidate);
-        }
-    });
-    auto title = source->title();
-    tab.labelDirty = false;
-    tab.label = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
-    return tab.label;
-}
-
 void Window::compositeHeader(int width) {
     // Interactive and animated states never overwrite the stationary header.
     if (sizingWindow_ || input_.captionHot() >= 0 || input_.captionPressed() >= 0 ||
@@ -262,9 +241,9 @@ void Window::paintHeader(int width) {
                             static_cast<float>(scale(3)), palette_.highContrast ? tabText : palette.ink);
             rect.left += scale(10);
         }
-        graphics_.label(tabLabel(tab), rect, tabText);
+        graphics_.label(tab.label(), rect, tabText);
         // An encoding session can temporarily supply its previous label.
-        if (tab.labelDirty) headerDirty_ = true;
+        if (tab.labelDirty()) headerDirty_ = true;
         paintTabProgress(geometry.hit, tab.progress, now);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             const bool closeHovered = PtInRect(&geometry.close, input_.hover()) != FALSE;
@@ -458,7 +437,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Tab;
         item.id = tab.id;
-        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tabLabel(tab);
+        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.label();
         item.status = progressStatus(tab.progress);
         if (hasPendingNotification(*tab.root)) item.name += L", attention requested";
         item.selected = index == workspace_.active();

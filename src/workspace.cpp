@@ -16,12 +16,66 @@ Terminal* findSession(Pane& pane, UINT_PTR id) {
     return found ? found->terminal.get() : nullptr;
 }
 
+const std::wstring& Tab::label() const {
+    if (!labelDirty_) return label_;
+    bool encoding = false;
+    visitLeaves(*root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
+    if (encoding) return label_;
+    auto* source = focus->terminal.get();
+    auto summary = source->programSummary();
+    visitLeaves(*root, [&](Pane& pane) {
+        if (pane.terminal.get() == focus->terminal.get()) return;
+        auto candidate = pane.terminal->programSummary();
+        if (candidate.priority > summary.priority) {
+            source = pane.terminal.get();
+            summary = std::move(candidate);
+        }
+    });
+    auto title = source->title();
+    label_ = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
+    labelDirty_ = false;
+    return label_;
+}
+
+bool Workspace::refreshProgress(size_t index) {
+    const auto priority = [](TerminalProgress::State state) {
+        switch (state) {
+        case TerminalProgress::Error: return 4;
+        case TerminalProgress::Paused: return 3;
+        case TerminalProgress::Normal: return 2;
+        case TerminalProgress::Indeterminate: return 1;
+        case TerminalProgress::None: return 0;
+        }
+        return 0;
+    };
+    auto& tab = tabs_[index];
+    auto next = tab.focus->terminal->progress();
+    visitLeaves(*tab.root, [&](const Pane& pane) {
+        const auto candidate = pane.terminal->progress();
+        if (priority(candidate.state) > priority(next.state)) next = candidate;
+    });
+    if (tab.progress == next) return false;
+    tab.progress = next;
+    return true;
+}
+
+void Workspace::replaceFocusedSession(std::shared_ptr<Terminal> replacement) {
+    auto* pane = focus();
+    if (!pane || !replacement) return;
+    pane->terminal = std::move(replacement);
+    pane->notificationPending = false;
+    pane->grid = {};
+    pane->needsSnapshot = true;
+    pane->snapshotHover.reset();
+    tabs_[active_].invalidateLabel();
+}
+
 Workspace::Workspace() { tabs_.reserve(SessionLimit); }
 SessionReaper::SessionReaper() { retired_.reserve(SessionLimit); }
 
 void Workspace::add(std::unique_ptr<Pane> root) {
-    auto* leaf = root.get();
-    tabs_.push_back({std::move(root), leaf, leaf->terminal->id()});
+    const auto id = root->terminal->id();
+    tabs_.emplace_back(std::move(root), id);
     active_ = tabs_.size() - 1;
 }
 
@@ -51,7 +105,10 @@ void Workspace::focusPane(Pane* pane) {
     if (tabs_.empty() || !pane) return;
     auto& tab = tabs_[active_];
     visitLeaves(*tab.root, [&](Pane& leaf) {
-        if (&leaf == pane) tab.focus = pane;
+        if (&leaf == pane && tab.focus != pane) {
+            tab.focus = pane;
+            tab.invalidateLabel();
+        }
     });
 }
 
@@ -65,6 +122,7 @@ void Workspace::split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second,
     leaf->stacked = stacked;
     leaf->ratio = 0.5;
     tabs_[active_].focus = leaf->second.get();
+    tabs_[active_].invalidateLabel();
 }
 
 std::unique_ptr<Pane> Workspace::removeFocusedPane() {
@@ -82,6 +140,7 @@ std::unique_ptr<Pane> Workspace::removeFocusedPane() {
             auto* replacement = node.get();
             while (!replacement->terminal) replacement = replacement->first.get();
             tab.focus = replacement;
+            tab.invalidateLabel();
             return true;
         }
         return visit(visit, node->first) || visit(visit, node->second);

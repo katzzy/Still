@@ -219,7 +219,6 @@ private:
     HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
-    const std::wstring& tabLabel(const Tab& tab) const;
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();

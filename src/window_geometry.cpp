@@ -162,7 +162,7 @@ void Window::layoutChrome(int width) {
     headerDirty_ = true;
     int labelWidth = 0;
     if (workspace_.tabs().size() == 1) {
-        const auto& title = tabLabel(workspace_.tabs()[workspace_.active()]);
+        const auto& title = workspace_.tabs()[workspace_.active()].label();
         labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
     }
     chrome_ = layoutHeader(width, dpi_, workspace_.tabs().size(), workspace_.active(), chrome_.offset, labelWidth);

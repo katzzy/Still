@@ -30,8 +30,6 @@ void Window::beginSessionSwitch() {
     resetSearch();
     releaseKeys();
     if (terminal()) terminal()->focus(false);
-    // Splitting, closing or replacing the focused pane can change the title before layoutChrome.
-    if (!workspace_.tabs().empty()) workspace_.tabs()[workspace_.active()].labelDirty = true;
 }
 
 void Window::finishSessionSwitch() {
@@ -50,24 +48,7 @@ void Window::finishSessionSwitch() {
 }
 
 void Window::updateTabProgress(size_t index) {
-    const auto priority = [](TerminalProgress::State state) {
-        switch (state) {
-        case TerminalProgress::Error: return 4;
-        case TerminalProgress::Paused: return 3;
-        case TerminalProgress::Normal: return 2;
-        case TerminalProgress::Indeterminate: return 1;
-        case TerminalProgress::None: return 0;
-        }
-        return 0;
-    };
-    auto& tab = workspace_.tabs()[index];
-    auto next = tab.focus->terminal->progress();
-    visitLeaves(*tab.root, [&](const Pane& pane) {
-        const auto candidate = pane.terminal->progress();
-        if (priority(candidate.state) > priority(next.state)) next = candidate;
-    });
-    if (tab.progress != next) {
-        workspace_.setProgress(index, next);
+    if (workspace_.refreshProgress(index)) {
         headerDirty_ = true;
         redraw(Refresh::ChangedPanes);
     }
@@ -232,8 +213,7 @@ void Window::retry(std::wstring directory) {
     if (directory.empty()) directory = selected->terminal->retryDirectory();
     auto replacement = newTerminal(std::move(directory), selected->terminal->shell(), selected->terminal->profile());
     beginSessionSwitch();
-    selected->terminal = std::move(replacement);
-    selected->notificationPending = false;
+    workspace_.replaceFocusedSession(std::move(replacement));
     layout();
     selected->terminal->start();
     finishSessionSwitch();

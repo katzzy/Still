@@ -849,7 +849,7 @@ void Window::advanceTerminalSnapshots() {
     for (auto& tab : workspace_.tabs())
         visitLeaves(*tab.root, [&](Pane& pane) {
             if (pane.terminal->snapshotLoading()) {
-                tab.labelDirty = true;
+                tab.invalidateLabel();
                 loading.push_back(pane.terminal.get());
             }
         });
@@ -1540,7 +1540,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             const bool statusChanged = updated->takeProgramStatusChange();
             const bool titleChanged = updated->takeTitleChange();
             if (statusChanged || titleChanged || updated->finished()) {
-                workspace_.tabs()[i].labelDirty = true;
+                workspace_.tabs()[i].invalidateLabel();
                 headerDirty_ = true;
                 RECT client{};
                 if (workspace_.tabs().size() == 1 && !IsIconic(window_) &&

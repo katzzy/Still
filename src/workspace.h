@@ -2,6 +2,7 @@
 
 #include "terminal_events.h"
 #include <memory>
+#include <utility>
 #include <vector>
 
 class Terminal;
@@ -24,12 +25,20 @@ struct Pane {
 };
 
 struct Tab {
+    Tab(std::unique_ptr<Pane> pane, UINT_PTR session)
+        : root(std::move(pane)), focus(root.get()), id(session) {}
+    const std::wstring& label() const;
+    bool labelDirty() const { return labelDirty_; }
+    void invalidateLabel() const { labelDirty_ = true; }
+
     std::unique_ptr<Pane> root;
     Pane* focus = nullptr;
     UINT_PTR id = 0;
     TerminalProgress progress;
-    mutable std::wstring label;
-    mutable bool labelDirty = true;
+
+private:
+    mutable std::wstring label_;
+    mutable bool labelDirty_ = true;
 };
 
 Pane* findSessionPane(Pane& pane, UINT_PTR id);
@@ -63,7 +72,8 @@ public:
     void split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked);
     std::unique_ptr<Pane> removeFocusedPane();
     void focusPane(Pane* pane);
-    void setProgress(size_t index, TerminalProgress value) { tabs_[index].progress = value; }
+    void replaceFocusedSession(std::shared_ptr<Terminal> replacement);
+    bool refreshProgress(size_t index);
 
 private:
     std::vector<Tab> tabs_;
