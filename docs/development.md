@@ -36,6 +36,7 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 
 | Area | CTest entries |
 | --- | --- |
+| Queue, workspace, frame timing, clipboard policy and terminal events | `components` |
 | Shells, launch profiles, and prompt integration | `git-bash-integration`, `cli-profiles`, `shell-integration` |
 | Configuration parsing and reload | `config-fuzz`, `settings-reload` |
 | Clipboard and window interaction | `clipboard-paste`, `window-regressions` |
@@ -174,8 +175,9 @@ Still is a native Windows x64 application written in C++20. Win32 handles window
 
 | Area | Start here |
 | --- | --- |
-| Windows, layout, input, and session UI | [window.cpp](../src/window.cpp) and the `src/window_*.cpp` modules |
-| Terminal state and ConPTY session workers | [terminal.cpp](../src/terminal.cpp) and [terminal_session.cpp](../src/terminal_session.cpp) |
+| Window messages and UI state | [window.cpp](../src/window.cpp), [workspace.h](../src/workspace.h), [window_controllers.h](../src/window_controllers.h) and [frame_scheduler.h](../src/frame_scheduler.h) |
+| Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal_session.cpp), [session_runtime.cpp](../src/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
+| VT state and frame publication | [terminal_core.h](../src/terminal_core.h), [terminal_frame.h](../src/terminal_frame.h) and [state ownership](ownership.md) |
 | Rendering and glyphs | [graphics.cpp](../src/graphics.cpp) and [text_atlas.cpp](../src/text_atlas.cpp) |
 | Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/theme.cpp), [window_chrome.cpp](../src/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
 | Configuration and settings UI | [config.cpp](../src/config.cpp), [config_document.cpp](../src/config_document.cpp), and [window_settings.cpp](../src/window_settings.cpp) |
