@@ -1780,16 +1780,6 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "A failed final session notification wakes the UI independently of queued messages")) return false;
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         KillTimer(hwnd, FrameTimer);
-        FrameScheduler timing;
-        using Action = FrameScheduler::Action;
-        const auto start = FrameScheduler::Clock::time_point{};
-        if (!require(timing.output(1000, false) == Action::Redraw &&
-                     timing.output(1010, false) == Action::ArmTimer &&
-                     timing.arm(1010, start, true, false, false) &&
-                     timing.output(1011, false) == Action::Defer &&
-                     timing.output(1012, true) == Action::Redraw && timing.pending() &&
-                     timing.target(start + std::chrono::seconds(1)) == start + std::chrono::milliseconds(7),
-                     "Interactive echo preserves the pending frame deadline")) return false;
         window.scheduler_.reset();
         ValidateRect(hwnd, nullptr);
         Window::dispatchPendingSessionUpdates();

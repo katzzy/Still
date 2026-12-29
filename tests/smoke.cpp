@@ -1,6 +1,8 @@
 #include <winsock2.h>
 
 #include "terminal.h"
+#include "workspace.h"
+#include "frame_scheduler.h"
 #include "terminal_graphics.h"
 #include "inline_media.h"
 #include "terminal_graphics_util.h"
@@ -2326,26 +2328,7 @@ void testSessionRecovery(HWND window, const Config& config, const std::filesyste
             "Malformed image is rejected before launching a Windows process");
 }
 
-void testInputQueueLeases() {
-    InputQueue queue;
-    using Priority = InputQueue::Priority;
-    require(queue.enqueue(std::string(InputQueue::Capacity, 'x'), Priority::Bulk) == PasteResult::Queued,
-            "Fill the queue without a terminal");
-    {
-        auto lease = queue.waitNext();
-        require(lease && queue.enqueue("x", Priority::Bulk) == PasteResult::QueueFull,
-                "An in-flight write retains the paste budget");
-        require(queue.enqueue("interrupt", Priority::Interrupt) == PasteResult::Queued && lease.interrupted(),
-                "Interrupt cancels the active paste");
-    }
-    require(queue.pendingBytes() == 9, "Releasing a write preserves newly queued bytes");
-    queue.stop();
-    require(!queue.waitNext() && !queue.pendingBytes(), "Stopping discards pending writes");
-    InputQueue waiting;
-    std::thread writer([&] { require(!waiting.waitNext(), "Stop releases a waiting writer"); });
-    waiting.stop();
-    writer.join();
-}
+#include "components.inl"
 
 void testInputQueueCapacity(HWND window, const Config& config) {
     Terminal buffered(window, 2, config, config.directory);
@@ -2618,6 +2601,14 @@ int wmain(int argc, wchar_t** argv) {
     try {
         require(still::checkVt(), "Verified libghostty-vt features");
         const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+        if (testMode == L"--components") {
+            testInputQueueLeases();
+            testFrameScheduler();
+            testWorkspace();
+            testTerminalEvents();
+            testClipboardProtocol();
+            return 0;
+        }
         if (testMode == L"--codex-interaction" && environment(L"STILL_TEST_CODEX").empty()) {
             std::cout << "Set STILL_TEST_CODEX to the native Codex CLI executable to run interaction checks.\n";
             return 77;
@@ -2788,7 +2779,6 @@ int wmain(int argc, wchar_t** argv) {
         testTerminalClipboardAndTitle(window, config);
         testTerminalProtocols(window, config);
         testSessionRecovery(window, config, scratch, invalidImage);
-        testInputQueueLeases();
         testInputQueueCapacity(window, config);
         testSessionOutputFailure(window, config, shellRc);
         testGitBashSession(window, config, scratch, shellRc, gridReport);
