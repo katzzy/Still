@@ -2278,13 +2278,25 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     window.headerDirty_ = true;
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintHeader(client.right);
-                    const auto expected = GraphicsTestAccess::readFrame(window.graphics_);
-                    for (int i = 0; i < 2; ++i) {
-                        if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
-                        window.compositeHeader(client.right);
-                        if (expected.empty() || expected != GraphicsTestAccess::readFrame(window.graphics_)) return false;
-                    }
-                    return true;
+                    const auto direct = GraphicsTestAccess::readFrame(window.graphics_);
+                    if (direct.empty() || !window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.compositeHeader(client.right);
+                    const auto cached = GraphicsTestAccess::readFrame(window.graphics_);
+                    // Direct2D can round antialiased edges differently on the two render targets.
+                    const auto sameColor = [](uint32_t a, uint32_t b) {
+                        if (a == b) return true;
+                        if ((a >> 24) != (b >> 24)) return false;
+                        for (int shift : {0, 8, 16}) {
+                            const int delta = int((a >> shift) & 255) - int((b >> shift) & 255);
+                            if (std::abs(delta) > 1) return false;
+                        }
+                        return true;
+                    };
+                    if (!std::ranges::equal(direct, cached, sameColor)) return false;
+                    // Reusing the same bitmap must be bit-exact.
+                    if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.compositeHeader(client.right);
+                    return cached == GraphicsTestAccess::readFrame(window.graphics_);
                 };
                 const bool ok = draw(false, false) && draw(true, false) && draw(true, true) &&
                                 cachedHeader(false) && cachedHeader(true);
