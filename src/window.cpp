@@ -98,9 +98,9 @@ struct TerminalTestAccess {
     }
     static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.runtime_.shutdownDelay_ = delay; }
     static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
-    static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.outputNotificationDeferred_; }
+    static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.updates_.deferred(); }
     static void setOutputTime(Terminal& terminal, std::chrono::steady_clock::time_point time) {
-        terminal.lastOutputTime_ = time;
+        terminal.updates_.setOutputTime(time);
     }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width, uint32_t height) {
         return terminal.resizeGrid({columns, rows, width, height});

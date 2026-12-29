@@ -14,12 +14,10 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <deque>
 #include <memory>
 #include <mutex>
 #include <span>
-#include <thread>
 #include <utility>
 
 inline constexpr UINT SessionUpdate = WM_APP + 1;
@@ -88,15 +86,10 @@ public:
     std::optional<Download> takeDownload();
     void notifyPendingDownload();
     static bool hasCapacity();
-    void setVisible(bool visible) {
-        visible_ = visible;
-        if (!visible) deferOutputNotification(false);
-    }
-    void deferOutputNotification(bool defer) { outputNotificationDeferred_ = defer; }
-    std::chrono::steady_clock::time_point lastOutputTime() const {
-        return lastOutputTime_.load(std::memory_order_relaxed);
-    }
-    bool takeInteractiveOutput() { return interactiveOutputReady_.exchange(false); }
+    void setVisible(bool visible) { updates_.setVisible(visible); }
+    void deferOutputNotification(bool defer) { updates_.deferOutputNotification(defer); }
+    auto lastOutputTime() const { return updates_.lastOutputTime(); }
+    bool takeInteractiveOutput() { return updates_.takeInteractiveOutput(); }
     void acknowledge() { updates_.acknowledge(); }
     bool needsUpdateDispatch() const { return updates_.pending(); }
     static HANDLE updateFallbackEvent() noexcept;
@@ -142,7 +135,7 @@ public:
     std::optional<std::wstring> find(std::wstring_view text, bool backward);
     std::optional<std::wstring> advanceSearch();
     bool valid() const { return ready_; }
-    bool benchmarkStress() const { return benchmarkStress_; }
+    bool benchmarkStress() const { return benchmark_.stress(); }
 
 private:
     friend struct TerminalTestAccess;
@@ -167,7 +160,6 @@ private:
     void followInput(PasteResult result, bool interactive = false);
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery) override;
-    std::optional<unsigned> reportReady(std::string_view bytes, bool trace);
     void consumeOutput(const uint8_t* bytes, size_t size);
     void requestClipboardRead() override;
     void sendClipboardRead(std::wstring_view text);
@@ -178,9 +170,7 @@ private:
     void clearScreenLocked() override;
     using Size = TerminalSize;
     bool resizeGrid(Size size) override;
-    void updateSize(COORD& size, HPCON console);
     void wakeScrollbackCompressionLocked();
-    void releaseScrollbackReservation();
 
     HWND window_;
     UINT_PTR id_;
@@ -189,18 +179,16 @@ private:
     TerminalPalette terminalColors_;
     bool themeRedraw_ = false;
     std::optional<std::wstring> executable_;
-    size_t extraScrollback_ = 0;
     std::wstring initialDirectory_;
     Shell shell_;
     std::optional<LaunchProfile> profile_;
     std::wstring status_;
-    // Protects the live VT, sizing and session metadata shared with the workers.
-    // When both VT and render state are needed, acquire core_.mutex() before frames_.lock().
     std::atomic_bool encodingSnapshot_{false};
     std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
     InputQueue inputQueue_;
     SessionRuntime runtime_;
+    // The restore allocator must outlive the VT. Acquire core_.mutex() before frames_.lock().
     SnapshotCodec snapshots_;
     TerminalCore core_;
     TerminalFrameBuilder frames_;
@@ -220,11 +208,6 @@ private:
     UpdateDispatcher updates_;
     std::atomic<ULONGLONG> inputWarningUntil_{0}, replyWarningUntil_{0};
     inline static std::atomic_uint instances_{0};
-    ULONGLONG nextBackgroundUpdate_ = 0;
-    std::atomic_bool visible_{true}, outputNotificationDeferred_{false};
-    std::atomic<std::chrono::steady_clock::time_point> lastOutputTime_{};
-    std::atomic<ULONGLONG> interactiveOutputUntil_{0};
-    std::atomic_bool interactiveOutputReady_{false};
     TerminalNotifications notices_;
     bool bellEnabled_ = true;
     ClipboardProtocol clipboard_;
@@ -237,7 +220,5 @@ private:
     bool failFinalNotification_ = std::exchange(failNextTerminalFinalNotification_, false);
 #endif
     std::atomic<RecoveryAction> recovery_{RecoveryAction::Restart};
-    bool readyReported_ = false, stressStarted_ = false, stressFinished_ = false;
-    std::atomic_bool benchmarkStress_{false};
-    std::string benchmarkTail_;
+    SessionBenchmark benchmark_;
 };

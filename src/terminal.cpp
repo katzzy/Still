@@ -20,9 +20,6 @@ using still::rgb;
 using still::view;
 
 constexpr size_t InputCapacity = InputQueue::Capacity;
-constexpr size_t MinimumScrollback = 1024 * 1024;
-constexpr size_t ExtraScrollbackBudget = (512 - 32) * MinimumScrollback;
-std::atomic_size_t extraScrollbackUsed{0};
 
 GhosttyString vtString(std::string_view value) {
     return {reinterpret_cast<const uint8_t*>(value.data()), value.size()};
@@ -220,15 +217,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     }
     ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_TITLE_REPORT, &config.titleReport);
     applyTerminalColors(config, true);
-    auto available = extraScrollbackUsed.load();
-    const auto requested = std::max(config.scrollback, MinimumScrollback) - MinimumScrollback;
-    do {
-        extraScrollback_ = std::min(requested, ExtraScrollbackBudget - available);
-    } while (!extraScrollbackUsed.compare_exchange_weak(available, available + extraScrollback_));
-    const auto scrollback = MinimumScrollback + extraScrollback_;
-    ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
-    if (config.scrollbackLines)
-        ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &config.scrollbackLines);
+    core_.configureScrollback(config);
     const bool defaultCursorBlink = true;
     ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_DEFAULT_CURSOR_BLINK, &defaultCursorBlink);
     const GhosttyTerminalModeConfig initialCursorBlink{GHOSTTY_MODE_CURSOR_BLINKING, true};
@@ -324,14 +313,12 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
             diagnoseException(DiagnosticOperation::WriteInput, self.id_);
             return;
         }
-        {
-            if (self.send(view({bytes, size}), InputPriority::Reply) == PasteResult::QueueFull &&
-                self.replyWarningUntil_ <= GetTickCount64()) {
-                self.replyWarningUntil_ = GetTickCount64() + 3000;
-                diagnose(DiagnosticOperation::WriteInput, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_QUOTA, self.id_,
-                         L"A terminal protocol reply could not be queued.");
-                self.notify();
-            }
+        if (self.send(view({bytes, size}), InputPriority::Reply) == PasteResult::QueueFull &&
+            self.replyWarningUntil_ <= GetTickCount64()) {
+            self.replyWarningUntil_ = GetTickCount64() + 3000;
+            diagnose(DiagnosticOperation::WriteInput, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_QUOTA, self.id_,
+                     L"A terminal protocol reply could not be queued.");
+            self.notify();
         }
     };
     ghostty_terminal_set(core_.vt(), GHOSTTY_TERMINAL_OPT_WRITE_PTY, reinterpret_cast<const void*>(write));
@@ -448,12 +435,7 @@ Terminal::~Terminal() {
     frames_.release();
     snapshots_.stopDecoding();
     core_.close();
-    releaseScrollbackReservation();
     --instances_;
-}
-
-void Terminal::releaseScrollbackReservation() {
-    if (const auto reservation = std::exchange(extraScrollback_, 0)) extraScrollbackUsed -= reservation;
 }
 
 std::optional<Terminal::ClipboardWrite> Terminal::takeClipboardWrite() {
@@ -591,48 +573,6 @@ const wchar_t* Terminal::warning() const {
     if (replyWarningUntil_ > GetTickCount64()) return L"Input queue full. A terminal reply was rejected.";
     if (inputWarningUntil_ > GetTickCount64()) return L"Input queue full. Some input was rejected.";
     return nullptr;
-}
-
-std::optional<unsigned> Terminal::reportReady(std::string_view bytes, bool trace) {
-    if (!benchmarkEnabled() || stressFinished_) return {};
-    constexpr std::string_view ready = "STILL:[READY]";
-    constexpr std::string_view start = "STILL:[STRESS-BEGIN]";
-    constexpr std::string_view end = "STILL:[STRESS-END]";
-    const auto retained = benchmarkTail_.size();
-    benchmarkTail_.append(bytes);
-    if (!readyReported_ && benchmarkTail_.find(ready) != std::string::npos) {
-        readyReported_ = true;
-        benchmarkEvent(L"shell-ready");
-    }
-    if (!stressStarted_ && benchmarkTail_.find(start) != std::string::npos) {
-        stressStarted_ = true;
-        benchmarkStress_ = true;
-        benchmarkEvent(L"stress-begin");
-    }
-    if (stressStarted_ && benchmarkTail_.find(end) != std::string::npos) {
-        stressFinished_ = true;
-        benchmarkStress_ = false;
-        benchmarkEvent(L"stress-end");
-    }
-    std::optional<unsigned> update;
-    if (trace && benchmarkStress_) {
-        constexpr std::string_view prefix = "STILL-FRAME-";
-        constexpr size_t digits = 4;
-        constexpr size_t overlap = prefix.size() + digits - 1;
-        const auto first = retained > overlap ? retained - overlap : 0;
-        const auto marker = benchmarkTail_.find(prefix, first);
-        if (marker != std::string::npos && marker + prefix.size() + digits <= benchmarkTail_.size()) {
-            const auto code = std::string_view(benchmarkTail_).substr(marker + prefix.size(), digits);
-            if (std::all_of(code.begin(), code.end(), [](char c) { return c >= '0' && c <= '9'; })) {
-                unsigned index = 0;
-                for (char c : code) index = index * 10 + static_cast<unsigned>(c - '0');
-                update = index;
-            }
-        }
-    }
-    if (benchmarkTail_.size() > start.size())
-        benchmarkTail_.erase(0, benchmarkTail_.size() - start.size());
-    return update;
 }
 
 void Terminal::consumeOutput(const uint8_t* bytes, size_t size) {
@@ -776,8 +716,7 @@ PasteResult Terminal::commitText(std::string_view text) {
 
 void Terminal::followInput(PasteResult result, bool interactive) {
     if (result != PasteResult::Queued) return;
-    constexpr ULONGLONG interactiveOutputWindowMs = 32;
-    if (interactive) interactiveOutputUntil_ = GetTickCount64() + interactiveOutputWindowMs;
+    if (interactive) updates_.prioritizeEcho();
     if (config_.scrollOnInput) {
         GhosttyTerminalScrollViewport bottom{};
         bottom.tag = GHOSTTY_TERMINAL_SCROLL_VIEWPORT_BOTTOM;

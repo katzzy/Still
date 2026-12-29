@@ -2,6 +2,8 @@
 
 #include <ghostty/vt.h>
 #include <atomic>
+#include <windows.h>
+#include <chrono>
 #include <deque>
 #include <mutex>
 #include <optional>
@@ -67,6 +69,35 @@ private:
 
 class UpdateDispatcher {
 public:
+    void setVisible(bool visible) {
+        visible_ = visible;
+        if (!visible) deferOutputNotification(false);
+    }
+    void deferOutputNotification(bool defer) { outputNotificationDeferred_ = defer; }
+    std::chrono::steady_clock::time_point lastOutputTime() const {
+        return lastOutputTime_.load(std::memory_order_relaxed);
+    }
+    bool takeInteractiveOutput() { return interactiveOutputReady_.exchange(false); }
+    void prioritizeEcho() { interactiveOutputUntil_ = GetTickCount64() + 32; }
+    bool onOutput() {
+        // Scheduling hint only. The terminal mutex still protects the snapshot.
+        lastOutputTime_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
+        const auto now = GetTickCount64();
+        // Give only the first output batch after recent keyboard input priority.
+        auto interactiveUntil = interactiveOutputUntil_.load(std::memory_order_relaxed);
+        const bool interactive = interactiveUntil &&
+            interactiveOutputUntil_.compare_exchange_strong(interactiveUntil, 0) && now < interactiveUntil;
+        if (interactive) interactiveOutputReady_ = true;
+        if (interactive || (!outputNotificationDeferred_ && (visible_ || now >= nextBackgroundUpdate_))) {
+            nextBackgroundUpdate_ = now + 250;
+            return true;
+        }
+        return false;
+    }
+#ifdef STILL_WINDOW_TESTS
+    bool deferred() const { return outputNotificationDeferred_; }
+    void setOutputTime(std::chrono::steady_clock::time_point time) { lastOutputTime_ = time; }
+#endif
     bool begin() {
         auto idle = Notification::Idle;
         return notification_.compare_exchange_strong(idle, Notification::Posted);
@@ -76,6 +107,11 @@ public:
     bool pending() const { return notification_ == Notification::Fallback; }
 
 private:
+    ULONGLONG nextBackgroundUpdate_ = 0;
+    std::atomic_bool visible_{true}, outputNotificationDeferred_{false};
+    std::atomic<std::chrono::steady_clock::time_point> lastOutputTime_{};
+    std::atomic<ULONGLONG> interactiveOutputUntil_{0};
+    std::atomic_bool interactiveOutputReady_{false};
     enum class Notification { Idle, Posted, Fallback };
     std::atomic<Notification> notification_{Notification::Idle};
 };

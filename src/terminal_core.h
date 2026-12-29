@@ -30,12 +30,18 @@ public:
     bool startSearch(std::string query, bool backward);
     std::optional<std::wstring> advanceSearch();
 
+    void configureScrollback(const SessionConfig& config);
+#ifdef STILL_SMOKE_TESTS
+    size_t reservedScrollback() const { return extraScrollback_; }
+#endif
     bool scheduleCompression();
     void startCompression(bool enabled) { compressionScheduled_ = enabled; }
     bool compressionScheduled() const { return compressionScheduled_; }
     void compress();
 
 private:
+    void releaseScrollbackReservation();
+    size_t extraScrollback_ = 0;
     TerminalMutex mutex_;
     GhosttyTerminal vt_{};
     TerminalSize size_;

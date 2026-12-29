@@ -260,7 +260,6 @@ bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
     if (!restore || !ready_ || readOnly() || runtime_.launched()) return false;
     std::lock_guard lock(core_.mutex());
     core_.replace(restore->candidate.release(), restore->size);
-    releaseScrollbackReservation();
     desiredSize_ = restore->size;
     snapshots_.adopt(std::move(restore), std::move(name));
     {

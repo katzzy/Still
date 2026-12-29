@@ -1,6 +1,15 @@
 #include "terminal_core.h"
 #include "terminal_graphics.h"
 
+#include <algorithm>
+#include <utility>
+
+namespace {
+constexpr size_t MinimumScrollback = 1024 * 1024;
+constexpr size_t ExtraScrollbackBudget = (512 - 32) * MinimumScrollback;
+std::atomic_size_t extraScrollbackUsed{0};
+}
+
 TerminalCore::TerminalCore() = default;
 
 TerminalCore::~TerminalCore() { close(); }
@@ -11,6 +20,7 @@ void TerminalCore::close() {
     search_.clear();
     graphics_.reset();
     if (vt_) ghostty_terminal_free(std::exchange(vt_, nullptr));
+    releaseScrollbackReservation();
 }
 
 bool TerminalCore::initialize(GraphicsEvents& events, UINT_PTR id, const std::atomic_bool& stopping,
@@ -25,6 +35,7 @@ void TerminalCore::replace(GhosttyTerminal candidate, TerminalSize size) {
     selection_.detach(vt_);
     search_.clear();
     ghostty_terminal_free(vt_);
+    releaseScrollbackReservation();
     vt_ = candidate;
     size_ = size;
     ++generation_;
@@ -58,6 +69,23 @@ bool TerminalCore::startSearch(std::string query, bool backward) {
 
 std::optional<std::wstring> TerminalCore::advanceSearch() {
     return search_.advance(vt_, mutex_, selection_);
+}
+
+void TerminalCore::configureScrollback(const SessionConfig& config) {
+    releaseScrollbackReservation();
+    auto available = extraScrollbackUsed.load();
+    const auto requested = std::max(config.scrollback, MinimumScrollback) - MinimumScrollback;
+    do {
+        extraScrollback_ = std::min(requested, ExtraScrollbackBudget - available);
+    } while (!extraScrollbackUsed.compare_exchange_weak(available, available + extraScrollback_));
+    const auto scrollback = MinimumScrollback + extraScrollback_;
+    ghostty_terminal_set(vt_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_BYTES, &scrollback);
+    if (config.scrollbackLines)
+        ghostty_terminal_set(vt_, GHOSTTY_TERMINAL_OPT_SCROLLBACK_MAX_LINES, &config.scrollbackLines);
+}
+
+void TerminalCore::releaseScrollbackReservation() {
+    if (const auto reservation = std::exchange(extraScrollback_, 0)) extraScrollbackUsed -= reservation;
 }
 
 bool TerminalCore::scheduleCompression() {

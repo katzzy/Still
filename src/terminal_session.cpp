@@ -42,7 +42,7 @@ std::pair<TerminalSize, uint64_t> Terminal::requestedGrid() {
 
 void Terminal::receive(const uint8_t* bytes, DWORD count, bool trace) {
     const auto received = trace ? benchmarkTick() : 0;
-    const auto update = reportReady({reinterpret_cast<const char*>(bytes), count}, trace);
+    const auto update = benchmark_.reportReady({reinterpret_cast<const char*>(bytes), count}, trace);
     for (DWORD offset = 0; offset < count; offset += 4096)
         consumeOutput(bytes + offset, std::min<DWORD>(4096, count - offset));
     if (update) {
@@ -51,18 +51,7 @@ void Terminal::receive(const uint8_t* bytes, DWORD count, bool trace) {
         swprintf_s(event, L"workload-output-%u-%lld-%lld", *update, received, parsed);
         benchmarkEvent(event);
     }
-    // Scheduling hint only. The terminal mutex still protects the snapshot.
-    lastOutputTime_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
-    const auto now = GetTickCount64();
-    // Give only the first output batch after recent keyboard input priority.
-    auto interactiveUntil = interactiveOutputUntil_.load(std::memory_order_relaxed);
-    const bool interactive = interactiveUntil &&
-        interactiveOutputUntil_.compare_exchange_strong(interactiveUntil, 0) && now < interactiveUntil;
-    if (interactive) interactiveOutputReady_ = true;
-    if (interactive || (!outputNotificationDeferred_ && (visible_ || now >= nextBackgroundUpdate_))) {
-        nextBackgroundUpdate_ = now + 250;
-        notify();
-    }
+    if (updates_.onOutput()) notify();
 }
 
 HANDLE Terminal::updateFallbackEvent() noexcept {

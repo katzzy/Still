@@ -33,7 +33,7 @@ struct TerminalTestAccess {
         ghostty_terminal_get(terminal.core_.vt(), GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &rows);
         return rows;
     }
-    static size_t extraScrollback(const Terminal& terminal) { return terminal.extraScrollback_; }
+    static size_t extraScrollback(const Terminal& terminal) { return terminal.core_.reservedScrollback(); }
     static auto reserveSnapshotMemory(size_t length) {
         SnapshotCodec::SnapshotMemory memory;
         if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
