@@ -415,14 +415,7 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
                     break;
                 }
                 if (!text) return;
-                bool queued = false;
-                {
-                    std::lock_guard lock(self.clipboardMutex_);
-                    if (!self.clipboardWrite_ || policy == ClipboardPolicy::Allow) {
-                        self.clipboardWrite_ = ClipboardWrite{std::move(*text), policy};
-                        queued = true;
-                    }
-                }
+                const bool queued = self.clipboard_.queueWrite(std::move(*text), policy);
                 // OSC 52 does not acknowledge writes.
                 const GhosttyClipboardWriteReply reply{sizeof(reply), queued
                     ? GHOSTTY_CLIPBOARD_WRITE_RESULT_UNSUPPORTED : GHOSTTY_CLIPBOARD_WRITE_RESULT_BUSY, false};
@@ -505,8 +498,7 @@ void Terminal::releaseScrollbackReservation() {
 }
 
 std::optional<Terminal::ClipboardWrite> Terminal::takeClipboardWrite() {
-    std::lock_guard lock(clipboardMutex_);
-    return std::exchange(clipboardWrite_, std::nullopt);
+    return clipboard_.takeWrite();
 }
 
 ClipboardPolicy Terminal::clipboardReadPolicy() const {
@@ -518,34 +510,17 @@ ClipboardPolicy Terminal::clipboardWritePolicy() const {
 }
 
 void Terminal::requestClipboardRead() {
-    const auto policy = clipboardReadPolicy();
-    std::lock_guard lock(clipboardMutex_);
-    if (clipboardReadInFlight_) return;
-    if (policy == ClipboardPolicy::Deny || (policy == ClipboardPolicy::Ask && !focused_)) {
-        sendClipboardRead({});
-        return;
-    }
-#ifdef STILL_SMOKE_TESTS
-    if (policy == ClipboardPolicy::Allow && clipboardReadFixture_) {
-        sendClipboardRead(*clipboardReadFixture_);
-        return;
-    }
-#endif
-    clipboardReadRequested_ = policy;
-    clipboardReadInFlight_ = true;
-    notify();
+    if (clipboard_.request(clipboardReadPolicy(), focused_, [&](std::wstring_view text) {
+        sendClipboardRead(text);
+    })) notify();
 }
 
 std::optional<ClipboardPolicy> Terminal::takeClipboardRead() {
-    std::lock_guard lock(clipboardMutex_);
-    return std::exchange(clipboardReadRequested_, std::nullopt);
+    return clipboard_.takeRead();
 }
 
 void Terminal::replyClipboardRead(std::wstring_view text) {
-    std::lock_guard lock(clipboardMutex_);
-    if (!std::exchange(clipboardReadInFlight_, false)) return;
-    clipboardReadRequested_.reset();
-    sendClipboardRead(text);
+    clipboard_.complete([&] { sendClipboardRead(text); });
 }
 
 void Terminal::sendClipboardRead(std::wstring_view text) {
@@ -560,13 +535,16 @@ void Terminal::sendClipboardRead(std::wstring_view text) {
 }
 
 void Terminal::replyKittyClipboardRead(const GhosttyClipboardRead& request) {
+    clipboard_.replyKitty(request, focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny);
+}
+
+void ClipboardProtocol::replyKitty(const GhosttyClipboardRead& request, bool permitted) {
     GhosttyClipboardReadReply reply{};
     reply.size = sizeof(reply);
     reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_DENIED;
     if (request.location != GHOSTTY_CLIPBOARD_LOCATION_STANDARD) {
         reply.result = GHOSTTY_CLIPBOARD_READ_RESULT_UNSUPPORTED;
-    } else if (focused_ && clipboardReadPolicy() != ClipboardPolicy::Deny &&
-               request.granted && kittyPaste_) {
+    } else if (permitted && request.granted && kittyPaste_) {
         const auto& snapshot = *kittyPaste_;
         if (snapshot.sequence == GetClipboardSequenceNumber()) {
             std::array<GhosttyString, 2> available{};
@@ -947,16 +925,7 @@ void Terminal::focus(bool focused) {
     if (!ready_ || done_) return;
     std::lock_guard lock(terminalMutex_);
     if (std::exchange(focused_, focused) == focused) return;
-    if (!focused) {
-        kittyPaste_.reset();
-        std::lock_guard clipboardLock(clipboardMutex_);
-        if (clipboardReadRequested_ == ClipboardPolicy::Ask) {
-            clipboardReadRequested_.reset();
-            clipboardReadInFlight_ = false;
-            sendClipboardRead({});
-        }
-        if (clipboardWrite_ && clipboardWrite_->policy == ClipboardPolicy::Ask) clipboardWrite_.reset();
-    }
+    if (!focused) clipboard_.blur([&] { sendClipboardRead({}); });
     if (focusReporting_) sendFocusReport(focused);
 }
 
@@ -1277,9 +1246,9 @@ PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboar
                     const auto& bytes = view(mime) == "text/plain" ? source.text : source.png;
                     return writer.write(writer.userdata, reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
                 }, &snapshot};
-                kittyPaste_.reset();
+                clipboard_.revoke();
                 const auto result = encodePaste(paste);
-                if (result == PasteResult::Queued) kittyPaste_.emplace(std::move(snapshot));
+                if (result == PasteResult::Queued) clipboard_.authorize(std::move(snapshot));
                 return result;
             }
         }

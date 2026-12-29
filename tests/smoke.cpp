@@ -71,7 +71,7 @@ struct TerminalTestAccess {
         return terminal.queueInput(std::move(text), Terminal::InputPriority::Bulk);
     }
     static void setClipboardReadFixture(Terminal& terminal, std::wstring text) {
-        terminal.clipboardReadFixture_ = std::move(text);
+        terminal.clipboard_.fixture = std::move(text);
     }
     static void recordOutput(Terminal& terminal, std::string& output) {
         terminal.outputFixture_ = &output;

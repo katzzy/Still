@@ -1,6 +1,7 @@
 #pragma once
 
 #include "clipboard.h"
+#include "clipboard_protocol.h"
 #include "config.h"
 #include "keyboard.h"
 #include "input_queue.h"
@@ -154,10 +155,7 @@ public:
     bool takeProgramStatusChange() { return programs_.takeChanged(); }
     std::optional<GhosttyTerminalResizeWindowGrid> takeWindowResizeRequest();
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
-    struct ClipboardWrite {
-        std::wstring text;
-        ClipboardPolicy policy;
-    };
+    using ClipboardWrite = ClipboardProtocol::ClipboardWrite;
     std::optional<ClipboardWrite> takeClipboardWrite();
     std::optional<ClipboardPolicy> takeClipboardRead();
     ClipboardPolicy clipboardReadPolicy() const;
@@ -342,11 +340,7 @@ private:
     std::atomic_bool abortOutput_{false};
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
-    struct KittyPaste {
-        std::string text, png;
-        DWORD sequence;
-    };
-    std::optional<KittyPaste> kittyPaste_;
+    using KittyPaste = ClipboardProtocol::KittyPaste;
     std::atomic_bool stopping_{false}, done_{false};
     UpdateDispatcher updates_;
     std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0}, replyWarningUntil_{0};
@@ -362,13 +356,9 @@ private:
     std::atomic_bool interactiveOutputReady_{false};
     TerminalNotifications notices_;
     bool bellEnabled_ = true;
-    std::mutex clipboardMutex_;
-    std::optional<ClipboardWrite> clipboardWrite_;
-    std::optional<ClipboardPolicy> clipboardReadRequested_;
-    bool clipboardReadInFlight_ = false;
+    ClipboardProtocol clipboard_;
     bool osc52Write_ = false;
 #ifdef STILL_SMOKE_TESTS
-    std::optional<std::wstring> clipboardReadFixture_;
     std::string* outputFixture_ = nullptr;
     std::wstring smokeDesktop_;
     std::atomic_uint failResizeAttempts_{0};

@@ -348,7 +348,7 @@ Terminal* Window::focusedSession(UINT_PTR id) {
 
 bool Window::reviewClipboard(std::wstring_view text, bool reading) {
     const auto owner = window_;
-    clipboardReviewActive_ = true;
+    clipboard_.setReviewing(true);
     bool allowed = false;
     try {
         allowed = showReview(owner, text, config_, points_,
@@ -357,7 +357,7 @@ bool Window::reviewClipboard(std::wstring_view text, bool reading) {
         diagnoseException(DiagnosticOperation::WindowMessage);
     }
     if (!ownsWindow(owner, this)) return false;
-    clipboardReviewActive_ = false;
+    clipboard_.setReviewing(false);
     return allowed;
 }
 
@@ -366,7 +366,7 @@ void Window::paste() {
 }
 
 void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
-    if (clipboardRead_ || (clipboardReviewActive_ && policy != ClipboardPolicy::Allow)) return;
+    if (!clipboard_.canStart(policy)) return;
     const auto sequence = GetClipboardSequenceNumber();
     std::shared_ptr<ClipboardReadRequest> request;
     try {
@@ -384,7 +384,7 @@ void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPoli
     }
     const auto deadline = GetTickCount64() + 1000;
     const bool fallback = !SetTimer(window_, ClipboardTimer, 20, nullptr);
-    clipboardRead_.emplace(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback, sequence});
+    clipboard_.start(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback, sequence});
     timerFallback |= fallback;
 }
 
@@ -400,15 +400,15 @@ void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
 void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
     const auto owner = window_;
     const auto session = requester.id();
-    const bool canReview = foreground && GetFocus() == owner && !clipboardReviewActive_;
+    const bool canReview = foreground && GetFocus() == owner && !clipboard_.reviewing();
     if (const auto policy = requester.takeClipboardRead()) {
-        if ((canReview || policy == ClipboardPolicy::Allow) && !clipboardRead_) startClipboardRead(requester, policy);
+        if ((canReview || policy == ClipboardPolicy::Allow) && !clipboard_.pending()) startClipboardRead(requester, policy);
         else requester.replyClipboardRead();
     }
     const auto write = requester.takeClipboardWrite();
     if (!write) return;
     if (write->policy == ClipboardPolicy::Ask &&
-        (!canReview || clipboardRead_ || !reviewClipboard(write->text, false) ||
+        (!canReview || clipboard_.pending() || !reviewClipboard(write->text, false) ||
          !focusedSession(session))) return;
     if (!writeClipboard(owner, write->text)) {
         diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError(), session,
@@ -419,47 +419,45 @@ void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
 
 Window::PendingClipboardRead Window::takeClipboardRead() {
     KillTimer(window_, ClipboardTimer);
-    auto pending = std::move(*clipboardRead_);
-    clipboardRead_.reset();
-    return pending;
+    return clipboard_.take();
 }
 
 void Window::cancelPaste() {
-    if (!clipboardRead_ || (!destroyed_ && clipboardRead_->policy == ClipboardPolicy::Allow)) return;
+    if (!clipboard_.shouldCancel(destroyed_)) return;
     const auto pending = takeClipboardRead();
     if (pending.policy && !destroyed_) replyClipboardRead(pending.session);
 }
 
 void Window::completePaste() {
-    if (!clipboardRead_) return;
-    auto* requester = focusedSession(clipboardRead_->session);
-    if (clipboardRead_->policy != ClipboardPolicy::Allow && !requester) {
+    if (!clipboard_.pending()) return;
+    auto* requester = focusedSession(clipboard_.pending()->session);
+    if (clipboard_.pending()->policy != ClipboardPolicy::Allow && !requester) {
         cancelPaste();
         return;
     }
-    if (!clipboardRead_->request) {
+    if (!clipboard_.pending()->request) {
         // A user paste can wait briefly for the previous worker without starting a second read.
         auto failure = PasteResult::ClipboardBusy;
-        if (clipboardRead_->sequence != GetClipboardSequenceNumber()) {
+        if (clipboard_.pending()->sequence != GetClipboardSequenceNumber()) {
             failure = PasteResult::ClipboardUnavailable;
-        } else if (GetTickCount64() < clipboardRead_->deadline) {
+        } else if (GetTickCount64() < clipboard_.pending()->deadline) {
             try {
-                clipboardRead_->request = readClipboardAsync(ClipboardTextLimit, requester->usesKittyPasteEvents(),
-                                                             clipboardRead_->sequence);
-                if (!clipboardRead_->request) return;
+                clipboard_.attach(readClipboardAsync(ClipboardTextLimit, requester->usesKittyPasteEvents(),
+                                                             clipboard_.pending()->sequence));
+                if (!clipboard_.pending()->request) return;
             } catch (...) {
                 diagnoseException(DiagnosticOperation::WindowMessage, requester->id());
                 failure = PasteResult::ClipboardUnavailable;
             }
         }
-        if (!clipboardRead_->request) {
+        if (!clipboard_.pending()->request) {
             takeClipboardRead();
             showPasteResult(failure);
             return;
         }
     }
-    const auto completed = clipboardRead_->request->completedAt.load();
-    if (!completed && GetTickCount64() < clipboardRead_->deadline) return;
+    const auto completed = clipboard_.pending()->request->completedAt.load();
+    if (!completed && GetTickCount64() < clipboard_.pending()->deadline) return;
     const auto pending = takeClipboardRead();
     auto& request = *pending.request;
     const auto owner = window_;

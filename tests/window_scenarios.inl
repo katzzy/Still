@@ -1760,20 +1760,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      EqualRect(&paneBeforeTitle, &window.focus()->area),
                      "A single tab responds to its title without changing the pane bounds")) return false;
         auto clipboardFixture = std::make_shared<ClipboardReadRequest>();
-        window.clipboardRead_.emplace(Window::PendingClipboardRead{
+        window.clipboard_.start(Window::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Ask, originalSession, GetTickCount64() + 1000, true});
         TerminalTestAccess::failNextTerminalFinalNotification();
         window.newTab((configFolder / L"missing").wstring());
-        if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
+        if (!require(!window.clipboard_.pending() && !window.clipboardTimerFallback(),
                      "Switching tabs cancels a pending Ask clipboard read and its timer fallback")) return false;
-        window.clipboardRead_.emplace(Window::PendingClipboardRead{
+        window.clipboard_.start(Window::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Allow, originalSession, GetTickCount64() + 1000, true});
         window.completePaste();
-        if (!require(window.clipboardRead_ && window.clipboardTimerFallback(),
+        if (!require(window.clipboard_.pending() && window.clipboardTimerFallback(),
                      "An Allow read can wait in the background until it completes")) return false;
         clipboardFixture->completedAt = GetTickCount64();
         window.completePaste();
-        if (!require(!window.clipboardRead_ && !window.clipboardTimerFallback(),
+        if (!require(!window.clipboard_.pending() && !window.clipboardTimerFallback(),
                      "A background read completion takes and clears its entire request")) return false;
         if (!require(WaitForSingleObject(Terminal::updateFallbackEvent(), 3000) == WAIT_OBJECT_0 &&
                      window.terminal()->finished() && window.terminal()->needsUpdateDispatch(),

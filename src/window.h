@@ -126,6 +126,39 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 #endif
 
+class WindowClipboardController {
+public:
+    struct PendingClipboardRead {
+        std::shared_ptr<ClipboardReadRequest> request;
+        std::optional<ClipboardPolicy> policy;
+        UINT_PTR session;
+        ULONGLONG deadline;
+        bool timerFallback;
+        DWORD sequence = 0;
+    };
+    bool timerFallback() const { return read_ && read_->timerFallback; }
+    bool canStart(std::optional<ClipboardPolicy> policy) const {
+        return !read_ && (!reviewing_ || policy == ClipboardPolicy::Allow);
+    }
+    bool shouldCancel(bool closing) const {
+        return read_ && (closing || read_->policy != ClipboardPolicy::Allow);
+    }
+    bool reviewing() const { return reviewing_; }
+    void setReviewing(bool active) { reviewing_ = active; }
+    const PendingClipboardRead* pending() const { return read_ ? &*read_ : nullptr; }
+    void start(PendingClipboardRead read) { read_.emplace(std::move(read)); }
+    void attach(std::shared_ptr<ClipboardReadRequest> request) { read_->request = std::move(request); }
+    PendingClipboardRead take() {
+        auto pending = std::move(*read_);
+        read_.reset();
+        return pending;
+    }
+
+private:
+    std::optional<PendingClipboardRead> read_;
+    bool reviewing_ = false;
+};
+
 class Window {
 public:
     Window(LaunchOptions options, Config config, bool rememberSize);
@@ -263,18 +296,11 @@ private:
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
     void cancelPaste();
-    struct PendingClipboardRead {
-        std::shared_ptr<ClipboardReadRequest> request;
-        std::optional<ClipboardPolicy> policy;
-        UINT_PTR session;
-        ULONGLONG deadline;
-        bool timerFallback;
-        DWORD sequence = 0;
-    };
+    using PendingClipboardRead = WindowClipboardController::PendingClipboardRead;
     PendingClipboardRead takeClipboardRead();
     static bool ownsWindow(HWND owner, const Window* expected);
     Terminal* focusedSession(UINT_PTR id);
-    bool clipboardTimerFallback() const { return clipboardRead_ && clipboardRead_->timerFallback; }
+    bool clipboardTimerFallback() const { return clipboard_.timerFallback(); }
     void startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy = std::nullopt);
     void replyClipboardRead(UINT_PTR session, std::wstring_view text = {});
     void handleClipboardRequests(Terminal& requester, bool foreground);
@@ -339,8 +365,7 @@ private:
     bool animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
     ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
-    std::optional<PendingClipboardRead> clipboardRead_;
-    bool clipboardReviewActive_ = false;
+    WindowClipboardController clipboard_;
     bool closeReviewActive_ = false;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
