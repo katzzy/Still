@@ -1,10 +1,11 @@
 #pragma once
 
+#include "benchmark.h"
 #include "clipboard.h"
 #include "clipboard_protocol.h"
 #include "config.h"
 #include "terminal_input.h"
-#include "input_queue.h"
+#include "session_runtime.h"
 #include "terminal_events.h"
 #include "terminal_core.h"
 #include "snapshot_codec.h"
@@ -22,13 +23,11 @@
 #include <utility>
 
 inline constexpr UINT SessionUpdate = WM_APP + 1;
-inline constexpr DWORD SessionShutdownGraceMs = 5000;
 inline constexpr size_t SessionLimit = 32;
 
-enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
-class Terminal : private GraphicsEvents {
+class Terminal : private GraphicsEvents, private SessionEvents {
 public:
     using SnapshotBuffer = SnapshotCodec::SnapshotBuffer;
     using PreparedSnapshot = SnapshotCodec::PreparedSnapshot;
@@ -41,8 +40,8 @@ public:
 
     void start();
     void stop();
-    bool resizeFailed() const { return resizeFailed_; }
-    bool finished() const { return done_; }
+    bool resizeFailed() const { return runtime_.resizeFailed(); }
+    bool finished() const { return runtime_.finished(); }
     bool readOnly() const { return snapshots_.opened(); }
     bool canRecover() const { return !readOnly() && finished(); }
     static constexpr size_t SnapshotFileLimit = SnapshotCodec::SnapshotFileLimit;
@@ -65,15 +64,15 @@ public:
     bool snapshotLoading() const { return snapshots_.loading(); }
     bool snapshotIncomplete() const { return snapshots_.incomplete(); }
     bool needsCloseConfirmation(ConfirmCloseSurface mode);
-    bool shutdownOverdue() const;
-    bool reportOverdueShutdown();
+    bool shutdownOverdue() const { return runtime_.shutdownOverdue(); }
+    bool reportOverdueShutdown() { return runtime_.reportOverdueShutdown(); }
     UINT_PTR id() const { return id_; }
     Shell shell() const { return shell_; }
     const LaunchProfile* profile() const { return profile_ ? &*profile_ : nullptr; }
     bool takeBell() { return notices_.takeBell(); }
     using DesktopNotification = TerminalNotifications::DesktopNotification;
     std::deque<DesktopNotification> takeDesktopNotifications() { return notices_.takeDesktopNotifications(); }
-    TerminalProgress progress() const { return done_ ? TerminalProgress{} : programs_.progress(); }
+    TerminalProgress progress() const { return runtime_.finished() ? TerminalProgress{} : programs_.progress(); }
     using ProgramSummary = ProgramStatus::ProgramSummary;
     ProgramSummary programSummary();
     bool takeProgramStatusChange() { return programs_.takeChanged(); }
@@ -147,7 +146,12 @@ public:
 
 private:
     friend struct TerminalTestAccess;
-    void run();
+    void started() override;
+    void receive(const uint8_t* bytes, DWORD count, bool trace) override;
+    void endOutput() override;
+    bool compressionPending() const override { return core_.compressionScheduled(); }
+    void compress() override;
+    std::pair<TerminalSize, uint64_t> requestedGrid() override;
     void notify() noexcept override;
     UINT windowDpi() const override { return GetDpiForWindow(window_); }
     void replyGraphics(std::string_view bytes) override { send(bytes, InputPriority::Reply); }
@@ -157,12 +161,12 @@ private:
     PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;
     PasteResult warnInputFull() noexcept;
     PasteResult queueInput(std::string bytes, InputPriority priority, bool motion = false) {
-        if (stopping_) return PasteResult::Unavailable;
+        if (runtime_.stopping()) return PasteResult::Unavailable;
         return inputQueue_.enqueue(std::move(bytes), priority, motion);
     }
     void followInput(PasteResult result, bool interactive = false);
     std::wstring reportedDirectory();
-    void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
+    void finish(std::wstring status, RecoveryAction recovery) override;
     std::optional<unsigned> reportReady(std::string_view bytes, bool trace);
     void consumeOutput(const uint8_t* bytes, size_t size);
     void requestClipboardRead() override;
@@ -173,7 +177,7 @@ private:
     void reportColorSchemeLocked();
     void clearScreenLocked() override;
     using Size = TerminalSize;
-    bool resizeGrid(Size size);
+    bool resizeGrid(Size size) override;
     void updateSize(COORD& size, HPCON console);
     void wakeScrollbackCompressionLocked();
     void releaseScrollbackReservation();
@@ -195,6 +199,8 @@ private:
     std::atomic_bool encodingSnapshot_{false};
     std::mutex statusMutex_;
     size_t bytesSinceFrame_ = 0;
+    InputQueue inputQueue_;
+    SessionRuntime runtime_;
     SnapshotCodec snapshots_;
     TerminalCore core_;
     TerminalFrameBuilder frames_;
@@ -202,7 +208,6 @@ private:
     bool bulkOutput_ = false;
     Size desiredSize_;
     uint64_t resizeGeneration_ = 0;
-    bool resizeMismatch_ = false;
     std::optional<GhosttyColorScheme> lastColorScheme_;
     std::optional<GhosttyTerminalResizeWindowGrid> windowResizeRequest_;
     ProgramStatus programs_;
@@ -211,20 +216,11 @@ private:
     ULONGLONG imageDeadline_ = 0;
     bool ready_ = false;
 
-    HANDLE control_ = nullptr;
-    std::thread worker_;
-    InputQueue inputQueue_;
-    std::atomic_bool abortOutput_{false};
     using KittyPaste = ClipboardProtocol::KittyPaste;
-    std::atomic_bool stopping_{false}, done_{false};
     UpdateDispatcher updates_;
-    std::atomic<ULONGLONG> stopTime_{0}, inputWarningUntil_{0}, replyWarningUntil_{0};
-    enum class ShutdownStage { SessionWorker, CloseJob, CloseConsole, JoinReader, JoinWriter };
-    std::atomic<ShutdownStage> shutdownStage_{ShutdownStage::SessionWorker};
-    bool shutdownTimeoutReported_ = false;
-    std::atomic_bool resizeFailed_{false}, ioFailed_{false};
-    std::atomic<DWORD> readError_{0}, writeError_{0}, waitError_{0};
+    std::atomic<ULONGLONG> inputWarningUntil_{0}, replyWarningUntil_{0};
     inline static std::atomic_uint instances_{0};
+    ULONGLONG nextBackgroundUpdate_ = 0;
     std::atomic_bool visible_{true}, outputNotificationDeferred_{false};
     std::atomic<std::chrono::steady_clock::time_point> lastOutputTime_{};
     std::atomic<ULONGLONG> interactiveOutputUntil_{0};
@@ -234,15 +230,9 @@ private:
     ClipboardProtocol clipboard_;
 #ifdef STILL_SMOKE_TESTS
     std::string* outputFixture_ = nullptr;
-    std::wstring smokeDesktop_;
-    std::atomic_uint failResizeAttempts_{0};
-    std::atomic_bool failNextRead_{false};
-    std::wstring smokeRcPath_;
-    bool holdOutputWriter_ = false;
     bool failNextHoldRelease_ = false;
 #endif
 #ifdef STILL_WINDOW_TESTS
-    std::atomic<DWORD> shutdownDelay_{0};
     static inline bool failNextTerminalFinalNotification_ = false;
     bool failFinalNotification_ = std::exchange(failNextTerminalFinalNotification_, false);
 #endif
@@ -251,8 +241,3 @@ private:
     std::atomic_bool benchmarkStress_{false};
     std::string benchmarkTail_;
 };
-
-bool benchmarkEnabled() noexcept;
-bool benchmarkStagesEnabled() noexcept;
-LONGLONG benchmarkTick() noexcept;
-void benchmarkEvent(const wchar_t* name) noexcept;

@@ -203,12 +203,12 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring 
     : window_(window), id_(id), config_(config), executable_(std::move(executable)),
       initialDirectory_(std::move(directory)),
       shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
-      status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…") {
-    const bool initialized = core_.initialize(*this, id_, stopping_, abortOutput_);
-    control_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    ready_ = control_ && initialized && frames_.initialize() && input_.initialize();
+      status_(L"Starting " + (profile_ ? profile_->name : std::wstring(shellName(shell_))) + L"…"),
+      runtime_(id, *this, inputQueue_) {
+    const bool initialized = core_.initialize(*this, id_, runtime_.stopping(), runtime_.abortOutput());
+    ready_ = runtime_.valid() && initialized && frames_.initialize() && input_.initialize();
     if (!ready_) {
-        done_ = true;
+        runtime_.markFinished();
         ++instances_;
         return;
     }
@@ -444,8 +444,7 @@ bool Terminal::hasCapacity() {
 
 Terminal::~Terminal() {
     stop();
-    if (worker_.joinable()) worker_.join();
-    if (control_) CloseHandle(control_);
+    runtime_.join();
     frames_.release();
     snapshots_.stopDecoding();
     core_.close();
@@ -587,8 +586,8 @@ PasteResult Terminal::warnInputFull() noexcept {
 }
 
 const wchar_t* Terminal::warning() const {
-    if (ioFailed_) return L"Session I/O failed. Restart the shell.";
-    if (resizeFailed_) return L"Terminal resize failed. Resize again to retry.";
+    if (runtime_.ioFailed()) return L"Session I/O failed. Restart the shell.";
+    if (runtime_.resizeFailed()) return L"Terminal resize failed. Resize again to retry.";
     if (replyWarningUntil_ > GetTickCount64()) return L"Input queue full. A terminal reply was rejected.";
     if (inputWarningUntil_ > GetTickCount64()) return L"Input queue full. Some input was rejected.";
     return nullptr;
@@ -675,7 +674,7 @@ std::optional<GhosttyTerminalResizeWindowGrid> Terminal::takeWindowResizeRequest
 
 Terminal::ProgramSummary Terminal::programSummary() {
     std::lock_guard lock(core_.mutex());
-    return programs_.summary(done_);
+    return programs_.summary(runtime_.finished());
 }
 
 std::wstring Terminal::title() {
@@ -719,15 +718,7 @@ std::wstring Terminal::retryDirectory() {
 std::wstring Terminal::status() {
     std::lock_guard lock(statusMutex_);
     if (!ready_) return L"Could not initialize the terminal.";
-    if (ioFailed_ && done_) {
-        if (const auto error = readError_.load())
-            return L"Session I/O failed reading output (Windows error " + std::to_wstring(error) + L").";
-        if (const auto error = writeError_.load())
-            return L"Session I/O failed writing input (Windows error " + std::to_wstring(error) + L").";
-        if (const auto error = waitError_.load())
-            return L"Session I/O failed waiting for the child (Windows error " + std::to_wstring(error) + L").";
-        return L"Session I/O failed.";
-    }
+    if (runtime_.ioFailed() && finished()) return runtime_.failureMessage();
     return status_;
 }
 
@@ -764,7 +755,7 @@ void Terminal::applyTerminalColors(const TerminalPalette& colors, bool initial) 
 
 PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action, std::string_view text,
                           uint32_t baseCodepoint, unsigned repeat, GhosttyKeyEventWin32 win32, bool interactive) {
-    if (!ready_ || done_) return PasteResult::Unavailable;
+    if (!ready_ || runtime_.finished()) return PasteResult::Unavailable;
     std::lock_guard lock(core_.mutex());
     TerminalInput::KeyBytes output;
     const auto result = input_.key(core_.vt(), key, mods, action, text, baseCodepoint, repeat, win32, output);
@@ -776,7 +767,7 @@ PasteResult Terminal::key(GhosttyKey key, GhosttyMods mods, GhosttyKeyAction act
 }
 
 PasteResult Terminal::commitText(std::string_view text) {
-    if (!ready_ || done_ || text.empty()) return PasteResult::Unavailable;
+    if (!ready_ || runtime_.finished() || text.empty()) return PasteResult::Unavailable;
     std::lock_guard lock(core_.mutex());
     const auto result = send(text);
     followInput(result, true);
@@ -796,7 +787,7 @@ void Terminal::followInput(PasteResult result, bool interactive) {
 
 bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, GhosttyMods mods,
                      float x, float y, bool held) {
-    if (!ready_ || done_ || (mods & GHOSTTY_MODS_SHIFT)) return false;
+    if (!ready_ || runtime_.finished() || (mods & GHOSTTY_MODS_SHIFT)) return false;
     std::lock_guard lock(core_.mutex());
     if (!reportsMouse(core_.vt())) return false;
     if (auto bytes = input_.mouse(core_.vt(), core_.size(), action, button, mods, x, y, held))
@@ -806,7 +797,7 @@ bool Terminal::mouse(GhosttyMouseAction action, GhosttyMouseButton button, Ghost
 }
 
 bool Terminal::mouseReporting() {
-    if (!ready_ || done_) return false;
+    if (!ready_ || runtime_.finished()) return false;
     std::lock_guard lock(core_.mutex());
     return reportsMouse(core_.vt());
 }
@@ -816,7 +807,7 @@ void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool hel
                                    : (positive ? GHOSTTY_MOUSE_BUTTON_FOUR : GHOSTTY_MOUSE_BUTTON_FIVE);
     if (mouse(GHOSTTY_MOUSE_ACTION_PRESS, button, mods, x, y, held) || horizontal) return;
     bool alternateScroll = false;
-    if (ready_ && !done_ && !(mods & GHOSTTY_MODS_SHIFT)) {
+    if (ready_ && !runtime_.finished() && !(mods & GHOSTTY_MODS_SHIFT)) {
         std::lock_guard lock(core_.mutex());
         GhosttyTerminalScreen screen{};
         alternateScroll = hasMode(core_.vt(), GHOSTTY_MODE_MOUSE_ALTERNATE_SCROLL) &&
@@ -831,7 +822,7 @@ void Terminal::wheel(bool positive, GhosttyMods mods, float x, float y, bool hel
 }
 
 void Terminal::focus(bool focused) {
-    if (!ready_ || done_) return;
+    if (!ready_ || runtime_.finished()) return;
     std::lock_guard lock(core_.mutex());
     if (!input_.setFocus(focused)) return;
     if (!focused) clipboard_.blur([&] { sendClipboardRead({}); });
@@ -847,7 +838,7 @@ void Terminal::sendFocusReport(bool focused) {
 }
 
 bool Terminal::applicationKeypad() {
-    if (!ready_ || done_) return false;
+    if (!ready_ || runtime_.finished()) return false;
     std::lock_guard lock(core_.mutex());
     return hasMode(core_.vt(), GHOSTTY_MODE_KEYPAD_KEYS) &&
            !hasMode(core_.vt(), GHOSTTY_MODE_IGNORE_KEYPAD_WITH_NUMLOCK);
@@ -1120,14 +1111,14 @@ std::wstring Terminal::copy(std::string* html, bool commandOutput) {
 }
 
 bool Terminal::usesKittyPasteEvents() {
-    if (!ready_ || done_) return false;
+    if (!ready_ || runtime_.finished()) return false;
     std::lock_guard lock(core_.mutex());
     return input_.focused() && clipboardReadPolicy() != ClipboardPolicy::Deny &&
            hasMode(core_.vt(), GHOSTTY_MODE_KITTY_PASTE_EVENTS);
 }
 
 PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboard) {
-    if (!ready_ || done_) return PasteResult::Unavailable;
+    if (!ready_ || runtime_.finished()) return PasteResult::Unavailable;
     if (clipboard.result == still::ClipboardRead::Success ||
         clipboard.result == still::ClipboardRead::Image ||
         clipboard.result == still::ClipboardRead::TooLarge) {
@@ -1183,7 +1174,7 @@ PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboar
 }
 
 PasteResult Terminal::paste(std::wstring_view text, bool allowUnsafe) {
-    if (!ready_ || done_) return PasteResult::Unavailable;
+    if (!ready_ || runtime_.finished()) return PasteResult::Unavailable;
     if (text.size() > InputCapacity) return PasteResult::QueueFull;
     if (!allowUnsafe && text.find_first_of(L"\r\n") != text.npos) {
         const int size = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),

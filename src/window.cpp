@@ -96,7 +96,7 @@ struct TerminalTestAccess {
     static void output(Terminal& terminal, std::string_view bytes) {
         terminal.consumeOutput(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     }
-    static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.shutdownDelay_ = delay; }
+    static void delayShutdown(Terminal& terminal, DWORD delay) { terminal.runtime_.shutdownDelay_ = delay; }
     static void failNextTerminalFinalNotification() { Terminal::failNextTerminalFinalNotification_ = true; }
     static bool outputNotificationDeferred(const Terminal& terminal) { return terminal.outputNotificationDeferred_; }
     static void setOutputTime(Terminal& terminal, std::chrono::steady_clock::time_point time) {

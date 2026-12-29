@@ -126,8 +126,8 @@ bool SnapshotCodec::encode(GhosttyTerminal vt, const TerminalGraphics& graphics,
 std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
     if (!ready_ || !snapshotsAvailable()) return std::nullopt;
     try {
-        for (unsigned attempt = 0; attempt < 4 && !stopping_; ++attempt) {
-            SnapshotCodec::SnapshotSave output(core_.mutex(), stopping_);
+        for (unsigned attempt = 0; attempt < 4 && !runtime_.stopping(); ++attempt) {
+            SnapshotCodec::SnapshotSave output(core_.mutex(), runtime_.stopping());
             {
                 std::lock_guard lock(core_.mutex());
                 encodingSnapshot_ = true;
@@ -143,7 +143,7 @@ std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
             }
             if (!output.interrupted()) return std::nullopt;
             // Give the UI operation that interrupted the writer time to acquire the terminal.
-            if (!stopping_ && attempt < 3) Sleep(25);
+            if (!runtime_.stopping() && attempt < 3) Sleep(25);
         }
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, id_);
@@ -257,7 +257,7 @@ SnapshotCodec::PreparedSnapshot SnapshotCodec::prepareSnapshot(SnapshotBuffer bu
 }
 
 bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
-    if (!restore || !ready_ || readOnly() || worker_.joinable()) return false;
+    if (!restore || !ready_ || readOnly() || runtime_.launched()) return false;
     std::lock_guard lock(core_.mutex());
     core_.replace(restore->candidate.release(), restore->size);
     releaseScrollbackReservation();
@@ -267,7 +267,7 @@ bool Terminal::openSnapshot(PreparedSnapshot restore, std::wstring name) {
         std::lock_guard statusLock(statusMutex_);
         status_.clear();
     }
-    done_ = true;
+    runtime_.markFinished();
     return true;
 }
 

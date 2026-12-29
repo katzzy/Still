@@ -1,0 +1,547 @@
+#include "session_runtime.h"
+#include "benchmark.h"
+#include "terminal_runtime.h"
+#include "win32_resource.h"
+#include "diagnostics.h"
+#include "shell_integration.h"
+
+#include <ghostty/vt.h>
+#include <wincrypt.h>
+#include <algorithm>
+#include <chrono>
+#include <iterator>
+#include <utility>
+
+namespace {
+using still::Win32Handle;
+using still::conptyApi;
+
+// PSEUDOCONSOLE_GLYPH_WIDTH_GRAPHEMES from the pinned Microsoft ConPTY header.
+constexpr DWORD ConptyGraphemeWidth = 0x08;
+
+struct Pseudoconsole {
+    HPCON value = nullptr;
+    ~Pseudoconsole() { close(); }
+    void close() {
+        if (value) conptyApi().close(std::exchange(value, nullptr));
+    }
+};
+
+void cancelIoAndJoin(std::thread& thread) {
+    while (WaitForSingleObject(thread.native_handle(), 0) == WAIT_TIMEOUT) {
+        CancelSynchronousIo(thread.native_handle());
+        if (WaitForSingleObject(thread.native_handle(), 20) != WAIT_TIMEOUT) break;
+    }
+    thread.join();
+}
+
+struct Attributes {
+    std::vector<std::byte> memory;
+    LPPROC_THREAD_ATTRIBUTE_LIST list = nullptr;
+    bool init(HPCON console) {
+        SIZE_T bytes = 0;
+        InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+        if (!bytes) return false;
+        memory.resize(bytes);
+        auto data = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(memory.data());
+        if (!InitializeProcThreadAttributeList(data, 1, 0, &bytes)) return false;
+        list = data;
+        return UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_PSEUDOCONSOLE,
+                                         console, sizeof(console), nullptr, nullptr) != FALSE;
+    }
+    ~Attributes() { if (list) DeleteProcThreadAttributeList(list); }
+};
+
+// Older Windows builds can pass redirected standard handles to a ConPTY child
+// even with handle inheritance disabled. Serialize the short spawn window.
+struct ConsoleHandles {
+    static inline std::mutex spawnMutex;
+    static constexpr DWORD ids[]{STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE};
+    std::lock_guard<std::mutex> lock{spawnMutex};
+    HANDLE existing[std::size(ids)]{};
+    bool changed[std::size(ids)]{};
+    bool ready = true;
+    ConsoleHandles() {
+        for (size_t index = 0; index < std::size(ids); ++index) {
+            existing[index] = GetStdHandle(ids[index]);
+            if (existing[index] == INVALID_HANDLE_VALUE) {
+                ready = false;
+                break;
+            }
+            if (!existing[index]) continue;
+            // A null value clears the standard handle for the legacy ConPTY spawn.
+            #pragma warning(suppress: 6387)
+            changed[index] = SetStdHandle(ids[index], nullptr) != FALSE;
+            if (!changed[index]) {
+                ready = false;
+                break;
+            }
+        }
+    }
+    ~ConsoleHandles() {
+        for (size_t index = 0; index < std::size(ids); ++index)
+            if (changed[index] && !SetStdHandle(ids[index], existing[index]))
+                OutputDebugStringW(L"Still Terminal: could not restore a standard handle.\n");
+    }
+};
+
+std::wstring powerShellIntegrationArguments() {
+    // PowerShell accepts a UTF-16LE command as Base64, including quotes and newlines.
+    const auto* bytes = reinterpret_cast<const BYTE*>(PowerShellIntegration);
+    constexpr DWORD length = sizeof(PowerShellIntegration) - sizeof(wchar_t);
+    constexpr DWORD format = CRYPT_STRING_BASE64 | CRYPT_STRING_NOCRLF;
+    DWORD size = 0;
+    if (!CryptBinaryToStringW(bytes, length, format, nullptr, &size)) return {};
+    std::wstring encoded(size, L'\0');
+    if (!CryptBinaryToStringW(bytes, length, format, encoded.data(), &size)) return {};
+    encoded.resize(size);
+    return L" -NoExit -OutputFormat Text -EncodedCommand " + encoded;
+}
+}
+
+SessionRuntime::SessionRuntime(UINT_PTR id, SessionEvents& events, InputQueue& input)
+    : id_(id), events_(events), inputQueue_(input), control_(CreateEventW(nullptr, FALSE, FALSE, nullptr)) {}
+
+SessionRuntime::~SessionRuntime() {
+    if (worker_.joinable()) {
+        stop();
+        join();
+    }
+    if (control_) CloseHandle(control_);
+}
+
+void SessionRuntime::join() {
+    if (worker_.joinable()) worker_.join();
+}
+
+std::wstring SessionRuntime::failureMessage() const {
+    if (const auto error = readError_.load())
+        return L"Session I/O failed reading output (Windows error " + std::to_wstring(error) + L").";
+    if (const auto error = writeError_.load())
+        return L"Session I/O failed writing input (Windows error " + std::to_wstring(error) + L").";
+    if (const auto error = waitError_.load())
+        return L"Session I/O failed waiting for the child (Windows error " + std::to_wstring(error) + L").";
+    return L"Session I/O failed.";
+}
+
+void SessionRuntime::start(SessionLaunch launch) {
+    if (launched()) return;
+    try {
+        worker_ = std::thread([this, launch] {
+            try { run(launch); }
+            catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
+            inputQueue_.stop();
+            // Run's local process, console and pipe owners are gone before the GUI may join.
+            events_.endOutput();
+            events_.notify();
+        });
+    }
+    catch (...) {
+        diagnoseException(DiagnosticOperation::SessionWorker, id_);
+        inputQueue_.stop();
+        ioFailed_ = true;
+        done_ = true;
+        events_.notify();
+    }
+}
+
+void SessionRuntime::stop() {
+    if (!stopping_.exchange(true)) {
+        stopTime_ = GetTickCount64();
+        inputQueue_.stop();
+    }
+    if (control_) SetEvent(control_);
+}
+
+bool SessionRuntime::shutdownOverdue() const {
+    const auto since = stopTime_.load();
+    return since && !done_ && GetTickCount64() - since >= SessionShutdownGraceMs;
+}
+
+bool SessionRuntime::reportOverdueShutdown() {
+    if (!shutdownOverdue()) return false;
+    if (!std::exchange(shutdownTimeoutReported_, true)) {
+        const wchar_t* detail = L"Waiting for session worker";
+        switch (shutdownStage_.load()) {
+        case ShutdownStage::SessionWorker: break;
+        case ShutdownStage::CloseJob: detail = L"Closing shell job"; break;
+        case ShutdownStage::CloseConsole: detail = L"Closing ConPTY"; break;
+        case ShutdownStage::JoinReader: detail = L"Waiting for output reader"; break;
+        case ShutdownStage::JoinWriter: detail = L"Waiting for input writer"; break;
+        }
+        diagnose(DiagnosticOperation::SessionShutdown, DiagnosticDomain::Win32, ERROR_TIMEOUT, id_, detail);
+    }
+    return true;
+}
+
+void SessionRuntime::run(const SessionLaunch& launch) {
+    if (stopping_) {
+        events_.finish(L"Session stopped before launch.");
+        return;
+    }
+    // Startup errors belong in the session status, including on unattended desktops.
+    SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, nullptr);
+    const bool bash = !launch.profile && launch.shell == Shell::Bash;
+    const auto executable = launch.executable ? *launch.executable :
+        launch.profile ? profileExecutable(*launch.profile) : shellPath(launch.shell, launch.config);
+    const std::wstring name = launch.profile ? launch.profile->name : shellName(launch.shell);
+    const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
+    if (executable.empty()) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_FILE_NOT_FOUND, id_);
+        events_.finish(name + L" was not found.", executableRecovery);
+        return;
+    }
+    if (!directoryExists(launch.directory)) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_DIRECTORY, id_);
+        events_.finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
+        return;
+    }
+
+    const bool alias = (launch.profile || launch.shell == Shell::PowerShell7) && isAppExecutionAlias(executable);
+    auto reportLaunchError = [&](DWORD error) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
+        const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
+        if (error == ERROR_DIRECTORY || !directoryExists(launch.directory)) {
+            events_.finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
+        } else if (alias && !launch.profile && launch.shell == Shell::PowerShell7) {
+            events_.finish(L"Could not start the PowerShell 7 app execution alias" + detail +
+                   L" Enable the PowerShell alias in Windows Settings or install PowerShell 7.");
+        } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
+            events_.finish(L"The " + name + L" executable was not found" + detail, executableRecovery);
+        } else if (error == ERROR_BAD_EXE_FORMAT || error == ERROR_EXE_MACHINE_TYPE_MISMATCH) {
+            events_.finish(L"The " + name + L" executable is incompatible" + detail, executableRecovery);
+        } else {
+            events_.finish(L"Could not start " + name + detail);
+        }
+    };
+    const bool batch = launch.profile && isBatchScript(executable);
+    auto application = executable;
+    if (batch) {
+        if (const auto attrs = GetFileAttributesW(executable.c_str());
+            attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            reportLaunchError(ERROR_FILE_NOT_FOUND);
+            return;
+        }
+        application = shellPath(Shell::Cmd, launch.config);
+        if (application.empty()) {
+            reportLaunchError(ERROR_FILE_NOT_FOUND);
+            return;
+        }
+    }
+    // App execution aliases have a reparse tag instead of an executable image.
+    DWORD binaryType = 0;
+    if (!alias && !GetBinaryTypeW(application.c_str(), &binaryType)) {
+        const auto error = GetLastError();
+        if (error == ERROR_BAD_FORMAT || error == ERROR_BAD_EXE_FORMAT ||
+            error == ERROR_INVALID_EXE_SIGNATURE || error == ERROR_EXE_MARKED_INVALID) {
+            diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
+            events_.finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
+        } else {
+            reportLaunchError(error);
+        }
+        return;
+    }
+    if (!alias && binaryType != SCS_32BIT_BINARY && binaryType != SCS_64BIT_BINARY) {
+        diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_BAD_EXE_FORMAT, id_);
+        events_.finish(L"The selected " + name + L" file is not a Windows executable.", executableRecovery);
+        return;
+    }
+
+    // On startup failure the pipe owners must close before the pseudoconsole.
+    Pseudoconsole console;
+    Win32Handle inputRead, inputWrite, outputRead, outputWrite, job, process, mainThread;
+    const auto initialSize = events_.requestedGrid().first;
+    COORD size{static_cast<SHORT>(initialSize.columns), static_cast<SHORT>(initialSize.rows)};
+    if (!CreatePipe(inputRead.put(), inputWrite.put(), nullptr, 0) ||
+        !CreatePipe(outputRead.put(), outputWrite.put(), nullptr, 0)) {
+        const auto error = GetLastError();
+        diagnose(DiagnosticOperation::CreatePipes, DiagnosticDomain::Win32, error, id_);
+        events_.finish(L"Could not create console pipes (Windows error " + std::to_wstring(error) + L").");
+        return;
+    }
+    const auto createdConsole = still::checkConpty() ? conptyApi().create(size, inputRead.get(), outputWrite.get(),
+                                                                   ConptyGraphemeWidth, &console.value)
+                                              : HRESULT_FROM_WIN32(ERROR_MOD_NOT_FOUND);
+    if (FAILED(createdConsole)) {
+        diagnose(DiagnosticOperation::CreatePseudoconsole, DiagnosticDomain::HResult, createdConsole, id_);
+        events_.finish(L"Could not create a Windows pseudoconsole. Copy diagnostics for the error code.");
+        return;
+    }
+    inputRead.reset();
+#ifdef STILL_SMOKE_TESTS
+    if (!holdOutputWriter_)
+#endif
+    outputWrite.reset();
+    // The child may draw its first frame immediately after ResumeThread.
+    if (!events_.resizeGrid(initialSize)) {
+        events_.finish(L"Could not initialize the terminal grid.");
+        return;
+    }
+    Attributes attributes;
+    if (!attributes.init(console.value)) {
+        events_.finish(L"Could not prepare the " + name + L" process.");
+        return;
+    }
+    job.reset(CreateJobObjectW(nullptr, nullptr));
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    if (!job || !SetInformationJobObject(job.get(), JobObjectExtendedLimitInformation,
+                                               &limits, sizeof(limits))) {
+        events_.finish(L"Could not create the " + name + L" session job.");
+        return;
+    }
+
+    STARTUPINFOEXW startup{};
+    startup.StartupInfo.cb = sizeof(startup);
+    startup.lpAttributeList = attributes.list;
+#ifdef STILL_SMOKE_TESTS
+    if (!smokeDesktop_.empty()) startup.StartupInfo.lpDesktop = smokeDesktop_.data();
+#endif
+    PROCESS_INFORMATION child{};
+    auto command = L"\"" + application + L"\"";
+    // Expand the quoted script path once so percent signs in its filename stay literal.
+    if (batch) command += L" /d /v:off /s /c \"\"%STILL_LAUNCH_SCRIPT%\"";
+    if (launch.profile && !launch.profile->arguments.empty()) command += L" " + launch.profile->arguments;
+    if (batch) command += L"\"";
+    std::wstring integrationScript;
+    const bool integrate = launch.config.shellIntegration && !launch.profile && !benchmarkEnabled();
+    if (integrate && bash) {
+        integrationScript = still::applicationFilePath(L"still-integration.bash");
+        const auto scriptAttributes = GetFileAttributesW(integrationScript.c_str());
+        if (scriptAttributes == INVALID_FILE_ATTRIBUTES || (scriptAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            integrationScript.clear();
+    }
+    if (bash) {
+        std::wstring arguments = L" --login -i";
+#ifdef STILL_SMOKE_TESTS
+        if (!smokeRcPath_.empty()) {
+            arguments = L" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";
+            integrationScript.clear();
+        }
+#endif
+        if (!integrationScript.empty()) {
+            std::replace(integrationScript.begin(), integrationScript.end(), L'\\', L'/');
+            arguments = L" --noprofile --login --posix -i";
+        }
+        command += arguments;
+    } else if (integrate && launch.shell != Shell::Cmd) {
+        command += powerShellIntegrationArguments();
+    }
+    auto environment = shellEnvironment(launch.shell, launch.config, launch.profile, integrationScript, batch ? executable : L"");
+    if (stopping_) return;
+    BOOL created = FALSE;
+    DWORD error = 0;
+    {
+        ConsoleHandles handles;
+        // Windows resolves an app execution alias from the quoted command line.
+        if (handles.ready) created = CreateProcessW(alias ? nullptr : application.c_str(), command.data(), nullptr, nullptr, FALSE,
+                                EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
+                                environment.data(), launch.directory.c_str(), &startup.StartupInfo, &child);
+        if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;
+    }
+    if (!created) {
+        reportLaunchError(error);
+        return;
+    }
+    process.reset(child.hProcess);
+    mainThread.reset(child.hThread);
+    if (!AssignProcessToJobObject(job.get(), process.get())) {
+        TerminateProcess(process.get(), 1);
+        events_.finish(L"Could not contain the " + name + L" process tree.");
+        return;
+    }
+
+    std::thread reader;
+    std::thread writer;
+    bool started = false;
+    const auto signalIoFailure = [&] {
+        ioFailed_ = true;
+        SetEvent(control_);
+    };
+    const auto reportPipeFailureIfRunning = [&](DiagnosticOperation operation, std::atomic<DWORD>& error, DWORD code) {
+        // Pipe closure can precede the child process handle becoming signaled.
+        const DWORD exitGrace = code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA ? 150 : 0;
+        if (!stopping_ && WaitForSingleObject(process.get(), exitGrace) == WAIT_TIMEOUT && !stopping_) {
+            error = code;
+            diagnose(operation, DiagnosticDomain::Win32, code, id_);
+            signalIoFailure();
+        }
+    };
+    try {
+        reader = std::thread([&] { try {
+            std::vector<uint8_t> buffer(32768);
+            const bool trace = benchmarkStagesEnabled();
+            DWORD count = 0;
+            while (!abortOutput_) {
+                const bool read = ReadFile(outputRead.get(), buffer.data(),
+                                           static_cast<DWORD>(buffer.size()), &count, nullptr);
+                if (!read || !count) {
+                    const auto code = read ? ERROR_BROKEN_PIPE : GetLastError();
+                    if (!abortOutput_) reportPipeFailureIfRunning(DiagnosticOperation::ReadOutput, readError_, code);
+                    return;
+                }
+#ifdef STILL_SMOKE_TESTS
+                if (failNextRead_.exchange(false)) {
+                    readError_ = ERROR_READ_FAULT;
+                    diagnose(DiagnosticOperation::ReadOutput, DiagnosticDomain::Win32, ERROR_READ_FAULT, id_);
+                    signalIoFailure();
+                    return;
+                }
+#endif
+                events_.receive(buffer.data(), count, trace);
+            }
+        } catch (...) {
+            diagnoseException(DiagnosticOperation::ReadOutput, id_);
+            signalIoFailure();
+        }
+        });
+        writer = std::thread([&] { try {
+            const auto write = [&](std::string_view data) {
+                while (!data.empty() && !inputQueue_.stopped()) {
+                    DWORD count = 0;
+                    const bool written = WriteFile(inputWrite.get(), data.data(), static_cast<DWORD>(data.size()),
+                                                   &count, nullptr);
+                    if (!written || !count) {
+                        reportPipeFailureIfRunning(DiagnosticOperation::WriteInput, writeError_,
+                                                   written ? ERROR_BROKEN_PIPE : GetLastError());
+                        return false;
+                    }
+                    data.remove_prefix(count);
+                }
+                return data.empty();
+            };
+            for (;;) {
+                auto input = inputQueue_.waitNext();
+                if (!input) return;
+                std::string_view bytes = input.bytes;
+                constexpr std::string_view begin = "\x1b[200~", end = "\x1b[201~";
+                const bool paste = input.priority == InputQueue::Priority::Bulk;
+                const bool bracketed = paste && bytes.starts_with(begin) && bytes.ends_with(end);
+                if (paste && input.interrupted()) continue;
+                if (bracketed) {
+                    if (!write(begin)) return;
+                    bytes.remove_prefix(begin.size());
+                    bytes.remove_suffix(end.size());
+                }
+                while (!bytes.empty() && (!paste || !input.interrupted())) {
+                    auto length = std::min<size_t>(4096, bytes.size());
+                    // Cancellation can occur between chunks, so keep each UTF-8 scalar whole.
+                    if (paste) while (length < bytes.size() && (static_cast<uint8_t>(bytes[length]) & 0xc0) == 0x80) --length;
+                    if (!length) length = std::min<size_t>(4096, bytes.size());
+                    if (!write(bytes.substr(0, length))) return;
+                    bytes.remove_prefix(length);
+                }
+                if (bracketed && !write(end)) return;
+            }
+        } catch (...) {
+            diagnoseException(DiagnosticOperation::WriteInput, id_);
+            signalIoFailure();
+        } });
+        started = !stopping_ && ResumeThread(mainThread.get()) != DWORD(-1);
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::SessionWorker, id_);
+        started = false;
+    }
+    if (started) try {
+        events_.started();
+        HANDLE events[]{process.get(), control_};
+        constexpr DWORD compressionStepInterval = 250;
+        while (!stopping_ && !ioFailed_) {
+            const auto result = WaitForMultipleObjects(2, events, FALSE,
+                events_.compressionPending() ? compressionStepInterval : INFINITE);
+            if (result == WAIT_TIMEOUT) {
+                events_.compress();
+                continue;
+            }
+            if (result == WAIT_FAILED) {
+                const auto waitError = GetLastError();
+                waitError_ = waitError;
+                diagnose(DiagnosticOperation::WaitForChild, DiagnosticDomain::Win32, waitError, id_);
+                ioFailed_ = true;
+            }
+            if (result != WAIT_OBJECT_0 + 1 || stopping_ || ioFailed_) break;
+            updateSize(size, console.value);
+            if (resizeMismatch_) break;
+        }
+    } catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
+    const bool cancelled = stopping_;
+    DWORD exitCode = 0;
+    const bool exited = WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0 &&
+                        GetExitCodeProcess(process.get(), &exitCode);
+    inputQueue_.stop();
+    if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
+    shutdownStage_ = ShutdownStage::CloseJob;
+    job.reset();
+    shutdownStage_ = ShutdownStage::CloseConsole;
+#ifdef STILL_WINDOW_TESTS
+    if (const auto delay = shutdownDelay_.load()) Sleep(delay);
+#endif
+    // Windows 10 can block here until the output pipe is drained by the reader.
+    if (!reader.joinable() || ioFailed_) {
+        if (reader.joinable()) {
+            shutdownStage_ = ShutdownStage::JoinReader;
+            abortOutput_ = true;
+            cancelIoAndJoin(reader);
+        }
+        outputRead.reset();
+    }
+    shutdownStage_ = ShutdownStage::CloseConsole;
+    console.close();
+    if (writer.joinable()) {
+        shutdownStage_ = ShutdownStage::JoinWriter;
+        cancelIoAndJoin(writer);
+    }
+    if (reader.joinable()) {
+        shutdownStage_ = ShutdownStage::JoinReader;
+        // The console close can return before the output writer reaches EOF.
+        if (WaitForSingleObject(reader.native_handle(), 1000) == WAIT_TIMEOUT) {
+            abortOutput_ = true;
+            cancelIoAndJoin(reader);
+        } else {
+            reader.join();
+        }
+    }
+    shutdownStage_ = ShutdownStage::SessionWorker;
+    if (resizeMismatch_) events_.finish(L"Terminal and console sizes diverged. Restart the shell.");
+    else if (cancelled) events_.finish(name + L" session stopped.");
+    else if (!started) events_.finish(L"Could not start the " + name + L" session.");
+    else if (exited) events_.finish(name + L" exited (" + std::to_wstring(exitCode) + L").");
+    else events_.finish(name + L" ended. Its exit code is unavailable.");
+}
+
+void SessionRuntime::updateSize(COORD& signalled, HPCON console) {
+    for (int attempt = 0; attempt < 3 && !stopping_ && !ioFailed_; ++attempt) {
+        const auto [requested, generation] = events_.requestedGrid();
+        const COORD next{static_cast<SHORT>(requested.columns), static_cast<SHORT>(requested.rows)};
+        bool sent = signalled.X == next.X && signalled.Y == next.Y;
+        if (!sent) {
+#ifdef STILL_SMOKE_TESTS
+            if (failResizeAttempts_) --failResizeAttempts_;
+            else
+#endif
+            {
+                // ConPTY may need the reader to drain output while sending the resize signal.
+                const auto result = conptyApi().resize(console, next);
+                sent = SUCCEEDED(result);
+                if (!sent) diagnose(DiagnosticOperation::ResizeConsole, DiagnosticDomain::HResult, result, id_);
+            }
+        }
+        if (sent) {
+            signalled = next;
+            if (!events_.resizeGrid(requested)) {
+                diagnose(DiagnosticOperation::ResizeConsole, DiagnosticDomain::Ghostty,
+                         static_cast<uint32_t>(GHOSTTY_INVALID_VALUE), id_);
+                resizeMismatch_ = true;
+                return;
+            }
+            resizeFailed_ = false;
+            events_.notify();
+            return;
+        }
+        if (generation != events_.requestedGrid().second) return; // A newer request woke the worker.
+        if (attempt < 2) Sleep(50);
+    }
+    if (stopping_ || ioFailed_) return;
+    resizeFailed_ = true;
+    events_.notify();
+}

@@ -125,7 +125,7 @@ function(configure_still_target target)
   target_sources(${target} PRIVATE src/inline_media.cpp src/kitty_protocol.cpp
     src/input_queue.cpp src/terminal_events.cpp src/terminal_text.cpp src/terminal_input.cpp
     src/terminal.cpp src/terminal_core.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
-    src/terminal_session.cpp src/terminal_snapshot.cpp)
+    src/session_runtime.cpp src/terminal_session.cpp src/terminal_snapshot.cpp)
   target_link_libraries(${target} PRIVATE still-common "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
     ole32 oleaut32 runtimeobject mfplat mfreadwrite mfuuid shlwapi)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)

@@ -39,14 +39,14 @@ struct TerminalTestAccess {
     }
     static void failFrame(Terminal& terminal) { terminal.frames_.failNextFrame(); }
     static void failResize(Terminal& terminal, unsigned attempts = 1) {
-        terminal.failResizeAttempts_ = attempts;
+        terminal.runtime_.failResizeAttempts_ = attempts;
     }
-    static bool resizeFailed(Terminal& terminal) { return terminal.resizeFailed_; }
-    static void failRead(Terminal& terminal) { terminal.failNextRead_ = true; }
+    static bool resizeFailed(Terminal& terminal) { return terminal.resizeFailed(); }
+    static void failRead(Terminal& terminal) { terminal.runtime_.failNextRead_ = true; }
     static void useRcFile(Terminal& terminal, const std::filesystem::path& path) {
-        terminal.smokeRcPath_ = path.generic_wstring();
+        terminal.runtime_.smokeRcPath_ = path.generic_wstring();
     }
-    static void holdOutputWriter(Terminal& terminal) { terminal.holdOutputWriter_ = true; }
+    static void holdOutputWriter(Terminal& terminal) { terminal.runtime_.holdOutputWriter_ = true; }
     static void expireHoldWithFailure(Terminal& terminal) {
         terminal.holdDeadline_ = GetTickCount64();
         terminal.failNextHoldRelease_ = true;
@@ -77,7 +77,7 @@ struct TerminalTestAccess {
         terminal.outputFixture_ = &output;
     }
     static void useDesktop(Terminal& terminal, std::wstring desktop) {
-        terminal.smokeDesktop_ = std::move(desktop);
+        terminal.runtime_.smokeDesktop_ = std::move(desktop);
     }
     static bool resizeGrid(Terminal& terminal, uint16_t columns, uint16_t rows, uint32_t width = 8, uint32_t height = 16) {
         return terminal.resizeGrid({columns, rows, width, height});
