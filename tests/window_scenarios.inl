@@ -2449,7 +2449,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     ULONG64 start{}, end{};
                     if (!QueryThreadCycleTime(GetCurrentThread(), &start)) return 0;
                     for (int iteration = 0; iteration < 200; ++iteration) {
-                        TerminalTestAccess::output(*panes.front()->terminal, iteration % 2 ? "\rA" : "\rB");
+                        TerminalTestAccess::output(*panes.front()->terminal, (iteration % 2) != 0 ? "\rA" : "\rB");
                         for (auto& pane : panes) {
                             pane->needsSnapshot = all || pane == panes.front();
                             window.paneFrame(*pane);
