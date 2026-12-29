@@ -74,9 +74,18 @@ void Window::updateTabProgress(size_t index) {
     if (index == workspace_.active()) updateTaskbarProgress();
 }
 
-void Window::updateTaskbarProgress() {
+bool TaskbarController::connect() {
+    taskbar_.Reset();
+    taskbarProgress_.reset();
+    if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(taskbar_.GetAddressOf()))) && SUCCEEDED(taskbar_->HrInit()))
+        return true;
+    taskbar_.Reset();
+    return false;
+}
+
+void TaskbarController::update(HWND owner, TerminalProgress progress) {
     if (!taskbar_) return;
-    auto progress = workspace_.tabs().empty() ? TerminalProgress{} : workspace_.tabs()[workspace_.active()].progress;
     if (progress.state == TerminalProgress::Indeterminate) progress.percent = 0;
     if (taskbarProgress_ == progress) return;
     TBPFLAG state = TBPF_NOPROGRESS;
@@ -90,13 +99,17 @@ void Window::updateTaskbarProgress() {
     HRESULT result = S_OK;
     if (!taskbarProgress_ || taskbarProgress_->state != progress.state) {
         // Explorer can retain the previous error or paused bar when switching to indeterminate.
-        if (state == TBPF_INDETERMINATE) result = taskbar_->SetProgressState(window_, TBPF_NOPROGRESS);
-        if (SUCCEEDED(result)) result = taskbar_->SetProgressState(window_, state);
+        if (state == TBPF_INDETERMINATE) result = taskbar_->SetProgressState(owner, TBPF_NOPROGRESS);
+        if (SUCCEEDED(result)) result = taskbar_->SetProgressState(owner, state);
     }
     if (SUCCEEDED(result) && state != TBPF_NOPROGRESS && state != TBPF_INDETERMINATE)
-        result = taskbar_->SetProgressValue(window_, progress.percent, 100);
+        result = taskbar_->SetProgressValue(owner, progress.percent, 100);
     if (SUCCEEDED(result)) taskbarProgress_ = progress;
     else taskbarProgress_.reset();
+}
+
+void Window::updateTaskbarProgress() {
+    taskbar_.update(window_, workspace_.tabs().empty() ? TerminalProgress{} : workspace_.tabs()[workspace_.active()].progress);
 }
 
 void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,

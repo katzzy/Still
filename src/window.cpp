@@ -995,9 +995,9 @@ void Window::recover() {
     }
 }
 
-void Window::setSearchFont() {
+void SearchBar::setFont(int height) {
     LOGFONTW description{};
-    description.lfHeight = -scale(13);
+    description.lfHeight = -height;
     description.lfWeight = FW_NORMAL;
     wcscpy_s(description.lfFaceName, L"Segoe UI");
     const auto font = CreateFontIndirectW(&description);
@@ -1008,21 +1008,20 @@ void Window::setSearchFont() {
     searchFont_ = font;
 }
 
-void Window::toggleSearch(bool show) {
-    cancelDrag();
+bool SearchBar::show(HWND owner, bool show, int height) {
     if (show && !searchInput_) {
         searchInput_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
-            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
+            0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
         searchNext_ = CreateWindowExW(0, L"BUTTON", L"Find", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
+            0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchNext), instance, nullptr);
         searchClose_ = CreateWindowExW(0, L"BUTTON", L"Close", WS_CHILD | BS_OWNERDRAW,
-            0, 0, 0, 0, window_, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
+            0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchClose), instance, nullptr);
         if (!searchInput_ || !searchNext_ || !searchClose_) {
             for (auto* child : {&searchInput_, &searchNext_, &searchClose_})
                 if (*child) DestroyWindow(std::exchange(*child, nullptr));
-            return;
+            return false;
         }
-        setSearchFont();
+        setFont(height);
         styleChromeButton(searchNext_);
         styleChromeButton(searchClose_);
         SendMessageW(searchInput_, EM_SETLIMITTEXT, 2048, 0);
@@ -1031,7 +1030,20 @@ void Window::toggleSearch(bool show) {
     if (show) {
         SetFocus(searchInput_);
         SendMessageW(searchInput_, EM_SETSEL, 0, -1);
-    } else {
+    }
+    return true;
+}
+
+std::wstring SearchBar::query() const {
+    std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
+    query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
+    return query;
+}
+
+void Window::toggleSearch(bool show) {
+    cancelDrag();
+    if (!searchBar_.show(window_, show, scale(13))) return;
+    if (!show) {
         resetSearch();
         SetFocus(window_);
     }
@@ -1041,8 +1053,7 @@ void Window::toggleSearch(bool show) {
 
 void Window::search(bool reverse) {
     if (!searching() || !terminal()) return;
-    std::wstring query(static_cast<size_t>(GetWindowTextLengthW(searchInput_)) + 1, L'\0');
-    query.resize(GetWindowTextW(searchInput_, query.data(), static_cast<int>(query.size())));
+    auto query = searchBar_.query();
     KillTimer(window_, SearchTimer);
     auto result = terminal()->find(query, reverse);
     if (!result && !SetTimer(window_, SearchTimer, 10, nullptr))
@@ -1053,16 +1064,12 @@ void Window::search(bool reverse) {
 void Window::resetSearch() {
     KillTimer(window_, SearchTimer);
     if (terminal()) terminal()->clearSearch();
-    searchStatus_.clear();
+    searchBar_.clear();
 }
 
 void Window::showSearchResult(std::optional<std::wstring> result) {
-    if (result) {
-        KillTimer(window_, SearchTimer);
-        searchStatus_ = std::move(*result);
-    } else {
-        searchStatus_ = L"Searching…";
-    }
+    if (result) KillTimer(window_, SearchTimer);
+    searchBar_.showResult(std::move(result));
     redraw();
 }
 
@@ -1234,7 +1241,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
             if (window.popup_ && window.popup_->window) window.popup_->close(false);
             if (!current(update)) continue;
             if (update.colorsChanged) window.updateCaption();
-            if (update.colorsChanged && window.searchInput_) InvalidateRect(window.searchInput_, nullptr, TRUE);
+            if (update.colorsChanged && window.searchBar_.input()) InvalidateRect(window.searchBar_.input(), nullptr, TRUE);
             if (update.layoutChanged) window.layout();
             window.redraw();
         } catch (...) {
@@ -1276,16 +1283,8 @@ void Window::finishOutputFrame() {
 }
 
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
-    if (taskbarButtonCreated_ && message == taskbarButtonCreated_) {
-        if (destroyed_) return 0;
-        taskbar_.Reset();
-        taskbarProgress_.reset();
-        if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
-                                       IID_PPV_ARGS(taskbar_.GetAddressOf()))) && SUCCEEDED(taskbar_->HrInit())) {
-            updateTaskbarProgress();
-        } else {
-            taskbar_.Reset();
-        }
+    if (taskbar_.created(message)) {
+        if (!destroyed_ && taskbar_.connect()) updateTaskbarProgress();
         return 0;
     }
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
@@ -1386,7 +1385,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CREATE: {
-        taskbarButtonCreated_ = RegisterWindowMessageW(L"TaskbarButtonCreated");
+        taskbar_.listen();
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
         BOOL animations = TRUE;
@@ -1470,7 +1469,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wparam);
-        if (searchInput_) setSearchFont();
+        if (searchBar_.input()) searchBar_.setFont(scale(13));
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
             OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
         auto& rect = *reinterpret_cast<RECT*>(lparam);
@@ -1684,11 +1683,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
         animateProgress_ = animations != FALSE;
         redraw();
-        if (searchInput_) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
+        if (searchBar_.input()) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         break;
     }
     case WM_CTLCOLOREDIT:
-        if (searchInput_ && reinterpret_cast<HWND>(lparam) == searchInput_) {
+        if (searchBar_.input() && reinterpret_cast<HWND>(lparam) == searchBar_.input()) {
             const auto dc = reinterpret_cast<HDC>(wparam);
             const auto& palette = palette_;
             SetTextColor(dc, winColor(palette.ink));
@@ -1700,8 +1699,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case WM_DRAWITEM: {
         const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
-        if (button.hwndItem != searchNext_ && button.hwndItem != searchClose_) break;
-        drawDialogButton(button, palette_, button.hwndItem == searchNext_);
+        if (button.hwndItem != searchBar_.next() && button.hwndItem != searchBar_.closeButton()) break;
+        drawDialogButton(button, palette_, button.hwndItem == searchBar_.next());
         return TRUE;
     }
     case WM_COMMAND:
@@ -1872,9 +1871,7 @@ Window::Window(LaunchOptions options, Config config, bool rememberSize) :
     initialLaunch_ = std::move(options);
 }
 
-Window::~Window() {
-    if (searchFont_) DeleteObject(searchFont_);
-}
+Window::~Window() = default;
 
 bool registerWindowClass(HINSTANCE module) {
     instance = module;

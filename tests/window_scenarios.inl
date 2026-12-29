@@ -2119,8 +2119,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const auto taskbar = Microsoft::WRL::Make<TestTaskbar>();
             if (!taskbar) return false;
             taskbar->calls.reserve(16);
-            auto previousTaskbar = std::exchange(window.taskbar_, Microsoft::WRL::ComPtr<ITaskbarList3>(taskbar));
-            window.taskbarProgress_.reset();
+            auto previousTaskbar = window.taskbar_.replace(Microsoft::WRL::ComPtr<ITaskbarList3>(taskbar));
             const auto report = [&](std::string_view sequence) {
                 TerminalTestAccess::output(*window.terminal(), sequence);
                 SendMessageW(hwnd, SessionUpdate, second, 0);
@@ -2135,8 +2134,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             SendMessageW(hwnd, SessionUpdate, second, 0);
             report("\x1b]9;4;1;70\a");
             report("\x1b]9;4;0\a");
-            window.taskbar_ = std::move(previousTaskbar);
-            window.taskbarProgress_.reset();
+            window.taskbar_.replace(std::move(previousTaskbar));
             window.updateTaskbarProgress();
             constexpr auto value = TBPF_NOPROGRESS;
             return taskbar->calls == std::vector<TestTaskbar::Call>{
@@ -2762,7 +2760,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Selecting a menu action restores terminal focus and targets the session that opened it")) return false;
         window.toggleSearch(true);
         RECT edit{};
-        GetWindowRect(window.searchInput_, &edit);
+        GetWindowRect(window.searchBar_.input(), &edit);
         MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
         const auto searchColors = [&] {
             const auto savedContrast = window.palette_.highContrast;
@@ -2772,7 +2770,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             for (bool contrast : {false, true}) {
                 window.palette_ = ChromePalette(window.config_, contrast);
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
-                                                reinterpret_cast<LPARAM>(window.searchInput_));
+                                                reinterpret_cast<LPARAM>(window.searchBar_.input()));
                 const ChromePalette palette(window.config_, contrast);
                 const auto background = winColor(palette.field);
                 const auto foreground = winColor(palette.ink);
@@ -2784,22 +2782,22 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             DeleteDC(dc);
             return matches;
         };
-        if (!require(window.searching() && window.searchFont_ && searchColors() &&
-                     !(GetWindowLongPtrW(window.searchInput_, GWL_EXSTYLE) & WS_EX_CLIENTEDGE) &&
-                     edit.left > window.searchField_.left && edit.top > window.searchField_.top &&
-                     edit.right < window.searchField_.right && edit.bottom < window.searchField_.bottom &&
-                     (GetWindowLongPtrW(window.searchNext_, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
-                     (GetWindowLongPtrW(window.searchClose_, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
+        if (!require(window.searching() && window.searchBar_.font() && searchColors() &&
+                     !(GetWindowLongPtrW(window.searchBar_.input(), GWL_EXSTYLE) & WS_EX_CLIENTEDGE) &&
+                     edit.left > window.searchBar_.field().left && edit.top > window.searchBar_.field().top &&
+                     edit.right < window.searchBar_.field().right && edit.bottom < window.searchBar_.field().bottom &&
+                     (GetWindowLongPtrW(window.searchBar_.next(), GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
+                     (GetWindowLongPtrW(window.searchBar_.closeButton(), GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
                      "Search uses an inset native editor and styled buttons")) return false;
-        SendMessageW(window.searchInput_, WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
-        SendMessageW(window.searchNext_, BM_CLICK, 0, 0);
-        if (!require(!window.searchStatus_.empty(), "Find displays a search result or progress")) return false;
-        const MSG escapeSearch{window.searchInput_, WM_KEYDOWN, VK_ESCAPE, 1};
-        if (!require(window.pretranslate(escapeSearch) && !window.searching() && window.searchStatus_.empty(),
+        SendMessageW(window.searchBar_.input(), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
+        SendMessageW(window.searchBar_.next(), BM_CLICK, 0, 0);
+        if (!require(!window.searchBar_.status().empty(), "Find displays a search result or progress")) return false;
+        const MSG escapeSearch{window.searchBar_.input(), WM_KEYDOWN, VK_ESCAPE, 1};
+        if (!require(window.pretranslate(escapeSearch) && !window.searching() && window.searchBar_.status().empty(),
                      "Escape closes search and clears its status")) return false;
         window.toggleSearch(true);
-        const MSG closeSearch{window.searchClose_, WM_KEYDOWN, VK_RETURN, 1};
-        if (!require(window.searching() && GetWindowTextLengthW(window.searchInput_) == 12 &&
+        const MSG closeSearch{window.searchBar_.closeButton(), WM_KEYDOWN, VK_RETURN, 1};
+        if (!require(window.searching() && GetWindowTextLengthW(window.searchBar_.input()) == 12 &&
                      window.pretranslate(closeSearch) && !window.searching(),
                      "Search keeps its query when reopened and Close responds to Enter")) return false;
 

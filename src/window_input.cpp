@@ -873,11 +873,11 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
         break;
     }
     case ShortcutAction::Copy:
-        if (source && source == searchInput_) SendMessageW(source, WM_COPY, 0, 0);
+        if (source && source == searchBar_.input()) SendMessageW(source, WM_COPY, 0, 0);
         else copy();
         break;
     case ShortcutAction::Paste:
-        if (source && source == searchInput_) SendMessageW(source, WM_PASTE, 0, 0);
+        if (source && source == searchBar_.input()) SendMessageW(source, WM_PASTE, 0, 0);
         else paste();
         break;
     case ShortcutAction::PreviousTab:
@@ -950,14 +950,14 @@ bool Window::pretranslate(const MSG& message) try {
         if (!searching()) return false;
         if (key == VK_ESCAPE) { toggleSearch(false); return true; }
         if (key == VK_TAB && !(mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER))) {
-            const std::array controls{searchInput_, searchNext_, searchClose_};
+            const std::array controls{searchBar_.input(), searchBar_.next(), searchBar_.closeButton()};
             const auto current = std::find(controls.begin(), controls.end(), message.hwnd);
             if (current == controls.end()) return false;
             const auto step = (mods & GHOSTTY_MODS_SHIFT) ? controls.size() - 1 : 1;
             SetFocus(controls[(current - controls.begin() + step) % controls.size()]);
             return true;
         }
-        if (key == VK_RETURN && message.hwnd == searchClose_) { toggleSearch(false); return true; }
+        if (key == VK_RETURN && message.hwnd == searchBar_.closeButton()) { toggleSearch(false); return true; }
         if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
         return false;
     }

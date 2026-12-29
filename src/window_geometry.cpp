@@ -181,21 +181,24 @@ void Window::layout() {
         visitLeaves(*workspace_.tabs()[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == workspace_.active()); });
     }
     int top = header();
-    if (searching()) {
-        const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
-        const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
-        const int y = top + gap, lineHeight = scale(18);
-        searchField_ = sizeRect(inset, y, inputWidth, height);
-        MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
-                   inputWidth - inset * 2, lineHeight, TRUE);
-        int x = searchField_.right + gap;
-        MoveWindow(searchNext_, x, y, scale(54), height, TRUE);
-        x += scale(54) + gap;
-        MoveWindow(searchClose_, x, y, scale(54), height, TRUE);
-        searchResult_ = {x + scale(64), y, client.right - inset, y + height};
-        top += height + 2 * gap;
-    }
+    if (searching()) top = searchBar_.layout(client, top, dpi_);
     if (!workspace_.tabs().empty()) layoutPane(*workspace_.tabs()[workspace_.active()].root, sizeRect(0, top, client.right, client.bottom - top));
+}
+
+int SearchBar::layout(RECT client, int top, UINT dpi) {
+    const auto scale = [dpi](int dip) { return MulDiv(dip, dpi, 96); };
+    const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
+    const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
+    const int y = top + gap, lineHeight = scale(18);
+    searchField_ = sizeRect(inset, y, inputWidth, height);
+    MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
+               inputWidth - inset * 2, lineHeight, TRUE);
+    int x = searchField_.right + gap;
+    MoveWindow(searchNext_, x, y, scale(54), height, TRUE);
+    x += scale(54) + gap;
+    MoveWindow(searchClose_, x, y, scale(54), height, TRUE);
+    searchResult_ = {x + scale(64), y, client.right - inset, y + height};
+    return top + height + 2 * gap;
 }
 
 RECT Window::recoveryButtonRect(const Pane& pane) const {
