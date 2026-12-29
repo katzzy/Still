@@ -2085,17 +2085,17 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         constexpr LPARAM f24Press = (0x76 << 16) | 1;
         const MSG f24{hwnd, WM_KEYDOWN, VK_F24, f24Press};
         const auto f24Slot = keySlot(f24.wParam, f24.lParam);
-        if (!require(window.pretranslate(f24) && window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_F24,
+        if (!require(window.pretranslate(f24) && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_F24,
                      "The active pane owns an extended physical key")) return false;
         const MSG pending{hwnd, WM_KEYDOWN, 'A', (0x1e << 16) | 1};
         if (!require(!window.pretranslate(pending) && window.input_.pendingTextKey_.has_value(),
                      "A printable key is pending Windows translation")) return false;
         window.selectTab(0);
-        if (!require(!window.input_.pendingTextKey_ && window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(!window.input_.pendingTextKey_ && window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_UNIDENTIFIED,
                      "Switching panes releases physical keys and drops pending translated text")) return false;
         SendMessageW(hwnd, WM_CHAR, 'a', pending.lParam);
         SendMessageW(hwnd, WM_KEYUP, VK_F24, f24Press | (1ull << 31));
-        if (!require(window.input_.pressedKeys_[f24Slot].key == GHOSTTY_KEY_UNIDENTIFIED,
+        if (!require(window.input_.pressedKey(f24Slot) == GHOSTTY_KEY_UNIDENTIFIED,
                      "Late text and key-up do not become owned by the new pane")) return false;
         window.selectTab(1);
         TerminalTestAccess::output(*window.workspace_.tabs()[0].focus->terminal, "\a");
@@ -2556,7 +2556,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         ClientToScreen(hwnd, &right);
         window.wheel(left, WHEEL_DELTA / 2);
         window.wheel(right, WHEEL_DELTA / 2);
-        if (!require(window.input_.wheelTarget_ == root.second->terminal->id() && window.input_.wheelDelta_ == WHEEL_DELTA / 2,
+        if (!require(window.input_.wheelTarget() == root.second->terminal->id() && window.input_.wheelRemainder() == WHEEL_DELTA / 2,
                      "Precision wheel fractions cannot trigger a step in another pane")) return false;
         mouse(WM_LBUTTONDOWN, root.divider);
         if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;

@@ -33,7 +33,7 @@ struct ScrollbarLayout {
     RECT track{}, thumb{};
 };
 
-struct WindowInputState {
+struct WindowInputController {
     size_t tabDrag_ = SIZE_MAX;
     POINT dragStart_{}, hover_{-1, -1};
     Pane* dividerDrag_ = nullptr;
@@ -50,14 +50,8 @@ struct WindowInputState {
     DWORD doubleClickTime_ = 0;
     POINT doubleClickPoint_{};
     std::bitset<256> shortcutKeys_;
-    bool imeComposing_ = false;
-    UINT_PTR imeSession_ = 0;
     wchar_t highSurrogate_ = 0;
     unsigned surrogateScan_ = 0, surrogateRepeat_ = 1;
-    int wheelDelta_ = 0, zoomWheelDelta_ = 0;
-    UINT_PTR wheelTarget_ = 0;
-    bool wheelHorizontal_ = false;
-    GhosttyMods wheelMods_ = 0;
     std::bitset<8> pointerButtons_;
     int captionHot_ = -1, captionPressed_ = -1;
     GhosttyKey textPhysical_ = GHOSTTY_KEY_UNIDENTIFIED;
@@ -71,8 +65,48 @@ struct WindowInputState {
         uint32_t codepoint = 0;
         GhosttyKeyEventWin32 win32{};
     };
-    std::array<PressedKey, 768> pressedKeys_{};
     std::optional<size_t> pendingTextKey_;
+
+    void endDrag();
+    int zoomSteps(int delta);
+    int wheelSteps(UINT_PTR target, bool horizontal, GhosttyMods mod, int delta);
+    UINT_PTR wheelTarget() const { return wheelTarget_; }
+    int wheelRemainder() const { return wheelDelta_; }
+
+    void pressKey(size_t slot, PressedKey key) { pressedKeys_[slot] = key; }
+    GhosttyKey pressedKey(size_t slot) const { return pressedKeys_[slot].key; }
+    PressedKey releaseKey(size_t slot) {
+        if (pendingTextKey_ == slot) pendingTextKey_.reset();
+        return std::exchange(pressedKeys_[slot], {});
+    }
+    void releaseKeys(Terminal* current);
+    bool composing() const { return imeComposing_; }
+    UINT_PTR imeSession() const { return imeSession_; }
+    void beginIme(UINT_PTR session) {
+        imeComposing_ = true;
+        imeSession_ = session;
+        pendingTextKey_.reset();
+        highSurrogate_ = 0;
+    }
+    void endIme() {
+        imeComposing_ = false;
+        imeSession_ = 0;
+    }
+    bool cancelText() {
+        pendingTextKey_.reset();
+        highSurrogate_ = 0;
+        imeSession_ = 0;
+        return std::exchange(imeComposing_, false);
+    }
+
+private:
+    std::array<PressedKey, 768> pressedKeys_{};
+    bool imeComposing_ = false;
+    UINT_PTR imeSession_ = 0;
+    int wheelDelta_ = 0, zoomWheelDelta_ = 0;
+    UINT_PTR wheelTarget_ = 0;
+    bool wheelHorizontal_ = false;
+    GhosttyMods wheelMods_ = 0;
 };
 
 enum class ShortcutAction {
@@ -349,7 +383,7 @@ private:
     std::future<SnapshotWrite> snapshotWrite_;
     bool closeAfterSnapshotWrite_ = false;
     size_t nextSnapshotRestore_ = 0;
-    WindowInputState input_;
+    WindowInputController input_;
     HeaderLayout chrome_;
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();
     Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;

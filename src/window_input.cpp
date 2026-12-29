@@ -674,6 +674,44 @@ void Window::releaseAppButton(POINT point, GhosttyMouseButton button) {
                                   static_cast<float>(x), static_cast<float>(y), input_.pointerButtons_.any());
 }
 
+void WindowInputController::endDrag() {
+    dividerDrag_ = pointerPane_ = nullptr;
+    pressedLink_.clear();
+    pressedImage_.reset();
+    pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
+    selectionDrag_ = selectionStarted_ = draggingTab_ = false;
+    tabDrag_ = SIZE_MAX;
+}
+
+int WindowInputController::zoomSteps(int delta) {
+    wheelDelta_ = 0;
+    zoomWheelDelta_ += delta;
+    const int steps = zoomWheelDelta_ / WHEEL_DELTA;
+    zoomWheelDelta_ %= WHEEL_DELTA;
+    return steps;
+}
+
+int WindowInputController::wheelSteps(UINT_PTR target, bool horizontal, GhosttyMods mod, int delta) {
+    zoomWheelDelta_ = 0;
+    if (wheelTarget_ != target || wheelHorizontal_ != horizontal || wheelMods_ != mod) wheelDelta_ = 0;
+    wheelTarget_ = target;
+    wheelHorizontal_ = horizontal;
+    wheelMods_ = mod;
+    if (!target) return 0;
+    wheelDelta_ += delta;
+    int steps = wheelDelta_ / WHEEL_DELTA;
+    wheelDelta_ %= WHEEL_DELTA;
+    return steps;
+}
+
+void WindowInputController::releaseKeys(Terminal* current) {
+    for (auto& entry : pressedKeys_) {
+        const auto pressed = std::exchange(entry, {});
+        if (current && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
+            current->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint, 1, pressed.win32);
+    }
+}
+
 void Window::cancelDrag() {
     flushDividerDrag();
     if (std::exchange(input_.scrollbarPane_, nullptr)) {
@@ -684,12 +722,7 @@ void Window::cancelDrag() {
     for (auto button : {GHOSTTY_MOUSE_BUTTON_LEFT, GHOSTTY_MOUSE_BUTTON_RIGHT, GHOSTTY_MOUSE_BUTTON_MIDDLE})
         if (input_.pointerButtons_.test(button)) releaseAppButton(input_.hover_, button);
     if (input_.selectionDrag_) input_.pointerPane_->terminal->endSelectionGesture();
-    input_.dividerDrag_ = input_.pointerPane_ = nullptr;
-    input_.pressedLink_.clear();
-    input_.pressedImage_.reset();
-    input_.pointerButton_ = GHOSTTY_MOUSE_BUTTON_UNKNOWN;
-    input_.selectionDrag_ = input_.selectionStarted_ = input_.draggingTab_ = false;
-    input_.tabDrag_ = SIZE_MAX;
+    input_.endDrag();
     if (std::exchange(input_.captionPressed_, -1) >= 0) redraw(Refresh::Visual);
     if (GetCapture() == window_) ReleaseCapture();
 }
@@ -706,22 +739,11 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
     if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
         (config_.shortcutStyle != ShortcutStyle::Tui || !target ||
          (mod & GHOSTTY_MODS_SHIFT) || !selected->terminal->mouseReporting())) {
-        input_.wheelDelta_ = 0;
-        input_.zoomWheelDelta_ += delta;
-        const int steps = input_.zoomWheelDelta_ / WHEEL_DELTA;
-        input_.zoomWheelDelta_ %= WHEEL_DELTA;
+        const int steps = input_.zoomSteps(delta);
         if (steps) zoomFont(steps);
         return;
     }
-    input_.zoomWheelDelta_ = 0;
-    if (input_.wheelTarget_ != target || input_.wheelHorizontal_ != horizontal || input_.wheelMods_ != mod) input_.wheelDelta_ = 0;
-    input_.wheelTarget_ = target;
-    input_.wheelHorizontal_ = horizontal;
-    input_.wheelMods_ = mod;
-    if (!target) return;
-    input_.wheelDelta_ += delta;
-    int steps = input_.wheelDelta_ / WHEEL_DELTA;
-    input_.wheelDelta_ %= WHEEL_DELTA;
+    int steps = input_.wheelSteps(target, horizontal, mod, delta);
     if (!steps) return;
     const auto [x, y] = contentPoint(*selected, point);
     while (steps) {
@@ -806,33 +828,26 @@ void Window::sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAc
                      uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32) {
     auto* current = terminal();
     if (!current) return;
-    if (action == GHOSTTY_KEY_ACTION_REPEAT && input_.pressedKeys_[slot].key == GHOSTTY_KEY_UNIDENTIFIED) return;
+    if (action == GHOSTTY_KEY_ACTION_REPEAT && input_.pressedKey(slot) == GHOSTTY_KEY_UNIDENTIFIED) return;
     const auto result = current->key(key, mods, action, text, codepoint, repeat, win32, true);
     if (result == PasteResult::Queued && action == GHOSTTY_KEY_ACTION_PRESS) {
         if (IS_HIGH_SURROGATE(win32.unicode_char)) {
             win32.has_unicode_char = true;
             win32.unicode_char = 0;
         }
-        input_.pressedKeys_[slot] = {key, mods, codepoint, win32};
+        input_.pressKey(slot, {key, mods, codepoint, win32});
     }
     if (action != GHOSTTY_KEY_ACTION_RELEASE) updateAfterKeyboardInput(*current, result);
     else if (result == PasteResult::QueueFull) redraw();
 }
 
 void Window::releaseKeys() {
-    input_.pendingTextKey_.reset();
-    input_.highSurrogate_ = 0;
-    input_.imeSession_ = 0;
-    if (std::exchange(input_.imeComposing_, false)) {
+    if (input_.cancelText()) {
         const ImeContext ime{window_, ImmGetContext(window_)};
         if (ime.value) ImmNotifyIME(ime.value, NI_COMPOSITIONSTR, CPS_CANCEL, 0);
     }
     auto* current = terminal();
-    for (auto& entry : input_.pressedKeys_) {
-        const auto pressed = std::exchange(entry, {});
-        if (current && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
-            current->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint, 1, pressed.win32);
-    }
+    input_.releaseKeys(current);
 }
 
 bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
@@ -957,8 +972,8 @@ bool Window::pretranslate(const MSG& message) try {
     input_.pendingTextKey_.reset();
     if (key != VK_PACKET) input_.highSurrogate_ = 0;
     if ((textKey(key) && !(mods & GHOSTTY_MODS_CTRL) && !appKeypad) ||
-        key == VK_PROCESSKEY || input_.imeComposing_) {
-        if (!input_.imeComposing_ && input_.textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED)
+        key == VK_PROCESSKEY || input_.composing()) {
+        if (!input_.composing() && input_.textPhysical_ != GHOSTTY_KEY_UNIDENTIFIED)
             input_.pendingTextKey_ = keySlot(key, message.lParam);
         return false;
     }
@@ -1041,8 +1056,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         return 0;
     case WM_KEYUP: case WM_SYSKEYUP: {
         const auto slot = keySlot(wparam, lparam);
-        const auto pressed = std::exchange(input_.pressedKeys_[slot], {});
-        if (input_.pendingTextKey_ == slot) input_.pendingTextKey_.reset();
+        const auto pressed = input_.releaseKey(slot);
         if (terminal() && pressed.key != GHOSTTY_KEY_UNIDENTIFIED)
             terminal()->key(pressed.key, pressed.mods, GHOSTTY_KEY_ACTION_RELEASE, {}, pressed.codepoint, 1, pressed.win32);
         break;
@@ -1095,17 +1109,14 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         return 0;
     }
     case WM_IME_STARTCOMPOSITION:
-        input_.imeComposing_ = true;
-        input_.imeSession_ = terminal() ? terminal()->id() : 0;
-        input_.pendingTextKey_.reset();
-        input_.highSurrogate_ = 0;
+        input_.beginIme(terminal() ? terminal()->id() : 0);
         updateIme();
         break;
-    case WM_IME_ENDCOMPOSITION: input_.imeComposing_ = false; input_.imeSession_ = 0; break;
+    case WM_IME_ENDCOMPOSITION: input_.endIme(); break;
     case WM_IME_COMPOSITION:
         updateIme();
         if (lparam & GCS_RESULTSTR) {
-            const ImeContext ime{window_, terminal() && terminal()->id() == input_.imeSession_
+            const ImeContext ime{window_, terminal() && terminal()->id() == input_.imeSession()
                 ? ImmGetContext(window_) : nullptr};
             if (const auto context = ime.value) {
                 LONG size = ImmGetCompositionStringW(context, GCS_RESULTSTR, nullptr, 0);
