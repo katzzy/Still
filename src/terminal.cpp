@@ -19,13 +19,10 @@ namespace {
 using still::rgb;
 using still::view;
 
-constexpr size_t InputCapacity = 8 * 1024 * 1024;
-constexpr size_t InputItems = 8192;
+constexpr size_t InputCapacity = InputQueue::Capacity;
 constexpr size_t MinimumScrollback = 1024 * 1024;
 constexpr size_t ExtraScrollbackBudget = (512 - 32) * MinimumScrollback;
 std::atomic_size_t extraScrollbackUsed{0};
-constexpr size_t InputReserveBytes = 32 * 1024;
-constexpr size_t InputReserveItems = 128;
 
 GhosttyString vtString(std::string_view value) {
     return {reinterpret_cast<const uint8_t*>(value.data()), value.size()};
@@ -696,7 +693,7 @@ void Terminal::finish(std::wstring status, RecoveryAction recovery) {
         recovery_ = recovery;
         settleProgramStatusLocked();
     }
-    stopWriter();
+    inputQueue_.stop();
 }
 
 PasteResult Terminal::send(std::string_view bytes, InputPriority priority, bool motion) noexcept {
@@ -729,54 +726,6 @@ const wchar_t* Terminal::warning() const {
     if (replyWarningUntil_ > GetTickCount64()) return L"Input queue full. A terminal reply was rejected.";
     if (inputWarningUntil_ > GetTickCount64()) return L"Input queue full. Some input was rejected.";
     return nullptr;
-}
-
-PasteResult Terminal::queueInput(std::string bytes, InputPriority priority, bool motion) {
-    if (bytes.empty()) return PasteResult::Queued;
-    const auto reserve = static_cast<size_t>(priority);
-    const auto byteLimit = InputCapacity + reserve * InputReserveBytes;
-    const auto itemLimit = InputItems + reserve * InputReserveItems;
-    {
-        std::lock_guard lock(queueMutex_);
-        if (writerStopped_ || stopping_) return PasteResult::Unavailable;
-        if (motion && !input_.empty() && input_.back().motion) {
-            const auto next = inputBytes_ - input_.back().bytes.size() + bytes.size();
-            if (next + writingBytes_ > byteLimit) return PasteResult::QueueFull;
-            input_.back().bytes = std::move(bytes);
-            inputBytes_ = next;
-            return PasteResult::Queued;
-        }
-        if (input_.size() >= itemLimit || inputBytes_ + writingBytes_ + bytes.size() > byteLimit)
-            return PasteResult::QueueFull;
-        const auto size = bytes.size();
-        // A reply can pass queued paste, but the writer never injects bytes
-        // into a paste that has already started.
-        if (priority == InputPriority::Reply) {
-            const auto paste = std::ranges::find(input_, InputPriority::Bulk, &Input::priority);
-            input_.insert(paste, Input{std::move(bytes), priority, motion});
-        } else input_.push_back({std::move(bytes), priority, motion});
-        inputBytes_ += size;
-        if (priority == InputPriority::Interrupt) {
-            ++pasteInterrupt_;
-            std::erase_if(input_, [&](const Input& input) {
-                if (input.priority != InputPriority::Bulk) return false;
-                inputBytes_ -= input.bytes.size();
-                return true;
-            });
-        }
-    }
-    queued_.notify_one();
-    return PasteResult::Queued;
-}
-
-void Terminal::stopWriter() {
-    {
-        std::lock_guard lock(queueMutex_);
-        writerStopped_ = true;
-        input_.clear();
-        inputBytes_ = 0;
-    }
-    queued_.notify_all();
 }
 
 std::optional<unsigned> Terminal::reportReady(std::string_view bytes, bool trace) {

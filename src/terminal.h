@@ -3,6 +3,7 @@
 #include "clipboard.h"
 #include "config.h"
 #include "keyboard.h"
+#include "input_queue.h"
 #include "png.h"
 #include <ghostty/vt.h>
 #include <array>
@@ -89,10 +90,6 @@ struct TerminalProgress {
     bool operator==(const TerminalProgress&) const = default;
 };
 
-enum class PasteResult {
-    Queued, NeedsConfirmation, QueueFull, Unavailable,
-    ClipboardBusy, ClipboardTimeout, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
-};
 enum class RecoveryAction { Restart, LocateBash, ChooseFolder };
 enum class OutputRange { Viewport, Selection, History };
 
@@ -262,15 +259,17 @@ private:
     void run();
     void notify() noexcept;
     std::wstring linkAtLocked(int column, int row, LinkRange* range = nullptr);
-    enum class InputPriority { Bulk, Normal, Control, Reply, Interrupt };
+    using InputPriority = InputQueue::Priority;
     PasteResult send(std::string_view bytes, InputPriority priority = InputPriority::Normal, bool motion = false) noexcept;
     PasteResult sendOwned(std::string bytes, InputPriority priority, bool motion = false) noexcept;
     PasteResult warnInputFull() noexcept;
-    PasteResult queueInput(std::string bytes, InputPriority priority, bool motion = false);
+    PasteResult queueInput(std::string bytes, InputPriority priority, bool motion = false) {
+        if (stopping_) return PasteResult::Unavailable;
+        return inputQueue_.enqueue(std::move(bytes), priority, motion);
+    }
     void followInput(PasteResult result, bool interactive = false);
     std::wstring reportedDirectory();
     void finish(std::wstring status, RecoveryAction recovery = RecoveryAction::Restart);
-    void stopWriter();
     std::optional<unsigned> reportReady(std::string_view bytes, bool trace);
     void consumeOutput(const uint8_t* bytes, size_t size);
     struct ImageDecode {
@@ -391,17 +390,8 @@ private:
 
     HANDLE control_ = nullptr;
     std::thread worker_;
-    std::mutex queueMutex_;
-    std::condition_variable queued_;
-    struct Input {
-        std::string bytes;
-        InputPriority priority;
-        bool motion;
-    };
-    std::deque<Input> input_;
-    size_t inputBytes_ = 0, writingBytes_ = 0;
-    std::atomic_bool writerStopped_{false}, abortOutput_{false};
-    std::atomic_uint64_t pasteInterrupt_{0};
+    InputQueue inputQueue_;
+    std::atomic_bool abortOutput_{false};
     std::string* pasteBuffer_ = nullptr;
     bool pasteOverflow_ = false;
     struct KittyPaste {

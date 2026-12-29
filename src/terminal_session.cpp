@@ -104,7 +104,7 @@ void Terminal::start() {
         worker_ = std::thread([this] {
             try { run(); }
             catch (...) { diagnoseException(DiagnosticOperation::SessionWorker, id_); ioFailed_ = true; }
-            stopWriter();
+            inputQueue_.stop();
             // Run's local process, console and pipe owners are gone before the GUI may join.
             {
                 std::lock_guard lock(terminalMutex_);
@@ -116,7 +116,7 @@ void Terminal::start() {
     }
     catch (...) {
         diagnoseException(DiagnosticOperation::SessionWorker, id_);
-        stopWriter();
+        inputQueue_.stop();
         ioFailed_ = true;
         done_ = true;
         notify();
@@ -126,7 +126,7 @@ void Terminal::start() {
 void Terminal::stop() {
     if (!stopping_.exchange(true)) {
         stopTime_ = GetTickCount64();
-        stopWriter();
+        inputQueue_.stop();
     }
     if (control_) SetEvent(control_);
 }
@@ -425,7 +425,7 @@ void Terminal::run() {
         });
         writer = std::thread([&] { try {
             const auto write = [&](std::string_view data) {
-                while (!data.empty() && !writerStopped_) {
+                while (!data.empty() && !inputQueue_.stopped()) {
                     DWORD count = 0;
                     const bool written = WriteFile(inputWrite.get(), data.data(), static_cast<DWORD>(data.size()),
                                                    &count, nullptr);
@@ -439,36 +439,19 @@ void Terminal::run() {
                 return data.empty();
             };
             for (;;) {
-                Input input{};
-                uint64_t interrupt = 0;
-                {
-                    std::unique_lock lock(queueMutex_);
-                    queued_.wait(lock, [&] { return writerStopped_ || !input_.empty(); });
-                    if (writerStopped_) return;
-                    input = std::move(input_.front());
-                    input_.pop_front();
-                    writingBytes_ = input.bytes.size();
-                    inputBytes_ -= writingBytes_;
-                    interrupt = pasteInterrupt_;
-                }
-                struct AccountWrite {
-                    Terminal& session;
-                    ~AccountWrite() {
-                        std::lock_guard lock(session.queueMutex_);
-                        session.writingBytes_ = 0;
-                    }
-                } account{*this};
+                auto input = inputQueue_.waitNext();
+                if (!input) return;
                 std::string_view bytes = input.bytes;
                 constexpr std::string_view begin = "\x1b[200~", end = "\x1b[201~";
                 const bool paste = input.priority == InputPriority::Bulk;
                 const bool bracketed = paste && bytes.starts_with(begin) && bytes.ends_with(end);
-                if (paste && pasteInterrupt_ != interrupt) continue;
+                if (paste && input.interrupted()) continue;
                 if (bracketed) {
                     if (!write(begin)) return;
                     bytes.remove_prefix(begin.size());
                     bytes.remove_suffix(end.size());
                 }
-                while (!bytes.empty() && (!paste || pasteInterrupt_ == interrupt)) {
+                while (!bytes.empty() && (!paste || !input.interrupted())) {
                     auto length = std::min<size_t>(4096, bytes.size());
                     // Cancellation can occur between chunks, so keep each UTF-8 scalar whole.
                     if (paste) while (length < bytes.size() && (static_cast<uint8_t>(bytes[length]) & 0xc0) == 0x80) --length;
@@ -541,7 +524,7 @@ void Terminal::run() {
     DWORD exitCode = 0;
     const bool exited = WaitForSingleObject(process.get(), 0) == WAIT_OBJECT_0 &&
                         GetExitCodeProcess(process.get(), &exitCode);
-    stopWriter();
+    inputQueue_.stop();
     if (writer.joinable()) CancelSynchronousIo(writer.native_handle());
     shutdownStage_ = ShutdownStage::CloseJob;
     job.reset();

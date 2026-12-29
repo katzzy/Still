@@ -52,25 +52,20 @@ struct TerminalTestAccess {
         terminal.failNextHoldRelease_ = true;
     }
     struct InputView {
-        const std::deque<Terminal::Input>& queue;
+        const std::deque<InputQueue::Input>& queue;
         bool empty() const { return queue.empty(); }
         size_t size() const { return queue.size(); }
         const auto& front() const { return queue.front().bytes; }
         const auto& back() const { return queue.back().bytes; }
         const auto& operator[](size_t index) const { return queue[index].bytes; }
     };
-    static InputView input(Terminal& terminal) { return {terminal.input_}; }
+    static InputView input(Terminal& terminal) { return {terminal.inputQueue_.itemsForTest()}; }
     static std::string takeInput(Terminal& terminal) {
-        std::lock_guard lock(terminal.queueMutex_);
-        if (terminal.input_.empty()) return {};
-        auto bytes = std::move(terminal.input_.front().bytes);
-        terminal.input_.pop_front();
-        terminal.inputBytes_ -= bytes.size();
-        return bytes;
+        if (terminal.inputQueue_.itemsForTest().empty()) return {};
+        return std::move(terminal.inputQueue_.waitNext().bytes);
     }
     static size_t pendingInputBytes(Terminal& terminal) {
-        std::lock_guard lock(terminal.queueMutex_);
-        return terminal.inputBytes_ + terminal.writingBytes_;
+        return terminal.inputQueue_.pendingBytes();
     }
     static PasteResult bulkInput(Terminal& terminal, std::string text) {
         return terminal.queueInput(std::move(text), Terminal::InputPriority::Bulk);
@@ -2331,6 +2326,27 @@ void testSessionRecovery(HWND window, const Config& config, const std::filesyste
             "Malformed image is rejected before launching a Windows process");
 }
 
+void testInputQueueLeases() {
+    InputQueue queue;
+    using Priority = InputQueue::Priority;
+    require(queue.enqueue(std::string(InputQueue::Capacity, 'x'), Priority::Bulk) == PasteResult::Queued,
+            "Fill the queue without a terminal");
+    {
+        auto lease = queue.waitNext();
+        require(lease && queue.enqueue("x", Priority::Bulk) == PasteResult::QueueFull,
+                "An in-flight write retains the paste budget");
+        require(queue.enqueue("interrupt", Priority::Interrupt) == PasteResult::Queued && lease.interrupted(),
+                "Interrupt cancels the active paste");
+    }
+    require(queue.pendingBytes() == 9, "Releasing a write preserves newly queued bytes");
+    queue.stop();
+    require(!queue.waitNext() && !queue.pendingBytes(), "Stopping discards pending writes");
+    InputQueue waiting;
+    std::thread writer([&] { require(!waiting.waitNext(), "Stop releases a waiting writer"); });
+    waiting.stop();
+    writer.join();
+}
+
 void testInputQueueCapacity(HWND window, const Config& config) {
     Terminal buffered(window, 2, config, config.directory);
     // No writer is running, so queue capacity stays deterministic between pastes.
@@ -2772,6 +2788,7 @@ int wmain(int argc, wchar_t** argv) {
         testTerminalClipboardAndTitle(window, config);
         testTerminalProtocols(window, config);
         testSessionRecovery(window, config, scratch, invalidImage);
+        testInputQueueLeases();
         testInputQueueCapacity(window, config);
         testSessionOutputFailure(window, config, shellRc);
         testGitBashSession(window, config, scratch, shellRc, gridReport);
