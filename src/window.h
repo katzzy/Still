@@ -5,6 +5,7 @@
 #include "graphics.h"
 #include "accessibility.h"
 #include "window_layout.h"
+#include "window_chrome.h"
 #include "win32_resource.h"
 
 #include <bitset>
@@ -34,6 +35,12 @@ struct Pane {
     bool stacked = false;
     double ratio = 0.5;
     bool notificationPending = false;
+    struct Grid {
+        int columns, rows, cellWidth, cellHeight;
+        bool operator==(const Grid&) const = default;
+    } grid{};
+    bool needsSnapshot = true;
+    std::optional<POINT> snapshotHover;
 };
 
 struct Tab {
@@ -42,6 +49,7 @@ struct Tab {
     UINT_PTR id = 0;
     TerminalProgress progress;
     mutable std::wstring label;
+    mutable bool labelDirty = true;
 };
 
 struct ScrollbarLayout {
@@ -149,49 +157,13 @@ GhosttyMods modifiers();
 GhosttyKey physicalKey(WPARAM key, LPARAM extra);
 size_t keySlot(WPARAM vk, LPARAM flags);
 Pane* paneAt(Pane& pane, POINT point);
-uint32_t blend(uint32_t base, uint32_t ink, unsigned amount);
-COLORREF winColor(uint32_t color);
-bool highContrastEnabled();
-struct ChromePalette {
-    ChromePalette() = default;
-    ChromePalette(const ThemeColors& theme, bool highContrast);
-
-    uint32_t window{}, panel{}, field{}, hover{}, selected{}, pressed{};
-    uint32_t ink{}, muted{}, disabled{}, selectedInk{}, edge{}, focus{};
-    bool highContrast = false;
-};
-
-class DialogChrome {
-public:
-    void attach(HWND dialog, const ThemeColors& theme, bool highContrast);
-    void update(const ThemeColors& theme, bool highContrast);
-    int height() const;
-private:
-    void arrange();
-    void paint(HWND control, HDC dc);
-    static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
-                                     UINT_PTR id, DWORD_PTR data);
-    static LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
-                                        UINT_PTR id, DWORD_PTR data);
-    HWND dialog_{}, caption_{}, maximize_{}, close_{};
-    ChromePalette palette_;
-    bool active_ = false, maximized_ = false;
-};
-
-void styleChromeButton(HWND button);
-void styleChromeLabel(HWND label);
-void styleChromeScroll(HWND control, const ChromePalette& palette, bool frame = false);
-void setDialogIcon(HWND dialog);
-void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink);
-void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary);
-bool chromeButtonHovered(HWND button);
-void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
 using ViewerImage = std::shared_ptr<const RasterImage>;
 HRESULT startImageViewerRead(HWND window, UINT_PTR timer, std::future<ViewerImage>& result, std::wstring path,
                              std::shared_ptr<std::atomic_bool> cancelled);
 void showImageViewer(HWND owner, const Config& config, bool highContrast, ViewerImage image, std::wstring path);
 const wchar_t* recoveryLabel(RecoveryAction action);
 bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float points);
+INT_PTR reviewSettingsConflict(HWND owner, const wchar_t* description);
 bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action = nullptr);
 std::wstring chooseFolder(HWND owner);
 HWND openSettings(HWND owner, const Config& config);
@@ -238,7 +210,7 @@ private:
     static BOOL CALLBACK reportShutdownTimeouts(HWND window, LPARAM timedOut);
     int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
     int padding() const { return scale(config_.padding); }
-    int header() const { return scale(34); }
+    int header() const { return scale(ChromeMetrics::captionHeight); }
     int scrollbarWidth() const { return scale(12); }
     int horizontalTextPadding() const { return padding() + std::max(0, padding() - scrollbarWidth()); }
     void applyStartupSize(std::optional<WindowGrid> grid);
@@ -274,7 +246,18 @@ private:
     void repeatScrollbarPage();
     void updateTabProgress(size_t index);
     void updateTaskbarProgress();
-    void redraw();
+    // DXGI still needs a complete composite. Only the work before composition is selective.
+    enum class Refresh { Visual, ChangedPanes, All };
+    void redraw(Refresh refresh = Refresh::All);
+    void redrawPane(Pane& pane);
+    const Frame& paneFrame(Pane& pane);
+    void flushDividerDrag();
+    bool dividerPending_ = false;
+#ifdef STILL_WINDOW_TESTS
+    struct UiCounters {
+        size_t redraws = 0, snapshots = 0, dividerLayouts = 0;
+    } uiCounters_;
+#endif
     void finishOutputFrame();
     void queueAccessibility();
     void updateAccessibility();
@@ -295,13 +278,15 @@ private:
     void closeWindowSessions();
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
-    void paintHeader(int width, uint32_t background, uint32_t foreground);
+    bool headerDirty_ = true, headerUpdate_ = false;
+    void compositeHeader(int width);
+    void paintHeader(int width);
     void paintScrollbar(const Pane& pane, const Frame& frame);
-    void paintTabProgress(RECT tab, TerminalProgress progress, uint32_t background, uint32_t foreground,
-                          ULONGLONG now);
+    void paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now);
     RECT recoveryButtonRect(const Pane& pane) const;
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
+    void updateHover(POINT previous, POINT point);
     void release(POINT point, GhosttyMouseButton button);
     void releaseAppButton(POINT point, GhosttyMouseButton button);
     POINT contentPoint(const Pane& pane, POINT point) const;
@@ -331,7 +316,7 @@ private:
     HRESULT finishSnapshotWrite();
     void advanceTerminalSnapshots();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
-    std::wstring tabLabel(const Tab& tab) const;
+    const std::wstring& tabLabel(const Tab& tab) const;
     void paste();
     void openTerminalMenu(POINT screenPoint);
     void completePaste();
@@ -364,6 +349,7 @@ private:
     void showSearchResult(std::optional<std::wstring> result);
     bool searching() const { return searchInput_ && IsWindowVisible(searchInput_); }
     bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr, bool repeat = false);
+    void updateCaption();
     void openConfig();
     void zoomFont(int delta);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
@@ -404,7 +390,8 @@ private:
     ULONGLONG lastInteractiveFrame_ = 0;
     std::chrono::steady_clock::time_point frameWakeLimit_{};
     bool textBlink_ = true, hasBlinkingText_ = false;
-    bool highContrast_ = false, animateProgress_ = true;
+    ChromePalette palette_;
+    bool animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
     ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
     std::optional<PendingClipboardRead> clipboardRead_;

@@ -30,6 +30,8 @@ void Window::beginSessionSwitch() {
     resetSearch();
     releaseKeys();
     if (terminal()) terminal()->focus(false);
+    // Splitting, closing or replacing the focused pane can change the title before layoutChrome.
+    if (!sessions_.tabs_.empty()) sessions_.tabs_[sessions_.active_].labelDirty = true;
 }
 
 void Window::finishSessionSwitch() {
@@ -66,7 +68,8 @@ void Window::updateTabProgress(size_t index) {
     });
     if (tab.progress != next) {
         tab.progress = next;
-        redraw();
+        headerDirty_ = true;
+        redraw(Refresh::ChangedPanes);
     }
     if (index == sessions_.active_) updateTaskbarProgress();
 }

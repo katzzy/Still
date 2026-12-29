@@ -145,7 +145,33 @@ public:
 };
 
 bool testWindowGeometry() {
-    for (const UINT dpi : {96u, 144u}) {
+    const ChromePalette contrast(ThemeColors{}, true);
+    for (const auto& preset : ThemePresets) {
+        for (bool highContrast : {false, true}) {
+            const ChromePalette colors(preset.colors, highContrast);
+            const auto focused = colors.editor(true, false, true);
+            const auto disabled = colors.editor(false, true, true);
+            const auto active = colors.tab(true, true);
+            if (focused.fill != (highContrast ? colors.field : colors.hover) || focused.edge != colors.focus ||
+                disabled.fill != colors.field || disabled.ink != colors.disabled || disabled.edge != colors.disabled ||
+                active.fill != colors.selected || active.ink != colors.selectedInk ||
+                colors.tab(false, true).fill != colors.panel) return false;
+        }
+    }
+    const auto primary = contrast.button(true, false, false, true, true);
+    const auto pressed = contrast.button(true, true, true, true, true);
+    const auto disabled = contrast.button(false, true, false, false, true);
+    if (primary.edge != contrast.selectedInk || pressed.fill != contrast.ink ||
+        pressed.ink != contrast.window || disabled.ink != contrast.disabled || disabled.fill != contrast.field)
+        return false;
+    for (const UINT dpi : {96u, 120u, 144u, 192u}) {
+        const RECT paneArea{0, 0, 300, 120}, content{0, 0, 286, 120};
+        for (int padding : {0, 1, 2, 12}) {
+            const auto marker = paneIndicator(paneArea, content, dpi, padding);
+            RECT grid = content, overlap{};
+            InflateRect(&grid, -padding, -padding);
+            if (IsRectEmpty(&marker) || IntersectRect(&overlap, &grid, &marker)) return false;
+        }
         const auto width = MulDiv(400, dpi, 96);
         const auto header = layoutHeader(width, dpi, 12, 10, 0, 0);
         if (header.offset == 0 || IsRectEmpty(&header.tabs[10].hit) || !IsRectEmpty(&header.tabs[0].hit) ||
@@ -1003,6 +1029,7 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
     if (dc && bitmap && pixels) {
         const auto previous = SelectObject(dc, bitmap);
         const auto combo = GetDlgItem(dialog, Ligatures);
+        const auto original = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
         const DRAWITEMSTRUCT item{ODT_STATIC, PreviewControl, 0, ODA_DRAWENTIRE, 0,
                                   GetDlgItem(dialog, PreviewControl), dc, {0, 0, Width, Height}, 0};
         const auto draw = [&](int enabled) {
@@ -1015,7 +1042,7 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
         draw(0);
         const std::vector<uint32_t> ligatures(sample, sample + Width * Height);
         draw(1);
-        const auto background = highContrastEnabled() ? GetSysColor(COLOR_WINDOW) : winColor(config.background);
+        const auto background = highContrastEnabled() ? GetSysColor(COLOR_WINDOW) : winColor(config.chromeBackground);
         const uint32_t expected = (uint32_t{GetRValue(background)} << 16) |
                                   (uint32_t{GetGValue(background)} << 8) | GetBValue(background);
         passed = (sample[0] & 0xffffff) == expected &&
@@ -1030,6 +1057,7 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
                 GetSysColor(index < 8 ? COLOR_WINDOWTEXT : COLOR_HIGHLIGHT) : winColor(config.ansi[index]);
             passed &= GetPixel(dc, x, bottomRow) == color;
         }
+        draw(original);
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);
@@ -1112,6 +1140,19 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SendMessageW(role, CB_SETCURSEL, index, 0);
             SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(117, CBN_SELCHANGE), reinterpret_cast<LPARAM>(role));
         };
+        const auto selectTheme = [&](int index) {
+            const auto theme = GetDlgItem(dialog, 204);
+            SendMessageW(theme, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(204, CBN_SELCHANGE), reinterpret_cast<LPARAM>(theme));
+        };
+        selectTheme(1);
+        selectRole(1);
+        selectTheme(0);
+        selectRole(0);
+        if (IsWindowEnabled(GetDlgItem(dialog, 101))) {
+            std::fputs("Reverting a theme across color role changes must discard the pending edit.\n", stderr);
+            effectiveSettings = false;
+        }
         wchar_t overrideText[16]{};
         GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
         effectiveSettings &= std::wstring_view(overrideText) == L"AbCdEf";
@@ -1122,7 +1163,8 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
         effectiveSettings &= std::wstring_view(overrideText) == L"#876543";
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
-        effectiveSettings &= GetWindowTextLengthW(GetDlgItem(dialog, 205)) == 0;
+        effectiveSettings &= GetDlgItem(dialog, 205) == overrideEdit && GetDlgItem(dialog, 117) == role &&
+                             GetWindowTextLengthW(overrideEdit) == 0;
         const auto navigation = GetDlgItem(dialog, 100);
         SendMessageW(navigation, LB_SETCURSEL, 1, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
@@ -1502,6 +1544,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         if (!require(testScrollRendering(window.graphics_), "Scroll reuse and redraw match direct pixels"))
             return false;
+        if (!require(GraphicsTestAccess::labelCache(window.graphics_),
+                     "UI layouts distinguish width and alignment, retain hot labels and reset with fonts")) return false;
         if (!require(GraphicsTestAccess::lru(window.graphics_), "The layout cache retains hot glyphs and evicts cold glyphs"))
             return false;
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
@@ -1532,6 +1576,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         };
         if (!require(testUpdateNotice(false) && testUpdateNotice(true),
                      "Update and release notices use themed controls, default focus, and keyboard dismissal")) return false;
+        INT_PTR choice = 0;
+        const bool conflict = testNotice(hwnd, L"Settings changed on disk", L"On disk: 12\r\nYour edit: 15", true, [&] {
+            choice = reviewSettingsConflict(hwnd, L"On disk: 12\r\nYour edit: 15");
+        });
+        if (!require(conflict && choice == IDCANCEL, "Escape cancels the three-way settings conflict dialog")) return false;
         window.openShellMenu();
         const auto* launchMenu = window.popup_.get();
         if (!launchMenu || !launchMenu->list || launchMenu->items.empty() ||
@@ -2154,7 +2203,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
                 const POINT thumb{(bar.thumb.left + bar.thumb.right) / 2, (bar.thumb.top + bar.thumb.bottom) / 2};
                 const POINT progress{tab.left + (tab.right - tab.left) / 4, tab.bottom - window.scale(3)};
-                const bool savedContrast = window.highContrast_, savedActive = window.activated_;
+                const bool savedContrast = window.palette_.highContrast, savedActive = window.activated_;
                 const POINT savedHover = window.input_.hover_;
                 const auto systemRgb = [](int index) {
                     const auto color = GetSysColor(index);
@@ -2162,22 +2211,22 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 };
                 auto draw = [&](bool contrast, bool hovered, bool withProgress,
                                 uint32_t thumbColor, uint32_t progressColor) {
-                    window.highContrast_ = contrast;
+                    window.palette_ = ChromePalette(window.config_, contrast);
                     window.activated_ = false;
                     window.input_.hover_ = hovered ? thumb : POINT{-1, -1};
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintScrollbar(*window.focus(), colors);
                     window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
-                                                               : TerminalProgress{}, background, foreground, 0);
+                                                               : TerminalProgress{}, 0);
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
                     return rgb(thumb) == thumbColor && rgb(progress) == progressColor;
                 };
-                const bool ok = draw(false, false, false, blend(background, foreground, 39), background) &&
-                    draw(false, true, true, blend(background, foreground, 67), foreground) &&
+                const bool ok = draw(false, false, false, blend(window.config_.chromeBackground, window.config_.chromeForeground, 39), background) &&
+                    draw(false, true, true, blend(window.config_.chromeBackground, window.config_.chromeForeground, 67), window.config_.chromeForeground) &&
                     draw(true, true, true, systemRgb(COLOR_HIGHLIGHT), systemRgb(COLOR_HIGHLIGHT));
-                window.highContrast_ = savedContrast;
+                window.palette_ = ChromePalette(window.config_, savedContrast);
                 window.activated_ = savedActive;
                 window.input_.hover_ = savedHover;
                 return ok;
@@ -2185,7 +2234,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(testScrollbarColors(), "Scrollbar and tab progress draw themed and high-contrast pixels"))
                 return false;
             const auto testHeaderColors = [&] {
-                const auto background = window.config_.chromeBackground, foreground = window.config_.chromeForeground;
+                const auto background = window.config_.chromeBackground;
                 RECT client{};
                 GetClientRect(hwnd, &client);
                 const auto tab = window.chrome_.tabs[window.sessions_.active_].hit;
@@ -2197,17 +2246,17 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     const auto color = GetSysColor(index);
                     return (uint32_t(GetRValue(color)) << 16) | (uint32_t(GetGValue(color)) << 8) | GetBValue(color);
                 };
-                const bool savedContrast = window.highContrast_;
+                const bool savedContrast = window.palette_.highContrast;
                 const auto savedHover = window.input_.hover_;
                 const auto savedHot = window.input_.captionHot_, savedPressed = window.input_.captionPressed_;
                 const auto screenshots = environment(L"STILL_TEST_HEADER_SCREENSHOTS");
                 const auto draw = [&](bool contrast, bool pressed) {
-                    window.highContrast_ = contrast;
+                    window.palette_ = ChromePalette(window.config_, contrast);
                     window.input_.hover_ = plus;
                     window.input_.captionHot_ = 2;
                     window.input_.captionPressed_ = pressed ? 2 : -1;
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
-                    window.paintHeader(client.right, background, foreground);
+                    window.paintHeader(client.right);
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     if (!screenshots.empty() && !pressed) {
@@ -2222,8 +2271,37 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                            rgb(plus) == (contrast ? highlight : ChromePalette(window.config_, false).hover) &&
                            rgb(close) == (contrast ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
                 };
-                const bool ok = draw(false, false) && draw(true, false) && draw(true, true);
-                window.highContrast_ = savedContrast;
+                const auto cachedHeader = [&](bool contrast) {
+                    window.palette_ = ChromePalette(window.config_, contrast);
+                    window.input_.hover_ = {-1, -1};
+                    window.input_.captionPressed_ = window.input_.captionHot_ = -1;
+                    window.headerDirty_ = true;
+                    if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.paintHeader(client.right);
+                    const auto direct = GraphicsTestAccess::readFrame(window.graphics_);
+                    if (direct.empty() || !window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.compositeHeader(client.right);
+                    const auto cached = GraphicsTestAccess::readFrame(window.graphics_);
+                    // Direct2D can round antialiased edges differently on the two render targets.
+                    const auto sameColor = [](uint32_t a, uint32_t b) {
+                        if (a == b) return true;
+                        if ((a >> 24) != (b >> 24)) return false;
+                        for (int shift : {0, 8, 16}) {
+                            const int delta = int((a >> shift) & 255) - int((b >> shift) & 255);
+                            if (std::abs(delta) > 1) return false;
+                        }
+                        return true;
+                    };
+                    if (!std::ranges::equal(direct, cached, sameColor)) return false;
+                    // Reusing the same bitmap must be bit-exact.
+                    if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
+                    window.compositeHeader(client.right);
+                    return cached == GraphicsTestAccess::readFrame(window.graphics_);
+                };
+                const bool ok = draw(false, false) && draw(true, false) && draw(true, true) &&
+                                cachedHeader(false) && cachedHeader(true);
+                window.headerDirty_ = true;
+                window.palette_ = ChromePalette(window.config_, savedContrast);
                 window.input_.hover_ = savedHover;
                 window.input_.captionHot_ = savedHot;
                 window.input_.captionPressed_ = savedPressed;
@@ -2334,6 +2412,65 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.focus() == root.first.get(), "Alt+[ selects the previous pane")) return false;
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
+        const auto testUiInvalidation = [&] {
+            if (window.framePending_) window.finishOutputFrame();
+            const auto plus = window.chrome_.plus;
+            const POINT inside{plus.left + 2, plus.top + 2};
+            window.move(inside);
+            window.paneFrame(*root.first);
+            window.paneFrame(*root.second);
+            const auto before = window.uiCounters_;
+            for (int i = 0; i < 100; ++i) window.move({inside.x + i % 4, inside.y});
+            const auto redundant = window.uiCounters_.redraws - before.redraws;
+            window.move({-1, -1});
+            window.paneFrame(*root.first);
+            window.paneFrame(*root.second);
+            const auto hoverSnapshots = window.uiCounters_.snapshots - before.snapshots;
+            if (redundant || hoverSnapshots || window.uiCounters_.redraws != before.redraws + 1) return false;
+            TerminalTestAccess::output(*root.second->terminal, "\x1b[H#");
+            SendMessageW(hwnd, SessionUpdate, root.second->terminal->id(), 0);
+            if (window.framePending_) window.finishOutputFrame();
+            window.paneFrame(*root.first);
+            const auto& refreshed = window.paneFrame(*root.second);
+            if (refreshed.rows.empty() || refreshed.rows.front().empty() ||
+                refreshed.rows.front().front().text != L"#") return false;
+            const auto captures = window.uiCounters_.snapshots - before.snapshots;
+            if (const auto path = environment(L"STILL_TEST_UI_METRICS"); !path.empty()) {
+                std::ofstream out{std::filesystem::path(path)};
+                out << "metric,value\nsame_target_redraws," << redundant << "\nhover_snapshots," << hoverSnapshots
+                    << "\none_changed_pane_snapshots," << captures << '\n';
+                // Isolate snapshot preparation from Present, shell scheduling and live output.
+                std::array<std::unique_ptr<Pane>, 4> panes;
+                for (auto& pane : panes) {
+                    pane = window.pane({}, Shell::Cmd);
+                    if (!pane->terminal->valid() || window.paneFrame(*pane).rows.empty()) return false;
+                }
+                const auto cycles = [&](bool all) -> ULONG64 {
+                    ULONG64 start{}, end{};
+                    if (!QueryThreadCycleTime(GetCurrentThread(), &start)) return 0;
+                    for (int iteration = 0; iteration < 200; ++iteration) {
+                        TerminalTestAccess::output(*panes.front()->terminal, (iteration % 2) != 0 ? "\rA" : "\rB");
+                        for (auto& pane : panes) {
+                            pane->needsSnapshot = all || pane == panes.front();
+                            window.paneFrame(*pane);
+                        }
+                    }
+                    return QueryThreadCycleTime(GetCurrentThread(), &end) ? (end - start) / 200 : 0;
+                };
+                std::array<ULONG64, 7> full{}, selective{};
+                for (size_t i = 0; i < full.size(); ++i) {
+                    full[i] = cycles(true);
+                    selective[i] = cycles(false);
+                }
+                std::ranges::sort(full);
+                std::ranges::sort(selective);
+                out << "all_four_snapshot_cycles," << full[3] << "\nselective_snapshot_cycles," << selective[3] << '\n';
+                if (!out || !full[3] || !selective[3]) return false;
+            }
+            return captures == 1;
+        };
+        if (!require(testUiInvalidation(), "Same-target moves skip redraws and only changed panes capture frames"))
+            return false;
         const auto testPaneNotifications = [&] {
             const auto sendNotice = [&](Pane& pane, std::string_view sequence) {
                 TerminalTestAccess::output(*pane.terminal, sequence);
@@ -2350,7 +2487,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return item.kind == AccessibleItem::Pane && item.status == L"Attention requested";
             });
             auto rendered = true;
-            const bool savedContrast = window.highContrast_;
+            const bool savedContrast = window.palette_.highContrast;
             const auto screenshots = environment(L"STILL_TEST_NOTIFICATION_SCREENSHOTS");
             Frame hoveredLink;
             if (!screenshots.empty()) {
@@ -2361,12 +2498,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 rendered &= hoveredLink.hoveredLink.has_value();
             }
             for (const bool highContrast : {false, true}) {
-                window.highContrast_ = highContrast;
+                window.palette_ = ChromePalette(window.config_, highContrast);
                 RECT client{};
                 GetClientRect(hwnd, &client);
-                const auto background = window.config_.background, foreground = window.config_.foreground;
+                const auto background = window.config_.background;
                 if (!window.graphics_.begin(client.right, client.bottom, background)) { rendered = false; break; }
-                window.paintHeader(client.right, background, foreground);
+                window.paintHeader(client.right);
                 window.paintPane(root, screenshots.empty() ? nullptr : root.first.get(),
                                  screenshots.empty() ? nullptr : &hoveredLink);
                 const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
@@ -2375,14 +2512,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto dotY = root.first->area.top + window.scale(4) + window.scale(3);
                 const auto color = GetSysColor(COLOR_HOTLIGHT);
                 const auto marker = highContrast ? (uint32_t(GetRValue(color)) << 16) |
-                    (uint32_t(GetGValue(color)) << 8) | GetBValue(color) : foreground;
+                    (uint32_t(GetGValue(color)) << 8) | GetBValue(color) : window.config_.accent;
                 rendered &= (pixels[dotY * client.right + dotX] & 0xffffff) == marker;
                 if (!screenshots.empty()) {
                     const auto name = highContrast ? L"codex-notification-high-contrast.bmp" : L"codex-notification-dark.bmp";
                     rendered &= saveWindowPreview(std::filesystem::path(screenshots) / name, pixels, client.right, client.bottom);
                 }
             }
-            window.highContrast_ = savedContrast;
+            window.palette_ = ChromePalette(window.config_, savedContrast);
             window.focusPane(root.first.get());
             const auto cleared = !hasPendingNotification(root);
             sendNotice(*root.second, "\a");
@@ -2424,11 +2561,28 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         mouse(WM_LBUTTONDOWN, root.divider);
         if (!require(window.input_.dividerDrag_ == &root, "Clicking divider starts pane drag")) return false;
         const auto oldDivider = root.divider.left;
+        const auto beforeDrag = window.uiCounters_;
         auto movedDivider = root.divider;
+        for (int i = 1; i <= 39; ++i) {
+            auto intermediate = root.divider;
+            OffsetRect(&intermediate, window.scale(i), 0);
+            mouse(WM_MOUSEMOVE, intermediate);
+        }
         OffsetRect(&movedDivider, window.scale(40), 0);
         mouse(WM_MOUSEMOVE, movedDivider);
-        if (!require(root.divider.left > oldDivider && root.first->area.right == root.divider.left,
-                     "Dragging a split updates the divider and pane bounds together")) return false;
+        SendMessageW(hwnd, WM_PAINT, 0, 0);
+        const auto dragLayouts = window.uiCounters_.dividerLayouts - beforeDrag.dividerLayouts;
+        if (const auto path = environment(L"STILL_TEST_UI_METRICS"); !path.empty())
+            std::ofstream(std::filesystem::path(path), std::ios::app) << "layouts_for_40_moves," << dragLayouts << '\n';
+        if (!require(root.divider.left > oldDivider && root.first->area.right == root.divider.left &&
+                     dragLayouts == 1, "One paint applies the latest split position and both pane bounds")) return false;
+        const auto painted = root.divider.left;
+        OffsetRect(&movedDivider, -window.scale(25), 0);
+        mouse(WM_MOUSEMOVE, movedDivider);
+        mouse(WM_LBUTTONUP, movedDivider);
+        if (!require(root.divider.left < painted && root.first->area.right == root.divider.left &&
+                     !window.dividerPending_, "Release flushes a pending divider move before the next paint")) return false;
+        mouse(WM_LBUTTONDOWN, root.divider);
         window.shortcut('W', shortcut);
         mouse(WM_MOUSEMOVE, window.focus()->area);
         if (!require(canceled() && window.focus() == window.sessions_.tabs_[0].root.get() &&
@@ -2491,11 +2645,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const auto preview = environment(L"STILL_TEST_IMAGE_VIEWER_SCREENSHOT");
             if (previewFile.empty() || preview.empty()) return true;
             const bool dark = testImageViewerDialog(hwnd, L"", [&] { open(previewFile); }, preview);
-            const bool savedContrast = std::exchange(window.highContrast_, true);
+            const bool savedContrast = std::exchange(window.palette_.highContrast, true);
             auto contrastPath = std::filesystem::path(preview);
             contrastPath.replace_filename(contrastPath.stem().wstring() + L"-high-contrast.bmp");
             const bool contrast = testImageViewerDialog(hwnd, L"", [&] { open(previewFile); }, contrastPath.wstring());
-            window.highContrast_ = savedContrast;
+            window.palette_ = ChromePalette(window.config_, savedContrast);
             return dark && contrast;
         };
         if (!require(testOriginalImageFile(), "A local image link opens the original pixels in the Still viewer")) return false;
@@ -2602,12 +2756,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         GetWindowRect(window.searchInput_, &edit);
         MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
         const auto searchColors = [&] {
-            const auto savedContrast = window.highContrast_;
+            const auto savedContrast = window.palette_.highContrast;
             const auto dc = CreateCompatibleDC(nullptr);
             if (!dc) return false;
             bool matches = true;
             for (bool contrast : {false, true}) {
-                window.highContrast_ = contrast;
+                window.palette_ = ChromePalette(window.config_, contrast);
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
                                                 reinterpret_cast<LPARAM>(window.searchInput_));
                 const ChromePalette palette(window.config_, contrast);
@@ -2617,7 +2771,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                            GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&
                            GetTextColor(dc) == foreground;
             }
-            window.highContrast_ = savedContrast;
+            window.palette_ = ChromePalette(window.config_, savedContrast);
             DeleteDC(dc);
             return matches;
         };

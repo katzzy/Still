@@ -1,5 +1,4 @@
 #include "config.h"
-#include "terminal_vt.h"
 
 #include <memory>
 
@@ -58,14 +57,6 @@ bool fileExists(const std::wstring& path) {
     return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-uint32_t color(std::wstring_view value, uint32_t fallback) {
-    if (value.starts_with(L'#')) value.remove_prefix(1);
-    if (value.size() != 6) return fallback;
-    const auto hex = "#" + narrow(value);
-    GhosttyColorRgb rgb{};
-    return hex.size() == 7 && ghostty_color_parse(hex.data(), hex.size(), &rgb) == GHOSTTY_SUCCESS
-        ? still::rgb(rgb) : fallback;
-}
 
 }
 
@@ -110,44 +101,8 @@ std::wstring settingValue(const Settings& settings, const wchar_t* key, const wc
 }
 }
 
-std::wstring ansiColorKey(size_t index) {
-    return L"ansi-" + std::to_wstring(index);
-}
-
-bool isThemeColorKey(std::wstring_view key) {
-    for (const auto& field : ThemeColorFields)
-        if (CompareStringOrdinal(key.data(), static_cast<int>(key.size()), field.key, -1, TRUE) == CSTR_EQUAL)
-            return true;
-    if (key.size() >= 6 && key.size() <= 7 &&
-        CompareStringOrdinal(key.data(), 5, L"ansi-", 5, TRUE) == CSTR_EQUAL) {
-        const auto digit = key[5] >= L'0' && key[5] <= L'9';
-        return key.size() == 6 ? digit : key[5] == L'1' && key[6] >= L'0' && key[6] <= L'5';
-    }
-    return false;
-}
-
 void applyAppearance(Config& config, const Settings& values) {
-    config.lightTheme = _wcsicmp(settingValue(values, L"theme").c_str(), L"still-light") == 0;
-    constexpr ThemeColors light{
-        .background = 0xf8f5ef, .foreground = 0x26343d, .cursor = 0x215d54, .cursorText = 0xf9f8f3,
-        .selectionBackground = 0xcfe3da, .selectionForeground = 0x23433d,
-        .chromeBackground = 0xeee9df, .chromeForeground = 0x25323a, .chromeMuted = 0x56636c,
-        .accent = 0x24685d, .border = 0xbcbbb0, .divider = 0xa8aea5, .activePane = 0x24685d,
-        .ansi = {
-            0x273640, 0xa13b43, 0x416542, 0x7a551a, 0x365e8d, 0x754a79, 0x246a69, 0x55636d,
-            0x65717b, 0xb73345, 0x3f6e37, 0x8b5d12, 0x245fa6, 0x863d82, 0x13746e, 0x394954,
-        },
-    };
-    auto& colors = static_cast<ThemeColors&>(config);
-    colors = config.lightTheme ? light : ThemeColors{};
-    config.colorOverrides.clear();
-    for (const auto& [key, value] : values)
-        if (isThemeColorKey(key) && color(value, DefaultThemeColor) != DefaultThemeColor)
-            config.colorOverrides.emplace_back(key, value);
-    for (const auto& field : ThemeColorFields)
-        colors.*field.member = color(settingValue(config.colorOverrides, field.key), colors.*field.member);
-    for (size_t index = 0; index < colors.ansi.size(); ++index)
-        colors.ansi[index] = color(settingValue(config.colorOverrides, ansiColorKey(index).c_str()), colors.ansi[index]);
+    applyTheme(config, values);
     if (auto font = settingValue(values, L"font"); !font.empty()) config.font = std::move(font);
     config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures").c_str(), L"off") != 0;
     config.points = static_cast<float>(number(settingValue(values, L"font-size"), static_cast<long>(config.points),
@@ -208,8 +163,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             } else if (same(key, L"scrollback-lines")) {
                 const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
                 valid = parsed >= 0 && parsed <= 1000000;
-            } else if (isThemeColorKey(key)) valid = color(value, DefaultThemeColor) != DefaultThemeColor;
-            else if (same(key, L"theme")) valid = same(value, L"still-dark") || same(value, L"still-light");
+            } else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
+            else if (same(key, L"theme")) valid = findThemePreset(value).has_value();
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();

@@ -33,13 +33,15 @@ public:
     UINT fontDpi() const { return dpi_; }
     const std::wstring& fontFamily() const { return font_; }
 
+    bool beginHeader(UINT width, UINT height, bool dirty);
+    void endHeader();
     void fill(D2D1_RECT_F rectangle, uint32_t color);
     void round(D2D1_RECT_F rectangle, float radius, uint32_t color);
     void roundOutline(D2D1_RECT_F rectangle, float radius, uint32_t color);
     void outline(D2D1_RECT_F rectangle, uint32_t color);
     void line(float x, float y, float x2, float y2, uint32_t color, float width = 1);
     void label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t color, bool centered = false);
-    int labelWidth(std::wstring_view value) const;
+    int labelWidth(std::wstring_view value);
     void clip(D2D1_RECT_F rectangle);
     void unclip();
     bool raster(const std::shared_ptr<const still::RasterImage>& pixels, D2D1_RECT_F destination,
@@ -49,6 +51,14 @@ public:
                   bool textBlinkOn, std::optional<uint32_t> systemLinkColor = std::nullopt);
 
 private:
+    struct Label {
+        std::wstring text;
+        float width, height;
+        bool centered;
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+    };
+    std::list<Label> labels_;
+    IDWriteTextLayout* labelLayout(std::wstring_view value, float width, float height, bool centered);
     void clearFontCaches() noexcept;
     bool createTypography(IDWriteTypography** typography, bool ligatures);
     friend struct GraphicsTestAccess;
@@ -121,7 +131,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_;
-    Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_;
+    Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_, header_;
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush_;
     std::list<Glyph> glyphs_;
     // Keys are views into list nodes. Remove the view before releasing its node.

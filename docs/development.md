@@ -154,6 +154,8 @@ Build Release and run from the repository root in an interactive Windows desktop
 .\scripts\compare-terminals.ps1 -Count 10 -Batches 100 -IncludeSharedConpty -FullViewport -BatchDelayMs 0 -OutputFile build\comparison-burst.json
 ```
 
+Run `.\scripts\benchmark-ui.ps1` to run the window regressions with interaction counters and save `build\ui-metrics.csv`. The probe counts redundant redraw requests for 100 moves inside one button, snapshot captures on hover and single-pane changes, and layouts for 40 divider moves before one paint. It compares median UI thread cycles for preparing four snapshots versus refreshing just the pane receiving output (seven batches of 200 updates). This isolates snapshot preparation and excludes GPU rendering, presentation and shell scheduling.
+
 The Still benchmark measures first frame, shell readiness, and rendering updates with hardware and WARP. Use `-Scenario` for specific workloads, `-Backend` for one renderer, or `-TraceStages` for per-stage timings. Pass `-Executable` to select a build.
 
 For streaming comparisons, compare both `FinalWriteToVisibleMedianMs` and `FinalWriteToVisibleP95Ms`. Each launch contributes one observation per terminal. At the default 10 launches, the nearest-rank P95 is the slowest observation. Use `-Count 100` to measure the tail over more launches. These timings include desktop composition and the interval between pixel samples.
@@ -175,6 +177,7 @@ Still is a native Windows x64 application written in C++20. Win32 handles window
 | Windows, layout, input, and session UI | [window.cpp](../src/window.cpp) and the `src/window_*.cpp` modules |
 | Terminal state and ConPTY session workers | [terminal.cpp](../src/terminal.cpp) and [terminal_session.cpp](../src/terminal_session.cpp) |
 | Rendering and glyphs | [graphics.cpp](../src/graphics.cpp) and [text_atlas.cpp](../src/text_atlas.cpp) |
+| Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/theme.cpp), [window_chrome.cpp](../src/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
 | Configuration and settings UI | [config.cpp](../src/config.cpp), [config_document.cpp](../src/config_document.cpp), and [window_settings.cpp](../src/window_settings.cpp) |
 | Update checks | [updates.cpp](../src/updates.cpp) |
 | Tests, installer, and CI | [tests/](../tests/), [installer/](../installer/), and [Windows CI](../.github/workflows/windows-ci.yml) |

@@ -145,6 +145,7 @@ public:
 
     void start();
     void stop();
+    bool resizeFailed() const { return resizeFailed_; }
     bool finished() const { return done_; }
     bool readOnly() const { return readOnly_; }
     bool canRecover() const { return !readOnly() && finished(); }
@@ -305,9 +306,9 @@ private:
 
     HWND window_;
     UINT_PTR id_;
-    void applyTerminalColors(const ThemeColors& colors, bool initial = false) noexcept;
+    void applyTerminalColors(const TerminalPalette& colors, bool initial = false) noexcept;
     SessionConfig config_;
-    ThemeColors terminalColors_;
+    TerminalPalette terminalColors_;
     bool themeRedraw_ = false;
     std::optional<std::wstring> executable_;
     size_t extraScrollback_ = 0;
