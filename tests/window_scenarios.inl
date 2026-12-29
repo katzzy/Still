@@ -1780,12 +1780,21 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "A failed final session notification wakes the UI independently of queued messages")) return false;
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         KillTimer(hwnd, FrameTimer);
-        window.framePending_ = false;
-        window.lastOutputUpdate_ = 0;
+        FrameScheduler timing;
+        using Action = FrameScheduler::Action;
+        const auto start = FrameScheduler::Clock::time_point{};
+        if (!require(timing.output(1000, false) == Action::Redraw &&
+                     timing.output(1010, false) == Action::ArmTimer &&
+                     timing.arm(1010, start, true, false, false) &&
+                     timing.output(1011, false) == Action::Defer &&
+                     timing.output(1012, true) == Action::Redraw && timing.pending() &&
+                     timing.target(start + std::chrono::seconds(1)) == start + std::chrono::milliseconds(7),
+                     "Interactive echo preserves the pending frame deadline")) return false;
+        window.scheduler_.reset();
         ValidateRect(hwnd, nullptr);
         Window::dispatchPendingSessionUpdates();
         RECT pendingPaint{}, client{};
-        if (!require(!window.framePending_ && GetUpdateRect(hwnd, &pendingPaint, FALSE) && GetClientRect(hwnd, &client) &&
+        if (!require(!window.scheduler_.pending() && GetUpdateRect(hwnd, &pendingPaint, FALSE) && GetClientRect(hwnd, &client) &&
                      EqualRect(&pendingPaint, &client) && !window.terminal()->needsUpdateDispatch() &&
                      window.terminal()->recovery() == RecoveryAction::ChooseFolder && !window.terminal()->status().empty(),
                      "Fallback dispatch consumes the final update and invalidates the entire recovery frame")) return false;
@@ -1794,12 +1803,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "Fallback dispatch acknowledges each pending session once")) return false;
         const auto failedSession = window.terminal()->id();
-        window.framePending_ = true;
+        window.scheduler_.simulatePending();
         SendMessageW(hwnd, SessionUpdate, failedSession, 0);
         if (!require(TerminalTestAccess::outputNotificationDeferred(*window.terminal()),
                      "A pending frame covers further output from the updated pane")) return false;
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
-        if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
+        if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(*window.terminal()) &&
                      GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame timer requests a paint and re-enables output notifications")) return false;
         ValidateRect(hwnd, nullptr);
@@ -1807,50 +1816,50 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "A late fallback timer does not repaint an already dispatched frame")) return false;
         frameWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
-        window.framePending_ = true;
+        window.scheduler_.simulatePending();
         scheduleFrameWake(hwnd);
         if (!require(frameOwner == hwnd && WaitForSingleObject(frameWake.get(), 1000) == WAIT_OBJECT_0,
                      "The frame wake signals for the scheduled window")) return false;
         dispatchFrameWake();
-        if (!require(!frameOwner && !window.framePending_ && GetUpdateRect(hwnd, nullptr, FALSE),
+        if (!require(!frameOwner && !window.scheduler_.pending() && GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame wake consumes the pending frame exactly once")) return false;
         ValidateRect(hwnd, nullptr);
-        window.framePending_ = true;
+        window.scheduler_.simulatePending();
         scheduleFrameWake(hwnd);
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
-        if (!require(!frameOwner && !window.framePending_, "Fallback dispatch cancels the precise wake")) return false;
+        if (!require(!frameOwner && !window.scheduler_.pending(), "Fallback dispatch cancels the precise wake")) return false;
         ValidateRect(hwnd, nullptr);
         const auto testOutputWake = [&] {
             using Clock = std::chrono::steady_clock;
             auto& session = *window.terminal();
-            window.framePending_ = true;
+            window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
             // Use a synthetic timestamp so scheduler jitter cannot turn a busy check into a quiet one.
-            window.frameWakeLimit_ = Clock::now() + std::chrono::seconds(5);
-            TerminalTestAccess::setOutputTime(session, window.frameWakeLimit_);
+            window.scheduler_.simulatePending(Clock::now() + std::chrono::seconds(5));
+            TerminalTestAccess::setOutputTime(session, window.scheduler_.deadline());
             SendMessageW(hwnd, FrameProbe, 0, 0);
-            if (!require(frameOwner == hwnd && window.framePending_ &&
+            if (!require(frameOwner == hwnd && window.scheduler_.pending() &&
                          TerminalTestAccess::outputNotificationDeferred(session) && !GetUpdateRect(hwnd, nullptr, FALSE),
                          "Recent output reschedules the quiet check without releasing the batch")) return false;
-            window.frameWakeLimit_ = Clock::now();
+            window.scheduler_.simulatePending(Clock::now());
             dispatchFrameWake();
-            if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session) &&
+            if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session) &&
                          GetUpdateRect(hwnd, nullptr, FALSE), "Continuous output cannot postpone the frame deadline"))
                 return false;
             ValidateRect(hwnd, nullptr);
-            window.framePending_ = true;
+            window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
-            window.frameWakeLimit_ = Clock::now() + std::chrono::seconds(5);
+            window.scheduler_.simulatePending(Clock::now() + std::chrono::seconds(5));
             TerminalTestAccess::setOutputTime(session, Clock::now() - std::chrono::seconds(1));
             SendMessageW(hwnd, FrameProbe, 0, 0);
-            if (!require(!window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session) &&
+            if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session) &&
                          GetUpdateRect(hwnd, nullptr, FALSE), "Quiet output is painted before the frame deadline"))
                 return false;
-            window.framePending_ = true;
+            window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
             scheduleFrameWake(hwnd);
             UpdateWindow(hwnd);
-            return require(!frameOwner && !window.framePending_ && !TerminalTestAccess::outputNotificationDeferred(session),
+            return require(!frameOwner && !window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session),
                            "An intervening paint consumes the pending batch and restores notifications");
         };
         if (!testOutputWake()) return false;
@@ -2413,7 +2422,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.shortcut(VK_OEM_6, shortcut);
         if (!require(window.focus() == root.second.get(), "Alt+] selects the next pane")) return false;
         const auto testUiInvalidation = [&] {
-            if (window.framePending_) window.finishOutputFrame();
+            if (window.scheduler_.pending()) window.finishOutputFrame();
             const auto plus = window.chrome_.plus;
             const POINT inside{plus.left + 2, plus.top + 2};
             window.move(inside);
@@ -2429,7 +2438,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (redundant || hoverSnapshots || window.uiCounters_.redraws != before.redraws + 1) return false;
             TerminalTestAccess::output(*root.second->terminal, "\x1b[H#");
             SendMessageW(hwnd, SessionUpdate, root.second->terminal->id(), 0);
-            if (window.framePending_) window.finishOutputFrame();
+            if (window.scheduler_.pending()) window.finishOutputFrame();
             window.paneFrame(*root.first);
             const auto& refreshed = window.paneFrame(*root.second);
             if (refreshed.rows.empty() || refreshed.rows.front().empty() ||

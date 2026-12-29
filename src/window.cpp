@@ -167,10 +167,8 @@ static Win32Handle frameWake;
 static HWND frameOwner = nullptr;
 
 static constexpr UINT FrameProbe = WM_APP + 12;
-static constexpr auto OutputQuietTime = std::chrono::milliseconds(2);
-static constexpr ULONGLONG TypingIdleMs = 250;
 
-static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = OutputQuietTime) {
+static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = FrameScheduler::QuietTime) {
     if (!frameWake) return;
     using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
     LARGE_INTEGER due{};
@@ -1256,7 +1254,7 @@ void Window::finishOutputFrame() {
     if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
     KillTimer(window_, FrameTimer);
     cancelFrameWake(window_);
-    framePending_ = false;
+    scheduler_.finish();
     if (!workspace_.tabs().empty()) {
         visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) {
             pane.terminal->deferOutputNotification(false);
@@ -1484,8 +1482,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             queueAccessibility();
             KillTimer(window_, FrameTimer);
             cancelFrameWake(window_);
-            framePending_ = false;
-            lastOutputUpdate_ = 0;
+            scheduler_.reset();
             for (auto& tab : workspace_.tabs()) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
             layout();
@@ -1505,7 +1502,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (!IsIconic(window_)) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
-            if (framePending_ && GetTickCount64() - lastInteractiveFrame_ >= TypingIdleMs) finishOutputFrame();
+            if (scheduler_.pending() && scheduler_.typingIdle(GetTickCount64())) finishOutputFrame();
             flushDividerDrag();
             paint(dc);
         }
@@ -1548,41 +1545,22 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
             if (i == workspace_.active() && !IsIconic(window_)) {
-                constexpr ULONGLONG outputIdleMs = 32;
-                constexpr ULONGLONG burstIdleMs = 100;
-                constexpr ULONGLONG interactiveFrameIntervalMs = 32;
                 const auto now = GetTickCount64();
-                const auto outputGap = now - lastOutputUpdate_;
-                // Keep coalescing across the short pauses between groups of output in a burst.
-                if (!lastOutputUpdate_ || outputGap >= burstIdleMs) coalesceOutput_ = false;
-                else if (outputGap < outputIdleMs) coalesceOutput_ = true;
-                lastOutputUpdate_ = now;
-                if (interactiveOutput && coalesceOutput_ && foreground && GetFocus() == window_ &&
-                    now - lastInteractiveFrame_ >= interactiveFrameIntervalMs) {
-                    lastInteractiveFrame_ = now;
-                    // The first batch may be unrelated output. Keep any pending
-                    // frame so the actual echo still has its original deadline.
+                const auto action = scheduler_.output(now, interactiveOutput && foreground && GetFocus() == window_);
+                if (action == FrameScheduler::Action::Redraw) {
                     redraw(Refresh::ChangedPanes);
-                } else if (!framePending_) {
-                    if (!coalesceOutput_) {
-                        redraw(Refresh::ChangedPanes);
-                    } else if (SetTimer(window_, FrameTimer, 10, nullptr)) {
-                        framePending_ = true;
-                        // Keep small WARP updates batched to avoid saturating the CPU.
-                        // A busy pane cannot extend this deadline or the fallback timer.
-                        const bool bulk = updated->bulkOutput();
-                        if (activated_ && now - lastInteractiveFrame_ >= TypingIdleMs && (bulk || !graphics_.software())) {
-                            const auto budget = bulk ? 16 : 7;
-                            frameWakeLimit_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(budget);
+                } else if (action == FrameScheduler::Action::ArmTimer) {
+                    if (SetTimer(window_, FrameTimer, 10, nullptr)) {
+                        if (scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
+                                           updated->bulkOutput(), graphics_.software()))
                             scheduleFrameWake(window_);
-                        }
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw(Refresh::ChangedPanes);
                     }
                 }
                 // A pending frame already covers more output from this pane.
-                if (framePending_) updated->deferOutputNotification(true);
+                if (scheduler_.pending()) updated->deferOutputNotification(true);
             }
             const auto owner = window_;
             handleClipboardRequests(*updated, foreground);
@@ -1595,7 +1573,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case FrameProbe: {
-        if (!framePending_) return 0;
+        if (!scheduler_.pending()) return 0;
         std::chrono::steady_clock::time_point last{};
         if (!workspace_.tabs().empty()) {
             visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
@@ -1603,7 +1581,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             });
         }
         const auto now = std::chrono::steady_clock::now();
-        const auto target = std::min(last + OutputQuietTime, frameWakeLimit_);
+        const auto target = scheduler_.target(last);
         if (now < target) {
             scheduleFrameWake(window_, target - now);
             return 0;
@@ -1625,7 +1603,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             KillTimer(window_, wparam);
             if (!IsIconic(window_)) redraw(Refresh::ChangedPanes);
         } else if (wparam == FrameTimer) {
-            if (!framePending_) return 0;
+            if (!scheduler_.pending()) return 0;
             finishOutputFrame();
             redraw(Refresh::ChangedPanes);
         } else if (wparam == StartupTimer) {
@@ -1779,8 +1757,8 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
     if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
     auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
     if (!state) return TRUE;
-    if (state->frameFallbackAt_ && state->frameFallbackAt_ <= GetTickCount64()) {
-        state->frameFallbackAt_ = 0;
+    if (state->scheduler_.fallback() && state->scheduler_.fallback() <= GetTickCount64()) {
+        state->scheduler_.setFallback(0);
         SendMessageW(window, WM_TIMER, FrameDeadlineTimer, 0);
     }
     if (state->clipboardTimerFallback()) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
@@ -1789,7 +1767,7 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
     if (state->reapFallback_ || (state->destroyed_ && !state->reaper_.pending().empty()))
         SendMessageW(window, WM_TIMER, ReapTimer, 0);
     state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (state && (state->reapFallback_ || state->frameFallbackAt_ || state->clipboardTimerFallback()))
+    if (state && (state->reapFallback_ || state->scheduler_.fallback() || state->clipboardTimerFallback()))
         *reinterpret_cast<bool*>(fallback) = true;
     return TRUE;
 }

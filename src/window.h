@@ -2,6 +2,7 @@
 
 #include "clipboard.h"
 #include "workspace.h"
+#include "frame_scheduler.h"
 
 #include "graphics.h"
 #include "accessibility.h"
@@ -389,22 +390,18 @@ private:
     Microsoft::WRL::ComPtr<ITaskbarList3> taskbar_;
     std::optional<TerminalProgress> taskbarProgress_;
     UINT taskbarButtonCreated_ = 0;
-    bool blink_ = true, framePending_ = false, activated_ = false, graphicsReady_ = false;
-    bool coalesceOutput_ = false;
-    ULONGLONG lastOutputUpdate_ = 0;
-    ULONGLONG lastInteractiveFrame_ = 0;
-    std::chrono::steady_clock::time_point frameWakeLimit_{};
+    bool blink_ = true, activated_ = false, graphicsReady_ = false;
+    FrameScheduler scheduler_;
     bool textBlink_ = true, hasBlinkingText_ = false;
     ChromePalette palette_;
     bool animateProgress_ = true;
     bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
-    ULONGLONG frameFallbackAt_ = 0, graphicsRetryAt_ = 0;
+    ULONGLONG graphicsRetryAt_ = 0;
     WindowClipboardController clipboard_;
     bool closeReviewActive_ = false;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
     int graphicsFailures_ = 0;
-    UINT frameDelay_ = 0;
     std::unique_ptr<PopupMenu> popup_;
     std::weak_ptr<const RasterImage> menuImage_;
     std::wstring searchStatus_;

@@ -29,7 +29,7 @@ const Frame& Window::paneFrame(Pane& pane) {
         return pane.terminal->publishedFrame();
 
     // A deferred producer can write again without posting until finishOutputFrame.
-    pane.needsSnapshot = framePending_ && pane.needsSnapshot;
+    pane.needsSnapshot = scheduler_.pending() && pane.needsSnapshot;
     pane.snapshotHover = hover;
 #ifdef STILL_WINDOW_TESTS
     ++uiCounters_.snapshots;
@@ -59,7 +59,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
         }
         if (const auto delay = pane.terminal->frameDelay())
-            frameDelay_ = frameDelay_ ? std::min(frameDelay_, delay) : delay;
+            scheduler_.request(delay);
     }
     if (const auto* warning = pane.terminal->warning(); warning && !pane.terminal->finished()) {
         auto area = bounds(paneContent(pane));
@@ -143,7 +143,7 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now
         if (animateProgress_) {
             const float phase = static_cast<float>(now % 1600) / 800.f;
             position = 1.f - std::abs(phase - 1.f);
-            frameDelay_ = frameDelay_ ? std::min(frameDelay_, 33u) : 33u;
+            scheduler_.request(33u);
         }
         bar.left += width * .7f * position;
         bar.right = bar.left + width * .3f;
@@ -157,9 +157,9 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now
 
 void Window::scheduleFrameDeadline(UINT delay) {
     KillTimer(window_, FrameDeadlineTimer);
-    frameFallbackAt_ = 0;
+    scheduler_.setFallback(0);
     if (delay && !SetTimer(window_, FrameDeadlineTimer, delay, nullptr)) {
-        frameFallbackAt_ = GetTickCount64() + delay;
+        scheduler_.setFallback(GetTickCount64() + delay);
         timerFallback = true;
     }
 }
@@ -334,7 +334,7 @@ void Window::paintHeader(int width) {
 }
 
 void Window::paint(HDC dc) {
-    frameDelay_ = 0;
+    scheduler_.beginPaint();
     RECT client{};
     GetClientRect(window_, &client);
     if (IsRectEmpty(&client)) return;
@@ -410,7 +410,7 @@ void Window::paint(HDC dc) {
     }
     graphicsFailures_ = 0;
     graphicsRetryAt_ = 0;
-    scheduleFrameDeadline(frameDelay_);
+    scheduleFrameDeadline(scheduler_.delay());
     if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, timing);
 }
 
