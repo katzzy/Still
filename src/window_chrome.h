@@ -26,6 +26,7 @@ private:
 inline constexpr UINT ThemeChanged = WM_APP + 41;
 inline constexpr wchar_t ThemeListener[] = L"Still.ThemeListener";
 void styleChromeButton(HWND button);
+void trackChromeHover(HWND control);
 void styleChromeLabel(HWND label);
 void styleChromeScroll(HWND control, const ChromePalette& palette, bool frame = false);
 void setDialogIcon(HWND dialog);

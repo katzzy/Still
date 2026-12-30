@@ -9,16 +9,21 @@ namespace still {
 namespace {
 constexpr int CaptionClose = 190, CaptionMaximize = 191;
 
+constexpr DWORD_PTR OwnerDrawButton = 1, Hovered = 2;
+
 LRESULT CALLBACK chromeButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
-                                      UINT_PTR id, DWORD_PTR hovered) {
-    if (message == WM_MOUSEMOVE && !hovered) {
+                                      UINT_PTR id, DWORD_PTR state) {
+    // Owner-drawn buttons cover the full client area, including the rounded corners.
+    // The default erase would expose COLOR_BTNFACE before WM_DRAWITEM.
+    if (message == WM_ERASEBKGND && (state & OwnerDrawButton)) return TRUE;
+    if (message == WM_MOUSEMOVE && !(state & Hovered)) {
         TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE, button, 0};
         if (TrackMouseEvent(&tracking)) {
-            SetWindowSubclass(button, chromeButtonProcedure, id, TRUE);
+            SetWindowSubclass(button, chromeButtonProcedure, id, state | Hovered);
             InvalidateRect(button, nullptr, FALSE);
         }
     } else if (message == WM_MOUSELEAVE) {
-        SetWindowSubclass(button, chromeButtonProcedure, id, FALSE);
+        SetWindowSubclass(button, chromeButtonProcedure, id, state & ~Hovered);
         InvalidateRect(button, nullptr, FALSE);
     } else if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(button, chromeButtonProcedure, id);
@@ -82,7 +87,7 @@ LRESULT CALLBACK labelProc(HWND label, UINT message, WPARAM wparam, LPARAM lpara
     });
 }
 
-void paintScroll(HWND control, const ChromePalette& palette, bool frame) {
+void paintScroll(HWND control, const ChromePalette& palette, bool frame, HDC target = nullptr) {
     // Paint the same rectangles Win32 uses for scrollbar hit testing and tracking.
     SCROLLBARINFO info{sizeof(info)};
     const bool scroll = (GetWindowLongPtrW(control, GWL_STYLE) & WS_VSCROLL) &&
@@ -93,7 +98,7 @@ void paintScroll(HWND control, const ChromePalette& palette, bool frame) {
     if (!GetWindowRect(control, &bounds)) return;
     auto track = info.rcScrollBar;
     OffsetRect(&track, -bounds.left, -bounds.top);
-    const auto dc = GetWindowDC(control);
+    const auto dc = target ? target : GetWindowDC(control);
     if (!dc) return;
     const auto saved = SaveDC(dc);
     if (saved && scroll) {
@@ -103,14 +108,21 @@ void paintScroll(HWND control, const ChromePalette& palette, bool frame) {
         SelectObject(dc, GetStockObject(DC_PEN));
         const int x = (track.left + track.right) / 2;
         const int radius = std::max(2, MulDiv(3, GetDpiForWindow(control), 96));
+        // Captured combo lists don't always expose STATE_SYSTEM_HOTTRACKED.
+        POINT pointer{};
+        const bool overTrack = GetCursorPos(&pointer) && PtInRect(&info.rcScrollBar, pointer) &&
+                               WindowFromPoint(pointer) == control;
+        pointer.y -= bounds.top;
         for (const auto part : {1, 5}) {
             const auto state = info.rgstate[part];
             const bool top = part == 1;
             const RECT button = top ? RECT{track.left, track.top, track.right, buttonStart}
                                     : RECT{track.left, buttonEnd, track.right, track.bottom};
+            const bool hot = (state & STATE_SYSTEM_HOTTRACKED) ||
+                             (overTrack && pointer.y >= button.top && pointer.y < button.bottom);
             if (state & STATE_SYSTEM_PRESSED) fill(dc, button, palette.pressed);
-            else if (state & STATE_SYSTEM_HOTTRACKED) fill(dc, button, palette.hover);
-            const bool highlighted = state & (STATE_SYSTEM_PRESSED | STATE_SYSTEM_HOTTRACKED);
+            else if (hot) fill(dc, button, palette.hover);
+            const bool highlighted = hot || (state & STATE_SYSTEM_PRESSED);
             SetDCPenColor(dc, winColor(state & STATE_SYSTEM_UNAVAILABLE ? palette.disabled :
                 highlighted ? palette.selectedInk : palette.muted));
             const int y = (button.top + button.bottom) / 2;
@@ -119,13 +131,15 @@ void paintScroll(HWND control, const ChromePalette& palette, bool frame) {
             Polyline(dc, arrow, 3);
         }
         if (!(info.rgstate[3] & (STATE_SYSTEM_UNAVAILABLE | STATE_SYSTEM_INVISIBLE))) {
-            const RECT thumb{track.left + radius, std::max<long>(buttonStart, track.top + info.xyThumbTop),
-                             track.right - radius, std::min<long>(buttonEnd, track.top + info.xyThumbBottom)};
+            const RECT thumb{x - radius, std::max<long>(buttonStart, track.top + info.xyThumbTop),
+                             x + radius, std::min<long>(buttonEnd, track.top + info.xyThumbBottom)};
             if (!IsRectEmpty(&thumb)) {
                 const auto state = info.rgstate[3];
                 SelectObject(dc, GetStockObject(NULL_PEN));
                 SelectObject(dc, GetStockObject(DC_BRUSH));
-                SetDCBrushColor(dc, winColor(palette.scrollThumb((state & STATE_SYSTEM_HOTTRACKED) != 0,
+                const bool hot = (state & STATE_SYSTEM_HOTTRACKED) ||
+                                 (overTrack && pointer.y >= thumb.top && pointer.y < thumb.bottom);
+                SetDCBrushColor(dc, winColor(palette.scrollThumb(hot,
                     (state & STATE_SYSTEM_PRESSED) != 0, GetFocus() == control)));
                 RoundRect(dc, thumb.left, thumb.top, thumb.right, thumb.bottom, radius * 2, radius * 2);
             }
@@ -137,7 +151,7 @@ void paintScroll(HWND control, const ChromePalette& palette, bool frame) {
         FrameRect(dc, &outline, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     }
     if (saved) RestoreDC(dc, saved);
-    ReleaseDC(control, dc);
+    if (!target) ReleaseDC(control, dc);
 }
 
 LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
@@ -145,13 +159,26 @@ LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lp
         RemoveWindowSubclass(control, scrollProc, id);
         return DefSubclassProc(control, message, wparam, lparam);
     }
+    // These controls are borderless or have a Still frame. Skip the native scrollbar pass.
+    if (message == WM_NCPAINT) {
+        paintScroll(control, *reinterpret_cast<const ChromePalette*>(data), id == 2);
+        return 0;
+    }
     const auto result = DefSubclassProc(control, message, wparam, lparam);
+    if (message == WM_MOUSEMOVE && GetCapture() != control) return result;
     switch (message) {
-    case WM_NCPAINT: case WM_NCACTIVATE: case WM_VSCROLL: case WM_MOUSEWHEEL:
-    case WM_NCMOUSEMOVE: case WM_NCMOUSELEAVE: case WM_NCLBUTTONDOWN: case WM_CAPTURECHANGED:
+    // ComboLBox also updates its native scrollbar during client painting and positioning.
+    case WM_PRINT:
+        if (!(lparam & PRF_NONCLIENT)) break;
+        [[fallthrough]];
+    case WM_PAINT: case WM_WINDOWPOSCHANGED: case WM_NCACTIVATE:
+    case WM_VSCROLL: case WM_MOUSEWHEEL: case WM_SETFOCUS: case WM_KILLFOCUS:
+    case WM_MOUSEMOVE: case WM_MOUSELEAVE: case WM_NCMOUSEMOVE: case WM_NCMOUSELEAVE:
+    case WM_NCLBUTTONDOWN: case WM_CAPTURECHANGED:
     case WM_CHAR: case WM_KEYDOWN: case WM_SETTEXT: case EM_LINESCROLL:
         if (GetWindowSubclass(control, scrollProc, id, &data))
-            paintScroll(control, *reinterpret_cast<const ChromePalette*>(data), id == 2);
+            paintScroll(control, *reinterpret_cast<const ChromePalette*>(data), id == 2,
+                        message == WM_PRINT ? reinterpret_cast<HDC>(wparam) : nullptr);
         break;
     }
     return result;
@@ -186,13 +213,16 @@ void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink
 }
 
 void styleChromeButton(HWND button) {
-    SetWindowSubclass(button, chromeButtonProcedure, 1, FALSE);
+    SetWindowSubclass(button, chromeButtonProcedure, 1, OwnerDrawButton);
+}
+
+void trackChromeHover(HWND control) {
+    SetWindowSubclass(control, chromeButtonProcedure, 1, 0);
 }
 
 bool chromeButtonHovered(HWND button) {
-    DWORD_PTR hovered = FALSE;
-    GetWindowSubclass(button, chromeButtonProcedure, 1, &hovered);
-    return hovered != FALSE;
+    DWORD_PTR state = 0;
+    return GetWindowSubclass(button, chromeButtonProcedure, 1, &state) && (state & Hovered);
 }
 
 void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary) {
@@ -235,7 +265,7 @@ ControlColors ChromePalette::editor(bool enabled, bool hot, bool focused) const 
 }
 
 ControlColors ChromePalette::tab(bool active, bool hot) const {
-    return {active ? selected : hot ? panel : window, active ? selectedInk : muted, edge};
+    return {active ? selected : hot ? hover : window, active ? selectedInk : muted, edge};
 }
 
 ControlColors ChromePalette::button(bool enabled, bool hot, bool down, bool focused, bool primary) const {

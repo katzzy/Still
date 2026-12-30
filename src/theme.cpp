@@ -101,7 +101,7 @@ uint32_t systemRgb(int index) {
 }
 
 ChromePalette::ChromePalette(const ThemeColors& theme, bool contrast)
-    : window(theme.chromeBackground), panel(blend(window, theme.chromeForeground, 4)),
+    : window(theme.chromeBackground), panel(window),
       field(blend(window, theme.chromeForeground, 7)), hover(blend(window, theme.chromeForeground, 13)),
       selected(blend(window, theme.accent, 16)), pressed(blend(window, theme.accent, 24)),
       ink(theme.chromeForeground), muted(theme.chromeMuted), disabled(blend(window, ink, 46)),
@@ -118,7 +118,11 @@ ChromePalette::ChromePalette(const ThemeColors& theme, bool contrast)
     const auto brightness = [](uint32_t color) {
         return 3 * ((color >> 16) & 255) + 6 * ((color >> 8) & 255) + (color & 255);
     };
-    if (brightness(window) > brightness(ink)) semantic = SemanticPalette::light();
+    if (brightness(window) > brightness(ink)) {
+        semantic = SemanticPalette::light();
+        field = blend(window, 0xffffff, 55);
+        hover = blend(window, focus, 8);
+    }
     if (!highContrast) return;
     window = panel = field = systemRgb(COLOR_WINDOW);
     hover = selected = pressed = focus = systemRgb(COLOR_HIGHLIGHT);

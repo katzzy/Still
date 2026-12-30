@@ -304,7 +304,7 @@ public:
                 return reinterpret_cast<INT_PTR>(colors.fill == palette.field ? fieldBrush : activeFieldBrush);
             }
             auto dc = reinterpret_cast<HDC>(wparam);
-            const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX ||
+            const bool editable = message == WM_CTLCOLOREDIT || (message == WM_CTLCOLORLISTBOX && child != navigation) ||
                                   isEdit(reinterpret_cast<HWND>(lparam));
             SetTextColor(dc, ink);
             SetBkColor(dc, editable ? field : paper);
@@ -368,9 +368,9 @@ private:
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
         if (edit) {
-            styleChromeButton(child);
-            SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
+            trackChromeHover(child);
             if (style & WS_VSCROLL) styleChromeScroll(child, palette);
+            SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         } else if (_wcsicmp(klass, L"Static") == 0) {
             styleChromeLabel(child);
         }
@@ -390,7 +390,7 @@ private:
         const auto child = control(L"ComboBox", L"", id,
             WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
             x, y, width, 132);
-        styleChromeButton(child);
+        trackChromeHover(child);
         SetWindowSubclass(child, selectorProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         COMBOBOXINFO info{sizeof(info)};
         if (GetComboBoxInfo(child, &info)) styleChromeScroll(info.hwndList, palette, true);
@@ -417,7 +417,7 @@ private:
         if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE ||
             message == CB_SHOWDROPDOWN || message == CB_SETCURSEL || message == WM_KEYDOWN ||
             message == WM_LBUTTONUP || message == WM_LBUTTONDOWN)
-            InvalidateRect(combo, nullptr, FALSE);
+            RedrawWindow(combo, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
         return result;
     }
 
@@ -426,6 +426,9 @@ private:
         auto& settings = *reinterpret_cast<SettingsWindow*>(data);
         if (message == WM_NCPAINT) {
             settings.drawEditFrame(edit);
+            // Layer the themed scrollbar over the field fill.
+            if (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL)
+                return DefSubclassProc(edit, message, wparam, lparam);
             return 0;
         }
         const bool trackHover = message == WM_MOUSEMOVE || message == WM_MOUSELEAVE;
@@ -531,22 +534,23 @@ private:
         const bool focused = (item.itemState & ODS_FOCUS) != 0;
         const auto dc = item.hDC;
         auto rect = item.rcItem;
-        FillRect(dc, &rect, fieldBrush);
+        FillRect(dc, &rect, navigationItem ? brush : fieldBrush);
         const int saved = SaveDC(dc);
         if (selected) {
             InflateRect(&rect, -scale(3), -scale(2));
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SelectObject(dc, GetStockObject(NULL_PEN));
             SetDCBrushColor(dc, winColor(palette.selected));
-            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(2 * ChromeMetrics::fieldRadius), scale(2 * ChromeMetrics::fieldRadius));
+            if (focused) {
+                SelectObject(dc, GetStockObject(DC_PEN));
+                SetDCPenColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
+            }
+            const int diameter = scale(2 * ChromeMetrics::fieldRadius);
+            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
             if (navigationItem) {
                 SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
                 const RECT mark{rect.left + scale(3), rect.top + scale(5), rect.left + scale(5), rect.bottom - scale(5)};
                 FillRect(dc, &mark, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-            }
-            if (focused) {
-                SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
-                FrameRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         }
         rect = item.rcItem;
@@ -723,10 +727,12 @@ private:
         auto after = navigation;
         for (const auto& child : pageControls) {
             if (GetDlgCtrlID(child.window) == Preview) continue;
-            SetWindowPos(child.window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(child.window, after, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW);
             after = child.window;
         }
         loading = false;
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
     void buildProfiles() {
