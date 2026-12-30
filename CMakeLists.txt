@@ -215,8 +215,21 @@ if(BUILD_TESTING)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration still-runtime)
   set(smoke_watchdog_seconds 80)
+  set(powershell_startup_seconds 20)
+  if(STILL_ARCH STREQUAL "arm64")
+    set(powershell_startup_seconds 60)
+  endif()
+  # Budget the extra cold-start time only for tests that launch PowerShell.
+  math(EXPR native_watchdog_seconds "${smoke_watchdog_seconds} + 2 * (${powershell_startup_seconds} - 20)")
+  math(EXPR shell_watchdog_seconds "${smoke_watchdog_seconds} + 4 * (${powershell_startup_seconds} - 20)")
+  math(EXPR native_ctest_seconds "${native_watchdog_seconds} + 10")
+  math(EXPR shell_ctest_seconds "${shell_watchdog_seconds} + 10")
   math(EXPR smoke_ctest_seconds "${smoke_watchdog_seconds} + 10")
-  target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS STILL_SMOKE_WATCHDOG_SECONDS=${smoke_watchdog_seconds})
+  target_compile_definitions(still-smoke PRIVATE STILL_SMOKE_TESTS
+    STILL_POWERSHELL_STARTUP_SECONDS=${powershell_startup_seconds}
+    STILL_NATIVE_WATCHDOG_SECONDS=${native_watchdog_seconds}
+    STILL_SHELL_WATCHDOG_SECONDS=${shell_watchdog_seconds}
+    STILL_SMOKE_WATCHDOG_SECONDS=${smoke_watchdog_seconds})
   target_include_directories(still-smoke PRIVATE src)
   target_link_libraries(still-smoke PRIVATE advapi32 user32 shell32 ws2_32)
   add_test(NAME ownership-boundaries COMMAND "${CMAKE_COMMAND}" -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/ownership.cmake")
@@ -270,7 +283,8 @@ if(BUILD_TESTING)
   set_tests_properties(graphics-window PROPERTIES TIMEOUT 30)
   add_test(NAME shutdown-deadline COMMAND "${CMAKE_COMMAND}" "-DPROBE=$<TARGET_FILE:still-window-tests>"
     -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/shutdown-deadline.cmake")
-  set_tests_properties(git-bash-integration cli-profiles shell-integration clipboard-paste
-    PROPERTIES TIMEOUT ${smoke_ctest_seconds})
+  set_tests_properties(git-bash-integration PROPERTIES TIMEOUT ${native_ctest_seconds})
+  set_tests_properties(shell-integration PROPERTIES TIMEOUT ${shell_ctest_seconds})
+  set_tests_properties(cli-profiles clipboard-paste PROPERTIES TIMEOUT ${smoke_ctest_seconds})
   set_tests_properties(window-regressions ghostty-loading shutdown-deadline PROPERTIES TIMEOUT 45)
 endif()
