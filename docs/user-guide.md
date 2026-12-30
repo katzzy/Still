@@ -2,7 +2,27 @@
 
 [简体中文](user-guide.zh-CN.md) · [Project home](../README.md)
 
-[Sessions and folders](#sessions-and-folders) · [Search, copy, and paste](#search-copy-and-paste) · [Terminal apps](#terminal-apps) · [Configuration](#configuration-file) · [Shortcuts](#keyboard-shortcuts) · [Updates](#updates) · [Compatibility](#terminal-compatibility) · [Troubleshooting](#troubleshooting)
+| Task | Go to |
+| --- | --- |
+| Get started | [Installer preferences](#choose-settings-at-installation) · [Sessions](#sessions-and-folders) · [Command line](#launch-from-another-shell) |
+| Work with output | [Search and copy](#search-copy-and-paste) · [Review a paste](#review-a-paste) · [Snapshots](#terminal-snapshots) |
+| Run interactive tools | [Terminal apps](#terminal-apps) · [Images and video](#display-inline-images-and-video) · [Clipboard permissions](#clipboard-permissions-for-terminal-programs) |
+| Customize Still | [Configuration file](#configuration-file) · [Launch profiles](#launch-profiles) · [Shortcuts](#keyboard-shortcuts) |
+| Get help | [Updates](#updates) · [Compatibility](#terminal-compatibility) · [Troubleshooting](#troubleshooting) |
+
+## Choose settings at installation
+
+Setup creates a Start menu shortcut. Under **Installation options**, you can add a desktop shortcut and **Open Still here** in File Explorer.
+
+| **Terminal preferences** | What to expect |
+| --- | --- |
+| First installation | Setup selects PowerShell 7 when available, otherwise Windows PowerShell. It defaults to the Still shortcut preset, 12 pt text and your home folder. |
+| Existing settings, including portable installs | Each choice starts at **Keep current setting**. Choosing a shell replaces the default launch profile. |
+| Silent installation | Setup uses the same initial shell selection and preserves existing preferences. |
+
+Custom key bindings override the preset. A folder supplied by the command line or Explorer takes priority over the configured starting folder.
+
+[Installer screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/installer-preferences.jpg)
 
 ## Sessions and folders
 
@@ -12,18 +32,16 @@
 - Press **Left Alt+D** to split right or **Left Alt+Shift+D** to split down with the default shortcuts. Each pane runs a separate session using the active pane's shell or profile. Drag the divider to resize the panes.
 - Open a folder in File Explorer and choose **Open Still here** if you enabled the option during installation. On Windows 11, look under **Show more options**.
 
-![The launch menu next to the plus button lists available shells, Codex CLI, and Settings](launch-menu.png)
-
-For a three-pane workspace, start in PowerShell and split right, then split the right pane down. Run `codex` on the left, build in the upper-right pane, and use the lower-right pane for Git and other commands. [See the layout in the project screenshot](../README.md).
+[Launch menu screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/launch-menu.png)
 
 ### Launch from another shell
 
-Run these examples from the folder containing `Still.exe`. The `--profile` example uses a profile named **Build Tools** from your configuration.
+Run these examples from the folder containing `Still.exe`. The `--profile` example uses a profile named **PowerShell 7 (custom)** from [Launch profiles](#launch-profiles).
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
 .\Still.exe --shell cmd --working-directory "C:\Projects\My Project"
-.\Still.exe --profile "Build Tools"
+.\Still.exe --profile "PowerShell 7 (custom)"
 .\Still.exe --size 160,44 --shell pwsh
 .\Still.exe --help
 ```
@@ -55,27 +73,33 @@ The tab label can also show command activity and failures from shell integration
 ## Search, copy, and paste
 
 - **Browse terminal history.** Each pane displays a scrollbar when it has history. Drag the thumb to browse, or click the track to move by one screen. The bottom of the track returns to live output.
-- **Find earlier output.** Open search in the active pane. Press **Enter** for the next match, **Shift+Enter** for the previous one, and **Esc** to close search.
+- **Find earlier output.** Press **Left Alt+F** in the active pane with the default preset. Press **Enter** for the next match, **Shift+Enter** for the previous one, and **Esc** to close search.
 - **Select and copy output.** Drag over text and use the Copy shortcut. Still puts Unicode text and formatted HTML on the clipboard. If an app such as Vim has captured the mouse, hold **Shift** while dragging to select or while using the wheel to scroll terminal history.
 - **Select more precisely.** Triple-click to select a line, or hold **Alt** while dragging for a rectangular selection. The terminal context menu offers **Select All** and **Copy This Command's Output**. Right-click inside a command's output to copy it when the shell provides command markers.
 - **Save text or formatted output.** Open the terminal context menu and choose **Save Screen**, **Save Selection**, or **Save History**. The save dialog offers plain text, HTML, or styled VT sequences.
-- **Review multiline paste.** Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
-- **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
-- **Open a local file link.** Use the same modifier to open a printed Windows path or an OSC 8 link to a local file. Relative references use the terminal's working directory. Images open in Still. For source files, Still uses VS Code's registered file handler and passes the line and column when supplied. If VS Code is unavailable, Still opens the file in Notepad. Links with spaces should be emitted as OSC 8 links or URL-encoded file links.
 
 ![Still's search bar highlights the only match for window-regressions in the right pane](pane-search.jpg)
 
-The match counter belongs to the active pane. Here, Still highlights the matching test name in the CTest output on the right.
+### Review a paste
+
+Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
 
 ![Review paste dialog with two editable PowerShell commands and the Cancel and Paste into terminal buttons](paste-review.jpg)
 
+### Open links
+
+- **Follow a web link.** Hold **Left Alt** in the `mac` preset, **Ctrl** in `windows`, or **Ctrl+Shift** in `tui` and click a web link. Printed HTTP and HTTPS URLs and OSC 8 links to web pages open in your default browser.
+- **Open a local file link.** Use the same modifier to open a printed Windows path or an OSC 8 link to a local file. Relative references use the terminal's working directory. Images open in Still. For source files, Still uses VS Code's registered file handler and passes the line and column when supplied. If VS Code is unavailable, Still opens the file in Notepad. Links with spaces should be emitted as OSC 8 links or URL-encoded file links.
+
 ### Terminal snapshots
 
-Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. Still reads and writes snapshot data in the background. A snapshot opens in a read-only tab with the saved screen, and Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
+For a file you can read outside Still, choose **Save History** and select plain text or HTML. To reopen a searchable terminal view in Still, save a snapshot.
+
+Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. Still reads and writes snapshot data in the background. A snapshot opens in a read-only tab with the saved screen, and Still loads older history in steps. You can search and copy from the tab. Inline images on the active screen are saved as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
 
 Still writes one file at a time per window. If you close a window during a save, Still waits for it to finish. After five seconds, choose **Cancel** to keep the window open while saving continues. **Close anyway** can interrupt the save, especially when closing the last window. Check the destination before relying on the file.
 
-![File still saving dialog with Cancel focused and Close anyway available](save-close.png)
+[Save in progress screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/save-close.png)
 
 ## Terminal apps
 
@@ -102,9 +126,7 @@ When a background Codex pane requests attention, Still marks its tab and the sou
 
 Still displays terminal graphics sent through Kitty, Sixel, or the iTerm2 inline-image protocol. Applications can discover these capabilities in the terminal session. The Windows child environment also includes `TERM_FEATURES` for Sixel and iTerm2 and, with Kitty previews enabled, `KITTY_WINDOW_ID` for compatible local apps.
 
-![A color fractal image rendered between two PowerShell prompts in Still Terminal](inline-image.png)
-
-A PowerShell helper sends this PNG through the iTerm2 inline-image protocol.
+[Inline image screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/inline-image.png)
 
 Click an inline image to open it in Still's **Image Viewer**. If a terminal app has captured the mouse, use the link modifier for your shortcut preset, or hold **Shift**, right-click the image, and choose **View Image**. The viewer opens fitted to the window. Use **100%** for one image pixel per screen pixel, the wheel to zoom, drag or use the arrow keys to pan, and press **Esc** to return.
 
@@ -122,7 +144,9 @@ The Paste shortcut continues to offer multiline confirmation. Native Windows app
 
 ### Edit settings
 
-![Still Settings with categories on the left and the Appearance controls for font, padding, and colors on the right](settings-appearance.png)
+To change your default shell, choose it in **Settings**, apply the change and open a new tab. If a different command starts, check `default-profile` in `[terminal]`. A named profile takes priority over `shell`.
+
+[Appearance settings screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/settings-appearance.png)
 
 Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
 
@@ -154,6 +178,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 
 ### Terminal settings
 
+The table lists built-in defaults. Setup and saved settings can override them.
+
 Choose **Settings → Appearance → Theme** to preview Still Dark or Still Light. **Customize colors…** lets you override terminal, ANSI, window and split colors individually. Leave a field empty to inherit the preset or use **Reset all colors** to clear the overrides. Apply the changes to update open sessions. See [the example config](../config.ini.example) for color keys.
 
 | Setting in `[terminal]` | Default | Accepted values or purpose |
@@ -183,12 +209,6 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
 | `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
-
-### Choose settings at installation
-
-Use **Installation options** to choose a desktop shortcut and the **Open Still here** command in File Explorer. Setup adds a Start menu shortcut automatically.
-
-Use **Terminal preferences** to choose a detected shell and shortcut preset, enter or preview a font size, and select a starting folder. A fresh installation defaults to PowerShell 7 when detected and Windows PowerShell otherwise. It also defaults to the Still shortcut preset, 12 pt, and your home folder. When a configuration already exists, including one from the portable build, each choice starts at **Keep current setting**. Choosing a shell replaces any custom default profile. Custom shortcut bindings take priority over the preset, and a folder supplied via the command line or Explorer takes priority over the configured starting folder. Silent installation uses the same shell default for a fresh installation and preserves existing terminal preferences.
 
 ## Keyboard shortcuts
 
@@ -246,7 +266,7 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 | Text and color | 256 colors, RGB, reverse video, blinking text, and independently colored underline styles. Grapheme clustering is enabled by default and DirectWrite uses system font fallback. |
 | Output | Alternate screen, scrollback, and synchronized output. If an app leaves a synchronized update open, Still presents the pending output after about one second. |
 | Keyboard and mouse | Application cursor and keypad modes, focus reports, and vertical and horizontal mouse-wheel reports. Apps that negotiate Kitty keyboard mode can receive distinct sequences for modified keys. |
-| Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Cross-cell shaping and visual bidirectional reordering are unavailable. |
+| Text layout | The terminal uses a fixed cell grid. Grapheme clusters within cells are supported. Programming ligatures retain the original cell positions. Visual bidirectional reordering is unavailable. |
 | Clipboard | Selection copy supplies formatted HTML and Unicode text. Bracketed paste preserves text boundaries when ConPTY forwards the markers. By default, OSC 52 reads and writes require confirmation in the focused pane. Kitty paste events support Unicode text and the Windows `PNG` clipboard format in the focused pane when the application enables mode 5522. The event authorizes one clipboard read. Application-initiated Kitty clipboard reads and writes are unavailable. |
 | Kitty graphics | PNG, RGB, RGBA and indexed color, direct and local file transfers, Unicode placeholders, related placements and animation. Supports protocol and feature queries. |
 | Sixel graphics | DEC bitmap sequences, RGB/HLS color registers, transparency and display modes. Advertised through DA1, XTSMGRAPHICS and `TERM_FEATURES`. |
@@ -268,3 +288,5 @@ To copy a diagnostic summary, press **Left Alt+Shift+F12** in `mac` or **Ctrl+Sh
 ```powershell
 .\Still.exe --dependency-report > dependency-report.txt
 ```
+
+When [reporting an issue](https://github.com/katzzy/Still/issues), include the Still version, Windows build and architecture, shell or profile, and the shortest steps that reproduce the problem. Review logs and screenshots for private information before sharing.

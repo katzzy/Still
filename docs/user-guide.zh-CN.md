@@ -2,7 +2,27 @@
 
 [English](user-guide.md) · [项目首页](../README.zh-CN.md)
 
-[会话与目录](#会话与目录) · [搜索、复制和粘贴](#搜索复制和粘贴) · [终端应用](#终端应用) · [配置文件](#配置文件) · [快捷键](#快捷键) · [更新](#更新) · [终端兼容性](#终端兼容性) · [排查问题](#排查问题)
+| 任务 | 相关章节 |
+| --- | --- |
+| 开始使用 | [安装偏好](#在安装时选择偏好) · [会话与目录](#会话与目录) · [命令行启动](#从命令行启动) |
+| 处理输出 | [搜索与复制](#搜索复制和粘贴) · [检查粘贴内容](#检查粘贴内容) · [终端快照](#终端快照) |
+| 运行交互式工具 | [终端应用](#终端应用) · [图片和视频](#显示内联图像和视频) · [剪贴板权限](#终端程序的剪贴板权限) |
+| 自定义 Still | [配置文件](#配置文件) · [启动配置](#启动配置) · [快捷键](#快捷键) |
+| 获取帮助 | [更新](#更新) · [终端兼容性](#终端兼容性) · [排查问题](#排查问题) |
+
+## 在安装时选择偏好
+
+安装版会创建开始菜单快捷方式。可在 **Installation options** 中添加桌面快捷方式和资源管理器菜单项 **Open Still here**。
+
+| **Terminal preferences** | 设置方式 |
+| --- | --- |
+| 首次安装 | 检测到 PowerShell 7 时优先选择它，否则使用 Windows PowerShell。默认使用 Still 快捷键预设、12 pt 字号和用户主目录。 |
+| 已有配置，包括便携版配置 | 每项默认选中 **Keep current setting**。手动选择 Shell 会替换默认启动配置。 |
+| 静默安装 | 首次安装沿用上述 Shell 选择规则，已有偏好会保留。 |
+
+自定义按键优先于快捷键预设。命令行或资源管理器指定的目录优先于配置中的启动目录。
+
+[在 GitHub 查看安装界面](https://github.com/katzzy/Still/blob/main/docs/installer-preferences.jpg)
 
 ## 会话与目录
 
@@ -12,18 +32,16 @@
 - 默认快捷键 **左 Alt+D** 向右分屏，**左 Alt+Shift+D** 向下分屏。新分屏沿用当前分屏的 Shell 或启动配置，运行独立会话。拖动分隔线可调整大小。
 - 如果安装时启用了 **Open Still here**，可在资源管理器中右键单击一个文件夹，从该目录启动 Still。在 Windows 11 上，这项功能位于 **显示更多选项** 中。
 
-![加号旁的启动菜单列出了可用的 Shell、Codex CLI 和 Settings](launch-menu.png)
-
-要搭建三窗格工作区，可以先在 PowerShell 中向右分屏，再把右侧分屏向下拆分。左侧运行 `codex`，右上用来编译，右下运行 Git 等命令。 [查看项目首页的布局截图](../README.zh-CN.md)
+[在 GitHub 查看启动菜单截图](https://github.com/katzzy/Still/blob/main/docs/launch-menu.png)
 
 ### 从命令行启动
 
-在 `Still.exe` 所在目录运行下列命令。第三条命令使用你在配置文件中定义的 **Build Tools** 启动配置。
+在 `Still.exe` 所在目录运行下列命令。第三条命令使用[启动配置](#启动配置)中的 **PowerShell 7 (custom)** 示例。
 
 ```powershell
 .\Still.exe --working-directory "C:\Projects\My Project"
 .\Still.exe --shell cmd --working-directory "C:\Projects\My Project"
-.\Still.exe --profile "Build Tools"
+.\Still.exe --profile "PowerShell 7 (custom)"
 .\Still.exe --size 160,44 --shell pwsh
 .\Still.exe --help
 ```
@@ -54,24 +72,33 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 ## 搜索、复制和粘贴
 
-三击可选中整行，按住 **Alt** 拖动可建立矩形选区。终端右键菜单提供 **Select All**。如果 Shell 提供了命令标记，可在某条命令的输出上右击，选择 **Copy This Command's Output**。**Save Screen**、**Save Selection** 和 **Save History** 可将对应范围保存为纯文本、HTML 或带样式的 VT 序列。
-
 - **浏览终端历史。** 有可滚动历史的分屏会显示滚动条。拖动滑块可定位到历史输出，点击轨道可翻一屏，拖到底部即可返回实时输出。
-- **找回之前的输出。** 在当前分屏打开搜索。按 **Enter** 跳到下一个结果，按 **Shift+Enter** 跳到上一个，按 **Esc** 关闭搜索。
+- **找回之前的输出。** 使用默认预设时，在当前分屏按 **左 Alt+F** 打开搜索。按 **Enter** 跳到下一个结果，按 **Shift+Enter** 跳到上一个，按 **Esc** 关闭搜索。
 - **选择并复制输出。** 用鼠标拖选文字，再按复制快捷键。Still 会同时提供 Unicode 纯文本和 HTML 富文本。如果 Vim 等应用捕获了鼠标，按住 **Shift** 再拖动可选中文字，按住 **Shift** 滚轮可浏览终端历史。
-- **检查多行粘贴。** 粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
-- **打开网页链接。** 使用 `mac` 预设时按住 **左 Alt**，`windows` 按住 **Ctrl**，`tui` 按住 **Ctrl+Shift**，再点击链接。终端里的 HTTP、HTTPS 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
-- **打开本机文件。** 按住同样的修饰键，点击输出中的 Windows 路径或本机文件的 OSC 8 链接。相对路径以终端工作目录为准。图片在 Still 中打开。源文件优先交给已注册的 VS Code 文件处理程序，并传入行号和列号，未注册时用记事本打开。带空格的路径可用 OSC 8 链接或经过 URL 编码的文件链接。
+- **选择和导出。** 三击可选中整行，按住 **Alt** 拖动可建立矩形选区。终端右键菜单提供 **Select All**。如果 Shell 提供了命令标记，可在某条命令的输出上右击，选择 **Copy This Command's Output**。**Save Screen**、**Save Selection** 和 **Save History** 可将对应范围保存为纯文本、HTML 或带样式的 VT 序列。
 
 ![Still 的搜索栏在右侧分屏中高亮 window-regressions 的唯一匹配项](pane-search.jpg)
 
-搜索框旁的计数只统计当前分屏。图中高亮的是右侧 CTest 输出里匹配的测试名称。
+### 检查粘贴内容
+
+粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
 
 ![多行粘贴审阅对话框显示两行可编辑的 PowerShell 命令，以及取消和粘贴到终端按钮](paste-review.jpg)
 
+### 打开链接
+
+- **打开网页链接。** 使用 `mac` 预设时按住 **左 Alt**，`windows` 按住 **Ctrl**，`tui` 按住 **Ctrl+Shift**，再点击链接。终端里的 HTTP、HTTPS 网址和指向网页的 OSC 8 超链接都会在默认浏览器中打开。
+- **打开本机文件。** 按住同样的修饰键，点击输出中的 Windows 路径或本机文件的 OSC 8 链接。相对路径以终端工作目录为准。图片在 Still 中打开。源文件优先交给已注册的 VS Code 文件处理程序，并传入行号和列号，未注册时用记事本打开。带空格的路径可用 OSC 8 链接或经过 URL 编码的文件链接。
+
 ### 终端快照
 
-通过终端右键菜单的 **Save Snapshot** 和 **Open Snapshot** 保存及打开快照。Still 在后台读写快照数据。快照在只读标签页中打开，先显示保存的画面，再分步加载旧历史，可继续搜索和复制。Still 自己管理的当前屏幕内嵌图像以静态帧保存。快照文件绑定保存时使用的 libghostty-vt 版本。运行中的进程不属于快照。
+要在其他应用中阅读输出，选择 **Save History** 并导出纯文本或 HTML。要在 Still 中重新打开可搜索的终端画面，请保存快照。
+
+通过终端右键菜单的 **Save Snapshot** 和 **Open Snapshot** 保存及打开快照。Still 在后台读写快照数据。快照在只读标签页中打开，先显示保存的画面，再分步加载旧历史，可继续搜索和复制。当前屏幕的内联图片以静态帧保存。快照文件绑定保存时使用的 libghostty-vt 版本。运行中的进程不属于快照。
+
+每个窗口一次只能保存一个文件。保存期间关闭窗口，Still 会先等待。五秒后可选择 **Cancel** 让窗口保持打开并继续保存。**Close anyway** 可能中断保存，尤其是关闭最后一个窗口时。请检查目标文件是否完整。
+
+[在 GitHub 查看保存中的关闭提示截图](https://github.com/katzzy/Still/blob/main/docs/save-close.png)
 
 ## 终端应用
 
@@ -98,9 +125,7 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 Still 可以显示通过 Kitty、Sixel 或 iTerm2 内联图像协议发送的图像。应用可在终端会话内主动探测。Windows 子进程也可以通过 `TERM_FEATURES` 识别 Sixel 和 iTerm2。开启 Kitty 预览时，依赖环境变量的本地应用可以读取 `KITTY_WINDOW_ID`。
 
-![Still Terminal 在两条 PowerShell 提示符之间显示一张彩色分形图](inline-image.png)
-
-图中的 PNG 由 PowerShell 辅助函数通过 iTerm2 内联图像协议发送。
+[在 GitHub 查看内联图片截图](https://github.com/katzzy/Still/blob/main/docs/inline-image.png)
 
 点击内联图片可打开 Still 的 **Image Viewer**。如果终端应用已捕获鼠标，按住当前快捷键预设的链接修饰键再点击，或者按住 **Shift** 右击图片并选择 **View Image**。看图器默认适应窗口。点 **100%** 可按原始像素查看，也可以滚轮缩放、拖动或用方向键平移，按 **Esc** 返回终端。
 
@@ -118,7 +143,9 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 ### 打开并编辑配置
 
-![Still 设置窗口左侧列出设置分类，右侧 Appearance 页面提供字体、内边距和颜色选项](settings-appearance.png)
+要更改默认 Shell，请在 **Settings** 中选择 Shell，应用后新建标签页。如果启动的是其他命令，检查 `[terminal]` 下的 `default-profile`。指定的启动配置优先于 `shell`。
+
+[在 GitHub 查看外观设置截图](https://github.com/katzzy/Still/blob/main/docs/settings-appearance.png)
 
 默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**Reset field** 会在保存时移除所选字段的覆盖值。
 
@@ -150,6 +177,8 @@ EDITOR=notepad.exe
 
 ### 终端设置
 
+下表列出内置默认值。安装时的选择和已保存的设置可以覆盖这些值。
+
 在 **Settings → Appearance → Theme** 中预览 Still Dark 或 Still Light。展开 **Customize colors…** 可逐项调整终端、ANSI、窗口和分屏配色。留空即可使用预设值，也可用 **Reset all colors** 清除所有覆盖。应用后，已经打开的会话会立即更新。配置键见[示例配置](../config.ini.example)。
 
 | `[terminal]` 配置项 | 默认值 | 取值或用途 |
@@ -179,12 +208,6 @@ EDITOR=notepad.exe
 | `allow-window-resize` | `off` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
 | `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [后台更新检查与发布渠道](#更新) |
-
-### 在安装时选择偏好
-
-在 **Installation options** 页面，可以选择创建桌面快捷方式，并在文件资源管理器中添加 **Open Still here** 命令。安装器会自动创建开始菜单快捷方式。
-
-在 **Terminal preferences** 页面，可以从检测到的 Shell 中选择默认项、选择快捷键预设、输入或预览字号，以及选择启动目录。全新安装检测到 PowerShell 7 时默认使用它，否则使用 Windows PowerShell。其他默认值为 Still 快捷键预设、12 pt 和用户主目录。已有配置时，每一项都默认选择 **Keep current setting**，包括便携版创建的配置。明确选择一个 Shell 会替换自定义默认启动配置。自定义快捷键优先于预设，命令行或资源管理器传入的文件夹优先于配置中的启动目录。静默全新安装采用相同的默认 Shell，已有配置时则保留终端偏好。
 
 ## 快捷键
 
@@ -242,7 +265,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 文本与颜色 | 支持 256 色、RGB 真彩、反色、闪烁和可单独设色的下划线样式。默认启用字素簇，DirectWrite 使用系统字体回退。 |
 | 输出 | 支持备用屏幕、滚动历史和同步输出。如果应用未结束同步更新，Still 会在约一秒后显示待提交的输出。 |
 | 键盘与鼠标 | 支持应用光标和数字键盘模式、焦点报告、纵向及横向滚轮报告。协商了 Kitty 键盘模式的应用可收到不同的修饰键序列。 |
-| 文本布局 | 终端采用固定网格，支持单元格内的字素簇。跨单元格塑形和双向文本视觉重排暂不可用。 |
+| 文本布局 | 终端采用固定网格，支持单元格内的字素簇。编程连字保留原有列位置。暂不支持双向文本视觉重排。 |
 | 剪贴板 | 复制终端选区时同时提供 HTML 富文本和 Unicode 纯文本。括号粘贴依赖 ConPTY 转发标记。默认情况下，焦点分屏的 OSC 52 读写请求都需要确认。焦点分屏中的应用启用模式 5522 后，用户触发的 Kitty 粘贴事件支持 Unicode 文本和 Windows `PNG` 剪贴板格式。每次事件授权读取一次。应用主动发起的 Kitty 剪贴板读写仍待接入。 |
 | Kitty 图像 | 支持 PNG、RGB、RGBA、索引色，直接传输和本地文件，支持 Unicode 占位符、相对放置和动画，并响应协议和功能查询。 |
 | Sixel 图像 | 支持 DEC 位图序列、RGB/HLS 色表、透明背景和显示模式，并通过 DA1、XTSMGRAPHICS 和 `TERM_FEATURES` 发布能力。 |
@@ -264,3 +287,5 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 ```powershell
 .\Still.exe --dependency-report > dependency-report.txt
 ```
+
+[提交问题](https://github.com/katzzy/Still/issues)时，请附上 Still 版本、Windows 版本和架构、所用 Shell 或启动配置，以及最短复现步骤。分享日志和截图前，请先检查并移除隐私信息。

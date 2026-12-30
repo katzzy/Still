@@ -2,7 +2,7 @@
 
 ## Project overview
 
-Still Terminal is a native Windows x64 and ARM64 terminal. `src/terminal.cpp` handles shell sessions, ConPTY, and Ghostty VT. `src/graphics.cpp` and `src/text_atlas.cpp` handle rendering. The `src/window_*.cpp` modules cover layout, input, and session UI. Win32 resources, including `still.ico`, live in `src/`. Tests live in `tests/`, build and release helpers in `scripts/`, the Inno Setup definition in `installer/still.iss`, and guides and screenshots in `docs/`.
+Still Terminal is a native Windows x64 and ARM64 terminal. Use the [source map](docs/ownership.md#find-the-code) to locate UI, session, rendering and configuration code. Read the [developer guide](docs/development.md) for test coverage and the [release guide](docs/releases.md) for packaging and publication.
 
 ## Git workflow
 
@@ -36,7 +36,7 @@ Use Visual Studio with **Desktop development with C++**, x64 MSVC, and a Windows
 - `.\build\Release\Still.exe` launches the local build.
 - `ctest --test-dir build -C Release --output-on-failure` reruns the test suite.
 - `ctest --test-dir build -C Release -R window-regressions --output-on-failure` reruns window checks.
-- `.\scripts\build.ps1 -Package` builds local release packages. See the [developer guide](docs/development.md#package-a-release) for prerequisites and verification.
+- `.\scripts\build.ps1 -Package` builds local release packages. See the [release guide](docs/releases.md#package-a-release) for prerequisites and verification.
 
 Keep build and CTest output under `build/` and release packages and manifests under `dist/`. Use subdirectories for isolated builds and release candidates. For CTest scenarios in `tests/smoke.cpp` and `tests/window_scenarios.inl`, use descriptive `test...` helper names and clear failure messages.
 
@@ -75,7 +75,7 @@ Treat these commands as explicit release requests. Accept equivalent natural-lan
 
 - Create a release tag only on an explicit release command. If the target version requires changes, update `CMakeLists.txt`, verify, commit and push the work branch. Wait for an explicit PR request. After merge, use `release current` to publish.
 - For a requested version already on `origin/main`, run `.\scripts\tag-release.ps1 -Version <version>` without the `v` prefix. SignRelay signs the annotated tag locally. Verify before pushing that tag alone.
-- Only a signed `v*` tag push can publish. Windows CI validates all three Windows runners and publishes verified x64 and ARM64 packages. Stable releases use `release-stable`. See the [developer guide](docs/development.md#publish-a-release) for setup and key rotation.
+- Only a signed `v*` tag push can publish. Windows CI validates all three Windows runners and publishes verified x64 and ARM64 packages. Stable releases use `release-stable`. See the [release guide](docs/releases.md#publish-a-release) for setup and key rotation.
 
 ### Release recovery
 

@@ -1,4 +1,28 @@
-# State ownership and threading
+# Still Terminal architecture
+
+[Developer guide](development.md) · [State owners](#where-to-make-changes) · [Locks](#locking-and-lifetime) · [Tests](#verification)
+
+## Find the code
+
+Still is a native Windows x64 and ARM64 application written in C++20. Win32 handles windows and input, ConPTY connects the shells, and Ghostty VT maintains terminal state. The renderer uses Direct3D 11, Direct2D, and DirectWrite.
+
+| Area | Start here |
+| --- | --- |
+| Window messages and UI state | [window.cpp](../src/window.cpp), [workspace.h](../src/workspace.h), [window_controllers.h](../src/window_controllers.h) and [frame_scheduler.h](../src/frame_scheduler.h) |
+| Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal_session.cpp), [session_runtime.cpp](../src/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
+| VT state and frame publication | [terminal_core.h](../src/terminal_core.h) and [terminal_frame.h](../src/terminal_frame.h) |
+| Rendering and glyphs | [graphics.cpp](../src/graphics.cpp) and [text_atlas.cpp](../src/text_atlas.cpp) |
+| Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/theme.cpp), [window_chrome.cpp](../src/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
+| Configuration and settings UI | [config.cpp](../src/config.cpp), [config_document.cpp](../src/config_document.cpp), and [window_settings.cpp](../src/window_settings.cpp) |
+| Update checks | [updates.cpp](../src/updates.cpp) |
+| Tests, installer, and CI | [tests/](../tests/), [installer/](../installer/), and [Windows CI](../.github/workflows/windows-ci.yml) |
+
+## Follow a keystroke
+
+1. The window routes input to the focused pane. `TerminalInput` encodes the key using the active terminal modes.
+2. `InputQueue` hands bytes to the pipe writer. The session owns the shell and its ConPTY connection.
+3. The output reader feeds the shell response into Ghostty VT. Search, selection and graphics share the live terminal state.
+4. `TerminalFrameBuilder` captures the data needed for a frame. The renderer consumes published frames, so it can draw without borrowing the live VT.
 
 ## Where to make changes
 
@@ -38,10 +62,24 @@ A window owns a workspace and coordinates Win32 side effects. Each leaf pane hol
 
 * The UI thread owns tabs, pane topology, focus, input gestures and Win32 controls. Release keys and cancel pending gestures before destroying their target.
 * The session worker owns the process, job and console. Join both pipe threads before publishing completion. Join the worker before freeing VT resources.
-* The live VT lock also covers tracked cells, search, selection and VT graphics. Acquire it before the render-state lock when both are needed. Preserve the UI contention signal used to interrupt long output batches.
+* The live VT lock also covers tracked cells, search, selection and VT graphics. Acquire `terminalMutex_` before `snapshotMutex_` when both are needed. Preserve the UI contention signal used to interrupt long output batches.
 * The runtime publishes exit status and recovery action under one mutex. Release both the status and grid request locks before calling VT code or waiting on ConPTY. A grid request can supersede a pending retry without waiting for VT processing.
 * One writer drains the bounded input queue. Count bytes until the write finishes, including failure and cancellation. Never hold the queue lock while writing a pipe.
 * Keep snapshot decode storage alive until its terminal is freed. Publish only completed frames and retain shared image storage for outstanding frames.
+
+## Snapshots and media
+
+The window owns snapshot tabs. Workers own the paths, byte buffers and staging files. The read worker owns the first decoded screen until the window adopts it. Closing a window can abandon a read. A pending save delays shutdown.
+
+Ghostty serialization runs on the window thread under the VT lock. Restore shares a 768 MiB process budget across pending file buffers, Ghostty allocations and Still-owned image pixels. Reservations follow allocations through worker handoff and frame publication. File and decoder limits apply independently. Live scrollback, encoding buffers and renderer allocations have separate limits. During teardown, free the decoder, then the terminal, then its allocator state.
+
+The output reader preserves protocol order while a media job is valid. Resizing or stopping a session invalidates the job and lets output continue. The native decoder keeps its process-wide slot until it returns.
+
+## Clipboard callbacks
+
+A user paste in Kitty mode 5522 authorizes one read of Unicode text or Windows `PNG` data from that paste's snapshot. Still does not expose general application-initiated OSC 5522 reads or writes.
+
+The pinned [Ghostty VT callbacks](https://lib.ghostty.org/vt/guide-effects.html) require a synchronous reply under the VT lock. Waiting for the window to prompt for permission there can deadlock. A [Kitty clipboard](https://sw.kovidgoyal.net/kitty/clipboard/) write also needs the result of the Windows update. Any future asynchronous implementation must handle denial, timeout, focus changes, session closure and clipboard contention.
 
 ## Verification
 
