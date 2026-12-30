@@ -37,10 +37,31 @@ bool captureDialog(HWND dialog, const std::filesystem::path& file) {
     return saved;
 }
 
+bool testButtonBackground(HWND button) {
+    // A system background fill cannot preserve both black and white pixels.
+    const auto dc = CreateCompatibleDC(nullptr);
+    if (!dc) return false;
+    const auto bitmap = CreateBitmap(2, 1, 1, 1, nullptr);
+    bool preserved = false;
+    if (bitmap) {
+        const auto previous = SelectObject(dc, bitmap);
+        SetPixel(dc, 0, 0, RGB(0, 0, 0));
+        SetPixel(dc, 1, 0, RGB(255, 255, 255));
+        preserved = SendMessageW(button, WM_ERASEBKGND, reinterpret_cast<WPARAM>(dc), 0) != 0 &&
+                    GetPixel(dc, 0, 0) == RGB(0, 0, 0) && GetPixel(dc, 1, 0) == RGB(255, 255, 255);
+        SelectObject(dc, previous);
+        DeleteObject(bitmap);
+    }
+    DeleteDC(dc);
+    if (!preserved) std::fputs("Owner-drawn buttons must not flash a system background before WM_DRAWITEM.\n", stderr);
+    return preserved;
+}
+
 bool testDialogCaption(HWND dialog, HWND content) {
     const auto close = FindWindowExW(dialog, nullptr, L"Button", L"Close window");
     RECT button{}, body{};
-    if (!close || !GetWindowRect(close, &button) || !GetWindowRect(content, &body) || body.top < button.bottom)
+    if (!close || !testButtonBackground(close) || !GetWindowRect(close, &button) ||
+        !GetWindowRect(content, &body) || body.top < button.bottom)
         return false;
     const int y = (button.top + button.bottom) / 2;
     const int drag = button.left - MulDiv(65, GetDpiForWindow(dialog), 96);
@@ -855,7 +876,7 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         wchar_t actualHeading[64]{}, note[256]{};
         GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, actualHeading, static_cast<int>(std::size(actualHeading)));
         GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note, static_cast<int>(std::size(note)));
-        scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused &&
+        scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused && testButtonBackground(accept) &&
             (IsWindowVisible(cancel) != FALSE) == scenario.hasAction &&
             (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
             !(GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CAPTION) &&
@@ -1180,6 +1201,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                             editFrame && testSettingsSelector(selector, *activeConfig()) &&
                             testSettingsPreview(dialog, *activeConfig());
         const auto customize = GetDlgItem(dialog, 116);
+        effectiveSettings &= testButtonBackground(customize);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(116, BN_CLICKED), reinterpret_cast<LPARAM>(customize));
         const auto role = GetDlgItem(dialog, 117);
         const auto overrideEdit = GetDlgItem(dialog, 205);

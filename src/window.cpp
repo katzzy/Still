@@ -361,7 +361,7 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
     if (anchor.y + height > work.bottom) anchor.y -= height + aboveGap;
     anchor.y = std::clamp<LONG>(anchor.y, work.top, std::max(work.top, work.bottom - height));
     owner = parent;
-    window = CreateWindowExW(WS_EX_TOOLWINDOW, name, title, WS_POPUP | WS_CLIPCHILDREN,
+    window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_COMPOSITED, name, title, WS_POPUP | WS_CLIPCHILDREN,
                              anchor.x, anchor.y, widthPx, height, parent, nullptr, instance, this);
     if (!window) return false;
     const DWORD style = WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |

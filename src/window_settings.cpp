@@ -368,9 +368,9 @@ private:
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
         if (edit) {
-            styleChromeButton(child);
-            SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
+            trackChromeHover(child);
             if (style & WS_VSCROLL) styleChromeScroll(child, palette);
+            SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         } else if (_wcsicmp(klass, L"Static") == 0) {
             styleChromeLabel(child);
         }
@@ -390,7 +390,7 @@ private:
         const auto child = control(L"ComboBox", L"", id,
             WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
             x, y, width, 132);
-        styleChromeButton(child);
+        trackChromeHover(child);
         SetWindowSubclass(child, selectorProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         COMBOBOXINFO info{sizeof(info)};
         if (GetComboBoxInfo(child, &info)) styleChromeScroll(info.hwndList, palette, true);
@@ -417,7 +417,7 @@ private:
         if (message == WM_SETFOCUS || message == WM_KILLFOCUS || message == WM_ENABLE ||
             message == CB_SHOWDROPDOWN || message == CB_SETCURSEL || message == WM_KEYDOWN ||
             message == WM_LBUTTONUP || message == WM_LBUTTONDOWN)
-            InvalidateRect(combo, nullptr, FALSE);
+            RedrawWindow(combo, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
         return result;
     }
 
@@ -426,6 +426,9 @@ private:
         auto& settings = *reinterpret_cast<SettingsWindow*>(data);
         if (message == WM_NCPAINT) {
             settings.drawEditFrame(edit);
+            // Layer the themed scrollbar over the field fill.
+            if (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL)
+                return DefSubclassProc(edit, message, wparam, lparam);
             return 0;
         }
         const bool trackHover = message == WM_MOUSEMOVE || message == WM_MOUSELEAVE;
@@ -724,10 +727,12 @@ private:
         auto after = navigation;
         for (const auto& child : pageControls) {
             if (GetDlgCtrlID(child.window) == Preview) continue;
-            SetWindowPos(child.window, after, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            SetWindowPos(child.window, after, 0, 0, 0, 0,
+                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW);
             after = child.window;
         }
         loading = false;
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
     void buildProfiles() {
