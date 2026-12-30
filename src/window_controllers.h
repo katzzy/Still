@@ -268,7 +268,7 @@ public:
     SearchBar(const SearchBar&) = delete;
     SearchBar& operator=(const SearchBar&) = delete;
     ~SearchBar() { if (searchFont_) DeleteObject(searchFont_); }
-    bool show(HWND owner, bool show, int height);
+    bool show(HWND owner, bool show, int height, const ChromePalette& palette);
     void setFont(int height);
     int layout(RECT client, int top, UINT dpi);
     std::wstring query() const;

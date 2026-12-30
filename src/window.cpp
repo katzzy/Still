@@ -7,7 +7,6 @@
 
 #include <commctrl.h>
 #include <commdlg.h>
-#include <dwmapi.h>
 #include <imm.h>
 #include <shellapi.h>
 #include <shobjidl.h>
@@ -233,10 +232,14 @@ struct PopupMenu {
         std::wstring label;
         WPARAM command;
         bool enabled = true;
+        std::wstring shortcut;
     };
 
-    PopupMenu(UINT dpi, const Config& config, UINT commandMessage, LPARAM commandContext = 0) : dpi(dpi),
-        commandMessage(commandMessage), commandContext(commandContext), palette(config, highContrastEnabled()),
+    PopupMenu(UINT dpi, const Config& config, UINT commandMessage, LPARAM commandContext = 0)
+        : PopupMenu(dpi, ChromePalette(config, highContrastEnabled()), commandMessage, commandContext) {}
+
+    PopupMenu(UINT dpi, const ChromePalette& colors, UINT commandMessage, LPARAM commandContext = 0) : dpi(dpi),
+        commandMessage(commandMessage), commandContext(commandContext), palette(colors),
         surface(winColor(palette.panel)), highlight(winColor(palette.selected)),
         text(winColor(palette.ink)), edge(winColor(palette.edge)),
         highlightedText(winColor(palette.selectedInk)), disabledText(winColor(palette.disabled)) {
@@ -254,9 +257,10 @@ struct PopupMenu {
         if (regular) DeleteObject(regular);
     }
 
-    void append(std::wstring label, WPARAM command, bool isDefault = false, bool enabled = true) {
-        if (isDefault) defaultIndex = static_cast<int>(items.size());
-        items.push_back({std::move(label), command, enabled});
+    void append(std::wstring label, WPARAM command, bool isDefault = false, bool enabled = true,
+                std::wstring shortcut = {}) {
+        if (isDefault && enabled) defaultIndex = static_cast<int>(items.size());
+        items.push_back({std::move(label), command, enabled, std::move(shortcut)});
     }
 
     int scale(int dip) const { return MulDiv(dip, dpi, 96); }
@@ -267,8 +271,13 @@ struct PopupMenu {
             const auto previous = SelectObject(dc, regular);
             for (const auto& item : items) {
                 SIZE size{};
-                if (GetTextExtentPoint32W(dc, item.label.c_str(), static_cast<int>(item.label.size()), &size))
-                    content = std::max(content, size.cx);
+                GetTextExtentPoint32W(dc, item.label.c_str(), static_cast<int>(item.label.size()), &size);
+                SIZE hint{};
+                if (!item.shortcut.empty()) {
+                    GetTextExtentPoint32W(dc, item.shortcut.c_str(), static_cast<int>(item.shortcut.size()), &hint);
+                    hint.cx += scale(28);
+                }
+                content = std::max(content, size.cx + hint.cx);
             }
             SelectObject(dc, previous);
             ReleaseDC(parent, dc);
@@ -314,6 +323,11 @@ struct PopupMenu {
         SetBkMode(dc, TRANSPARENT);
         DrawTextW(dc, item.label.c_str(), static_cast<int>(item.label.size()), &row,
                   DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
+        if (!item.shortcut.empty()) {
+            row.right -= scale(4);
+            if (item.enabled && !selected) SetTextColor(dc, winColor(palette.muted));
+            DrawTextW(dc, item.shortcut.c_str(), -1, &row, DT_SINGLELINE | DT_VCENTER | DT_RIGHT | DT_NOPREFIX);
+        }
         RestoreDC(dc, saved);
     }
 
@@ -335,6 +349,34 @@ struct PopupMenu {
     size_t dividerIndex = SIZE_MAX;
     std::vector<Item> items;
 };
+
+std::shared_ptr<PopupMenu> openEditMenu(HWND edit, POINT anchor, const ChromePalette& palette) {
+    SetFocus(edit);
+    if (anchor.x == -1 && anchor.y == -1) {
+        RECT format{};
+        SendMessageW(edit, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&format));
+        POINT caret{};
+        if (!GetCaretPos(&caret)) caret = {format.left, format.top};
+        anchor = {caret.x, std::min(format.bottom, caret.y + MulDiv(18, GetDpiForWindow(edit), 96))};
+        ClientToScreen(edit, &anchor);
+    }
+    const auto style = GetWindowLongPtrW(edit, GWL_STYLE);
+    const bool writable = !(style & ES_READONLY);
+    DWORD start{}, end{};
+    SendMessageW(edit, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    const bool selected = start != end;
+    const bool canCopy = selected && !(style & ES_PASSWORD);
+    auto menu = std::make_shared<PopupMenu>(GetDpiForWindow(edit), palette, EditMenuChosen);
+    menu->append(L"Undo", WM_UNDO, false, writable && SendMessageW(edit, EM_CANUNDO, 0, 0), L"Ctrl+Z");
+    menu->append(L"Cut", WM_CUT, false, writable && canCopy, L"Ctrl+X");
+    menu->append(L"Copy", WM_COPY, canCopy, canCopy, L"Ctrl+C");
+    menu->append(L"Paste", WM_PASTE, false, writable && IsClipboardFormatAvailable(CF_UNICODETEXT), L"Ctrl+V");
+    menu->append(L"Delete", WM_CLEAR, false, writable && selected, L"Del");
+    menu->dividerIndex = menu->items.size();
+    menu->append(L"Select all", EM_SETSEL, false, end - start < static_cast<DWORD>(GetWindowTextLengthW(edit)), L"Ctrl+A");
+    if (!menu->show(edit, anchor, L"Edit")) return {};
+    return menu;
+}
 
 bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveGap) {
     if (!brush || !regular || items.empty()) return false;
@@ -460,6 +502,7 @@ LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam
     }
     if (message == WM_MOUSEMOVE) return DefSubclassProc(list, message, wparam, lparam);
     auto selected = SendMessageW(list, LB_GETCURSEL, 0, 0);
+    if (selected == LB_ERR && popup.commandMessage == EditMenuChosen) return 0;
     if (selected == LB_ERR) selected = std::max(0, popup.defaultIndex);
     if (static_cast<size_t>(selected) >= popup.items.size() || !popup.items[selected].enabled) return 0;
     const auto owner = popup.owner;
@@ -859,12 +902,11 @@ void Window::advanceSave() {
     const auto owner = window_;
     const auto kind = files_.kind();
     if (files_.needsApproval()) {
-        const auto message = L"Replace the existing file?\n\n" + files_.target();
+        const auto message = L"Replace the existing file?\r\n\r\n" + files_.target();
         const auto title = kind == Save::Snapshot ? L"Save terminal snapshot" :
                            kind == Save::Output ? L"Save terminal output" : L"Save terminal download";
         closeReviewActive_ = true;
-        const bool replace = MessageBoxW(owner, message.c_str(), title,
-                                         MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+        const bool replace = showNotice(owner, title, message.c_str(), L"&Replace");
         if (!ownsWindow(owner, this)) return;
         closeReviewActive_ = false;
         files_.approve(replace);
@@ -1022,7 +1064,7 @@ void SearchBar::setFont(int height) {
     searchFont_ = font;
 }
 
-bool SearchBar::show(HWND owner, bool show, int height) {
+bool SearchBar::show(HWND owner, bool show, int height, const ChromePalette& palette) {
     if (show && !searchInput_) {
         searchInput_ = CreateWindowExW(0, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL,
             0, 0, 0, 0, owner, reinterpret_cast<HMENU>(SearchInput), instance, nullptr);
@@ -1036,6 +1078,7 @@ bool SearchBar::show(HWND owner, bool show, int height) {
             return false;
         }
         setFont(height);
+        styleChromeEdit(searchInput_, palette);
         styleChromeButton(searchNext_);
         styleChromeButton(searchClose_);
         SendMessageW(searchInput_, EM_SETLIMITTEXT, 2048, 0);
@@ -1056,7 +1099,7 @@ std::wstring SearchBar::query() const {
 
 void Window::toggleSearch(bool show) {
     cancelDrag();
-    if (!searchBar_.show(window_, show, scale(13))) return;
+    if (!searchBar_.show(window_, show, scale(13), palette_)) return;
     if (!show) {
         resetSearch();
         SetFocus(window_);
@@ -1112,9 +1155,7 @@ void openConfigFile(HWND owner) {
 }
 
 void Window::updateCaption() {
-    const auto color = palette_.window;
-    const bool dark = 299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255) < 128000;
-    setDialogCaptionColors(window_, !palette_.highContrast && dark, DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT);
+    styleWindowFrame(window_, palette_);
 }
 
 void Window::openConfig() {
@@ -1423,20 +1464,18 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (IsZoomed(window_)) return 0;
         RECT& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
                               : *reinterpret_cast<RECT*>(lparam);
-        const LONG top = client.top;
-        DefWindowProcW(window_, message, wparam, lparam);
-        client.top = top;
+        InflateRect(&client, -1, -1);
         return 0;
     }
+    case WM_NCPAINT:
+        paintWindowFrame(window_, palette_);
+        return 0;
+    case WM_NCACTIVATE:
+        return DefWindowProcW(window_, message, wparam, -1);
     case WM_NCHITTEST: {
-        const bool maximized = IsZoomed(window_);
-        if (!maximized) {
-            auto native = DefWindowProcW(window_, message, wparam, lparam);
-            if (native >= HTLEFT && native <= HTBOTTOMRIGHT) return native;
-        }
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
-        if (!maximized && point.y < scale(4)) return HTTOP;
+        if (const auto hit = frameHitTest(window_, point); hit != HTCLIENT) return hit;
         if (int caption = chrome_.captionAt(point); caption >= 0) return CaptionHit[caption];
         if (point.y >= header()) return HTCLIENT;
         if (chrome_.containsTabControl(point)) return HTCLIENT;

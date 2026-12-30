@@ -131,7 +131,7 @@ struct ChromePalette {
     ControlColors tab(bool active, bool hot) const;
     ControlColors caption(bool close, bool hot, bool pressed, bool active) const;
     uint32_t scrollThumb(bool hot, bool pressed, bool focused) const;
-    uint32_t progressTrack{}, tabGlyph{};
+    uint32_t progressTrack{}, tabGlyph{}, editSelection{}, editSelectionInk{};
     SemanticPalette semantic{};
     uint32_t divider{}, activePane{}, link{}, scroll{}, scrollHot{}, scrollPressed{}, scrollFocused{};
     ChromePalette() = default;

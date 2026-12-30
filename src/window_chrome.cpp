@@ -370,12 +370,42 @@ void setDialogIcon(HWND dialog) {
     }
 }
 
-void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink) {
-    const BOOL immersiveDark = dark;
+void styleWindowFrame(HWND dialog, const ChromePalette& palette) {
+    const auto color = palette.window;
+    const BOOL immersiveDark = !palette.highContrast &&
+        299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255) < 128000;
     if (FAILED(DwmSetWindowAttribute(dialog, 20, &immersiveDark, sizeof(immersiveDark))))
         DwmSetWindowAttribute(dialog, 19, &immersiveDark, sizeof(immersiveDark));
-    DwmSetWindowAttribute(dialog, DWMWA_CAPTION_COLOR, &paper, sizeof(paper));
-    DwmSetWindowAttribute(dialog, DWMWA_TEXT_COLOR, &ink, sizeof(ink));
+    const COLORREF border = DWMWA_COLOR_NONE;
+    DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &border, sizeof(border));
+    paintWindowFrame(dialog, palette);
+}
+
+// Reserve just the visible pixel outside the client so child controls and GPU
+// surfaces cannot paint over it. Use a wider hit target for resizing.
+void paintWindowFrame(HWND window, const ChromePalette& palette) {
+    if (!IsWindowVisible(window) || IsZoomed(window) || IsIconic(window)) return;
+    RECT client{}, outer{};
+    if (!GetClientRect(window, &client) || !GetWindowRect(window, &outer)) return;
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    OffsetRect(&client, -outer.left, -outer.top);
+    InflateRect(&client, 1, 1);
+    if (const auto dc = GetWindowDC(window)) {
+        SetDCBrushColor(dc, winColor(palette.edge));
+        FrameRect(dc, &client, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+        ReleaseDC(window, dc);
+    }
+}
+
+int frameHitTest(HWND window, POINT point) {
+    if (IsZoomed(window) || !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME)) return HTCLIENT;
+    RECT client{};
+    GetClientRect(window, &client);
+    const int edge = MulDiv(4, GetDpiForWindow(window), 96);
+    const bool left = point.x < edge, right = point.x >= client.right - edge;
+    if (point.y < edge) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
+    if (point.y >= client.bottom - edge) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
+    return left ? HTLEFT : right ? HTRIGHT : HTCLIENT;
 }
 
 void styleChromeButton(HWND button) {
@@ -498,7 +528,8 @@ void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContra
                                                SWP_NOACTIVATE | SWP_FRAMECHANGED);
     GetClientRect(dialog, &after);
     GetWindowRect(dialog, &bounds);
-    SetWindowPos(dialog, nullptr, 0, 0, bounds.right - bounds.left,
+    styleWindowFrame(dialog, palette_);
+    SetWindowPos(dialog, nullptr, 0, 0, bounds.right - bounds.left + before.right - after.right,
         bounds.bottom - bounds.top + before.bottom + height() - after.bottom,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     arrange();
@@ -506,6 +537,7 @@ void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContra
 
 void DialogChrome::update(const ThemeColors& theme, bool highContrast) {
     palette_ = ChromePalette(theme, highContrast);
+    if (dialog_) styleWindowFrame(dialog_, palette_);
     for (const auto control : {caption_, maximize_, close_}) if (control) InvalidateRect(control, nullptr, FALSE);
 }
 
@@ -596,21 +628,22 @@ LRESULT CALLBACK DialogChrome::dispatch(HWND window, UINT message, WPARAM wparam
     switch (message) {
     case WM_NCCALCSIZE: {
         auto& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] : *reinterpret_cast<RECT*>(lparam);
-        const LONG top = client.top;
-        // Retain the system resize frame and give the caption area to the client.
-        DefSubclassProc(window, message, wparam, lparam);
-        const auto dpi = GetDpiForWindow(window);
-        client.top = IsZoomed(window) ? top + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
-            GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi) : top;
+        if (IsZoomed(window)) {
+            const auto dpi = GetDpiForWindow(window);
+            const int margin = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
+                               GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            InflateRect(&client, -margin, -margin);
+        } else InflateRect(&client, -1, -1);
         return 0;
     }
+    case WM_NCPAINT:
+        paintWindowFrame(window, self.palette_);
+        return 0;
     case WM_NCHITTEST: {
-        const auto native = DefSubclassProc(window, message, wparam, lparam);
-        if (native >= HTLEFT && native <= HTBOTTOMRIGHT && !IsZoomed(window)) return native;
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window, &point);
-        if (point.y < 0 || point.y >= self.height()) return native;
-        if (point.y < MulDiv(4, GetDpiForWindow(window), 96) && self.maximize_ && !IsZoomed(window)) return HTTOP;
+        if (const auto hit = frameHitTest(window, point); hit != HTCLIENT) return hit;
+        if (point.y < 0 || point.y >= self.height()) return HTCLIENT;
         return ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE) == self.caption_ ? HTCAPTION : HTCLIENT;
     }
     case WM_COMMAND:
@@ -640,7 +673,7 @@ LRESULT CALLBACK DialogChrome::dispatch(HWND window, UINT message, WPARAM wparam
         self.active_ = wparam != 0;
         for (const auto control : {self.caption_, self.maximize_, self.close_})
             if (control) InvalidateRect(control, nullptr, FALSE);
-        break;
+        return DefSubclassProc(window, message, wparam, -1);
     case WM_SETTEXT: case WM_SETICON:
         InvalidateRect(self.caption_, nullptr, FALSE);
         break;

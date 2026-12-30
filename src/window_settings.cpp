@@ -368,6 +368,7 @@ private:
                                            window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)), instance, nullptr);
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
         if (edit) {
+            styleChromeEdit(child, palette);
             trackChromeHover(child);
             if (style & ES_MULTILINE) styleChromeScroll(child, palette);
             SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));

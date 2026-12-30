@@ -48,6 +48,7 @@ struct ShortcutBinding {
 };
 
 struct PopupMenu;
+std::shared_ptr<PopupMenu> openEditMenu(HWND edit, POINT anchor, const ChromePalette& palette);
 std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured);
 std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error = nullptr);
 std::wstring_view shortcutName(size_t index);

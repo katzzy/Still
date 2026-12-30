@@ -111,7 +111,17 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
                     if (review.conflict) {
                         styleChromeButton(alternative);
                         SetWindowSubclass(alternative, closeReviewButtonProcedure, 1, 0);
-                    } else ShowWindow(alternative, SW_HIDE);
+                    } else {
+                        ShowWindow(alternative, SW_HIDE);
+                        if (review.acceptLabel) {
+                            RECT slot{};
+                            GetWindowRect(alternative, &slot);
+                            MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&slot), 2);
+                            MoveWindow(GetDlgItem(dialog, IDCANCEL), slot.left, slot.top,
+                                       slot.right - slot.left, slot.bottom - slot.top, FALSE);
+                        }
+                    }
+                    styleChromeEdit(GetDlgItem(dialog, IDC_REVIEW_NOTE), review.palette);
                     styleChromeScroll(GetDlgItem(dialog, IDC_REVIEW_NOTE), review.palette);
                 }
                 SetDlgItemTextW(dialog, IDC_REVIEW_NOTE, review.note);
@@ -148,6 +158,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
             return FALSE;
         }
         if (review.action != ReviewAction::Paste) SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
+        styleChromeEdit(edit, review.palette);
         styleChromeScroll(edit, review.palette);
         SendMessageW(edit, EM_SETLIMITTEXT, std::max(ClipboardTextLimit, review.text.size()), 0);
         if (!SetWindowTextW(edit, review.text.c_str()) ||
@@ -286,7 +297,7 @@ static bool showReview(HWND owner, std::wstring_view text, const Config& config,
     const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_PASTE_REVIEW), owner, reviewDialog,
                                         reinterpret_cast<LPARAM>(&review));
     if (result == -1 && action == ReviewAction::Paste) {
-        MessageBoxW(owner, L"Could not open the paste editor.", L"Paste failed", MB_OK | MB_ICONWARNING);
+        showNotice(owner, L"Paste failed", L"Could not open the paste editor.");
     }
     if (action != ReviewAction::Paste) return result == IDOK;
     if (result != IDOK || draft.empty()) return false;
@@ -301,7 +312,9 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
 static INT_PTR noticeDialog(HWND owner, const wchar_t* heading, const wchar_t* message,
                             const wchar_t* action, bool conflict) {
     const auto* current = activeConfig();
-    const auto config = Window::settingsConfig(owner).value_or(current ? *current : Config{});
+    std::wstring error;
+    const auto config = owner ? Window::settingsConfig(owner).value_or(current ? *current : Config{})
+                              : readStartupConfig(error);
     ReviewDialog review(config, config.points);
     review.action = ReviewAction::Notice;
     review.heading = heading;
@@ -319,7 +332,10 @@ INT_PTR reviewSettingsConflict(HWND owner, const wchar_t* description) {
 
 bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action) {
     const auto result = noticeDialog(owner, heading, message, action, false);
-    if (result == -1 && !action) MessageBoxW(owner, message, heading, MB_OK | MB_ICONWARNING);
+    if (result == -1) {
+        OutputDebugStringW(heading);
+        OutputDebugStringW(message);
+    }
     return result == IDOK;
 }
 

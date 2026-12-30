@@ -790,6 +790,33 @@ bool testDownloadCommit() {
            std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator{}) == 1;
 }
 
+bool testEditMenu(HWND editor, bool readOnly) {
+    SendMessageW(editor, EM_SETSEL, 0, 1);
+    SendMessageW(editor, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(editor), -1);
+    const auto list = GetFocus();
+    const auto root = GetAncestor(list, GA_ROOT);
+    wchar_t name[64]{};
+    GetClassNameW(root, name, static_cast<int>(std::size(name)));
+    if (std::wstring_view(name) != L"StillTerminal.PopupMenu") return false;
+    const auto* menu = reinterpret_cast<PopupMenu*>(GetWindowLongPtrW(root, 0));
+    const auto enabled = [&](WPARAM command) {
+        const auto row = std::ranges::find(menu->items, command, &PopupMenu::Item::command);
+        return row != menu->items.end() && row->enabled;
+    };
+    const bool actions = menu && menu->owner == editor && enabled(WM_COPY) &&
+                         enabled(WM_CUT) == !readOnly && enabled(WM_CLEAR) == !readOnly &&
+                         (!readOnly || (!enabled(WM_PASTE) && !enabled(WM_UNDO)));
+    SendMessageW(list, WM_KEYDOWN, VK_END, 0);
+    SendMessageW(list, WM_KEYDOWN, VK_RETURN, 0);
+    MSG choice{};
+    if (!PeekMessageW(&choice, editor, EditMenuChosen, EditMenuChosen, PM_REMOVE) || choice.wParam != EM_SETSEL)
+        return false;
+    DispatchMessageW(&choice);
+    DWORD start{}, end{};
+    SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    return actions && GetFocus() == editor && start == 0 && end == static_cast<DWORD>(GetWindowTextLengthW(editor));
+}
+
 bool testClipboardReview(HWND owner, std::wstring_view title, const auto& review,
                          const std::wstring& screenshot = {}) {
     struct Scenario {
@@ -824,7 +851,7 @@ bool testClipboardReview(HWND owner, std::wstring_view title, const auto& review
         SendMessageW(edit, EM_SCROLLCARET, 0, 0);
         state.inspected = captured && title == state.title && displayed == state.text &&
                           (GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY) &&
-                          SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0;
+                          SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0 && testEditMenu(edit, true);
         SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });
     const bool denied = timer && !review(text);
@@ -844,7 +871,8 @@ bool testPasteEditor(HWND owner, const Config& config) {
         if (!editor) return;
         KillTimer(parent, id);
         auto& inspected = *static_cast<bool*>(GetPropW(parent, L"Still.Test.PasteEditor"));
-        inspected = GetFocus() == editor && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY);
+        inspected = GetFocus() == editor && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY) &&
+                    testEditMenu(editor, false);
         const auto length = GetWindowTextLengthW(editor);
         SendMessageW(editor, EM_SETSEL, static_cast<WPARAM>(length), length);
         SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\nthird line"));
@@ -916,9 +944,10 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         const auto accept = GetDlgItem(dialog, IDC_REVIEW_ACCEPT);
         const auto cancel = GetDlgItem(dialog, IDCANCEL);
         const auto focused = scenario.hasAction ? cancel : accept;
-        wchar_t actualHeading[64]{}, note[256]{};
+        wchar_t actualHeading[64]{};
+        std::wstring note(scenario.message.size() + 2, L'\0');
         GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, actualHeading, static_cast<int>(std::size(actualHeading)));
-        GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note, static_cast<int>(std::size(note)));
+        note.resize(GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note.data(), static_cast<int>(note.size())));
         scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused && testButtonBackground(accept) &&
             (IsWindowVisible(cancel) != FALSE) == scenario.hasAction &&
             (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
@@ -930,7 +959,7 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         }
         if (!scenario.valid)
             std::fprintf(stderr, "Notice '%ls' (%ls), owner disabled=%d, default button focused=%d\n",
-                         actualHeading, note, !IsWindowEnabled(owner), GetFocus() == focused);
+                         actualHeading, note.c_str(), !IsWindowEnabled(owner), GetFocus() == focused);
         MSG key{focused, WM_KEYDOWN, static_cast<WPARAM>(scenario.hasAction ? VK_ESCAPE : VK_RETURN), 1};
         if (!IsDialogMessageW(dialog, &key)) DispatchMessageW(&key);
         PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
@@ -1094,7 +1123,7 @@ bool testProgrammingLigatures(HWND hwnd) {
     return true;
 }
 
-bool testSettingsSelector(HWND selector, const Config& config) {
+bool testControlPixels(HWND selector, const auto& check) {
     RECT area{};
     if (!selector || !GetClientRect(selector, &area)) return false;
     const auto screen = GetDC(selector);
@@ -1106,13 +1135,20 @@ bool testSettingsSelector(HWND selector, const Config& config) {
     if (dc && bitmap) {
         const auto previous = SelectObject(dc, bitmap);
         SendMessageW(selector, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
-        const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
-        const ChromePalette colors(config, highContrastEnabled());
-        themed = sample == winColor(colors.field) || sample == winColor(colors.hover);
+        themed = check(dc, area);
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);
     if (dc) DeleteDC(dc);
+    return themed;
+}
+
+bool testSettingsSelector(HWND selector, const Config& config) {
+    const bool themed = testControlPixels(selector, [&](HDC dc, RECT area) {
+        const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
+        const ChromePalette colors(config, highContrastEnabled());
+        return sample == winColor(colors.field) || sample == winColor(colors.hover);
+    });
     return themed && (GetWindowLongPtrW(selector, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&
            SendMessageW(selector, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(selector, CB_GETCURSEL, 0, 0) == 0;
 }
@@ -1244,6 +1280,15 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                             editFrame && testSettingsSelector(selector, *activeConfig()) &&
                             testSettingsPreview(dialog, *activeConfig());
         const auto customize = GetDlgItem(dialog, 116);
+        const auto fontField = GetDlgItem(dialog, 200);
+        effectiveSettings &= testEditMenu(fontField, false);
+        const ChromePalette colors(*activeConfig(), highContrastEnabled());
+        effectiveSettings &= testControlPixels(fontField, [&](HDC dc, RECT area) {
+            for (int x = 0; x < area.right; ++x)
+                if (GetPixel(dc, x, area.bottom / 2) == winColor(colors.editSelection)) return true;
+            std::fputs("Selected settings text should use the theme selection color.\n", stderr);
+            return false;
+        });
         effectiveSettings &= testButtonBackground(customize);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(116, BN_CLICKED), reinterpret_cast<LPARAM>(customize));
         const auto role = GetDlgItem(dialog, 117);
@@ -2075,7 +2120,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto deadline = GetTickCount64() + 5000;
                 while (!window.files_.needsApproval() && GetTickCount64() < deadline) Sleep(1);
                 if (!require(window.files_.needsApproval(), "Existing snapshots require overwrite approval")) return false;
-                window.files_.approve(replace);
+                if (replace) window.files_.approve(true);
+                else if (!testNotice(hwnd, L"Save terminal snapshot", L"Replace the existing file?\r\n\r\n" + path,
+                                     true, [&] { window.advanceSave(); })) return false;
                 if (window.files_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
                     window.finishWrite() != (replace ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED))) return false;
             }
@@ -2907,6 +2954,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      (GetWindowLongPtrW(window.searchBar_.closeButton(), GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
                      "Search uses an inset native editor and styled buttons")) return false;
         SendMessageW(window.searchBar_.input(), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
+        if (!require(testEditMenu(window.searchBar_.input(), false),
+                     "Search uses the edit menu and restores focus after Select all")) return false;
         SendMessageW(window.searchBar_.next(), BM_CLICK, 0, 0);
         if (!require(!window.searchBar_.status().empty(), "Find displays a search result or progress")) return false;
         const MSG escapeSearch{window.searchBar_.input(), WM_KEYDOWN, VK_ESCAPE, 1};

@@ -25,13 +25,17 @@ private:
 
 inline constexpr UINT ThemeChanged = WM_APP + 41;
 inline constexpr wchar_t ThemeListener[] = L"Still.ThemeListener";
+inline constexpr UINT EditMenuChosen = WM_APP + 42;
+void styleChromeEdit(HWND edit, const ChromePalette& palette);
 void styleChromeButton(HWND button);
 void trackChromeHover(HWND control);
 void styleChromeLabel(HWND label);
 enum class ScrollControl { Edit, Menu, Dropdown };
 void styleChromeScroll(HWND control, const ChromePalette& palette, ScrollControl kind = ScrollControl::Edit);
 void setDialogIcon(HWND dialog);
-void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink);
+void styleWindowFrame(HWND window, const ChromePalette& palette);
+void paintWindowFrame(HWND window, const ChromePalette& palette);
+int frameHitTest(HWND window, POINT point);
 void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary);
 bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);
