@@ -7,6 +7,7 @@
 #include <array>
 #include "clipboard.h"
 #include "win32_resource.h"
+#include <atomic>
 #include <bitset>
 #include <future>
 #include <shobjidl.h>
@@ -199,40 +200,51 @@ private:
     bool reviewing_ = false;
 };
 
-class WindowSnapshotTasks {
+class WindowFileTasks {
 public:
     struct SnapshotFile {
         HRESULT status;
         std::wstring name;
         SnapshotCodec::PreparedSnapshot restore;
     };
-    struct SnapshotWrite {
-        HRESULT status;
-        std::wstring target;
-        std::unique_ptr<StagedFile> staged;
-    };
+    enum class Save { Snapshot, Output, Download };
 
     template<class Work> HRESULT startRead(HWND window, Work work);
-    template<class Work> HRESULT startWrite(HWND window, Work work);
+    template<class Work> HRESULT startWrite(HWND window, Save kind, std::wstring path, Work work);
     SnapshotFile takeRead() { return snapshotRead_.get(); }
-    SnapshotWrite takeWrite() { return snapshotWrite_.get(); }
-    bool writing() const { return snapshotWrite_.valid(); }
+    HRESULT takeWrite() { return write_.get(); }
+    Save kind() const { return kind_; }
+    bool writing() const { return write_.valid(); }
     bool idle() const { return !snapshotRead_.valid() && !writing(); }
     bool readReady() const { return ready(snapshotRead_); }
-    bool writeReady() const { return ready(snapshotWrite_); }
+    bool writeReady() const { return ready(write_); }
+    bool needsApproval() const { return writing() && conflict_ && conflict_->load(); }
+    const std::wstring& target() const { return target_; }
+    void approve(bool replace) {
+        conflict_.reset();
+        approval_.set_value(replace);
+    }
     bool deferClose() {
         if (!writing()) return false;
-        closeAfterSnapshotWrite_ = true;
+        if (!closeDeadline_) closeDeadline_ = GetTickCount64() + 5000;
         return true;
     }
-    bool takeClose() { return !writing() && std::exchange(closeAfterSnapshotWrite_, false); }
-    void cancel() { snapshotRead_ = {}; snapshotWrite_ = {}; }
+    bool closeExpired() const { return closeDeadline_ && GetTickCount64() >= closeDeadline_; }
+    void cancelClose() { closeDeadline_ = 0; }
+    bool takeClose() { return !writing() && std::exchange(closeDeadline_, 0); }
+    void cancel() {
+        snapshotRead_ = {};
+        write_ = {};
+        approval_ = {}; // A worker awaiting consent sees a broken promise and discards its file.
+        cancelClose();
+    }
     bool advance(std::vector<Terminal*>& loading);
 
 #ifdef STILL_WINDOW_TESTS
+    void expireClose() { closeDeadline_ = 1; }
     auto& readForTest() { return snapshotRead_; }
-    auto& writeForTest() { return snapshotWrite_; }
-    bool closeDeferred() const { return closeAfterSnapshotWrite_; }
+    auto& writeForTest() { return write_; }
+    bool closeDeferred() const { return closeDeadline_ != 0; }
 #endif
 
 private:
@@ -241,8 +253,12 @@ private:
         return job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     }
     std::future<SnapshotFile> snapshotRead_;
-    std::future<SnapshotWrite> snapshotWrite_;
-    bool closeAfterSnapshotWrite_ = false;
+    std::future<HRESULT> write_;
+    std::shared_ptr<std::atomic_bool> conflict_;
+    std::promise<bool> approval_;
+    std::wstring target_;
+    Save kind_ = Save::Snapshot;
+    ULONGLONG closeDeadline_ = 0;
     size_t nextSnapshotRestore_ = 0;
 };
 

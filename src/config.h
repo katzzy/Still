@@ -118,6 +118,16 @@ struct WindowGrid {
     int columns, rows;
 };
 
+// Only inherited paths may fall back. Explicit working directories must report failure.
+struct StartingDirectory {
+    StartingDirectory(std::wstring path = {}) : path(std::move(path)) {}
+    StartingDirectory(const wchar_t* path) : path(path) {}
+    std::wstring path;
+    std::wstring previous;
+    std::optional<std::wstring> fallback;
+    std::wstring resolve() const;
+};
+
 struct LaunchOptions {
     std::wstring directory;
     std::optional<Shell> shell;
@@ -126,6 +136,7 @@ struct LaunchOptions {
     std::optional<std::wstring> executable;
     std::optional<LaunchProfile> resolvedProfile;
     std::optional<WindowGrid> windowGrid;
+    std::optional<StartingDirectory> inheritedDirectory;
 };
 
 std::wstring widen(std::string_view text);
@@ -151,6 +162,7 @@ const wchar_t* shellExecutableName(Shell shell);
 std::wstring shellPath(Shell shell, const SessionConfig& config);
 std::wstring powerShell7Alias();
 std::optional<std::wstring> availableShellPath(Shell shell, const SessionConfig& config, bool allowAlias = false);
+std::wstring parseLocalDirectory(std::string_view reported);
 std::wstring localDirectory(std::string_view reported);
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error);
 const LaunchProfile* findLaunchProfile(const Config& config, const std::wstring& name);

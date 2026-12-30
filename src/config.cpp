@@ -468,7 +468,7 @@ std::optional<std::wstring> availableShellPath(Shell shell, const SessionConfig&
     return std::nullopt;
 }
 
-std::wstring localDirectory(std::string_view reported) {
+std::wstring parseLocalDirectory(std::string_view reported) {
     if (reported.find('\0') != reported.npos) return {};
     std::wstring path;
     if (reported.starts_with("file://")) {
@@ -514,7 +514,19 @@ std::wstring localDirectory(std::string_view reported) {
         path = path.substr(1, 1) + L":" + path.substr(2);
     std::replace(path.begin(), path.end(), L'/', L'\\');
     if (path.size() < 3 || path[1] != L':' || path[2] != L'\\') return {};
-    return directoryExists(path) ? path : std::wstring{};
+    return path;
+}
+
+std::wstring localDirectory(std::string_view reported) {
+    const auto path = parseLocalDirectory(reported);
+    return !path.empty() && directoryExists(path) ? path : std::wstring{};
+}
+
+std::wstring StartingDirectory::resolve() const {
+    if (!path.empty() && directoryExists(path)) return path;
+    if (!fallback) return {};
+    if (!previous.empty() && directoryExists(previous)) return previous;
+    return directoryExists(*fallback) ? *fallback : std::wstring{};
 }
 
 std::optional<LaunchOptions> parseLaunchOptions(const wchar_t* commandLine, std::wstring& error) {

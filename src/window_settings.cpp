@@ -1082,14 +1082,15 @@ private:
         if (auto latest = readConfigDocument(configPath(), error)) source = std::move(*latest);
         missingFile = !source.exists;
         rebuild();
-        setStatus(L"Settings saved. Applying…");
-        requestConfigReload();
+        const bool applying = requestConfigReload();
+        setStatus(applying ? L"Settings saved. Applying…" :
+                             L"Settings saved. Restart Still Terminal to apply them.");
         if (!saveWarning.empty()) {
             const auto settingsWindow = window;
             showNotice(settingsWindow, L"Settings changed on disk", saveWarning.c_str());
             if (!IsWindow(settingsWindow)) return false;
         }
-        return true;
+        return applying;
     }
 
     void close() {
@@ -1197,11 +1198,13 @@ private:
         else if (id == Record) { recording = true; setStatus(L"Press the key combination. Press Esc to cancel."); }
         else if (id == Reset) resetField();
         else if (id == OpenFile) openConfigFile(window);
-        else if (id == ReloadFile) requestConfigReload();
+        else if (id == ReloadFile) {
+            if (!requestConfigReload()) setStatus(L"Reload unavailable. Restart Still Terminal to reload settings.");
+        }
         else if (id == CreateDefaults) {
             if (ensureConfigFile(configPath())) {
-                refresh(L"Configuration file created.");
-                requestConfigReload();
+                refresh(requestConfigReload() ? L"Configuration file created." :
+                    L"Configuration file created. Restart Still Terminal to load it.");
             } else setStatus(L"Could not create config.ini.");
         }
         else if (id == Apply) save();

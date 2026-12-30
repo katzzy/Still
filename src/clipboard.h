@@ -10,7 +10,8 @@
 namespace still {
 inline constexpr size_t OscClipboardTextLimit = 1024 * 1024;
 inline constexpr size_t KittyClipboardPayloadLimit = 4 * 1024 * 1024;
-enum class ClipboardRead { Success, Image, Denied, Unavailable, Busy, TooLarge };
+inline constexpr ULONGLONG ClipboardReadTimeoutMs = 1000;
+enum class ClipboardRead { Success, Image, Unavailable, Busy, TooLarge };
 struct ClipboardReadRequest {
     std::wstring text;
     std::string png;

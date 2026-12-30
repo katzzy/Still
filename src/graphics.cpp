@@ -387,6 +387,8 @@ bool Graphics::createDevice() {
 }
 
 bool Graphics::begin(UINT width, UINT height, uint32_t background) {
+    uploadError_ = S_OK;
+    imageRetryDelay_ = 0;
 #ifdef STILL_WINDOW_TESTS
     if (std::exchange(failBegin_, false)) return false;
 #endif
@@ -430,15 +432,24 @@ bool Graphics::end(LONGLONG* presentStart) {
     constexpr bool failPresent = false;
 #endif
     if (presentStart) *presentStart = benchmarkTick();
-    const auto result = FAILED(drawn) ? drawn : failPresent ? E_FAIL : swap_->Present(1, 0);
+    const bool lost = uploadError_ == D2DERR_RECREATE_TARGET || uploadError_ == DXGI_ERROR_DEVICE_REMOVED ||
+                      uploadError_ == DXGI_ERROR_DEVICE_RESET;
+    const auto result = FAILED(drawn) ? drawn : lost ? uploadError_ : failPresent ? E_FAIL : swap_->Present(1, 0);
     if (FAILED(result)) {
-        diagnose(FAILED(drawn) ? DiagnosticOperation::Draw : DiagnosticOperation::Present,
+        diagnose(FAILED(drawn) || lost ? DiagnosticOperation::Draw : DiagnosticOperation::Present,
                  DiagnosticDomain::HResult, result);
         const auto removed = d3d_->GetDeviceRemovedReason();
         if (FAILED(removed) && removed != result)
             diagnose(DiagnosticOperation::GraphicsDevice, DiagnosticDomain::HResult, removed);
         resetDevice();
         return false;
+    }
+    if (SUCCEEDED(uploadError_)) {
+        uploadFailures_ = 0;
+    } else {
+        if (!uploadFailures_) diagnose(DiagnosticOperation::Draw, DiagnosticDomain::HResult, uploadError_, 0,
+                                       L"Upload terminal image");
+        if (uploadFailures_ < 3) imageRetryDelay_ = 100u << uploadFailures_++;
     }
     std::erase_if(paneSurfaces_, [](const auto& entry) { return !entry.second.seen; });
     std::erase_if(imageBitmaps_, [](const auto& entry) { return !entry.second.seen; });
@@ -878,8 +889,20 @@ bool Graphics::raster(const std::shared_ptr<const still::RasterImage>& pixels, D
     if (!entry.bitmap) {
         const auto properties = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE,
             D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96, 96);
-        if (FAILED(context_->CreateBitmap(D2D1::SizeU(pixels->width, pixels->height), pixels->bgra.data(),
-                                          pixels->width * 4, &properties, &entry.bitmap))) return false;
+        // Several visible strips can share one failed upload in this frame.
+        if (entry.seen) return false;
+        entry.seen = true;
+#ifdef STILL_WINDOW_TESTS
+        const auto result = failUpload_ ? E_OUTOFMEMORY :
+#else
+        const auto result =
+#endif
+            context_->CreateBitmap(D2D1::SizeU(pixels->width, pixels->height), pixels->bgra.data(),
+                                   pixels->width * 4, &properties, &entry.bitmap);
+        if (FAILED(result)) {
+            if (SUCCEEDED(uploadError_)) uploadError_ = result;
+            return false;
+        }
     }
     entry.seen = true;
     context_->DrawBitmap(entry.bitmap.Get(), destination, 1.f, filter, source);

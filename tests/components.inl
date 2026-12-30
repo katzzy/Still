@@ -1,3 +1,49 @@
+void testStartingDirectories() {
+    const auto root = environment(L"SystemRoot");
+    const auto missing = root + L"\\still-missing-" + std::to_wstring(GetCurrentProcessId());
+    StartingDirectory directory(parseLocalDirectory(narrow(missing)));
+    require(directory.path == missing && localDirectory(narrow(missing)).empty(),
+            "Parsing an inherited directory preserves a missing candidate until launch");
+    require(directory.resolve().empty(), "An explicit directory cannot silently fall back");
+    directory.fallback = root;
+    require(directory.resolve() == root, "An unavailable inherited directory falls back to configuration");
+    directory.previous = root + L"\\System32";
+    require(directory.resolve() == directory.previous, "Retry prefers the previous launch folder");
+    directory.path = root;
+    require(directory.resolve() == root, "A valid shell directory takes precedence on retry");
+}
+
+void testInstallerContract(const std::filesystem::path& path) {
+    std::ifstream file(path);
+    require(file.good(), "Read the Inno Setup definition");
+    const std::string script(std::istreambuf_iterator<char>(file), {});
+    const auto constant = [&](std::string name, int value) {
+        return script.find(name + " = " + std::to_string(value) + ";") != script.npos;
+    };
+    require(constant("MinFontSize", MinFontPoints) && constant("MaxFontSize", MaxFontPoints) &&
+            constant("DefaultFontSize", static_cast<int>(Config{}.points)), "Installer font limits match Still");
+    for (int size : {MinFontPoints - 1, MinFontPoints, MaxFontPoints, MaxFontPoints + 1}) {
+        ConfigDocument document;
+        document.text = L"[terminal]\r\nfont-size=" + std::to_wstring(size) + L"\r\n";
+        std::wstring error;
+        const auto config = parseConfig(document, error);
+        require(config.has_value() == (size >= MinFontPoints && size <= MaxFontPoints),
+                "Config validation accepts exactly the installer font range at its boundaries");
+    }
+    for (size_t i = 0; i < std::size(BuiltinShells); ++i) {
+        const auto shell = BuiltinShells[i];
+        const int mask = 1 << i;
+        auto bit = std::to_string(mask);
+        if (shell == Shell::PowerShell7) {
+            bit = "PowerShell7Bit";
+            require(constant(bit, mask), "Installer PowerShell 7 mask matches the shell probe");
+        }
+        const auto start = script.find("if (Detected and " + bit + ") <> 0 then");
+        require(start != script.npos && script.substr(start, script.find(';', start) - start).ends_with(
+                    "'" + narrow(shellKey(shell)) + "')"), "Each detected shell bit selects its configuration key");
+    }
+}
+
 void testGridRequests() {
     GridRequests grid;
     const auto initial = grid.latest();

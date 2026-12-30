@@ -73,6 +73,10 @@ The match counter belongs to the active pane. Here, Still highlights the matchin
 
 Use **Save Snapshot** and **Open Snapshot** in the terminal context menu. Still reads and writes snapshot data in the background. A snapshot opens in a read-only tab with the saved screen, and Still loads older history in steps. You can search and copy from the tab. Still saves its inline images from the active screen as static frames. The snapshot file is tied to the libghostty-vt version used to save it. Running processes are outside the snapshot.
 
+Still writes one file at a time per window. If you close a window during a save, Still waits for it to finish. After five seconds, choose **Cancel** to keep the window open while saving continues. **Close anyway** can interrupt the save, especially when closing the last window. Check the destination before relying on the file.
+
+![File still saving dialog with Cancel focused and Close anyway available](save-close.png)
+
 ## Terminal apps
 
 ### Use the app's keyboard shortcuts
@@ -122,7 +126,7 @@ The Paste shortcut continues to offer multiline confirmation. Native Windows app
 
 Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
 
-The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
+The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
 
 Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still. If an external save reaches the file during the final replacement, Still keeps the displaced version in a `config.ini.*.conflict.bak` file and shows its path so you can review and merge the changes.
 

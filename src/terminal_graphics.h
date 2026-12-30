@@ -33,7 +33,7 @@ public:
     bool hasIndexedImages() const { return !indexed_.empty(); }
     bool atSnapshotBoundary() const { return state_ == State::Text || state_ == State::Delegate; }
     bool saveSnapshotImages(GhosttyTerminal terminal, SnapshotCodec::SnapshotSave& bytes) const;
-    bool loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> bytes);
+    HRESULT loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> bytes);
 
 private:
     GraphicsEvents& events_;
@@ -88,6 +88,14 @@ private:
         uint64_t deadline = 0;
         std::unique_ptr<PendingImage> pending;
     };
+    struct ImageRestore {
+        std::span<const uint8_t> bytes;
+        std::deque<Placement> images;
+        uint32_t count = 0, totalStrips = 0, totalSpans = 0;
+        uint32_t stripsLeft = 0, spansLeft = 0;
+        size_t totalPixels = 0;
+    };
+    std::unique_ptr<ImageRestore> imageRestore_;
     struct Transfer {
         std::string options, payload;
     };

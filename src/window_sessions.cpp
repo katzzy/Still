@@ -7,7 +7,7 @@
 namespace still {
 namespace { UINT_PTR nextSession = 0; }
 
-std::shared_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile,
+std::shared_ptr<Terminal> Window::newTerminal(StartingDirectory directory, Shell shell, const LaunchProfile* profile,
                                               std::optional<std::wstring> executable) {
     if (!executable && !profile && (shell == Shell::Bash || shell == Shell::PowerShell7) && !benchmarkEnabled()) {
         executable = availableShellPath(shell, config_, true);
@@ -17,7 +17,7 @@ std::shared_ptr<Terminal> Window::newTerminal(std::wstring directory, Shell shel
                                       std::move(executable));
 }
 
-std::unique_ptr<Pane> Window::pane(std::wstring directory, Shell shell, const LaunchProfile* profile,
+std::unique_ptr<Pane> Window::pane(StartingDirectory directory, Shell shell, const LaunchProfile* profile,
                                    std::optional<std::wstring> executable) {
     auto result = std::make_unique<Pane>();
     result->terminal = newTerminal(std::move(directory), shell, profile, std::move(executable));
@@ -93,7 +93,7 @@ void Window::updateTaskbarProgress() {
     taskbar_.update(window_, workspace_.tabs().empty() ? TerminalProgress{} : workspace_.tabs()[workspace_.active()].progress);
 }
 
-void Window::newTab(std::wstring directory, std::optional<Shell> shell, const LaunchProfile* profile,
+void Window::newTab(StartingDirectory directory, std::optional<Shell> shell, const LaunchProfile* profile,
                     std::optional<std::wstring> executable) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
     std::optional<LaunchProfile> defaultProfile;
@@ -101,8 +101,9 @@ void Window::newTab(std::wstring directory, std::optional<Shell> shell, const La
         defaultProfile = resolveLaunchProfile(config_, config_.defaultProfile);
         if (defaultProfile) profile = &*defaultProfile;
     }
-    if (directory.empty() && profile) directory = profile->directory;
-    if (directory.empty()) directory = terminal() ? terminal()->directory() : config_.directory;
+    if (directory.path.empty() && !directory.fallback && profile) directory = profile->directory;
+    if (directory.path.empty() && !directory.fallback)
+        directory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory(config_.directory);
     auto root = pane(std::move(directory), shell.value_or(config_.shell), profile, std::move(executable));
     auto* leaf = root.get();
     beginSessionSwitch();
@@ -165,7 +166,7 @@ void Window::split(bool stacked) {
     if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
         leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
     auto& current = *leaf->terminal;
-    auto second = pane(current.profile() ? current.retryDirectory() : current.directory(),
+    auto second = pane(current.inheritedDirectory(current.profile() != nullptr),
                        current.shell(), current.profile());
     auto first = std::make_unique<Pane>();
     beginSessionSwitch();
@@ -210,8 +211,9 @@ void Window::cyclePane(int direction) {
 void Window::retry(std::wstring directory) {
     auto* selected = focus();
     if (!selected || !selected->terminal->canRecover()) return;
-    if (directory.empty()) directory = selected->terminal->retryDirectory();
-    auto replacement = newTerminal(std::move(directory), selected->terminal->shell(), selected->terminal->profile());
+    auto& current = *selected->terminal;
+    auto start = directory.empty() ? current.inheritedDirectory(true) : StartingDirectory(std::move(directory));
+    auto replacement = newTerminal(std::move(start), current.shell(), current.profile());
     beginSessionSwitch();
     workspace_.replaceFocusedSession(std::move(replacement));
     layout();
@@ -219,9 +221,9 @@ void Window::retry(std::wstring directory) {
     finishSessionSwitch();
 }
 
-void Window::closeWindowSessions() {
+void Window::closeWindowSessions(bool waitForSave) {
     if (destroyed_ || closeReviewActive_) return;
-    if (snapshots_.deferClose()) return;
+    if (waitForSave && files_.deferClose()) return;
     if (std::ranges::any_of(workspace_.tabs(), [&](const Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
         !reviewClose(L"Close this window?")) return;
     saveWindowSize();

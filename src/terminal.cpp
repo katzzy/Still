@@ -195,7 +195,7 @@ std::optional<LocalFileLink> localFileLink(std::wstring_view target) {
     return link;
 }
 
-Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
+Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, StartingDirectory directory,
                    std::optional<Shell> shell, const LaunchProfile* profile, std::optional<std::wstring> executable)
     : window_(window), id_(id), config_(config), executable_(std::move(executable)),
       initialDirectory_(std::move(directory)),
@@ -611,8 +611,8 @@ std::wstring Terminal::title() {
     return result;
 }
 
-std::wstring Terminal::reportedDirectory() {
-    if (readOnly()) return {};
+StartingDirectory Terminal::inheritedDirectory(bool retry) {
+    if (readOnly()) return config_.directory;
     std::string pwd;
     {
         std::lock_guard lock(core_.mutex());
@@ -620,18 +620,15 @@ std::wstring Terminal::reportedDirectory() {
         if (core_.vt()) ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_PWD, &value);
         pwd = view(value);
     }
-    return localDirectory(pwd);
+    StartingDirectory directory(parseLocalDirectory(pwd));
+    directory.fallback = config_.directory;
+    if (retry) directory.previous = runtime_.startingDirectory(initialDirectory_.path);
+    return directory;
 }
 
 std::wstring Terminal::directory() {
-    auto directory = reportedDirectory();
-    return directory.empty() ? config_.directory : directory;
-}
-
-std::wstring Terminal::retryDirectory() {
-    auto directory = reportedDirectory();
-    if (!directory.empty()) return directory;
-    return directoryExists(initialDirectory_) ? initialDirectory_ : config_.directory;
+    auto resolved = inheritedDirectory().resolve();
+    return resolved.empty() ? config_.directory : resolved;
 }
 
 std::wstring Terminal::status() {
@@ -1081,8 +1078,6 @@ PasteResult Terminal::pasteClipboard(const still::ClipboardReadRequest& clipboar
         return PasteResult::ClipboardTooLarge;
     case still::ClipboardRead::Busy:
         return PasteResult::ClipboardBusy;
-    case still::ClipboardRead::Denied:
-        return PasteResult::ClipboardDenied;
     case still::ClipboardRead::Unavailable:
         return PasteResult::ClipboardUnavailable;
     }

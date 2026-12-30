@@ -23,7 +23,7 @@ inline constexpr UINT_PTR FrameTimer = 1, BlinkTimer = 2, ReapTimer = 3, Startup
 inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTimer = 7;
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
-inline constexpr UINT_PTR SnapshotTimer = 11;
+inline constexpr UINT_PTR FileTimer = 11;
 inline constexpr UINT_PTR DesktopNotificationTimer = 12;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
@@ -74,7 +74,7 @@ void refreshSettings(const std::wstring& status);
 Config readStartupConfig(std::wstring& error);
 void startConfigMonitor(const Config& config);
 void stopConfigMonitor();
-void requestConfigReload();
+bool requestConfigReload();
 void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);
 const Config* activeConfig();
@@ -119,13 +119,13 @@ private:
     void saveWindowSize() const;
     Pane* focus() { return workspace_.focus(); }
     Terminal* terminal() { auto* pane = focus(); return pane ? pane->terminal.get() : nullptr; }
-    std::shared_ptr<Terminal> newTerminal(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
+    std::shared_ptr<Terminal> newTerminal(StartingDirectory directory, Shell shell, const LaunchProfile* profile = nullptr,
                                       std::optional<std::wstring> executable = std::nullopt);
-    std::unique_ptr<Pane> pane(std::wstring directory, Shell shell, const LaunchProfile* profile = nullptr,
+    std::unique_ptr<Pane> pane(StartingDirectory directory, Shell shell, const LaunchProfile* profile = nullptr,
                                       std::optional<std::wstring> executable = std::nullopt);
     void beginSessionSwitch();
     void finishSessionSwitch();
-    void newTab(std::wstring directory = {}, std::optional<Shell> shell = std::nullopt,
+    void newTab(StartingDirectory directory = {}, std::optional<Shell> shell = std::nullopt,
                 const LaunchProfile* profile = nullptr, std::optional<std::wstring> executable = std::nullopt);
     void openShellMenu();
     void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7,
@@ -177,7 +177,7 @@ private:
     };
     void recordBenchmarkFrame(const Pane* backgroundPane, const Frame* backgroundFrame, const BenchmarkPaint& timing);
     void reapSessions();
-    void closeWindowSessions();
+    void closeWindowSessions(bool waitForSave = true);
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
     bool headerDirty_ = true, headerUpdate_ = false;
@@ -211,13 +211,13 @@ private:
     void openTerminalSnapshot();
     HRESULT startSnapshotRead(std::wstring path);
     HRESULT finishSnapshotRead();
-    using SnapshotWrite = WindowSnapshotTasks::SnapshotWrite;
-    using SnapshotFile = WindowSnapshotTasks::SnapshotFile;
+    using Save = WindowFileTasks::Save;
+    void saveTerminalDownload(Terminal::Download download);
+    using SnapshotFile = WindowFileTasks::SnapshotFile;
     HRESULT startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session);
-    static SnapshotWrite writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes);
-    HRESULT startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged);
-    HRESULT finishSnapshotWrite();
-    void advanceTerminalSnapshots();
+    HRESULT finishWrite();
+    void advanceFileTasks();
+    void advanceSave();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
     void paste();
     void openTerminalMenu(POINT screenPoint);
@@ -260,7 +260,7 @@ private:
     Workspace workspace_;
     SessionReaper reaper_;
     bool reapFallback_ = false;
-    WindowSnapshotTasks snapshots_;
+    WindowFileTasks files_;
     WindowInputController input_;
     HeaderLayout chrome_;
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();

@@ -1,4 +1,5 @@
 #include "clipboard.h"
+#include "diagnostics.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -114,14 +115,20 @@ std::shared_ptr<ClipboardReadRequest> readClipboardAsync(size_t limit, bool incl
     try {
         auto request = std::make_shared<ClipboardReadRequest>();
         request->sequence = expectedSequence ? *expectedSequence : GetClipboardSequenceNumber();
-        std::thread([request, limit, includePng] {
+        std::thread([request, limit, includePng, started = GetTickCount64()] {
             try {
                 request->result = readClipboardData(limit, includePng, *request);
             } catch (...) {
                 request->result = ClipboardRead::Unavailable;
             }
-            request->completedAt = GetTickCount64();
+            const auto completed = GetTickCount64();
+            request->completedAt = completed;
             busy.clear();
+            if (completed - started >= ClipboardReadTimeoutMs) {
+                wchar_t detail[96]{};
+                swprintf_s(detail, L"Clipboard worker released after %llu ms", completed - started);
+                diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, ERROR_SUCCESS, 0, detail);
+            }
         }).detach();
         return request;
     } catch (...) {

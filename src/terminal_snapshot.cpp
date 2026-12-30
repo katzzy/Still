@@ -273,13 +273,17 @@ std::wstring SnapshotCodec::title() const {
 
 bool SnapshotCodec::advance(GhosttyTerminal vt, TerminalGraphics& graphics, UINT_PTR id) {
     auto& state = *snapshotRestore_;
-    const auto result = ghostty_snapshot_decoder_next(state.decoder.get());
-    if (result == GHOSTTY_SUCCESS) return true;
-    state.decoder.reset();
-    snapshotIncomplete_ = result != GHOSTTY_NO_VALUE || state.offset != state.vtEnd;
+    if (state.decoder) {
+        const auto result = ghostty_snapshot_decoder_next(state.decoder.get());
+        if (result == GHOSTTY_SUCCESS) return true;
+        state.decoder.reset();
+        snapshotIncomplete_ = result != GHOSTTY_NO_VALUE || state.offset != state.vtEnd;
+    }
     if (!snapshotIncomplete_) try {
-        snapshotIncomplete_ = !graphics.loadSnapshotImages(vt,
+        const auto result = graphics.loadSnapshotImages(vt,
             std::span<const uint8_t>(state.input.bytes).subspan(state.vtEnd));
+        if (result == S_FALSE) return true;
+        snapshotIncomplete_ = FAILED(result);
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, id);
         snapshotIncomplete_ = true;
@@ -342,72 +346,97 @@ bool TerminalGraphics::saveSnapshotImages(GhosttyTerminal terminal, SnapshotCode
     return true;
 }
 
-bool TerminalGraphics::loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> bytes) {
+HRESULT TerminalGraphics::loadSnapshotImages(GhosttyTerminal terminal, std::span<const uint8_t> input) {
+    // Keep pins private until the entire tail validates. A failure drops the local owner.
+    auto state = std::move(imageRestore_);
+    if (!state) {
+        state = std::make_unique<ImageRestore>();
+        state->bytes = input;
+        if (!takeNumber(state->bytes, state->count) || state->count > MaxPlacements) return E_INVALIDARG;
+    }
+    auto& bytes = state->bytes;
     const auto screen = still::graphics_protocol::screen(terminal);
-    uint32_t count = 0, totalStrips = 0, totalSpans = 0;
-    size_t totalPixels = 0;
-    if (!takeNumber(bytes, count) || count > MaxPlacements) return false;
-    std::deque<Placement> restored;
-    for (uint32_t item = 0; item < count; ++item) {
+    const auto readImage = [&]() -> HRESULT {
         struct SnapshotImage {
             SnapshotCodec::SnapshotMemory memory;
             still::RasterImage pixels;
         };
         auto storage = std::make_shared<SnapshotImage>();
         auto pixels = std::shared_ptr<still::RasterImage>(storage, &storage->pixels);
-        Placement image{.id = uint64_t{item} + 1, .screen = screen, .pixels = pixels, .strips = {}, .frames = {}, .pending = {}};
+        Placement image{.id = state->images.size() + 1, .screen = screen, .pixels = pixels, .strips = {}, .frames = {}, .pending = {}};
         uint32_t sixel = 0;
         if (!takeNumber(bytes, image.width) || !takeNumber(bytes, image.height) ||
             !takeNumber(bytes, image.cellWidth) || !takeNumber(bytes, image.cellHeight) ||
             !takeNumber(bytes, sixel) || !takeNumber(bytes, pixels->width) || !takeNumber(bytes, pixels->height) ||
             !image.width || image.width > MaxImageDimension || !image.height || image.height > MaxImageDimension ||
             !image.cellWidth || image.cellWidth > 512 || !image.cellHeight || image.cellHeight > 512 ||
-            sixel > 1 || !pixels->width || pixels->width > 8192 || !pixels->height || pixels->height > 8192) return false;
+            sixel > 1 || !pixels->width || pixels->width > 8192 || !pixels->height || pixels->height > 8192) return E_INVALIDARG;
         image.sixel = sixel != 0;
         image.bytes = size_t{pixels->width} * pixels->height * 4;
-        if (image.bytes > still::ImageBytesPerSession - totalPixels || image.bytes > bytes.size()) return false;
+        if (image.bytes > still::ImageBytesPerSession - state->totalPixels || image.bytes > bytes.size()) return E_INVALIDARG;
         if (!storage->memory.reserve(image.bytes)) {
             diagnose(DiagnosticOperation::Snapshot, DiagnosticDomain::Win32, ERROR_NOT_ENOUGH_MEMORY);
-            return false;
+            return E_OUTOFMEMORY;
         }
-        totalPixels += image.bytes;
+        state->totalPixels += image.bytes;
         pixels->bgra.assign(bytes.begin(), bytes.begin() + image.bytes);
-        if (!storage->memory.reserve(pixels->bgra.capacity() - image.bytes)) return false;
+        if (!storage->memory.reserve(pixels->bgra.capacity() - image.bytes)) return E_OUTOFMEMORY;
         bytes = bytes.subspan(image.bytes);
         uint32_t strips = 0;
-        if (!takeNumber(bytes, strips) || !strips || strips > MaxStrips - totalStrips) return false;
-        totalStrips += strips;
-        for (uint32_t row = 0; row < strips; ++row) {
+        if (!takeNumber(bytes, strips) || !strips || strips > MaxStrips - state->totalStrips) return E_INVALIDARG;
+        state->totalStrips += strips;
+        state->stripsLeft = strips;
+        state->images.push_back(std::move(image));
+        return S_OK;
+    };
+
+    unsigned stripsBudget = 256, spansBudget = 1024;
+    const auto pixelsBefore = state->totalPixels;
+    while (state->stripsLeft || state->images.size() < state->count) {
+        if (!stripsBudget || !spansBudget || state->totalPixels - pixelsBefore >= 1024 * 1024) {
+            imageRestore_ = std::move(state);
+            return S_FALSE;
+        }
+        if (!state->stripsLeft) {
+            if (const auto result = readImage(); FAILED(result)) return result;
+        }
+        auto& image = state->images.back();
+        if (!state->spansLeft) {
             uint32_t column = 0, line = 0, spans = 0;
             Strip strip{};
             if (!takeNumber(bytes, column) || !takeNumber(bytes, line) || !takeNumber(bytes, strip.y) ||
                 !takeNumber(bytes, strip.height) || !takeNumber(bytes, spans) || column >= 1000 ||
                 strip.y >= image.height || !strip.height || strip.height > image.height - strip.y ||
-                !spans || spans > MaxSpans - totalSpans) return false;
-            totalSpans += spans;
+                !spans || spans > MaxSpans - state->totalSpans) return E_INVALIDARG;
+            state->totalSpans += spans;
             const GhosttyPoint point{.tag = GHOSTTY_POINT_TAG_SCREEN,
                 .value = {.coordinate = {static_cast<uint16_t>(column), line}}};
             GhosttyTrackedGridRef anchor{};
-            if (ghostty_terminal_grid_ref_track(terminal, point, &anchor) != GHOSTTY_SUCCESS) return false;
+            if (ghostty_terminal_grid_ref_track(terminal, point, &anchor) != GHOSTTY_SUCCESS) return E_INVALIDARG;
             strip.anchor.reset(anchor);
-            for (uint32_t segment = 0; segment < spans; ++segment) {
-                uint32_t rawLeft = 0, rawRight = 0, source = 0;
-                if (!takeNumber(bytes, rawLeft) || !takeNumber(bytes, rawRight) ||
-                    !takeNumber(bytes, source)) return false;
-                const auto left = std::bit_cast<int32_t>(rawLeft);
-                const auto right = std::bit_cast<int32_t>(rawRight);
-                if (left < -static_cast<int32_t>(MaxImageDimension) || right > static_cast<int32_t>(MaxImageDimension) ||
-                    left >= right || source > image.width || static_cast<uint32_t>(right - left) > image.width - source)
-                    return false;
-                strip.shown.push_back({left, right, source});
-            }
             image.strips.push_back(std::move(strip));
+            state->spansLeft = spans;
+            --stripsBudget;
         }
-        restored.push_back(std::move(image));
+        auto& strip = image.strips.back();
+        while (state->spansLeft && spansBudget) {
+            uint32_t rawLeft = 0, rawRight = 0, source = 0;
+            if (!takeNumber(bytes, rawLeft) || !takeNumber(bytes, rawRight) ||
+                !takeNumber(bytes, source)) return E_INVALIDARG;
+            const auto left = std::bit_cast<int32_t>(rawLeft);
+            const auto right = std::bit_cast<int32_t>(rawRight);
+            if (left < -static_cast<int32_t>(MaxImageDimension) || right > static_cast<int32_t>(MaxImageDimension) ||
+                left >= right || source > image.width || static_cast<uint32_t>(right - left) > image.width - source)
+                return E_INVALIDARG;
+            strip.shown.push_back({left, right, source});
+            --state->spansLeft;
+            --spansBudget;
+        }
+        if (!state->spansLeft) --state->stripsLeft;
     }
-    if (!bytes.empty()) return false;
-    placements_ = std::move(restored);
-    placementBytes_ = totalPixels;
-    nextImage_ = count;
-    return true;
+    if (!bytes.empty()) return E_INVALIDARG;
+    placements_ = std::move(state->images);
+    placementBytes_ = state->totalPixels;
+    nextImage_ = state->count;
+    return S_OK;
 }

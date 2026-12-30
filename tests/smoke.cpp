@@ -845,7 +845,7 @@ std::string makePdfFixture() {
            std::to_string(pdf.size()) + "\n%%EOF\n";
 }
 
-void testInlineMedia(HWND window, const Config& config) {
+void testInlineMedia(HWND window, const Config& config, bool videoOnly) {
     Terminal session(window, 12, config, L"");
     const auto show = [&](std::string_view encoded) {
         TerminalTestAccess::output(session, "\x1b[H\x1b]1337;File=inline=1;doNotMoveCursor=1:" +
@@ -859,12 +859,14 @@ void testInlineMedia(HWND window, const Config& config) {
             return false;
         }, timeout, still::MediaDecodeTimeoutMs + 1000);
     };
-    show(encodeImageFixture(makePdfFixture()));
-    waitForMedia("The PDF finishes decoding", "PDF decoding ended without publishing an image");
-    const auto pdf = session.frame().images();
-    require(!pdf.empty() && pdf[0].pixels->width >= 32 && pdf[0].pixels->bgra[2] == 255,
-            "iTerm2 rasterizes the first PDF page in the terminal");
-    session.clearScreen();
+    if (!videoOnly) {
+        show(encodeImageFixture(makePdfFixture()));
+        waitForMedia("The PDF finishes decoding", "PDF decoding ended without publishing an image");
+        const auto pdf = session.frame().images();
+        require(!pdf.empty() && pdf[0].pixels->width >= 32 && pdf[0].pixels->bgra[2] == 255,
+                "iTerm2 rasterizes the first PDF page in the terminal");
+        return;
+    }
     const auto reference = environment(L"STILL_TEST_INLINE_VIDEO");
     if (reference.empty()) return;
     std::ifstream input(std::filesystem::path(reference), std::ios::binary);
@@ -878,6 +880,51 @@ void testInlineMedia(HWND window, const Config& config) {
         const auto images = session.frame().images();
         return !images.empty() && images[0].pixels != first;
     }, "The inline video plays without additional terminal output");
+}
+
+void testFragmentedSnapshot(HWND window, const Config& config) {
+    if (!Terminal::snapshotsAvailable()) return;
+    Terminal source(window, 31, config, config.directory);
+    auto bytes = source.saveSnapshot();
+    require(bytes.size() > 4, "Create a snapshot without images");
+    bytes.resize(bytes.size() - 4); // Replace the empty image table with one fragmented placement.
+    const auto append = [&](uint32_t value) {
+        for (unsigned shift = 0; shift < 32; shift += 8) bytes.push_back(static_cast<uint8_t>(value >> shift));
+    };
+    constexpr uint32_t strips = 16384;
+    for (auto n : {1u, 8u, strips, 8u, 16u, 1u, 1u, 1u, 0xffffffffu, strips}) append(n);
+    for (uint32_t y = 0; y < strips; ++y) {
+        for (auto n : {0u, 0u, y, 1u, 4u}) append(n);
+        for (uint32_t x = 0; x < 8; x += 2) {
+            append(x);
+            append(x + 1);
+            append(x);
+        }
+    }
+    Terminal restored(window, 32, config, config.directory);
+    require(restored.openSnapshot(bytes, L"fragmented"), "Open a fragmented snapshot");
+    using Clock = std::chrono::steady_clock;
+    Clock::duration longest{};
+    unsigned steps = 0;
+    while (restored.snapshotLoading()) {
+        const auto start = Clock::now();
+        restored.loadSnapshotStep();
+        longest = std::max(longest, Clock::now() - start);
+        ++steps;
+    }
+    require(steps > 1 && !restored.snapshotIncomplete(), "Fragmented images decode across multiple steps");
+    {
+        Terminal cancelled(window, 33, config, config.directory);
+        require(cancelled.openSnapshot(bytes, L"cancel") && cancelled.loadSnapshotStep() &&
+                cancelled.frame().images().empty(), "Closing a partial restore never publishes its image table");
+    }
+    bytes.pop_back();
+    Terminal broken(window, 34, config, config.directory);
+    require(broken.openSnapshot(std::move(bytes), L"broken"), "Open an image with a truncated final span");
+    while (broken.loadSnapshotStep()) {}
+    require(broken.snapshotIncomplete() && broken.frame().images().empty(), "A bad final span discards all pending pins");
+    std::cout << "Fragmented snapshot: " << steps << " steps, longest "
+              << std::chrono::duration<double, std::milli>(longest).count() << " ms\n";
 }
 
 void testTerminalSnapshot(HWND window, const Config& config) {
@@ -2390,7 +2437,7 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
     TerminalTestAccess::useRcFile(term, shellRc);
     TerminalTestAccess::holdOutputWriter(term);
     require(term.valid(), "Terminal creation");
-    require(term.retryDirectory() == scratch.wstring(), "Retry retains explicit directory before OSC 7");
+    require(term.inheritedDirectory(true).resolve() == scratch.wstring(), "Retry retains explicit directory before OSC 7");
     term.start();
     waitUntil([&] { return screen(term).find(L"STILL-SMOKE>") != std::wstring::npos; },
               "Git Bash prompt via ConPTY");
@@ -2430,7 +2477,7 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
                   L"printf '%s%s\\n' 'FIND_' 'HISTORY'; seq 1 15000; printf '%s%s\\n' 'HISTORY_' 'DONE'");
     waitUntil([&] { return screen(term).find(L"HISTORY_DONE") != std::wstring::npos; }, "Scrollback output");
     require(_wcsicmp(term.directory().c_str(), L"C:\\Windows") == 0, "OSC 7 directory");
-    require(_wcsicmp(term.retryDirectory().c_str(), L"C:\\Windows") == 0, "Retry prefers valid OSC 7");
+    require(_wcsicmp(term.inheritedDirectory(true).resolve().c_str(), L"C:\\Windows") == 0, "Retry prefers valid OSC 7");
     auto match = term.find(L"FIND_HISTORY", false);
     waitUntil([&] {
         if (!match) match = term.advanceSearch();
@@ -2613,9 +2660,14 @@ int wmain(int argc, wchar_t** argv) {
     int result = 0;
     try {
         require(still::checkVt(), "Verified libghostty-vt features");
+        if (argc == 3 && std::wstring_view(argv[1]) == L"--installer-contract") {
+            testInstallerContract(argv[2]);
+            return 0;
+        }
         const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
         if (testMode == L"--components") {
             testInputQueueLeases();
+            testStartingDirectories();
             testGridRequests();
             testGraphicsRecovery();
             testFrameScheduler();
@@ -2713,12 +2765,19 @@ int wmain(int argc, wchar_t** argv) {
             DestroyWindow(window);
             return 0;
         }
+        if (testMode == L"--inline-pdf" || testMode == L"--inline-video" || testMode == L"--slow-image-jobs") {
+            const bool video = testMode == L"--inline-video";
+            const bool skip = video && environment(L"STILL_TEST_INLINE_VIDEO").empty();
+            if (testMode == L"--slow-image-jobs") testSlowImageJobs(window, config);
+            else if (!skip) testInlineMedia(window, config, video);
+            std::filesystem::remove_all(scratch);
+            DestroyWindow(window);
+            return skip ? 77 : 0;
+        }
         if (testMode == L"--graphics-transport") {
             testKittyGraphics(window, config);
             testKittyExtensions(window, config, scratch);
             testInlineGraphics(window, config);
-            testInlineMedia(window, config);
-            testSlowImageJobs(window, config);
             testLargeDownload(window, config);
             testFinishedDownload(window, config);
             testGraphicsTransport(window, config, scratch);
@@ -2784,6 +2843,7 @@ int wmain(int argc, wchar_t** argv) {
         testProgramStatus(window, config);
         testScrollbackLineLimit(window, config);
         testTerminalSnapshot(window, config);
+        testFragmentedSnapshot(window, config);
         testConcurrentSnapshotEncoding(window, config);
         testGraphicsOutputChunking(window, config);
         testInputProbes(window, config, scratch);

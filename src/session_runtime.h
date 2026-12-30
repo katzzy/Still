@@ -14,7 +14,7 @@ struct SessionLaunch {
     Shell shell;
     const LaunchProfile* profile;
     const std::optional<std::wstring>& executable;
-    const std::wstring& directory;
+    const StartingDirectory& directory;
 };
 
 class SessionEvents {
@@ -82,6 +82,10 @@ public:
         if (grid_.publish(size, resizeFailed())) wake();
     }
     std::wstring status() const;
+    std::wstring startingDirectory(const std::wstring& requested) const {
+        std::lock_guard lock(statusMutex_);
+        return startingDirectory_.empty() ? requested : startingDirectory_;
+    }
     RecoveryAction recovery() const {
         std::lock_guard lock(statusMutex_);
         return recovery_;
@@ -97,7 +101,7 @@ private:
     std::wstring failureMessage() const;
     GridRequests grid_;
     mutable std::mutex statusMutex_;
-    std::wstring status_;
+    std::wstring status_, startingDirectory_;
     RecoveryAction recovery_ = RecoveryAction::Restart;
     void run(const SessionLaunch& launch);
     void updateSize(COORD& signalled, HPCON console);

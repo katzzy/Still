@@ -11,7 +11,7 @@
 
 enum class PasteResult {
     Queued, NeedsConfirmation, QueueFull, Unavailable,
-    ClipboardBusy, ClipboardTimeout, ClipboardDenied, ClipboardUnavailable, ClipboardTooLarge,
+    ClipboardBusy, ClipboardTimeout, ClipboardUnavailable, ClipboardTooLarge,
 };
 
 // Multiple producers, one pipe writer. A lease keeps in-flight bytes charged.

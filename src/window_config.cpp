@@ -2,6 +2,7 @@
 #include "diagnostics.h"
 #include "win32_resource.h"
 
+#include <atomic>
 #include <filesystem>
 #include <mutex>
 #include <thread>
@@ -10,7 +11,7 @@
 
 namespace still {
 namespace {
-constexpr UINT ConfigChanged = WM_APP + 1;
+constexpr UINT ConfigChanged = WM_APP + 1, ConfigStopped = WM_APP + 2;
 
 struct Reload {
     std::optional<Config> config;
@@ -40,13 +41,29 @@ public:
         window.reset(CreateWindowExW(0, name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, this));
         stop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         reload.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-        if (window && stop && reload) worker = std::thread([this] {
-            try {
-                watch();
-            } catch (...) {
-                diagnoseException(DiagnosticOperation::WindowMessage);
-            }
-        });
+        if (!window || !stop || !reload) return;
+        running = true;
+        try {
+            worker = std::thread([this] {
+                try {
+                    watch();
+                } catch (...) {
+                    diagnoseException(DiagnosticOperation::WindowMessage);
+                    running = false;
+                    PostMessageW(window.get(), ConfigStopped, 0, 0);
+                }
+            });
+        } catch (const std::system_error&) {
+            running = false;
+            diagnoseException(DiagnosticOperation::WindowMessage);
+        }
+    }
+
+    bool requestReload() const {
+        if (!running) return false;
+        if (SetEvent(reload.get())) return true;
+        diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError());
+        return false;
     }
 
     ~ConfigMonitor() {
@@ -56,13 +73,19 @@ public:
     }
 
     Config active;
-    Win32Handle reload;
 
 private:
+    Win32Handle reload;
+    std::atomic_bool running{false};
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) try {
         if (message == WM_NCCREATE) {
             const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
             SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
+        } else if (message == ConfigStopped) {
+            constexpr auto warning = L"Configuration monitoring stopped. Restart Still Terminal to reload settings.";
+            Window::showConfigStatus(warning);
+            refreshSettings(warning);
+            return 0;
         } else if (message == ConfigChanged) {
             auto& monitor = *reinterpret_cast<ConfigMonitor*>(GetWindowLongPtrW(window, GWLP_USERDATA));
             std::optional<Reload> result;
@@ -157,7 +180,9 @@ private:
             const auto now = GetTickCount64();
             const auto delay = static_cast<DWORD>(nextPoll > now ? nextPoll - now : 0);
             const auto result = WaitForMultipleObjects(handles[2] ? 3 : 2, handles, FALSE, delay);
-            if (result == WAIT_OBJECT_0 || result == WAIT_FAILED) break;
+            if (result == WAIT_FAILED)
+                throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
+            if (result == WAIT_OBJECT_0) return;
             force = result == WAIT_OBJECT_0 + 1;
             if (result == WAIT_OBJECT_0 + 2 && handles[2]) {
                 if (!FindNextChangeNotification(handles[2])) {
@@ -198,7 +223,5 @@ Config readStartupConfig(std::wstring& error) {
 void startConfigMonitor(const Config& config) { monitor = std::make_unique<ConfigMonitor>(config); }
 void stopConfigMonitor() { monitor.reset(); }
 const Config* activeConfig() { return monitor ? &monitor->active : nullptr; }
-void requestConfigReload() {
-    if (monitor && monitor->reload) SetEvent(monitor->reload.get());
-}
+bool requestConfigReload() { return monitor && monitor->requestReload(); }
 }
