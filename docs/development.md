@@ -41,10 +41,10 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | Configuration parsing and reload | `config-fuzz`, `settings-reload` |
 | Clipboard and window interaction | `clipboard-paste`, `window-regressions` |
 | Native Codex CLI interaction | `codex-interaction` |
-| Terminal graphics and window composition | `graphics-transport`, `graphics-window` |
+| Terminal graphics and window composition | `graphics-transport`, `graphics-window`, `inline-pdf`, `inline-video`, `slow-image-jobs` |
 | Runtime loading and session shutdown | `ghostty-loading`, `shutdown-deadline` |
 
-Set `STILL_TEST_BASH` to the full path of Git for Windows' `bin\bash.exe` to select a specific installation. Set `STILL_TEST_INLINE_VIDEO` to a local video file to include Media Foundation playback in `graphics-transport`.
+Set `STILL_TEST_BASH` to the full path of Git for Windows' `bin\bash.exe` to select a specific installation. Set `STILL_TEST_INLINE_VIDEO` to a local video file to include Media Foundation playback in `inline-video`. Without a fixture, CTest reports this case as skipped. PDF decoding and slow image jobs have independent timeouts.
 
 To check Codex CLI startup and quit, set `STILL_TEST_CODEX` to the full path of a native Windows Codex CLI executable and run `git-bash-integration`. With that variable set, you can also check image paste on a private Windows clipboard. The preview check requires a Codex CLI release that sends Kitty previews.
 
@@ -97,7 +97,7 @@ The build script tests the application, produces the installer, portable ZIP, ch
 
 The package provenance records the Release CTest run as `passed` or `skipped`. A local build can use `-Package -SkipTests` to produce packages for inspection. Publishing requires `passed` provenance from the packaged commit.
 
-To check Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to check upgrades from an earlier installer.
+To check Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to check upgrades from an earlier installer. The default lifecycle check reinstalls the current package. When changing migration or cleanup rules, verify the prior installer and confirm the legacy files or settings exist before testing the upgrade.
 
 ```powershell
 .\scripts\verify-package.ps1 -Directory dist\candidate -InstallLifecycle

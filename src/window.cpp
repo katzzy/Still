@@ -34,6 +34,7 @@ struct GraphicsTestAccess {
     static size_t paintedRows(const Graphics& graphics) { return graphics.paintedRows_; }
     static void failInitialize(Graphics& graphics) { graphics.failInitialize_ = true; }
     static void failBegin(Graphics& graphics) { graphics.failBegin_ = true; }
+    static void failUpload(Graphics& graphics, bool fail) { graphics.failUpload_ = fail; }
     static void failPresent(Graphics& graphics) { graphics.failPresent_ = true; }
     static auto atlas(const Graphics& graphics) { return graphics.textAtlas_.counters(); }
     static auto atlasPages(const Graphics& graphics) { return graphics.textAtlas_.pageCount(); }
@@ -518,8 +519,8 @@ std::wstring chooseFolder(HWND owner) {
 }
 
 namespace {
-HRESULT stageTerminalDownload(const std::wstring& target, std::span<const uint8_t> bytes,
-                              std::unique_ptr<StagedFile>& staged) {
+HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8_t> bytes,
+                               const auto& confirmOverwrite) {
     const auto separator = target.find_last_of(L"\\/");
     if (separator == target.npos) return E_INVALIDARG;
     GUID id{};
@@ -527,43 +528,33 @@ HRESULT stageTerminalDownload(const std::wstring& target, std::span<const uint8_
     wchar_t suffix[40]{};
     if (!StringFromGUID2(id, suffix, std::size(suffix))) return E_UNEXPECTED;
     const auto path = target.substr(0, separator + 1) + L".still-download-" + suffix + L".tmp";
-    staged = std::make_unique<StagedFile>(path);
-    return staged->write(std::as_bytes(bytes));
-}
-
-HRESULT moveTerminalDownload(StagedFile& staged, const std::wstring& target, DWORD flags = 0) {
-    if (!MoveFileExW(staged.path().c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH | flags))
-        return HRESULT_FROM_WIN32(GetLastError());
+    StagedFile staged(path);
+    if (const auto result = staged.write(std::as_bytes(bytes)); FAILED(result)) return result;
+    if (!MoveFileExW(path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH)) {
+        const auto error = GetLastError();
+        if (error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS) return HRESULT_FROM_WIN32(error);
+        if (!confirmOverwrite()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (!MoveFileExW(path.c_str(), target.c_str(), MOVEFILE_WRITE_THROUGH | MOVEFILE_REPLACE_EXISTING))
+            return HRESULT_FROM_WIN32(GetLastError());
+    }
     staged.committed();
     return S_OK;
 }
 
-bool downloadTargetExists(HRESULT result) {
-    return result == HRESULT_FROM_WIN32(ERROR_ALREADY_EXISTS) || result == HRESULT_FROM_WIN32(ERROR_FILE_EXISTS);
-}
-
-HRESULT commitTerminalDownload(const std::wstring& target, std::span<const uint8_t> bytes,
-                               const std::function<bool()>& confirmOverwrite) {
-    std::unique_ptr<StagedFile> staged;
-    if (const auto result = stageTerminalDownload(target, bytes, staged); FAILED(result)) return result;
-    const auto result = moveTerminalDownload(*staged, target);
-    if (!downloadTargetExists(result)) return result;
-    if (!confirmOverwrite()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-    return moveTerminalDownload(*staged, target, MOVEFILE_REPLACE_EXISTING);
-}
+using FileSlots = std::counting_semaphore<2>;
+FileSlots viewerReads(2), snapshotReads(2), fileWrites(2);
 
 template<class Result, class Work>
-HRESULT startWindowFileJob(HWND window, UINT_PTR timer, std::future<Result>& result, Work work) {
+HRESULT startWindowFileJob(FileSlots& slots, HWND window, UINT_PTR timer, std::future<Result>& result, Work work) {
     if (result.valid()) return HRESULT_FROM_WIN32(ERROR_BUSY);
     try {
         std::packaged_task<Result()> task(std::move(work));
         auto pending = task.get_future();
         // Bound each kind of file operation, including stalled calls on network shares.
-        static std::counting_semaphore<2> slots(2);
         if (!slots.try_acquire()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         auto release = [](auto* semaphore) { semaphore->release(); };
-        std::unique_ptr<decltype(slots), decltype(release)> slot(&slots, release);
-        if (!SetTimer(window, timer, 15, nullptr)) return HRESULT_FROM_WIN32(GetLastError());
+        std::unique_ptr<FileSlots, decltype(release)> slot(&slots, release);
+        if (!SetTimer(window, timer, 15, nullptr)) return E_FAIL;
         // A packaged task's future does not wait for a worker when the window closes.
         std::thread([task = std::move(task), slot = std::move(slot)]() mutable {
             task();
@@ -580,16 +571,18 @@ HRESULT startWindowFileJob(HWND window, UINT_PTR timer, std::future<Result>& res
 
 HRESULT startImageViewerRead(HWND window, UINT_PTR timer, std::future<ViewerImage>& result, std::wstring path,
                              std::shared_ptr<std::atomic_bool> cancelled) {
-    return startWindowFileJob(window, timer, result, [path = std::move(path), cancelled = std::move(cancelled)]() -> ViewerImage {
-        const auto bytes = readKittyImage(narrow(path), 0, 0, false, *cancelled);
-        if (*cancelled) return {};
-        auto image = decodeRaster(bytes, 64 * 1024 * 1024);
-        if (*cancelled || image.bgra.empty()) return {};
-        return std::make_shared<RasterImage>(std::move(image));
-    });
+    return startWindowFileJob(viewerReads, window, timer, result,
+        [path = std::move(path), cancelled = std::move(cancelled)]() -> ViewerImage {
+            const auto bytes = readKittyImage(narrow(path), 0, 0, false, *cancelled);
+            if (*cancelled) return {};
+            auto image = decodeRaster(bytes, 64 * 1024 * 1024);
+            if (*cancelled || image.bgra.empty()) return {};
+            return std::make_shared<RasterImage>(std::move(image));
+        });
 }
 
-void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
+void Window::saveTerminalDownload(Terminal::Download download) {
+    const auto owner = window_;
     DialogApartment apartment;
     const auto save = [&]() -> HRESULT {
         if (FAILED(apartment.result)) return apartment.result;
@@ -604,11 +597,11 @@ void saveTerminalDownload(HWND owner, const Terminal::Download& download) {
         if (FAILED(result = dialog->Show(owner))) return result;
         std::wstring path;
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
-        return commitTerminalDownload(path, download.bytes, [&] {
-            const auto message = L"Replace the existing file?\n\n" + path;
-            return MessageBoxW(owner, message.c_str(), L"Save terminal download",
-                               MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
-        });
+        if (!ownsWindow(owner, this)) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        return files_.startWrite(owner, Save::Download, std::move(path),
+            [bytes = std::move(download.bytes)](const auto& target, const auto& confirm) {
+                return commitTerminalDownload(target, bytes, confirm);
+            });
     };
     const auto result = save();
     if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
@@ -643,19 +636,21 @@ void Window::saveTerminalOutput(OutputRange range) {
         std::wstring path;
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
         if (!terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (files_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         auto bytes = terminal()->exportOutput(range, formats[index - 1]);
         if (bytes.empty()) return HRESULT_FROM_WIN32(ERROR_NO_DATA);
         if (formats[index - 1] == GHOSTTY_FORMATTER_FORMAT_HTML)
             bytes = "<!doctype html><meta charset=\"utf-8\"><title>Terminal output</title>" + bytes;
-        return commitTerminalDownload(path,
-            {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, [&] {
-                const auto message = L"Replace the existing file?\n\n" + path;
-                return MessageBoxW(window_, message.c_str(), L"Save terminal output",
-                                   MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+        return files_.startWrite(window_, Save::Output, std::move(path),
+            [bytes = std::move(bytes)](const auto& target, const auto& confirm) {
+                return commitTerminalDownload(target,
+                    {reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, confirm);
             });
     };
     const auto result = save();
-    if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
+    if (result == HRESULT_FROM_WIN32(ERROR_BUSY))
+        showNotice(window_, L"Still Terminal", L"A save is already in progress. Try again when it finishes.");
+    else if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
         showNotice(window_, L"Still Terminal", L"Could not save the requested terminal output.");
 }
 
@@ -679,36 +674,44 @@ void Window::saveTerminalSnapshot() {
         std::wstring path;
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
         if (destroyed_ || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        if (snapshots_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+        if (files_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         return startSnapshotWrite(std::move(path), focus()->terminal);
     };
     const auto result = save();
     if (result == HRESULT_FROM_WIN32(ERROR_BUSY))
-        showNotice(window_, L"Still Terminal", L"Another snapshot is still saving. Try again when it finishes.");
+        showNotice(window_, L"Still Terminal", L"A save is already in progress. Try again when it finishes.");
     else if (FAILED(result) && result != HRESULT_FROM_WIN32(ERROR_CANCELLED))
         showNotice(window_, L"Still Terminal", L"Could not save the terminal snapshot.");
 }
 
-Window::SnapshotWrite Window::writeSnapshotFile(std::wstring path, std::span<const uint8_t> bytes) {
-    std::unique_ptr<StagedFile> staged;
-    const auto status = stageTerminalDownload(path, bytes, staged);
-    if (FAILED(status)) return {status, {}, {}};
-    const auto moved = moveTerminalDownload(*staged, path);
-    if (downloadTargetExists(moved)) return {moved, std::move(path), std::move(staged)};
-    return {moved, {}, {}};
+template<class Work>
+HRESULT WindowFileTasks::startRead(HWND window, Work work) {
+    return startWindowFileJob(snapshotReads, window, FileTimer, snapshotRead_, std::move(work));
 }
 
 template<class Work>
-HRESULT WindowSnapshotTasks::startRead(HWND window, Work work) {
-    return startWindowFileJob(window, SnapshotTimer, snapshotRead_, std::move(work));
+HRESULT WindowFileTasks::startWrite(HWND window, Save kind, std::wstring path, Work work) {
+    if (writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
+    kind_ = kind;
+    target_ = path;
+    conflict_ = std::make_shared<std::atomic_bool>(false);
+    approval_ = {};
+    // Keep the staged file on the worker, including cleanup after a refused replacement.
+    return startWindowFileJob(fileWrites, window, FileTimer, write_,
+        [path = std::move(path), work = std::move(work), conflict = conflict_,
+         answer = approval_.get_future()]() mutable {
+            return work(path, [&] {
+                conflict->store(true);
+                try {
+                    return answer.get();
+                } catch (const std::future_error&) {
+                    return false;
+                }
+            });
+        });
 }
 
-template<class Work>
-HRESULT WindowSnapshotTasks::startWrite(HWND window, Work work) {
-    return startWindowFileJob(window, SnapshotTimer, snapshotWrite_, std::move(work));
-}
-
-bool WindowSnapshotTasks::advance(std::vector<Terminal*>& loading) {
+bool WindowFileTasks::advance(std::vector<Terminal*>& loading) {
     bool completed = false;
     const auto started = std::chrono::steady_clock::now();
     while (!loading.empty()) {
@@ -725,33 +728,18 @@ bool WindowSnapshotTasks::advance(std::vector<Terminal*>& loading) {
 }
 
 HRESULT Window::startSnapshotWrite(std::wstring path, std::shared_ptr<Terminal> session) {
-    return snapshots_.startWrite(window_,
-        [path = std::move(path), session = std::move(session)]() mutable -> SnapshotWrite {
+    return files_.startWrite(window_, Save::Snapshot, std::move(path),
+        [session = std::move(session)](const auto& target, const auto& confirm) mutable -> HRESULT {
             auto snapshot = session->encodeSnapshot();
             session.reset();
-            if (!snapshot) return {HRESULT_FROM_WIN32(ERROR_NO_DATA), {}, {}};
-            return writeSnapshotFile(std::move(path), snapshot->bytes);
+            if (!snapshot) return HRESULT_FROM_WIN32(ERROR_NO_DATA);
+            return commitTerminalDownload(target, snapshot->bytes, confirm);
         });
 }
 
-HRESULT Window::startSnapshotReplace(std::wstring path, std::unique_ptr<StagedFile> staged) {
-    return snapshots_.startWrite(window_,
-        [path = std::move(path), staged = std::move(staged)]() -> SnapshotWrite {
-            return {moveTerminalDownload(*staged, path, MOVEFILE_REPLACE_EXISTING), {}, {}};
-        });
-}
-
-HRESULT Window::finishSnapshotWrite() {
-    const auto owner = window_;
+HRESULT Window::finishWrite() {
     try {
-        auto result = snapshots_.takeWrite();
-        if (!result.staged) return result.status;
-        const auto message = L"Replace the existing file?\n\n" + result.target;
-        if (MessageBoxW(owner, message.c_str(), L"Save terminal snapshot",
-                        MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) != IDYES ||
-            !ownsWindow(owner, this) || destroyed_)
-            return HRESULT_FROM_WIN32(ERROR_CANCELLED);
-        return startSnapshotReplace(std::move(result.target), std::move(result.staged));
+        return files_.takeWrite();
     } catch (...) {
         diagnoseException(DiagnosticOperation::Snapshot, 0);
         return E_FAIL;
@@ -784,7 +772,7 @@ void Window::openTerminalSnapshot() {
 HRESULT Window::startSnapshotRead(std::wstring path) {
     if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
-    return snapshots_.startRead(window_,
+    return files_.startRead(window_,
         [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
         Win32Handle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                     FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
@@ -813,7 +801,7 @@ HRESULT Window::startSnapshotRead(std::wstring path) {
 
 HRESULT Window::finishSnapshotRead() {
     try {
-        auto file = snapshots_.takeRead();
+        auto file = files_.takeRead();
         if (FAILED(file.status)) return file.status;
         // Other tabs or windows may have filled the process session limit during the read.
         if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
@@ -835,14 +823,14 @@ HRESULT Window::finishSnapshotRead() {
     }
 }
 
-void Window::advanceTerminalSnapshots() {
+void Window::advanceFileTasks() {
     if (destroyed_) {
-        snapshots_.cancel();
-        KillTimer(window_, SnapshotTimer);
+        files_.cancel();
+        KillTimer(window_, FileTimer);
         return;
     }
     HRESULT opened = S_OK;
-    if (snapshots_.readReady())
+    if (files_.readReady())
         opened = finishSnapshotRead();
 
     std::vector<Terminal*> loading;
@@ -854,8 +842,8 @@ void Window::advanceTerminalSnapshots() {
             }
         });
     const bool changed = !loading.empty();
-    const bool completed = snapshots_.advance(loading);
-    if (loading.empty() && snapshots_.idle()) KillTimer(window_, SnapshotTimer);
+    const bool completed = files_.advance(loading);
+    if (loading.empty() && files_.idle()) KillTimer(window_, FileTimer);
     if (completed) layout();
     if (changed) redraw();
     if (FAILED(opened)) {
@@ -865,13 +853,41 @@ void Window::advanceTerminalSnapshots() {
         showNotice(window_, L"Still Terminal", message);
         return;
     }
-    if (!destroyed_ && snapshots_.writeReady()) {
-        const auto owner = window_;
-        const auto written = finishSnapshotWrite();
-        if (FAILED(written) && written != HRESULT_FROM_WIN32(ERROR_CANCELLED) && ownsWindow(owner, this) && !destroyed_)
-            showNotice(owner, L"Still Terminal", L"Could not save the terminal snapshot.");
-        if (ownsWindow(owner, this) && snapshots_.takeClose())
-            closeWindowSessions();
+    if (!destroyed_ && !closeReviewActive_ && files_.writing()) advanceSave();
+}
+
+void Window::advanceSave() {
+    const auto owner = window_;
+    const auto kind = files_.kind();
+    if (files_.needsApproval()) {
+        const auto message = L"Replace the existing file?\n\n" + files_.target();
+        const auto title = kind == Save::Snapshot ? L"Save terminal snapshot" :
+                           kind == Save::Output ? L"Save terminal output" : L"Save terminal download";
+        closeReviewActive_ = true;
+        const bool replace = MessageBoxW(owner, message.c_str(), title,
+                                         MB_YESNO | MB_DEFBUTTON2 | MB_ICONWARNING) == IDYES;
+        if (!ownsWindow(owner, this)) return;
+        closeReviewActive_ = false;
+        files_.approve(replace);
+    } else if (files_.writeReady()) {
+        const auto written = finishWrite();
+        if (FAILED(written) && written != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+            const auto message = kind == Save::Snapshot ? L"Could not save the terminal snapshot." :
+                                 kind == Save::Output ? L"Could not save the requested terminal output." :
+                                                        L"Could not save the terminal download.";
+            showNotice(owner, L"Still Terminal", message);
+            if (!ownsWindow(owner, this)) return;
+        }
+        if (terminal()) terminal()->notifyPendingDownload();
+        if (files_.takeClose()) closeWindowSessions();
+    } else if (files_.closeExpired()) {
+        files_.cancelClose();
+        closeReviewActive_ = true;
+        const bool close = showNotice(owner, L"File still saving",
+            L"Closing may interrupt the save. Cancel keeps this window open and lets the save continue.", L"Close &anyway");
+        if (!ownsWindow(owner, this)) return;
+        closeReviewActive_ = false;
+        if (close) closeWindowSessions(false);
     }
 }
 
@@ -1398,8 +1414,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         counted_ = true;
         auto launch = std::move(initialLaunch_);
         const auto* profile = launch.resolvedProfile ? &*launch.resolvedProfile : findLaunchProfile(config_, launch.profile);
-        newTab(std::move(launch.directory), launch.shell, profile,
-               std::move(launch.executable));
+        auto directory = launch.inheritedDirectory ? std::move(*launch.inheritedDirectory)
+                                                   : StartingDirectory(std::move(launch.directory));
+        newTab(std::move(directory), launch.shell, profile, std::move(launch.executable));
         SetTimer(window_, StartupTimer, 32, nullptr);
         return 0;
     }
@@ -1575,9 +1592,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             }
             const auto owner = window_;
             handleClipboardRequests(*updated, foreground);
-            if (ownsWindow(owner, this) && GetForegroundWindow() == owner) {
-                if (auto* current = terminal(); current && current->id() == wparam)
-                    if (auto download = current->takeDownload()) saveTerminalDownload(owner, *download);
+            if (ownsWindow(owner, this) && GetForegroundWindow() == owner && !files_.writing()) {
+                if (auto* current = terminal(); current && current->id() == wparam) {
+                    if (auto download = current->takeDownload()) saveTerminalDownload(std::move(*download));
+                }
             }
             break;
         }
@@ -1638,8 +1656,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 if (auto result = terminal()->advanceSearch()) showSearchResult(std::move(result));
             }
             else resetSearch();
-        } else if (wparam == SnapshotTimer) {
-            advanceTerminalSnapshots();
+        } else if (wparam == FileTimer) {
+            advanceFileTasks();
         } else if (wparam == ReapTimer) {
             reapSessions();
         }

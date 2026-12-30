@@ -45,6 +45,7 @@ public:
     int labelWidth(std::wstring_view value);
     void clip(D2D1_RECT_F rectangle);
     void unclip();
+    unsigned imageRetryDelay() const { return imageRetryDelay_; }
     bool raster(const std::shared_ptr<const still::RasterImage>& pixels, D2D1_RECT_F destination,
                 D2D1_RECT_F source, D2D1_INTERPOLATION_MODE filter);
     std::shared_ptr<const still::RasterImage> imageAt(const Frame& frame, RECT area, int padding, POINT point) const;
@@ -113,6 +114,8 @@ private:
     void drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn);
     void drawRowBackground(const TextRow& row, float left, uint32_t background);
     void drawRow(const TextRow& row, float left, bool textBlinkOn, std::span<const uint8_t> atlasDrawn);
+    HRESULT uploadError_ = S_OK;
+    unsigned uploadFailures_ = 0, imageRetryDelay_ = 0;
     void drawImages(const Frame& frame, GhosttyImageLayer layer, float left, float top);
     D2D1_RECT_F imageBounds(const Frame::Image& image, float left, float top) const;
     void drawCursor(const Frame& frame, float left, float top, bool active, bool cursorBlinkOn, bool textBlinkOn);
@@ -149,6 +152,7 @@ private:
     size_t paintedRows_ = 0;
 #ifdef STILL_WINDOW_TESTS
     bool forceDirectText_ = false;
+    bool failUpload_ = false;
     bool failInitialize_ = false, failBegin_ = false, failPresent_ = false;
 #endif
 };

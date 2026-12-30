@@ -40,7 +40,7 @@ public:
     static PreparedSnapshot prepareSnapshot(SnapshotBuffer buffer, bool compressHistory, HRESULT& status);
     static bool encode(GhosttyTerminal vt, const TerminalGraphics& graphics, SnapshotSave& output);
     bool advance(GhosttyTerminal vt, TerminalGraphics& graphics, UINT_PTR id);
-    bool loading() const { return snapshotRestore_ && snapshotRestore_->decoder != nullptr; }
+    bool loading() const { return snapshotRestore_ && !snapshotRestore_->input.bytes.empty(); }
     void deferResize(TerminalSize size) { snapshotRestore_->size = size; }
     TerminalSize restoreSize() const { return snapshotRestore_->size; }
     bool incomplete() const { return snapshotIncomplete_; }

@@ -386,6 +386,7 @@ void Window::paint(HDC dc) {
         return;
     }
     recovery_.presented();
+    if (const auto retry = graphics_.imageRetryDelay()) scheduler_.request(retry);
     scheduleFrameDeadline(scheduler_.delay());
     if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, timing);
 }

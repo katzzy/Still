@@ -207,7 +207,12 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         finish(name + L" was not found.", executableRecovery);
         return;
     }
-    if (!directoryExists(launch.directory)) {
+    const auto directory = launch.directory.resolve();
+    {
+        std::lock_guard lock(statusMutex_);
+        startingDirectory_ = directory;
+    }
+    if (directory.empty()) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_DIRECTORY, id_);
         finish(L"The starting folder is unavailable.", RecoveryAction::ChooseFolder);
         return;
@@ -217,7 +222,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     auto reportLaunchError = [&](DWORD error) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, error, id_);
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
-        if (error == ERROR_DIRECTORY || !directoryExists(launch.directory)) {
+        if (error == ERROR_DIRECTORY || !directoryExists(directory)) {
             finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
         } else if (alias && !launch.profile && launch.shell == Shell::PowerShell7) {
             finish(L"Could not start the PowerShell 7 app execution alias" + detail +
@@ -352,7 +357,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         // Windows resolves an app execution alias from the quoted command line.
         if (handles.ready) created = CreateProcessW(alias ? nullptr : application.c_str(), command.data(), nullptr, nullptr, FALSE,
                                 EXTENDED_STARTUPINFO_PRESENT | CREATE_UNICODE_ENVIRONMENT | CREATE_SUSPENDED,
-                                environment.data(), launch.directory.c_str(), &startup.StartupInfo, &child);
+                                environment.data(), directory.c_str(), &startup.StartupInfo, &child);
         if (!created) error = handles.ready ? GetLastError() : ERROR_INVALID_HANDLE;
     }
     if (!created) {

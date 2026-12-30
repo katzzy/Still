@@ -899,7 +899,7 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     case ShortcutAction::NewTab: newTab(); break;
     case ShortcutAction::ShellMenu: openShellMenu(); break;
     case ShortcutAction::NewWindow:
-        openWindow({.directory = terminal() ? terminal()->directory() : L""}, config_);
+        openWindow({.inheritedDirectory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory{}}, config_);
         break;
     case ShortcutAction::Close: closePane(); break;
     case ShortcutAction::SplitRight: split(false); break;

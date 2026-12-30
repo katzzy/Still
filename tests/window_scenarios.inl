@@ -23,6 +23,9 @@ bool captureDialog(HWND dialog, const std::filesystem::path& file) {
     if (desktop && memory && bitmap) {
         const auto previous = SelectObject(memory, bitmap);
         if (PrintWindow(dialog, memory, PW_CLIENTONLY | PW_RENDERFULLCONTENT)) {
+            if (GetDlgItem(dialog, IDC_REVIEW_HEADING))
+                SendMessageW(dialog, WM_PRINT, reinterpret_cast<WPARAM>(memory),
+                             PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN);
             const auto count = static_cast<size_t>(area.right) * area.bottom;
             saved = saveWindowPreview(file, {static_cast<uint32_t*>(pixels), count}, area.right, area.bottom);
         }
@@ -667,6 +670,32 @@ bool testPasteReview(HWND owner) {
     return true;
 }
 
+bool testFileWriteSlots(HWND owner) {
+    using Save = WindowFileTasks::Save;
+    WindowFileTasks first, second, third;
+    const auto pending = [](const auto&, const auto& confirm) {
+        return confirm() ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    };
+    const auto complete = [](const auto&, const auto&) { return S_OK; };
+    if (FAILED(first.startWrite(owner, Save::Output, L"output", pending)) ||
+        FAILED(second.startWrite(owner, Save::Download, L"download", pending)) ||
+        third.startWrite(owner, Save::Snapshot, L"snapshot", complete) != HRESULT_FROM_WIN32(ERROR_BUSY))
+        return false;
+    const auto deadline = GetTickCount64() + 3000;
+    while ((!first.needsApproval() || !second.needsApproval()) && GetTickCount64() < deadline) Sleep(1);
+    if (!first.needsApproval() || !second.needsApproval()) return false;
+    auto abandoned = std::move(first.writeForTest());
+    first.cancel();
+    second.approve(true);
+    if (abandoned.wait_for(std::chrono::seconds(2)) != std::future_status::ready ||
+        abandoned.get() != HRESULT_FROM_WIN32(ERROR_CANCELLED) ||
+        second.writeForTest().wait_for(std::chrono::seconds(2)) != std::future_status::ready ||
+        FAILED(second.takeWrite())) return false;
+    if (FAILED(third.startWrite(owner, Save::Snapshot, L"snapshot", complete))) return false;
+    return third.writeForTest().wait_for(std::chrono::seconds(2)) == std::future_status::ready &&
+           SUCCEEDED(third.takeWrite());
+}
+
 bool testDownloadCommit() {
     const auto directory = std::filesystem::current_path() / (L"download-test-" + std::to_wstring(GetCurrentProcessId()));
     if (!std::filesystem::create_directory(directory)) return false;
@@ -823,7 +852,7 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         const auto accept = GetDlgItem(dialog, IDC_REVIEW_ACCEPT);
         const auto cancel = GetDlgItem(dialog, IDCANCEL);
         const auto focused = scenario.hasAction ? cancel : accept;
-        wchar_t actualHeading[64]{}, note[64]{};
+        wchar_t actualHeading[64]{}, note[256]{};
         GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, actualHeading, static_cast<int>(std::size(actualHeading)));
         GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note, static_cast<int>(std::size(note)));
         scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused &&
@@ -831,6 +860,10 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
             (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
             !(GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CAPTION) &&
             actualHeading == scenario.heading && note == scenario.message;
+        if (scenario.heading == L"File still saving") {
+            const auto path = environment(L"STILL_TEST_SAVE_SCREENSHOT");
+            if (!path.empty()) scenario.valid &= captureDialog(dialog, path);
+        }
         if (!scenario.valid)
             std::fprintf(stderr, "Notice '%ls' (%ls), owner disabled=%d, default button focused=%d\n",
                          actualHeading, note, !IsWindowEnabled(owner), GetFocus() == focused);
@@ -897,6 +930,22 @@ bool testLinkHoverRendering(HWND hwnd) {
     }
     frame.hoveredLink.reset();
     return blue && systemColor && render() == plain;
+}
+
+bool testImageUploadRecovery(HWND hwnd) {
+    Graphics graphics;
+    if (!graphics.initialize(hwnd, Config{})) return false;
+    auto image = std::make_shared<still::RasterImage>();
+    image->width = image->height = 1;
+    image->bgra = {0, 0, 255, 255};
+    const auto draw = [&](bool fail, unsigned delay) {
+        GraphicsTestAccess::failUpload(graphics, fail);
+        if (!graphics.begin(32, 32, 0)) return false;
+        const bool drawn = graphics.raster(image, D2D1::RectF(0, 0, 32, 32), D2D1::RectF(0, 0, 1, 1),
+                                           D2D1_INTERPOLATION_MODE_LINEAR);
+        return graphics.end() && drawn != fail && graphics.imageRetryDelay() == delay;
+    };
+    return draw(true, 100) && draw(true, 200) && draw(true, 400) && draw(true, 0) && draw(false, 0);
 }
 
 bool testProgrammingLigatures(HWND hwnd) {
@@ -1075,6 +1124,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const auto previousLocal = environment(L"LOCALAPPDATA");
     if (!SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str())) return false;
     startConfigMonitor(original);
+    const bool accepted = requestConfigReload();
     const auto await = [&](const auto& predicate) {
         const auto deadline = GetTickCount64() + 4500;
         do {
@@ -1278,7 +1328,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         std::fprintf(stderr, "Config checks (initial, invalid, replaced, conflict, saved, preserved, deleted, recreated, restored): "
                      "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
                      deleted, recreated, restored);
-    return initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
+    return accepted && !requestConfigReload() && initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
            deleted && recreated && concurrentSave && restored && terminal.id() == session;
 }
@@ -1469,13 +1519,24 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             ShowWindow(owner, SW_MAXIMIZE);
             const bool maximized = IsZoomed(owner) &&
                 testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
-            std::promise<Window::SnapshotWrite> pendingSave;
-            state.snapshots_.writeForTest() = pendingSave.get_future();
+            std::promise<HRESULT> slowSave;
+            state.files_.writeForTest() = slowSave.get_future();
+            close();
+            state.files_.expireClose();
+            const bool cancelled = testNotice(owner, L"File still saving",
+                L"Closing may interrupt the save. Cancel keeps this window open and lets the save continue.",
+                true, [&] { state.advanceFileTasks(); }) && !state.files_.closeDeferred();
+            slowSave.set_value(S_OK);
+            state.advanceFileTasks();
+            if (!require(cancelled && !state.destroyed_, "Cancelling a delayed close survives late save success"))
+                return false;
+            std::promise<HRESULT> pendingSave;
+            state.files_.writeForTest() = pendingSave.get_future();
             state.closeTab(0);
-            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.snapshots_.closeDeferred();
-            pendingSave.set_value({S_OK, {}, {}});
+            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.files_.closeDeferred();
+            pendingSave.set_value(S_OK);
             const bool closed = IsWindow(owner) &&
-                testCloseReview(owner, L"Close this window?", true, [&] { state.advanceTerminalSnapshots(); });
+                testCloseReview(owner, L"Close this window?", true, [&] { state.advanceFileTasks(); });
             if (IsWindow(owner) && !state.destroyed_) {
                 state.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
                 close();
@@ -1492,6 +1553,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return splitPassed && tabPassed && windowPassed;
         };
         if (!closeConfirmation()) return false;
+        if (!require(testImageUploadRecovery(hwnd), "Image uploads retry with bounded delays after successful Present"))
+            return false;
         if (!require(testTerminalFonts(hwnd), "Terminal fonts preserve fixed grid metrics and diagnose fallback"))
             return false;
         if (!require(testLinkHoverRendering(hwnd),
@@ -1512,7 +1575,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(started, GWLP_USERDATA));
             auto* terminal = state.terminal();
             const auto* profile = terminal->profile();
-            const bool first = terminal->retryDirectory() == directory &&
+            const bool first = terminal->inheritedDirectory(true).resolve() == directory &&
                 (expectedProfile ? profile && profile->name == expectedProfile : !profile && terminal->shell() == Shell::Cmd);
             state.newTab();
             profile = state.terminal()->profile();
@@ -1604,6 +1667,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          [&](const auto& text) { return window.reviewClipboard(text, false); },
                          environment(L"STILL_TEST_CLIPBOARD_WRITE_SCREENSHOT")),
                      "Clipboard write consent displays the entire multiline payload and denies the transfer")) return false;
+        if (!require(testFileWriteSlots(hwnd), "Save kinds share slots and losing the owner denies replacement"))
+            return false;
         if (!require(testDownloadCommit(), "Download commit preserves the old file on denial and replacement failure")) return false;
         const auto dpi = window.graphics_.fontDpi();
         const auto width = window.graphics_.cellWidth(), height = window.graphics_.cellHeight();
@@ -1926,9 +1991,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             TerminalTestAccess::output(*peerSource, "Snapshot in a second window");
             const bool savedBoth = SUCCEEDED(window.startSnapshotWrite(path, source)) &&
                 SUCCEEDED(peer.startSnapshotWrite(peerPath, peerSource)) &&
-                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
-                peer.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
-                SUCCEEDED(window.finishSnapshotWrite()) && SUCCEEDED(peer.finishSnapshotWrite());
+                window.files_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                peer.files_.writeForTest().wait_for(std::chrono::seconds(5)) == std::future_status::ready &&
+                SUCCEEDED(window.finishWrite()) && SUCCEEDED(peer.finishWrite());
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             const auto peerDeadline = GetTickCount64() + 3000;
             while (IsWindow(peerWindow) && GetTickCount64() < peerDeadline) {
@@ -1936,27 +2001,22 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 Sleep(10);
             }
             if (!require(savedBoth && !IsWindow(peerWindow), "Two windows save snapshots independently")) return false;
-            if (FAILED(window.startSnapshotWrite(path, source)) ||
-                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
-            {
-                auto collision = window.snapshots_.writeForTest().get();
-                if (!downloadTargetExists(collision.status) || !collision.staged) return false;
-                // Closing the staged result without approval leaves the original file available to open.
+            for (bool replace : {false, true}) {
+                if (FAILED(window.startSnapshotWrite(path, source))) return false;
+                const auto deadline = GetTickCount64() + 5000;
+                while (!window.files_.needsApproval() && GetTickCount64() < deadline) Sleep(1);
+                if (!require(window.files_.needsApproval(), "Existing snapshots require overwrite approval")) return false;
+                window.files_.approve(replace);
+                if (window.files_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
+                    window.finishWrite() != (replace ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED))) return false;
             }
-            if (FAILED(window.startSnapshotWrite(path, source)) ||
-                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
-            auto approved = window.snapshots_.writeForTest().get();
-            if (!downloadTargetExists(approved.status) || !approved.staged ||
-                FAILED(window.startSnapshotReplace(std::move(approved.target), std::move(approved.staged))) ||
-                window.snapshots_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
-                FAILED(window.finishSnapshotWrite())) return false;
             if (FAILED(window.startSnapshotRead(path)) ||
                 window.startSnapshotRead(path) != HRESULT_FROM_WIN32(ERROR_BUSY) ||
-                window.snapshots_.readForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
-            window.advanceTerminalSnapshots();
+                window.files_.readForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready) return false;
+            window.advanceFileTasks();
             auto* snapshot = window.terminal();
             if (!snapshot || !snapshot->readOnly()) return false;
-            while (snapshot->snapshotLoading()) window.advanceTerminalSnapshots();
+            while (snapshot->snapshotLoading()) window.advanceFileTasks();
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             const auto id = snapshot->id();
             const auto area = window.focus()->area;

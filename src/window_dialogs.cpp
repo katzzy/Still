@@ -382,7 +382,7 @@ void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPoli
         requester.replyClipboardRead();
         return;
     }
-    const auto deadline = GetTickCount64() + 1000;
+    const auto deadline = GetTickCount64() + ClipboardReadTimeoutMs;
     const bool fallback = !SetTimer(window_, ClipboardTimer, 20, nullptr);
     clipboard_.start(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback, sequence});
     timerFallback |= fallback;
@@ -462,6 +462,8 @@ void Window::completePaste() {
     auto& request = *pending.request;
     const auto owner = window_;
     const bool timely = completed && completed <= pending.deadline;
+    if (!timely) diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, ERROR_TIMEOUT,
+                          pending.session, L"Clipboard read timed out");
     const auto currentSequence = [&] { return request.sequence == GetClipboardSequenceNumber(); };
     if (pending.policy) {
         const bool available = timely && request.result == ClipboardRead::Success && currentSequence();
@@ -505,9 +507,6 @@ void Window::showPasteResult(PasteResult result) {
         break;
     case PasteResult::ClipboardTimeout:
         message = L"The app providing the clipboard data did not respond in time. Try again when it is ready.";
-        break;
-    case PasteResult::ClipboardDenied:
-        message = L"Clipboard access was denied.";
         break;
     case PasteResult::ClipboardUnavailable:
         message = L"The clipboard has no readable text or supported image.";

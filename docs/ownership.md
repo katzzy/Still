@@ -14,11 +14,19 @@ A window owns a workspace and coordinates Win32 side effects. Each leaf pane hol
 | Clipboard access | `ClipboardProtocol` and `WindowClipboardController` | Preserve policy, requester identity, clipboard sequence and cancellation across asynchronous reads. |
 | Search, selection or VT replacement | `TerminalCore`, `TerminalSearch` and `TerminalSelection` | Detach tracked cells and search handles before freeing a VT. |
 | Inline images | `TerminalGraphics` | Borrow a `TerminalSurface` under the VT lock. Send requests through `GraphicsEvents`. |
-| Save and restore | `SnapshotCodec` and `WindowSnapshotTasks` | Account for allocation budgets and advance pending restores in bounded UI slices. |
+| Save and restore | `SnapshotCodec` and `WindowFileTasks` | Account for allocation budgets and rotate pending restores between decode steps. |
 | Redraws | `UpdateDispatcher` and `FrameScheduler` | Coalesce wakeups, preserve interactive echo and handle timer failure. |
 | Graphics failures | `GraphicsRecovery` | Back off after device failures. Prefer software after the third failure and reset the counter only after a successful presentation. |
 | Frame contents | `TerminalFrameBuilder` | Capture VT data before unlocking. Convert copied pixels and publish changed rows under the render lock. |
 | Shell and desktop events | `ProgramStatus` and `TerminalNotifications` | Coalesce change signals and bound pending notices. |
+
+## Blocking work and cancellation
+
+* A window can own one save. Two process-wide write slots cover snapshots, exports and downloads, including overwrite review. Snapshot reads and viewer reads each have two separate slots. The UI captures exported text under the VT lock. Workers own the bytes, stage in the destination directory, flush, and try a non-replacing move. Only the UI can approve replacement. A lost approval channel discards the staged file.
+* Closing normally waits for the save and then runs session confirmation. After five seconds, Cancel clears the close request. Close anyway proceeds to session confirmation without waiting. An in-flight filesystem call can still complete, and process exit can interrupt cleanup.
+* Snapshot restore checks the four-millisecond target **between** steps. Image steps limit strips and spans and yield between large images. A single pixel copy, decoder call or final resize can take longer. Pending grid pins belong to terminal graphics and are released before the VT. Only a fully validated image table becomes visible.
+* A clipboard deadline ends the UI request. The single process-wide reader remains occupied until Windows returns. A late result cannot initiate a paste. Diagnostic events record timeouts and slow worker completion without clipboard contents.
+* Inherited directory candidates are parsed without a filesystem probe. The session worker checks the reported directory, the previous starting folder for retries and profile splits, then the configured fallback. Explicit paths retain their launch error.
 
 ## Dependency boundaries
 

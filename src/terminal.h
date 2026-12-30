@@ -29,7 +29,7 @@ class Terminal : private GraphicsEvents, private SessionEvents {
 public:
     using SnapshotBuffer = SnapshotCodec::SnapshotBuffer;
     using PreparedSnapshot = SnapshotCodec::PreparedSnapshot;
-    Terminal(HWND window, UINT_PTR id, const Config& config, std::wstring directory,
+    Terminal(HWND window, UINT_PTR id, const Config& config, StartingDirectory directory,
              std::optional<Shell> shell = std::nullopt, const LaunchProfile* profile = nullptr,
              std::optional<std::wstring> executable = std::nullopt);
     ~Terminal();
@@ -101,7 +101,7 @@ public:
     std::wstring title();
     bool takeTitleChange() { return notices_.takeTitleChange(); }
     std::wstring directory();
-    std::wstring retryDirectory();
+    StartingDirectory inheritedDirectory(bool retry = false);
     std::wstring status();
     const wchar_t* warning() const;
     bool applicationKeypad();
@@ -159,7 +159,6 @@ private:
         return inputQueue_.enqueue(std::move(bytes), priority, motion);
     }
     void followInput(PasteResult result, bool interactive = false);
-    std::wstring reportedDirectory();
     void settlePrograms() override;
     void consumeOutput(const uint8_t* bytes, size_t size);
     void requestClipboardRead() override;
@@ -180,7 +179,7 @@ private:
     TerminalPalette terminalColors_;
     bool themeRedraw_ = false;
     std::optional<std::wstring> executable_;
-    std::wstring initialDirectory_;
+    StartingDirectory initialDirectory_;
     Shell shell_;
     std::optional<LaunchProfile> profile_;
     std::atomic_bool encodingSnapshot_{false};
