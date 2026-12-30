@@ -2460,6 +2460,9 @@ void testSessionOutputFailure(HWND window, const Config& config, const std::file
 
 void testGitBashSession(HWND window, const Config& config, const std::filesystem::path& scratch,
                         const std::filesystem::path& shellRc, const std::filesystem::path& gridReport) {
+    const auto clockPath = std::filesystem::path(still::applicationFilePath(L"still-smoke.exe")).generic_wstring();
+    require(!clockPath.empty() && SetEnvironmentVariableW(L"STILL_RESIZE_CLOCK", clockPath.c_str()),
+            "Expose the resize clock to Git Bash");
     Config fallback = config;
     fallback.directory = scratch.root_path().wstring();
     Terminal term(window, 1, fallback, config.directory);
@@ -2470,6 +2473,7 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
     term.start();
     waitUntil([&] { return screen(term).find(L"STILL-SMOKE>") != std::wstring::npos; },
               "Git Bash prompt via ConPTY");
+    SetEnvironmentVariableW(L"STILL_RESIZE_CLOCK", nullptr);
     command(term, L"printf '\\033[38;2;1;2;3m%s\\033[0m\\n' '中'; pwd; git --version; "
                   L"vim --version | head -1; less --version | head -1; printf 'SMOKE_%s %s\\n' 'READY' \"$KITTY_WINDOW_ID\"");
     waitUntil([&] { return screen(term).find(L"SMOKE_READY 0") != std::wstring::npos; },
@@ -2553,12 +2557,12 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
         return false;
     }, "ConPTY and VT agree on the grid size");
 
-    // No input is sent during resizing. Pace frames with Bash's timed read so that
-    // starting 65 external sleep processes doesn't consume the completion deadline.
-    command(term, L"printf '\\033[?1049h'; for ((i=0; i<65; i++)); do "
+    // Pace Bash via a pipe. Timed reads on the resizing console can stall under
+    // MSYS, and starting a separate sleep process per frame is slow on CI.
+    command(term, L"printf '\\033[?1049h'; i=0; while read -r tick; do "
                   L"printf '\\033[H\\033[2J%04d %s%s\\r\\n' \"$i\" 'RESIZE_' 'STREAM'; "
-                  L"printf '正在输出 中文 🔒 | %.0s' {1..20}; read -r -t .04 || :; done; "
-                  L"printf '\\033[?1049lRESIZE_%s\\n' 'DONE'");
+                  L"printf '正在输出 中文 🔒 | %.0s' {1..20}; ((++i)); done < <(\"$STILL_RESIZE_CLOCK\" --resize-clock); "
+                  L"printf '\\033[?1049l'; ((i == 65)) && printf 'RESIZE_%s\\n' 'DONE'");
     waitUntil([&] { return screen(term).find(L"RESIZE_STREAM") != std::wstring::npos; },
               "Fullscreen Unicode output is active");
     for (int transition = 0; transition < 16; ++transition) {
@@ -2674,6 +2678,13 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
 }
 
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--resize-clock") {
+        for (int i = 0; i < 65; ++i) {
+            if (std::puts(".") == EOF || std::fflush(stdout) != 0) return 1;
+            Sleep(40);
+        }
+        return 0;
+    }
     if (argc == 3 && std::wstring_view(argv[1]) == L"--image-worker") return still::runImageWorker(argv[2]);
     if (argc == 2 && std::wstring_view(argv[1]) == L"--download-probe") {
         const auto output = GetStdHandle(STD_OUTPUT_HANDLE);

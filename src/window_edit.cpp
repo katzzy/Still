@@ -27,7 +27,7 @@ HBRUSH editBrush(HWND edit, HDC dc) {
 // EDIT still owns the insertion position, IME, accessibility and blink timing.
 // Supply an XOR bitmap so the visible caret uses the accent on the current fill.
 void updateCaret(HWND edit, EditStyle& style, bool force) {
-    if (GetFocus() != edit) return;
+    if (!edit || GetFocus() != edit) return;
     GUITHREADINFO info{sizeof(info)};
     if (!GetGUIThreadInfo(GetCurrentThreadId(), &info) || info.hwndCaret != edit) return;
     const auto dc = GetDC(edit);

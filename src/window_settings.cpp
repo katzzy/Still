@@ -1363,7 +1363,7 @@ private:
             const auto role = GetDlgItem(window, ColorRole);
             COMBOBOXINFO info{sizeof(info)};
             if (role) InvalidateRect(role, nullptr, FALSE);
-            if (role && GetComboBoxInfo(role, &info) && IsWindowVisible(info.hwndList))
+            if (role && GetComboBoxInfo(role, &info) && info.hwndList && IsWindowVisible(info.hwndList))
                 InvalidateRect(info.hwndList, nullptr, FALSE);
         }
         previewDpi = dpi;

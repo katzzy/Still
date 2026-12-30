@@ -595,14 +595,22 @@ bool testScrollTracking(HWND control, UINT firstRow) {
     const auto top = [&] { return SendMessageW(control, firstRow, 0, 0); };
     UINT lines = 3;
     SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
-    const auto wheel = [&](int delta) { SendMessageW(control, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0); };
-    wheel(-WHEEL_DELTA / 2);
-    const bool partial = top() == 0;
-    wheel(-WHEEL_DELTA / 2);
-    const bool scrolled = lines ? top() > 0 : top() == 0;
-    wheel(WHEEL_DELTA);
-    if (!partial || !scrolled || top() != 0) {
-        std::fputs("Still scrollbars must accumulate partial wheel deltas and respect system settings.\n", stderr);
+    // A dropdown may open scrolled to its selection. Start the wheel and drag
+    // checks at a known row, with the pointer coordinates inside the control.
+    if (firstRow == LB_GETTOPINDEX) SendMessageW(control, LB_SETTOPINDEX, 0, 0);
+    POINT cursor{client.right / 2, client.bottom / 2};
+    ClientToScreen(control, &cursor);
+    const auto wheel = [&](int delta) {
+        SendMessageW(control, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), MAKELPARAM(cursor.x, cursor.y));
+        return top();
+    };
+    const auto initial = top();
+    const auto partial = wheel(-WHEEL_DELTA / 2);
+    const auto scrolled = wheel(-WHEEL_DELTA / 2);
+    const auto restored = wheel(WHEEL_DELTA);
+    if (initial != 0 || partial != 0 || (lines ? scrolled <= 0 : scrolled != 0) || restored != 0) {
+        std::fprintf(stderr, "Wheel tracking: rows %lld -> %lld -> %lld -> %lld, lines=%u, client=%ldx%ld, dpi=%u.\n",
+                     initial, partial, scrolled, restored, lines, client.right, client.bottom, GetDpiForWindow(control));
         return false;
     }
     const auto capture = GetCapture();

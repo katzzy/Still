@@ -251,6 +251,14 @@ LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lp
         RemoveWindowSubclass(control, scrollProc, id);
         delete &state;
         return DefSubclassProc(control, message, wparam, lparam);
+    case WM_WINDOWPOSCHANGING: {
+        // A combo can reuse the size calculated before the list was populated.
+        // Re-evaluate the lane on open even if the popup only moves.
+        auto& position = *reinterpret_cast<WINDOWPOS*>(lparam);
+        if (state.kind == ScrollControl::Dropdown && (position.flags & SWP_SHOWWINDOW))
+            position.flags |= SWP_FRAMECHANGED;
+        break;
+    }
     case WM_NCCALCSIZE: {
         const auto result = DefSubclassProc(control, message, wparam, lparam);
         auto& rect = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] : *reinterpret_cast<RECT*>(lparam);
