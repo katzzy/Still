@@ -3,6 +3,7 @@ name: Windows CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -41,11 +42,24 @@ permissions:
   contents: read
 
 jobs:
+  test-release:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Test release scripts against a local remote
+        shell: pwsh
+        run: ./tests/release.ps1
+
   release-plan:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'katzzy/Still'
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'katzzy/Still'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
+      object: ${{ steps.version.outputs.object }}
       version: ${{ steps.version.outputs.version }}
       prerelease: ${{ steps.version.outputs.prerelease }}
     steps:
@@ -53,17 +67,17 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Find the unpublished release version
+      - name: Import release public key
+        run: gpg --batch --import scripts/release-key.asc
+      - name: Verify signed release tag
         id: version
         shell: pwsh
-        env:
-          BEFORE_SHA: ${{ github.event.before }}
-        run: ./scripts/release.ps1 -Before $env:BEFORE_SHA -Commit $env:GITHUB_SHA
+        run: ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME -Commit $env:GITHUB_SHA
 
   build-and-test:
     name: build-and-test (${{ matrix.runner }})
     needs: release-plan
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.release-plan.result != 'failure' }}
     strategy:
       fail-fast: false
       matrix:
@@ -163,7 +177,7 @@ jobs:
 
   publish-release:
     needs: [release-plan, build-and-test]
-    if: needs.release-plan.outputs.version != ''
+    if: needs.release-plan.result == 'success' && needs.release-plan.outputs.version != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -185,16 +199,21 @@ jobs:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Import release public key
+        run: gpg --batch --import scripts/release-key.asc
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: still-release-${{ needs.release-plan.outputs.version }}-*
           merge-multiple: true
           path: release-artifact
-      - name: Tag and publish verified release
+      - name: Publish verified release
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG_OBJECT: ${{ needs.release-plan.outputs.object }}
           RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
         run: |
-          ./scripts/release.ps1 -ReleaseVersion $env:RELEASE_VERSION -Commit $env:GITHUB_SHA `
+          ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME -ExpectedObject $env:TAG_OBJECT `
+            -ReleaseVersion $env:RELEASE_VERSION -Commit $env:GITHUB_SHA `
             -Directory release-artifact -Repository $env:GITHUB_REPOSITORY
