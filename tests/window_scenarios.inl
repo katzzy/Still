@@ -158,7 +158,7 @@ bool testWindowGeometry() {
             if (focused.fill != (highContrast ? colors.field : colors.hover) || focused.edge != colors.focus ||
                 disabled.fill != colors.field || disabled.ink != colors.disabled || disabled.edge != colors.disabled ||
                 active.fill != colors.selected || active.ink != colors.selectedInk ||
-                colors.tab(false, true).fill != colors.panel) return false;
+                colors.tab(false, true).fill != colors.hover || colors.panel != colors.window) return false;
         }
     }
     const auto primary = contrast.button(true, false, false, true, true);
@@ -1043,9 +1043,8 @@ bool testSettingsSelector(HWND selector, const Config& config) {
         const auto previous = SelectObject(dc, bitmap);
         SendMessageW(selector, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
         const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
-        themed = highContrastEnabled() ? sample == GetSysColor(COLOR_WINDOW) :
-            sample == winColor(blend(config.chromeBackground, config.chromeForeground, 7)) ||
-            sample == winColor(blend(config.chromeBackground, config.chromeForeground, 13));
+        const ChromePalette colors(config, highContrastEnabled());
+        themed = sample == winColor(colors.field) || sample == winColor(colors.hover);
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);

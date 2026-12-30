@@ -304,7 +304,7 @@ public:
                 return reinterpret_cast<INT_PTR>(colors.fill == palette.field ? fieldBrush : activeFieldBrush);
             }
             auto dc = reinterpret_cast<HDC>(wparam);
-            const bool editable = message == WM_CTLCOLOREDIT || message == WM_CTLCOLORLISTBOX ||
+            const bool editable = message == WM_CTLCOLOREDIT || (message == WM_CTLCOLORLISTBOX && child != navigation) ||
                                   isEdit(reinterpret_cast<HWND>(lparam));
             SetTextColor(dc, ink);
             SetBkColor(dc, editable ? field : paper);
@@ -531,22 +531,23 @@ private:
         const bool focused = (item.itemState & ODS_FOCUS) != 0;
         const auto dc = item.hDC;
         auto rect = item.rcItem;
-        FillRect(dc, &rect, fieldBrush);
+        FillRect(dc, &rect, navigationItem ? brush : fieldBrush);
         const int saved = SaveDC(dc);
         if (selected) {
             InflateRect(&rect, -scale(3), -scale(2));
             SelectObject(dc, GetStockObject(DC_BRUSH));
             SelectObject(dc, GetStockObject(NULL_PEN));
             SetDCBrushColor(dc, winColor(palette.selected));
-            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, scale(2 * ChromeMetrics::fieldRadius), scale(2 * ChromeMetrics::fieldRadius));
+            if (focused) {
+                SelectObject(dc, GetStockObject(DC_PEN));
+                SetDCPenColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
+            }
+            const int diameter = scale(2 * ChromeMetrics::fieldRadius);
+            RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
             if (navigationItem) {
                 SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
                 const RECT mark{rect.left + scale(3), rect.top + scale(5), rect.left + scale(5), rect.bottom - scale(5)};
                 FillRect(dc, &mark, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-            }
-            if (focused) {
-                SetDCBrushColor(dc, winColor(highContrast ? palette.selectedInk : palette.focus));
-                FrameRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
             }
         }
         rect = item.rcItem;
