@@ -1,11 +1,32 @@
 #pragma once
 
 #include "theme.h"
+#include <initializer_list>
 #include <windows.h>
 
 namespace still {
 COLORREF winColor(uint32_t color);
 bool highContrastEnabled();
+struct ChildBounds {
+    HWND window;
+    int x, y, width, height;
+};
+void arrangeChildren(std::initializer_list<ChildBounds> children);
+// Reuse a top-down 32-bit surface during drag, scroll and selection tracking.
+class ChromeBuffer {
+public:
+    ChromeBuffer() = default;
+    ChromeBuffer(const ChromeBuffer&) = delete;
+    ChromeBuffer& operator=(const ChromeBuffer&) = delete;
+    ~ChromeBuffer();
+    HDC prepare(HDC target, int width, int height);
+    uint32_t* pixels() const { return pixels_; }
+private:
+    HDC dc_{};
+    HBITMAP bitmap_{};
+    uint32_t* pixels_{};
+    int width_ = 0, height_ = 0;
+};
 class DialogChrome {
 public:
     void attach(HWND dialog, const ThemeColors& theme, bool highContrast);

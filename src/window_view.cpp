@@ -352,13 +352,13 @@ void Window::paint(HDC dc) {
     compositeHeader(client.right);
     if (searching()) {
         const auto& palette = palette_;
-        const float corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
+        const float corner = static_cast<float>(scale(ChromeMetrics::fieldRadius));
         const auto bottom = searchBar_.field().bottom + scale(6);
         graphics_.fill(bounds({0, header(), client.right, bottom}), palette.panel);
         const auto field = bounds(searchBar_.field());
-        graphics_.round(field, corner, palette.field);
-        const bool focused = activated_ && GetFocus() == searchBar_.input();
-        graphics_.roundOutline(field, corner, focused ? palette.focus : palette.edge);
+        const auto colors = palette.editor(true, false, GetFocus() == searchBar_.input());
+        graphics_.round(field, corner, colors.fill);
+        graphics_.roundOutline(field, corner, colors.edge);
         graphics_.label(searchBar_.status(), bounds(searchBar_.result()), palette.muted);
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);

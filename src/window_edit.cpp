@@ -11,6 +11,7 @@ struct EditStyle {
     ~EditStyle() { if (caret) DeleteObject(caret); }
 
     const ChromePalette& palette;
+    ChromeBuffer buffer;
     std::wstring cue;
     std::shared_ptr<PopupMenu> menu;
     HBITMAP caret = nullptr;
@@ -121,27 +122,20 @@ void tintSelection(HWND edit, HDC dc, uint32_t* pixels, int width, int height, c
 
 // Ask EDIT to lay out the visible text once, including wrapped lines and bidi runs.
 // Recolor the selected runs in memory before any system highlight reaches the screen.
-bool drawSelection(HWND edit, HDC dc, const ChromePalette& palette) {
+bool drawSelection(HWND edit, HDC dc, EditStyle& style) {
     RECT client{};
     GetClientRect(edit, &client);
     if (IsRectEmpty(&client)) return false;
-    const auto memory = CreateCompatibleDC(dc);
+    const auto memory = style.buffer.prepare(dc, client.right, client.bottom);
     if (!memory) return false;
-    const BITMAPINFO info{{sizeof(BITMAPINFOHEADER), client.right, -client.bottom, 1, 32, BI_RGB}};
-    void* bits = nullptr;
-    const auto bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
-    if (bitmap) {
-        const auto previous = SelectObject(memory, bitmap);
-        FillRect(memory, &client, editBrush(edit, memory));
-        DefSubclassProc(edit, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memory), PRF_CLIENT);
-        GdiFlush();
-        tintSelection(edit, memory, static_cast<uint32_t*>(bits), client.right, client.bottom, palette);
-        BitBlt(dc, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY);
-        SelectObject(memory, previous);
-        DeleteObject(bitmap);
-    }
-    DeleteDC(memory);
-    return bitmap != nullptr;
+    const auto saved = SaveDC(memory);
+    if (!saved) return false;
+    FillRect(memory, &client, editBrush(edit, memory));
+    DefSubclassProc(edit, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(memory), PRF_CLIENT);
+    RestoreDC(memory, saved);
+    GdiFlush();
+    tintSelection(edit, memory, style.buffer.pixels(), client.right, client.bottom, style.palette);
+    return BitBlt(dc, 0, 0, client.right, client.bottom, memory, 0, 0, SRCCOPY) != FALSE;
 }
 
 LRESULT CALLBACK editProc(HWND edit, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data) try {
@@ -184,7 +178,7 @@ LRESULT CALLBACK editProc(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
         const auto dc = message == WM_PAINT ? BeginPaint(edit, &paint) : reinterpret_cast<HDC>(wparam);
         if (dc) {
             if (cue) drawCue(edit, dc, style);
-            else if (!drawSelection(edit, dc, style.palette))
+            else if (!drawSelection(edit, dc, style))
                 DefSubclassProc(edit, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
         }
         if (message == WM_PAINT) EndPaint(edit, &paint);

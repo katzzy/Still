@@ -200,10 +200,15 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
         const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
         InflateRect(&rect, inset, inset);
-        SetDCBrushColor(dc, winColor(review->palette.field));
-        FillRect(dc, &rect, brush);
-        SetDCBrushColor(dc, winColor(GetFocus() == edit ? review->palette.focus : review->palette.edge));
-        FrameRect(dc, &rect, brush);
+        const auto colors = review->palette.editor(IsWindowEnabled(edit) != FALSE, false, GetFocus() == edit);
+        const auto saved = SaveDC(dc);
+        SelectObject(dc, brush);
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, winColor(colors.fill));
+        SetDCPenColor(dc, winColor(colors.edge));
+        const int diameter = MulDiv(2 * ChromeMetrics::fieldRadius, GetDpiForWindow(dialog), 96);
+        RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
+        RestoreDC(dc, saved);
         return TRUE;
     }
     case WM_CTLCOLOREDIT:
@@ -213,7 +218,8 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         const bool note = !editing && GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == IDC_REVIEW_NOTE;
         SetTextColor(dc, winColor(note ? review->palette.muted : review->palette.ink));
         SetBkMode(dc, editing ? OPAQUE : TRANSPARENT);
-        const auto surface = winColor(editing ? review->palette.field : review->palette.panel);
+        const auto surface = winColor(editing ? review->palette.editor(IsWindowEnabled(edit) != FALSE, false,
+                                                                      GetFocus() == edit).fill : review->palette.panel);
         SetBkColor(dc, surface);
         SetDCBrushColor(dc, surface);
         return reinterpret_cast<INT_PTR>(GetStockObject(DC_BRUSH));
@@ -231,6 +237,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
             const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
             InflateRect(&area, inset, inset);
             InvalidateRect(dialog, &area, TRUE);
+            RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
             return TRUE;
         }
         break;

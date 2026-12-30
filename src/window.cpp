@@ -1746,7 +1746,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             const auto dc = reinterpret_cast<HDC>(wparam);
             const auto& palette = palette_;
             SetTextColor(dc, winColor(palette.ink));
-            const auto background = winColor(palette.field);
+            const auto background = winColor(palette.editor(true, false, GetFocus() == searchBar_.input()).fill);
             SetBkColor(dc, background);
             SetDCBrushColor(dc, background);
             return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
@@ -1761,6 +1761,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_COMMAND:
         if (LOWORD(wparam) == SearchInput) {
             if (HIWORD(wparam) == EN_CHANGE) resetSearch();
+            if (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)
+                InvalidateRect(searchBar_.input(), nullptr, TRUE);
             redraw();
         }
         if (LOWORD(wparam) == SearchNext) search(false);

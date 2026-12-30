@@ -1322,6 +1322,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         effectiveSettings &= std::wstring_view(overrideText) == L"AbCdEf";
         selectRole(2);
         SetWindowTextW(overrideEdit, L"#876543");
+        if (!highContrastEnabled() && !testControlPixels(role, [&](HDC dc, RECT area) {
+            return GetPixel(dc, MulDiv(15, GetDpiForWindow(role), 96), area.bottom / 2) == winColor(0x876543);
+        })) {
+            std::fputs("The color selector must preview the current unsaved override.\n", stderr);
+            effectiveSettings = false;
+        }
         selectRole(0);
         selectRole(2);
         GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
@@ -1337,6 +1343,46 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
         if (!channelShown) std::fputs("Startup settings should show the selected update channel.\n", stderr);
         effectiveSettings &= channelShown;
+        SendMessageW(navigation, LB_SETCURSEL, 3, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
+        SetFocus(actions);
+        const auto selectAction = [&](int index) {
+            SendMessageW(actions, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(111, CBN_SELCHANGE), reinterpret_cast<LPARAM>(actions));
+        };
+        SetWindowTextW(binding, L"Alt+V");
+        selectAction(1);
+        const bool switched = actions && binding && GetFocus() == actions && GetWindowTextLengthW(binding) == 0;
+        selectAction(0);
+        wchar_t restored[32]{};
+        GetWindowTextW(binding, restored, static_cast<int>(std::size(restored)));
+        if (!switched || GetDlgItem(dialog, 111) != actions || GetDlgItem(dialog, 201) != binding ||
+            std::wstring_view(restored) != L"Alt+V") {
+            std::fputs("Changing shortcut actions must keep the selector, focus and pending binding.\n", stderr);
+            effectiveSettings = false;
+        }
+        SendMessageW(navigation, LB_SETCURSEL, 2, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        for (int i = 0; i < 2; ++i) SendMessageW(GetDlgItem(dialog, 108), BM_CLICK, 0, 0);
+        const auto profiles = GetDlgItem(dialog, 107), name = GetDlgItem(dialog, 200);
+        const auto chooseProfile = [&](int index) {
+            SendMessageW(profiles, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, CBN_SELCHANGE), reinterpret_cast<LPARAM>(profiles));
+        };
+        wchar_t originalName[64]{};
+        GetWindowTextW(name, originalName, static_cast<int>(std::size(originalName)));
+        SetWindowTextW(name, L"Invalid[");
+        chooseProfile(0);
+        const bool rejectedProfile = SendMessageW(profiles, CB_GETCURSEL, 0, 0) == 1 &&
+                                     GetWindowTextLengthW(GetDlgItem(dialog, 103)) > 0;
+        SetWindowTextW(name, originalName);
+        chooseProfile(0);
+        if (!rejectedProfile || GetDlgItem(dialog, 107) != profiles || GetDlgItem(dialog, 200) != name ||
+            SendMessageW(profiles, CB_GETCURSEL, 0, 0) != 0 || GetWindowTextLengthW(GetDlgItem(dialog, 103))) {
+            std::fputs("Profile switching must restore invalid selections and clear resolved errors.\n", stderr);
+            effectiveSettings = false;
+        }
         DestroyWindow(dialog);
     }
     if (!effectiveSettings)
@@ -2936,7 +2982,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
                                                 reinterpret_cast<LPARAM>(window.searchBar_.input()));
                 const ChromePalette palette(window.config_, contrast);
-                const auto background = winColor(palette.field);
+                const auto background = winColor(palette.editor(true, false, GetFocus() == window.searchBar_.input()).fill);
                 const auto foreground = winColor(palette.ink);
                 matches &= brush == reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH)) &&
                            GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&

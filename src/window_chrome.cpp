@@ -90,8 +90,10 @@ LRESULT CALLBACK labelProc(HWND label, UINT message, WPARAM wparam, LPARAM lpara
 constexpr UINT_PTR ScrollRepeat = 0x5354;
 
 struct ScrollState {
+    ScrollState(const ChromePalette& palette, ScrollControl kind) : palette(palette), kind(kind) {}
     const ChromePalette& palette;
     ScrollControl kind;
+    ChromeBuffer buffer;
     int width = 0;
     int wheel = 0;
     int step = 0;
@@ -171,7 +173,7 @@ ScrollMetrics scrollMetrics(HWND control, const ScrollState& state) {
     return bar;
 }
 
-void paintScroll(HWND control, const ScrollState& state, HDC target = nullptr) {
+void paintScroll(HWND control, ScrollState& state, HDC target = nullptr) {
     if (!target && !IsWindowVisible(control)) return;
     const auto bar = scrollMetrics(control, state);
     const auto& palette = state.palette;
@@ -181,16 +183,20 @@ void paintScroll(HWND control, const ScrollState& state, HDC target = nullptr) {
     ClientToScreen(control, &origin);
     GetCursorPos(&pointer);
     ScreenToClient(control, &pointer);
-    const auto dc = target ? target : GetWindowDC(control);
-    if (!dc) return;
-    const auto saved = SaveDC(dc);
+    const auto output = target ? target : GetWindowDC(control);
+    if (!output) return;
+    const auto saved = SaveDC(output);
     if (saved) {
         if (state.kind == ScrollControl::Dropdown) {
             const RECT outline{0, 0, bounds.right - bounds.left, bounds.bottom - bounds.top};
-            SetDCBrushColor(dc, winColor(palette.edge));
-            FrameRect(dc, &outline, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+            SetDCBrushColor(output, winColor(palette.edge));
+            FrameRect(output, &outline, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
         }
-        OffsetViewportOrgEx(dc, origin.x - bounds.left, origin.y - bounds.top, nullptr);
+        OffsetViewportOrgEx(output, origin.x - bounds.left, origin.y - bounds.top, nullptr);
+        const auto buffer = state.buffer.prepare(output, state.width, bar.lane.bottom);
+        const auto dc = buffer ? buffer : output;
+        const auto previous = buffer ? SaveDC(buffer) : 0;
+        if (buffer) SetViewportOrgEx(buffer, -bar.lane.left, 0, nullptr);
         // Use the editor's actual fill, including focus, hover and read-only states.
         if (state.kind == ScrollControl::Edit) {
             const auto message = GetWindowLongPtrW(control, GWL_STYLE) & ES_READONLY ? WM_CTLCOLORSTATIC : WM_CTLCOLOREDIT;
@@ -222,9 +228,13 @@ void paintScroll(HWND control, const ScrollState& state, HDC target = nullptr) {
                 state.grab >= 0, GetFocus() == control)));
             RoundRect(dc, x - radius, bar.thumb.top, x + radius, bar.thumb.bottom, radius * 2, radius * 2);
         }
-        RestoreDC(dc, saved);
+        if (buffer) {
+            BitBlt(output, bar.lane.left, 0, state.width, bar.lane.bottom, buffer, bar.lane.left, 0, SRCCOPY);
+            RestoreDC(buffer, previous);
+        }
+        RestoreDC(output, saved);
     }
-    if (!target) ReleaseDC(control, dc);
+    if (!target) ReleaseDC(control, output);
 }
 
 void scrollToRow(HWND control, const ScrollState& state, const ScrollMetrics& bar, int row) {
@@ -304,7 +314,9 @@ LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lp
         } else if (state.grab >= 0) {
             const int travel = bar.track.bottom - bar.track.top - (bar.thumb.bottom - bar.thumb.top);
             const int offset = std::clamp<int>(point.y - bar.track.top - state.grab, 0, travel);
+            // The row change already paints the new thumb via LB_SETTOPINDEX / EM_LINESCROLL.
             scrollToRow(control, state, bar, MulDiv(offset, bar.last, travel));
+            return 0;
         }
         paintScroll(control, state);
         return 0;
@@ -343,7 +355,7 @@ LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lp
     case WM_MOUSELEAVE: case WM_CHAR: case WM_KEYDOWN: case WM_SETTEXT:
     case EM_LINESCROLL: case EM_SCROLLCARET: case LB_SETTOPINDEX: case LB_SETCURSEL:
         if (GetWindowSubclass(control, scrollProc, id, &data))
-            paintScroll(control, *reinterpret_cast<const ScrollState*>(data),
+            paintScroll(control, *reinterpret_cast<ScrollState*>(data),
                         message == WM_PRINT ? reinterpret_cast<HDC>(wparam) : nullptr);
         break;
     }
@@ -353,6 +365,32 @@ LRESULT CALLBACK scrollProc(HWND control, UINT message, WPARAM wparam, LPARAM lp
 
 COLORREF winColor(uint32_t color) {
     return RGB(color >> 16, color >> 8, color);
+}
+
+ChromeBuffer::~ChromeBuffer() {
+    if (dc_) DeleteDC(dc_);
+    if (bitmap_) DeleteObject(bitmap_);
+}
+
+HDC ChromeBuffer::prepare(HDC target, int width, int height) {
+    if (width <= 0 || height <= 0) return nullptr;
+    if (bitmap_ && width == width_ && height == height_) return dc_;
+    if (!dc_) dc_ = CreateCompatibleDC(target);
+    if (!dc_) return nullptr;
+    const BITMAPINFO info{{sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB}};
+    void* bits = nullptr;
+    const auto next = CreateDIBSection(target, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!next) return nullptr;
+    if (!SelectObject(dc_, next)) {
+        DeleteObject(next);
+        return nullptr;
+    }
+    if (bitmap_) DeleteObject(bitmap_);
+    bitmap_ = next;
+    pixels_ = static_cast<uint32_t*>(bits);
+    width_ = width;
+    height_ = height;
+    return dc_;
 }
 
 bool highContrastEnabled() {
@@ -495,6 +533,20 @@ void styleChromeScroll(HWND control, const ChromePalette& palette, ScrollControl
     state.release();
     SetWindowPos(control, nullptr, 0, 0, 0, 0,
                  SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+void arrangeChildren(std::initializer_list<ChildBounds> children) {
+    // Commit sibling geometry together. MoveWindow(TRUE) paints intermediate layouts.
+    constexpr UINT flags = SWP_NOZORDER | SWP_NOACTIVATE;
+    auto batch = BeginDeferWindowPos(static_cast<int>(children.size()));
+    for (const auto& child : children) {
+        if (!batch) break;
+        if (child.window) batch = DeferWindowPos(batch, child.window, nullptr, child.x, child.y,
+                                                child.width, child.height, flags);
+    }
+    if (batch && EndDeferWindowPos(batch)) return;
+    for (const auto& child : children)
+        if (child.window) SetWindowPos(child.window, nullptr, child.x, child.y, child.width, child.height, flags);
 }
 
 int DialogChrome::height() const { return caption_ ? MulDiv(ChromeMetrics::captionHeight, GetDpiForWindow(dialog_), 96) : 0; }
