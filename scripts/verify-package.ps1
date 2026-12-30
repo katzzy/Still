@@ -10,12 +10,13 @@ $ErrorActionPreference = 'Stop'
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
 $manifest = @(Get-ChildItem -LiteralPath $Directory -Filter 'SHA256SUMS-*.txt' -File)
 if ($manifest.Count -ne 1) { throw 'Expected one package checksum manifest.' }
-if ($manifest[0].Name -cnotmatch '^SHA256SUMS-(?<version>(?<numeric>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)\.txt$') {
+if ($manifest[0].Name -cnotmatch '^SHA256SUMS-(?<version>(?<numeric>(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:-[0-9A-Za-z]+(?:[.-][0-9A-Za-z]+)*)?)-win-(?<architecture>x64|arm64)\.txt$') {
     throw 'Invalid checksum manifest version.'
 }
 $version = $Matches['version']
 $numericVersion = $Matches['numeric']
-$baseName = "Still-Terminal-$version-win-x64"
+$architecture = $Matches['architecture']
+$baseName = "Still-Terminal-$version-win-$architecture"
 $expectedNames = @("$baseName.zip", "$baseName-setup.exe")
 $packages = @{}
 $portableHash = $null
@@ -34,6 +35,18 @@ foreach ($line in Get-Content -LiteralPath $manifest[0].FullName) {
     $packages[$extension] = $file
 }
 if ($packages.Count -ne 2) { throw 'Both the ZIP and the installer are required.' }
+
+function Assert-PayloadArchitecture([string]$File) {
+    $machine = if ($architecture -eq 'arm64') { 0xAA64 } else { 0x8664 }
+    $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($File))
+    try {
+        $reader.BaseStream.Position = 0x3c
+        $reader.BaseStream.Position = $reader.ReadUInt32()
+        if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne $machine) {
+            throw "Expected a Windows $architecture binary: $File"
+        }
+    } finally { $reader.Dispose() }
+}
 
 function Assert-ProductVersion([string]$File) {
     $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($File)
@@ -109,6 +122,9 @@ try {
     }
     $unexpected = Compare-Object -ReferenceObject $payload -DifferenceObject @($files) -CaseSensitive
     if ($unexpected) { throw "Unexpected package contents: $($unexpected | Out-String)" }
+    foreach ($binary in 'Still.exe', 'ghostty-vt.dll', 'conpty.dll', 'OpenConsole.exe') {
+        Assert-PayloadArchitecture (Join-Path $portable $binary)
+    }
     Assert-ProductVersion $app
     $appInfo = [Diagnostics.FileVersionInfo]::GetVersionInfo($app)
     if ($appInfo.ProductVersion -cne $version -or $appInfo.IsPreRelease -ne ($version -cne $numericVersion)) {

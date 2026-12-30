@@ -121,23 +121,29 @@ function Get-TagCommit {
 }
 
 $Directory = (Resolve-Path -LiteralPath $Directory).Path
-$BaseName = "Still-Terminal-$ReleaseVersion-win-x64"
-$Names = @("$BaseName.zip", "$BaseName-setup.exe", "SHA256SUMS-$ReleaseVersion.txt", "PROVENANCE-$ReleaseVersion.json")
 $Hashes = [System.Collections.Generic.Dictionary[string, string]]::new([StringComparer]::Ordinal)
-foreach ($Name in $Names) {
-    $Hashes.Add($Name, (Get-FileHash -LiteralPath (Join-Path $Directory $Name) -Algorithm SHA256).Hash.ToLowerInvariant())
+foreach ($Architecture in 'x64', 'arm64') {
+    $Suffix = "$ReleaseVersion-win-$Architecture"
+    $Bundle = "Still-Terminal-$Suffix.zip"
+    $Installer = "Still-Terminal-$Suffix-setup.exe"
+    $Checksums = "SHA256SUMS-$Suffix.txt"
+    $Metadata = "PROVENANCE-$Suffix.json"
+    foreach ($Name in $Bundle, $Installer, $Checksums, $Metadata) {
+        $Hashes.Add($Name, (Get-FileHash -LiteralPath (Join-Path $Directory $Name) -Algorithm SHA256).Hash.ToLowerInvariant())
+    }
+    $Lines = @(Get-Content -LiteralPath (Join-Path $Directory $Checksums))
+    if ($Lines.Count -ne 2 -or "$($Hashes[$Bundle])  $Bundle" -cnotin $Lines -or
+        "$($Hashes[$Installer])  $Installer" -cnotin $Lines) {
+        throw "The $Architecture ZIP and installer do not match the checksum manifest."
+    }
+    $Provenance = Get-Content -LiteralPath (Join-Path $Directory $Metadata) -Raw | ConvertFrom-Json
+    if ($Provenance.architecture -cne $Architecture -or $Provenance.version -cne $ReleaseVersion -or
+        $Provenance.sourceCommit -cne $Commit -or $Provenance.sourceDirty -isnot [bool] -or
+        $Provenance.sourceDirty -or $Provenance.ctest -cne 'passed') {
+        throw "The $Architecture package provenance does not identify the clean, tested release commit."
+    }
 }
-$ChecksumLines = @(Get-Content -LiteralPath (Join-Path $Directory $Names[2]))
-if ($ChecksumLines.Count -ne 2 -or
-    "$($Hashes[$Names[0]])  $($Names[0])" -cnotin $ChecksumLines -or
-    "$($Hashes[$Names[1]])  $($Names[1])" -cnotin $ChecksumLines) {
-    throw 'The ZIP and installer do not match the checksum manifest.'
-}
-$Provenance = Get-Content -LiteralPath (Join-Path $Directory $Names[3]) -Raw | ConvertFrom-Json
-if ($Provenance.version -cne $ReleaseVersion -or $Provenance.sourceCommit -cne $Commit -or
-    $Provenance.sourceDirty -isnot [bool] -or $Provenance.sourceDirty -or $Provenance.ctest -cne 'passed') {
-    throw 'Package provenance does not identify the clean, tested release commit.'
-}
+$Names = @($Hashes.Keys)
 
 function Get-VerifiedReleaseAssets($ReleaseId, [switch]$PublishedFromAnotherCommit) {
     $Assets = @(Invoke-Gh @('api', '--paginate', "$Api/releases/$ReleaseId/assets?per_page=100", '--jq', '.[]') |

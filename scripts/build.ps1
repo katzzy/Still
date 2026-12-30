@@ -1,4 +1,5 @@
 param(
+    [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
     [switch]$Package,
     [switch]$SkipTests,
     [switch]$WarningsAsErrors,
@@ -59,14 +60,26 @@ function Get-VerifiedArchive([string]$Url, [string]$Path, [string]$Sha256) {
     }
 }
 
-if (!$GhosttyManifest) { $GhosttyManifest = Join-Path $Project 'ghostty-dependency.json' }
-if (!$ConptyManifest) { $ConptyManifest = Join-Path $Project 'conpty-dependency.json' }
+$Architecture = $Architecture.ToLowerInvariant()
+$PinSuffix = ''
+$GhosttyArch = 'x86_64'
+$Platform = 'x64'
+$Tools = 'x86.x64'
+if ($Architecture -eq 'arm64') {
+    $PinSuffix = '-arm64'
+    $GhosttyArch = 'aarch64'
+    $Platform = 'ARM64'
+    $Tools = 'ARM64'
+    if (!$BuildDirectory) { $BuildDirectory = Join-Path $Project 'build\arm64' }
+}
+if (!$GhosttyManifest) { $GhosttyManifest = Join-Path $Project "ghostty-dependency$PinSuffix.json" }
+if (!$ConptyManifest) { $ConptyManifest = Join-Path $Project "conpty-dependency$PinSuffix.json" }
 $GhosttyManifest = (Resolve-Path -LiteralPath $GhosttyManifest).Path
 $ConptyManifest = (Resolve-Path -LiteralPath $ConptyManifest).Path
 $Ghostty = Read-DependencyPin $GhosttyManifest
 $Conpty = Read-DependencyPin $ConptyManifest -OpenConsole
 $GhosttyVersion = $Ghostty.version
-$Asset = "ghostty-vt-$GhosttyVersion-x86_64-windows-gnu"
+$Asset = "ghostty-vt-$GhosttyVersion-$GhosttyArch-windows-gnu"
 $AssetHash = $Ghostty.archiveSha256
 $Deps = if ($DependencyDirectory) { [IO.Path]::GetFullPath($DependencyDirectory) } else { Join-Path $Project '.builddeps' }
 $Archive = Join-Path $Deps "$Asset.zip"
@@ -111,7 +124,9 @@ if ($Package) {
         Assert-PackageDestination $Dist
         $Parent = [IO.Directory]::GetParent($Dist)
     } else {
-        $Parent = [IO.DirectoryInfo](Join-Path $Project 'dist')
+        $Root = Join-Path $Project 'dist'
+        if ($Architecture -eq 'arm64') { $Root = Join-Path $Root $Architecture }
+        $Parent = [IO.DirectoryInfo]$Root
     }
     $PublishStage = Join-Path $Parent.FullName ".still-package-$RunId"
     $Source = Get-PackageSource $PublishStage
@@ -124,12 +139,12 @@ $VsWhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer
 if (!(Test-Path -LiteralPath $VsWhere -PathType Leaf)) {
     throw 'Install Visual Studio or Visual Studio Build Tools with the Desktop development with C++ workload.'
 }
-$VsJson = & $VsWhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -format json
+$VsJson = & $VsWhere -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.$Tools -format json
 if ($LASTEXITCODE -ne 0) { throw "Visual Studio discovery failed ($LASTEXITCODE)." }
 $Installations = @($VsJson | Out-String | ConvertFrom-Json |
     Where-Object { ([version]$_.installationVersion).Major -ge 17 } |
     Sort-Object { [version]$_.installationVersion } -Descending)
-if (!$Installations.Count) { throw 'No Visual Studio 2022 or newer installation with MSVC x64 tools was found.' }
+if (!$Installations.Count) { throw "No Visual Studio 2022 or newer installation with MSVC $Architecture tools was found." }
 
 $Cache = Join-Path $Build 'CMakeCache.txt'
 $CachedGenerator = $CachedInstance = ''
@@ -178,8 +193,8 @@ $ConptyArchive = "$ConptyRoot.nupkg"
 $ConptyUrl = "https://api.nuget.org/v3-flatcontainer/$ConptyName/$ConptyVersion/$ConptyName.$ConptyVersion.nupkg"
 Get-VerifiedArchive $ConptyUrl $ConptyArchive $Conpty.archiveSha256
 $ConptyFiles = [ordered]@{
-    'runtimes/win-x64/native/conpty.dll' = $Conpty.dllSha256
-    'build/native/runtimes/x64/OpenConsole.exe' = $Conpty.hostSha256
+    "runtimes/win-$Architecture/native/conpty.dll" = $Conpty.dllSha256
+    "build/native/runtimes/$Architecture/OpenConsole.exe" = $Conpty.hostSha256
 }
 $ConptyLock = [IO.File]::Open("$ConptyRoot.lock", 'OpenOrCreate', 'ReadWrite', 'None')
 try {
@@ -208,7 +223,7 @@ $WarningMode = if ($WarningsAsErrors) { 'ON' } else { 'OFF' }
 $AnalysisMode = if ($Analyze) { 'ON' } else { 'OFF' }
 $FuzzAsanMode = if ($FuzzAddressSanitizer) { 'ON' } else { 'OFF' }
 $Phase = [Diagnostics.Stopwatch]::StartNew()
-Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', 'x64',
+Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', $Platform,
     "-DCMAKE_GENERATOR_INSTANCE=$Instance",
     "-DGHOSTTY_METADATA=$GhosttyManifest", "-DCONPTY_METADATA=$ConptyManifest",
     "-DGHOSTTY_ARCHIVE=$Archive", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
@@ -275,13 +290,13 @@ function Sign-Binary([string]$Path) {
 }
 
 $NumericVersion = ($AppVersion -split '-', 2)[0]
-$BaseName = "Still-Terminal-$AppVersion-win-x64"
+$BaseName = "Still-Terminal-$AppVersion-win-$Architecture"
 [void][IO.Directory]::CreateDirectory($Parent.FullName)
 $Staging = Join-Path $Build "package-$RunId"
 $Bundle = Join-Path $PublishStage "$BaseName.zip"
 $Installer = Join-Path $PublishStage "$BaseName-setup.exe"
-$Checksums = Join-Path $PublishStage "SHA256SUMS-$AppVersion.txt"
-$ProvenancePath = Join-Path $PublishStage "PROVENANCE-$AppVersion.json"
+$Checksums = Join-Path $PublishStage "SHA256SUMS-$AppVersion-win-$Architecture.txt"
+$ProvenancePath = Join-Path $PublishStage "PROVENANCE-$AppVersion-win-$Architecture.json"
 try {
     New-Item -ItemType Directory -Path $Staging, $PublishStage | Out-Null
     Invoke-CMake @('--install', $Build, '--config', 'Release', '--prefix', $Staging)
@@ -294,11 +309,12 @@ try {
     $InstallerScript = Join-Path $Project 'installer\still.iss'
     $PayloadFiles = Join-Path $Build 'installer-files.iss'
     & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DStillNumericVersion=$NumericVersion" `
-        "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
+        "/DStillArch=$Architecture" "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
         "/DPortableSha256=$PortableDigest" "/O$PublishStage" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
     Sign-Binary $Installer
     $provenance = [ordered]@{
+        architecture = $Architecture
         version = $AppVersion
         sourceCommit = $Source.Commit
         sourceDirty = $Source.Dirty
