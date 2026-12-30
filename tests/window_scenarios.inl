@@ -584,6 +584,42 @@ bool testScrollRendering(Graphics& graphics) {
     return compare(0);
 }
 
+bool testScrollTracking(HWND control, UINT firstRow) {
+    RECT client{};
+    if (!GetClientRect(control, &client) || (GetWindowLongPtrW(control, GWL_STYLE) & WS_VSCROLL)) {
+        std::fputs("Still scrollbars must not expose a native track during scrolling.\n", stderr);
+        return false;
+    }
+    const int width = GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(control));
+    const auto point = [&](int y) { return MAKELPARAM(client.right + width / 2, y); };
+    const auto top = [&] { return SendMessageW(control, firstRow, 0, 0); };
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    const auto wheel = [&](int delta) { SendMessageW(control, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), 0); };
+    wheel(-WHEEL_DELTA / 2);
+    const bool partial = top() == 0;
+    wheel(-WHEEL_DELTA / 2);
+    const bool scrolled = lines ? top() > 0 : top() == 0;
+    wheel(WHEEL_DELTA);
+    if (!partial || !scrolled || top() != 0) {
+        std::fputs("Still scrollbars must accumulate partial wheel deltas and respect system settings.\n", stderr);
+        return false;
+    }
+    const auto capture = GetCapture();
+    SendMessageW(control, WM_LBUTTONDOWN, MK_LBUTTON, point(width + 2));
+    SendMessageW(control, WM_MOUSEMOVE, MK_LBUTTON, point(client.bottom));
+    const auto dragged = top();
+    SendMessageW(control, WM_LBUTTONUP, 0, point(client.bottom));
+    SendMessageW(control, WM_LBUTTONDOWN, MK_LBUTTON, point(width / 2));
+    SendMessageW(control, WM_LBUTTONUP, 0, point(width / 2));
+    if (dragged < 2 || top() != dragged - 1 || GetCapture() != capture) {
+        std::fprintf(stderr, "Scrollbar drag and up arrow reached rows %lld and %lld, capture restored=%d.\n",
+                     dragged, top(), GetCapture() == capture);
+        return false;
+    }
+    return true;
+}
+
 bool testShellMenuAppearance(HWND owner) {
     const Config config;
     PopupMenu popup(96, config, ShellChosen);
@@ -632,7 +668,12 @@ bool testShellMenuAppearance(HWND owner) {
     }
     if (bitmap) DeleteObject(bitmap);
     if (dc) DeleteDC(dc);
-    return matched;
+    if (!matched) return false;
+    for (int index = 0; index < 512; ++index) popup.append(label, index + 3);
+    if (!popup.show(owner, anchor, L"Long menu")) return false;
+    const bool tracked = testScrollTracking(popup.list, LB_GETTOPINDEX);
+    SendMessageW(popup.list, WM_KEYDOWN, VK_ESCAPE, 0);
+    return tracked && !popup.window;
 }
 
 bool testPasteReview(HWND owner) {
@@ -675,6 +716,8 @@ bool testPasteReview(HWND owner) {
             UINT lines = 3;
             SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
             scenario.scrolls = !lines || SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > firstLine;
+            SendMessageW(edit, EM_LINESCROLL, 0, -100);
+            scenario.scrolls &= testScrollTracking(edit, EM_GETFIRSTVISIBLELINE);
             SendMessageW(edit, EM_SETSEL, 0, 0);
             SendMessageW(edit, WM_CHAR, L'\r', 1);
             SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"echo 已编辑\r\n"));
@@ -1204,6 +1247,11 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         effectiveSettings &= testButtonBackground(customize);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(116, BN_CLICKED), reinterpret_cast<LPARAM>(customize));
         const auto role = GetDlgItem(dialog, 117);
+        COMBOBOXINFO info{sizeof(info)};
+        SendMessageW(role, CB_SHOWDROPDOWN, TRUE, 0);
+        effectiveSettings &= GetComboBoxInfo(role, &info) && testScrollTracking(info.hwndList, LB_GETTOPINDEX) &&
+                             SendMessageW(role, CB_GETDROPPEDSTATE, 0, 0) && SendMessageW(role, CB_GETCURSEL, 0, 0) == 0;
+        SendMessageW(role, CB_SHOWDROPDOWN, FALSE, 0);
         const auto overrideEdit = GetDlgItem(dialog, 205);
         effectiveSettings &= role && testSettingsEdit(overrideEdit) && SendMessageW(role, CB_GETCOUNT, 0, 0) ==
             std::size(ThemeColorFields) + std::size(AnsiColorNames);

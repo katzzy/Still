@@ -369,7 +369,7 @@ private:
         SendMessageW(child, WM_SETFONT, SendMessageW(window, WM_GETFONT, 0, 0), FALSE);
         if (edit) {
             trackChromeHover(child);
-            if (style & WS_VSCROLL) styleChromeScroll(child, palette);
+            if (style & ES_MULTILINE) styleChromeScroll(child, palette);
             SetWindowSubclass(child, editProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         } else if (_wcsicmp(klass, L"Static") == 0) {
             styleChromeLabel(child);
@@ -388,12 +388,12 @@ private:
 
     HWND selector(int id, int x = FieldLeft, int y = 0, int width = FieldWidth) {
         const auto child = control(L"ComboBox", L"", id,
-            WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
+            WS_TABSTOP | CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS,
             x, y, width, 132);
         trackChromeHover(child);
         SetWindowSubclass(child, selectorProcedure, 2, reinterpret_cast<DWORD_PTR>(this));
         COMBOBOXINFO info{sizeof(info)};
-        if (GetComboBoxInfo(child, &info)) styleChromeScroll(info.hwndList, palette, true);
+        if (GetComboBoxInfo(child, &info)) styleChromeScroll(info.hwndList, palette, ScrollControl::Dropdown);
         return child;
     }
 
@@ -427,7 +427,7 @@ private:
         if (message == WM_NCPAINT) {
             settings.drawEditFrame(edit);
             // Layer the themed scrollbar over the field fill.
-            if (GetWindowLongPtrW(edit, GWL_STYLE) & WS_VSCROLL)
+            if (GetWindowLongPtrW(edit, GWL_STYLE) & ES_MULTILINE)
                 return DefSubclassProc(edit, message, wparam, lparam);
             return 0;
         }
@@ -879,7 +879,7 @@ private:
                 }
             } else {
                 entry = control(L"Edit", value.c_str(), id, WS_TABSTOP | WS_BORDER |
-                    (multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN | WS_VSCROLL : ES_AUTOHSCROLL),
+                    (multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN : ES_AUTOHSCROLL),
                     FieldLeft, y, browse ? 129 : FieldWidth, multiline ? 25 : FieldHeight);
                 SendMessageW(entry, EM_SETLIMITTEXT, multiline ? 32768 : 8192, 0);
                 const auto cue = fieldCue(index);

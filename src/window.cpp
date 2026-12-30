@@ -364,15 +364,14 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
     window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_COMPOSITED, name, title, WS_POPUP | WS_CLIPCHILDREN,
                              anchor.x, anchor.y, widthPx, height, parent, nullptr, instance, this);
     if (!window) return false;
-    const DWORD style = WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT |
-                        (scroll ? WS_VSCROLL : 0);
+    const DWORD style = WS_CHILD | WS_VISIBLE | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT;
     list = CreateWindowExW(0, L"LISTBOX", title, style, inset, inset, widthPx - 2 * inset,
                            height - 2 * inset, window, nullptr, instance, nullptr);
     if (!list || !SetWindowSubclass(list, listProcedure, 1, reinterpret_cast<DWORD_PTR>(this))) {
         DestroyWindow(window);
         return false;
     }
-    if (scroll) styleChromeScroll(list, palette);
+    if (scroll) styleChromeScroll(list, palette, ScrollControl::Menu);
     SendMessageW(list, WM_SETFONT, reinterpret_cast<WPARAM>(regular), FALSE);
     SendMessageW(list, LB_SETITEMHEIGHT, 0, row);
     for (const auto& item : items) {
