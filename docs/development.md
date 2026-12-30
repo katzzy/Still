@@ -8,7 +8,7 @@
 
 | Tool | Requirement |
 | --- | --- |
-| Visual Studio or Visual Studio Build Tools | **Desktop development with C++**, x64 MSVC, and a Windows SDK |
+| Visual Studio or Visual Studio Build Tools | **Desktop development with C++**, MSVC tools for x64 or ARM64, and a Windows SDK |
 | CMake | 3.24 or newer with Visual Studio 2022, or 4.2 or newer with Visual Studio 2026 |
 | Git for Windows | Provides Git Bash for the integration test |
 
@@ -18,6 +18,8 @@ Run these commands in PowerShell from the repository root. The script verifies t
 .\scripts\build.ps1
 .\build\Release\Still.exe
 ```
+
+The default target is x64. On Windows 11 ARM64, use `.\scripts\build.ps1 -Architecture arm64` to build and test under `build\arm64`. Cross-compiling on x64 requires the MSVC ARM64 tools and `-SkipTests`. Package verification runs the application, so package on the target architecture.
 
 Use `-WarningsAsErrors` to match Windows CI's compiler warning checks. Use a fresh `-BuildDirectory` under `build\` when switching Visual Studio versions or replacing an incompatible CMake cache. Pass that directory to CTest and use its `Release\Still.exe` to launch the build.
 
@@ -69,7 +71,7 @@ Set `STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE` to an absolute local image path and `
 
 ### Run static analysis and fuzz testing
 
-Windows CI runs the configuration fuzz test on both runners. The Windows 2022 job also runs MSVC static analysis and builds the fuzz test with AddressSanitizer. To reproduce that job locally, install Visual Studio's **C++ AddressSanitizer** component and run the build from an x64 Visual Studio developer shell.
+Windows CI runs the configuration fuzz test on all three runners. The Windows 2022 job also runs MSVC static analysis and builds the fuzz test with AddressSanitizer. To reproduce that job locally, install Visual Studio's **C++ AddressSanitizer** component and run the build from an x64 Visual Studio developer shell.
 
 ```powershell
 .\scripts\build.ps1 -BuildDirectory build\analysis -WarningsAsErrors -Analyze -FuzzAddressSanitizer
@@ -87,7 +89,7 @@ Base each change on a new branch from the latest `main` and target `main` in the
 
 ## Package a release
 
-Install Inno Setup 6.3 or newer, or pass the path to `ISCC.exe` with `-InnoCompiler`. Build into a fresh output directory under `dist\`. Without `-OutputDirectory`, the script uses `dist\<version>`.
+Install Inno Setup 6.3 or newer, or pass the path to `ISCC.exe` with `-InnoCompiler`. Build into a fresh output directory under `dist\`. Without `-OutputDirectory`, the script uses `dist\<version>` for x64 and `dist\arm64\<version>` for ARM64. Each architecture ships its own ZIP, installer, checksum list and provenance file.
 
 ```powershell
 .\scripts\build.ps1 -Package -OutputDirectory dist\candidate
@@ -110,7 +112,7 @@ For signed packages, pass `-SigningThumbprint`, `-SignTool`, `-TimestampUrl`, an
 
 Update the numeric version or `STILL_VERSION_SUFFIX` in [CMakeLists.txt](../CMakeLists.txt) in the PR you want to ship, or open a version PR after the changes have merged. Use `-alpha.N`, `-beta.N`, or `-rc.N` for prereleases and an empty suffix for a stable release. Merge one version bump at a time and let its publish job finish before merging the next.
 
-On each push to `main`, Windows CI builds, tests, and verifies packages on Windows 2022 and Windows 2025. When the configured version is newer than the release tags on origin, Actions tags the verified commit as `v<version>` and publishes the Windows 2025 artifacts after both jobs pass. Stable releases wait for approval in **release-stable**. Approve from **Review deployments** in the workflow run.
+On each push to `main`, Windows CI builds, tests, and verifies packages on Windows 2022 and Windows 2025 for x64 and Windows 11 for ARM64. When the configured version is newer than the release tags on origin, Actions tags the verified commit as `v<version>` and publishes the Windows 2025 and Windows 11 ARM64 artifacts after all three jobs pass. Stable releases wait for approval in **release-stable**. Approve from **Review deployments** in the workflow run.
 
 For initial setup, create **release-stable** under **Settings → Environments**, restrict deployments to `main`, configure required reviewers, and set the environment variable `STILL_STABLE_RELEASE_ENABLED` to `true`. With a single eligible maintainer, leave **Prevent self-review** off so they can approve. [GitHub environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)
 
@@ -120,7 +122,7 @@ If CI fails before the release tag is created, the next push to `main` can publi
 
 Start with the checked-in [Ghostty VT pin](../ghostty-dependency.json) or [ConPTY pin](../conpty-dependency.json). Add the candidate's license and notice files under `licenses/<component>/<version>/` and update [the payload manifest](../installer/payload.txt) if its file list changes.
 
-On the branch containing those changes, run **Windows CI** manually and select `ghostty` or `conpty`. Supply the upstream version and verified archive and runtime DLL SHA-256 hashes. For ConPTY, also supply the `OpenConsole.exe` hash. The workflow builds and packages against the candidate and runs tests and the installer lifecycle check.
+On the branch containing those changes, run **Windows CI** manually and select `ghostty` or `conpty`. Supply the upstream version and verified hashes for both architectures. Ghostty uses separate archives. ConPTY shares one NuGet package and needs both OpenConsole.exe hashes. Maintain the [ARM64 Ghostty](../ghostty-dependency-arm64.json) and [ARM64 ConPTY](../conpty-dependency-arm64.json) pins alongside the x64 pins. The workflow builds and packages against the candidate and runs tests and the installer lifecycle check.
 
 For the same check locally, use [dependency-candidate.ps1](../scripts/dependency-candidate.ps1) to write a separate candidate manifest. Pass it to `build.ps1 -Package` using `-GhosttyManifest` or `-ConptyManifest` and use fresh build and package directories. Review the results before updating the checked-in pin.
 
@@ -172,7 +174,7 @@ Both scripts launch directly at the grid set by `-Size` (160 columns by 44 rows 
 
 ## Find the code
 
-Still is a native Windows x64 application written in C++20. Win32 handles windows and input, ConPTY connects the shells, and Ghostty VT maintains terminal state. The renderer uses Direct3D 11, Direct2D, and DirectWrite.
+Still is a native Windows x64 and ARM64 application written in C++20. Win32 handles windows and input, ConPTY connects the shells, and Ghostty VT maintains terminal state. The renderer uses Direct3D 11, Direct2D, and DirectWrite.
 
 | Area | Start here |
 | --- | --- |

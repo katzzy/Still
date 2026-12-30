@@ -10,12 +10,12 @@ Still Terminal 自身的代码主要由 AI 生成。
 
 ## 安装
 
-支持 **Windows 10 22H2 和 Windows 11（x64）**。在 [GitHub Releases](https://github.com/katzzy/Still/releases) 选择安装版或便携版。
+支持 **Windows 10 22H2（x64）和 Windows 11（x64、ARM64）**。在 [GitHub Releases](https://github.com/katzzy/Still/releases) 选择安装版或便携版。
 
 | 软件包 | 启动方式 |
 | --- | --- |
 | 安装版（`*-setup.exe`） | 运行安装程序，再从开始菜单打开 **Still Terminal**。安装时可选择将 **Open Still here** 加入资源管理器右键菜单。 |
-| 便携版（`*-win-x64.zip`） | 完整解压 ZIP，再运行解压目录中的 `Still.exe`。 |
+| 便携版（`*-win-x64.zip` 或 `*-win-arm64.zip`） | 完整解压 ZIP，再运行解压目录中的 `Still.exe`。 |
 
 内置默认 Shell 是 Windows PowerShell。点击 **+** 旁的箭头可以切换 Shell 或选择启动配置。使用 Git Bash 需要先安装 Git for Windows。如果菜单里没有 Git Bash，选择 **Add Git Bash…**，再指定它的 `bin\bash.exe`。
 
@@ -48,6 +48,8 @@ Still 使用 GPU 加速，硬件渲染不可用时切换到 WARP 软件渲染。
 .\scripts\build.ps1
 .\build\Release\Still.exe
 ```
+
+在 Windows 11 ARM64 上，安装 MSVC ARM64 工具后执行 `.\scripts\build.ps1 -Architecture arm64`，然后运行 `.\build\arm64\Release\Still.exe`。
 
 开发指南介绍构建环境、测试、打包和发布。提交问题时，请附上 Still 和 Windows 版本、涉及的 Shell 或应用，以及复现步骤。 [开发指南（英文）](https://github.com/katzzy/Still/blob/HEAD/docs/development.md) · [排查问题](docs/user-guide.zh-CN.md#排查问题)
 

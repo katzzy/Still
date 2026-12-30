@@ -98,14 +98,19 @@ struct TerminalTestAccess {
 namespace {
 constexpr std::wstring_view ProbeEnd = L"STILL-INPUT-PROBE-END";
 constexpr std::wstring_view PasteBegin = L"\x1b[200~";
-constexpr DWORD PowerShellStartupTimeout = 20000;
+constexpr DWORD PowerShellStartupTimeout = STILL_POWERSHELL_STARTUP_SECONDS * 1000;
 
 class SmokeDeadline {
+public:
+    explicit SmokeDeadline(int seconds) : timeout_(seconds) {}
+
+private:
+    std::chrono::seconds timeout_;
     std::mutex mutex_;
     std::condition_variable_any wake_;
     std::jthread worker_{[this](std::stop_token stop) {
         std::unique_lock lock(mutex_);
-        wake_.wait_for(lock, stop, std::chrono::seconds(STILL_SMOKE_WATCHDOG_SECONDS), [] { return false; });
+        wake_.wait_for(lock, stop, timeout_, [] { return false; });
         if (stop.stop_requested()) return;
         std::fputs("Still smoke watchdog expired. See the last checkpoint above.\n", stderr);
         std::fflush(stderr);
@@ -142,6 +147,24 @@ std::wstring screen(Terminal& term) {
     return text;
 }
 
+template <typename Predicate>
+void waitForShellPrompt(Terminal& term, Shell shell, Predicate ready, const char* reason) {
+    const auto start = GetTickCount64();
+    const bool powerShell = shell == Shell::PowerShell || shell == Shell::PowerShell7;
+    try {
+        waitUntil([&] { return term.finished() || ready(); }, reason, powerShell ? PowerShellStartupTimeout : 6000);
+    } catch (...) {
+        std::cerr << narrow(shellName(shell)) << " after " << GetTickCount64() - start << " ms: "
+                  << (term.finished() ? "finished" : "pending") << ", status: " << narrow(term.status())
+                  << ", semantic prompt: " << TerminalTestAccess::atPrompt(term)
+                  << ", cursor: " << static_cast<int>(term.frame().cursor.visual_style)
+                  << '\n' << narrow(screen(term)) << std::endl;
+        throw;
+    }
+    if (term.finished()) std::cerr << narrow(term.status()) << '\n';
+    else std::cerr << narrow(shellName(shell)) << " prompt ready after " << GetTickCount64() - start << " ms\n";
+}
+
 void key(Terminal& term, GhosttyKey key, GhosttyMods mods = 0) {
     term.key(key, mods, GHOSTTY_KEY_ACTION_PRESS);
 }
@@ -172,10 +195,8 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
     const auto atPrompt = [&] {
         return TerminalTestAccess::atPrompt(term) && term.frame().cursor.visual_style == style;
     };
-    waitUntil([&] { return term.finished() || atPrompt(); },
-              "The interactive shell publishes a semantic prompt and respects the prompt cursor setting",
-              shell == Shell::Bash ? 6000 : PowerShellStartupTimeout);
-    if (term.finished()) std::cerr << narrow(term.status()) << '\n';
+    waitForShellPrompt(term, shell, atPrompt,
+                       "The interactive shell publishes a semantic prompt and respects the prompt cursor setting");
     require(!term.finished(), "The interactive shell stays running after startup");
     require(!term.needsCloseConfirmation(ConfirmCloseSurface::Running) &&
              term.needsCloseConfirmation(ConfirmCloseSurface::Always),
@@ -1975,16 +1996,9 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         std::cerr << "Starting native shell: " << narrow(shellName(shell)) << std::endl;
         native.start();
         const auto directoryTail = L"100% " + std::to_wstring(GetCurrentProcessId());
-        try {
-            // Cold PowerShell startup can load profile code and modules before printing its first prompt.
-            waitUntil([&] { return native.finished() || screen(native).find(directoryTail) != std::wstring::npos; },
-                      "Native shell prompt appears in the starting directory",
-                      shell == Shell::Cmd ? 6000 : PowerShellStartupTimeout);
-            require(!native.finished(), "Native shell stays running after startup");
-        } catch (...) {
-            std::cerr << narrow(native.status()) << '\n' << narrow(screen(native)) << std::endl;
-            throw;
-        }
+        waitForShellPrompt(native, shell, [&] { return screen(native).find(directoryTail) != std::wstring::npos; },
+                           "Native shell prompt appears in the starting directory");
+        require(!native.finished(), "Native shell stays running after startup");
         if (shell == Shell::Cmd) command(native, L"echo STILL_CMD_^OK %KITTY_WINDOW_ID%");
         else if (shell == Shell::PowerShell7)
             command(native, L"'STILL_PWSH_' + $PSVersionTable.PSVersion.Major + ' ' + $env:KITTY_WINDOW_ID");
@@ -2664,7 +2678,9 @@ int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--input-probe") return runInputProbe();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--kitty-paste-probe") return runKittyPasteProbe();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--graphics-probe") return runGraphicsProbe();
-    SmokeDeadline deadline;
+    const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
+    SmokeDeadline deadline(argc == 1 ? STILL_NATIVE_WATCHDOG_SECONDS :
+        testMode == L"--shell-integration" ? STILL_SHELL_WATCHDOG_SECONDS : STILL_SMOKE_WATCHDOG_SECONDS);
     auto scratch = std::filesystem::current_path() / (L"smoke 空格 & 100% " + std::to_wstring(GetCurrentProcessId()));
     const auto invalidImage = scratch / L"invalid-bash.exe";
     const auto shellRc = scratch / L"smoke.bashrc";
@@ -2679,7 +2695,6 @@ int wmain(int argc, wchar_t** argv) {
             testInstallerContract(argv[2]);
             return 0;
         }
-        const auto testMode = argc == 2 ? std::wstring_view(argv[1]) : std::wstring_view{};
         if (testMode == L"--components") {
             testInputQueueLeases();
             testStartingDirectories();
@@ -2838,9 +2853,9 @@ int wmain(int argc, wchar_t** argv) {
                 config.shellIntegration = false;
                 Terminal plain(window, 28, config, integrationDir.wstring(), Shell::PowerShell);
                 plain.start();
-                waitUntil([&] { return plain.finished() || screen(plain).find(L"PS ") != std::wstring::npos; },
-                          "PowerShell prompts normally with automatic integration disabled", PowerShellStartupTimeout);
-                if (plain.finished()) std::cerr << narrow(plain.status()) << '\n';
+                waitForShellPrompt(plain, Shell::PowerShell,
+                                   [&] { return screen(plain).find(L"PS ") != std::wstring::npos; },
+                                   "PowerShell prompts normally with automatic integration disabled");
                 require(!plain.finished(), "PowerShell stays running with automatic integration disabled");
                 require(!TerminalTestAccess::atPrompt(plain) && plain.frame().cursor.visual_style == GHOSTTY_CURSOR_STYLE_BLOCK,
                         "Disabling shell integration leaves the default block cursor and omits semantic markers");
