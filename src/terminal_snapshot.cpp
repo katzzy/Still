@@ -139,6 +139,12 @@ std::optional<Terminal::SnapshotBuffer> Terminal::encodeSnapshot() {
                     !core_.graphics().atSnapshotBoundary() ||
                     !still::graphics_protocol::data<bool>(core_.vt(), GHOSTTY_TERMINAL_DATA_VT_GROUND))
                     return std::nullopt;
+#ifdef STILL_SMOKE_TESTS
+                // Hold the real VT lock until the test has requested both published frames.
+                if (resumeSnapshotForTest_.valid() &&
+                    resumeSnapshotForTest_.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+                    return std::nullopt;
+#endif
                 if (SnapshotCodec::encode(core_.vt(), core_.graphics(), output)) return std::move(output.buffer);
             }
             if (!output.interrupted()) return std::nullopt;
