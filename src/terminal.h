@@ -15,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -203,6 +204,7 @@ private:
     bool bellEnabled_ = true;
     ClipboardProtocol clipboard_;
 #ifdef STILL_SMOKE_TESTS
+    std::shared_future<void> resumeSnapshotForTest_;
     std::string* outputFixture_ = nullptr;
 #endif
 #ifdef STILL_WINDOW_TESTS

@@ -42,6 +42,7 @@ ctest --test-dir build -C Release -R window-regressions --output-on-failure
 | Clipboard and window interaction | `clipboard-paste`, `window-regressions` |
 | Native Codex CLI interaction | `codex-interaction` |
 | Terminal graphics and window composition | `graphics-transport`, `graphics-window`, `inline-pdf`, `inline-video`, `slow-image-jobs` |
+| Snapshot encoding, restore and memory budgets | `snapshots` |
 | Runtime loading and session shutdown | `ghostty-loading`, `shutdown-deadline` |
 
 Set `STILL_TEST_BASH` to the full path of Git for Windows' `bin\bash.exe` to select a specific installation. Set `STILL_TEST_INLINE_VIDEO` to a local video file to include Media Foundation playback in `inline-video`. Without a fixture, CTest reports this case as skipped. PDF decoding and slow image jobs have independent timeouts.

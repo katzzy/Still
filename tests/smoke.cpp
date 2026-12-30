@@ -15,6 +15,7 @@
 #include <charconv>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -34,6 +35,9 @@ struct TerminalTestAccess {
         return rows;
     }
     static size_t extraScrollback(const Terminal& terminal) { return terminal.core_.reservedScrollback(); }
+    static void pauseSnapshot(Terminal& terminal, std::shared_future<void> resume) {
+        terminal.resumeSnapshotForTest_ = std::move(resume);
+    }
     static auto reserveSnapshotMemory(size_t length) {
         SnapshotCodec::SnapshotMemory memory;
         if (!memory.reserve(length)) throw std::runtime_error("Could not reserve the snapshot budget fixture");
@@ -1013,14 +1017,25 @@ void testConcurrentSnapshotEncoding(HWND window, Config config) {
         auto snapshot = session.encodeSnapshot();
         return snapshot ? std::make_unique<Terminal::SnapshotBuffer>(std::move(*snapshot)) : nullptr;
     };
+    // A short encode can finish between scheduler ticks, especially on a single CPU.
+    std::promise<void> resume;
+    const auto gate = resume.get_future().share();
+    TerminalTestAccess::pauseSnapshot(first, gate);
+    TerminalTestAccess::pauseSnapshot(second, gate);
     auto firstJob = std::async(std::launch::async, encode, std::ref(first));
     auto secondJob = std::async(std::launch::async, encode, std::ref(second));
     constexpr auto noWait = std::chrono::seconds(0);
-    std::chrono::steady_clock::duration longest{};
-    bool paintedDuringEncode = false;
+    waitUntil([&] { return first.encodingSnapshot() && second.encodingSnapshot(); },
+              "Both snapshot encoders hold their VT locks");
+    const auto started = std::chrono::steady_clock::now();
+    const auto& firstFrame = first.frame();
+    const auto& secondFrame = second.frame();
+    auto longest = std::chrono::steady_clock::now() - started;
+    resume.set_value();
+    require(!firstFrame.images().empty() && !secondFrame.images().empty(),
+            "Both terminals return their published images while the encoders hold their VT locks");
     while (firstJob.wait_for(noWait) != std::future_status::ready ||
            secondJob.wait_for(noWait) != std::future_status::ready) {
-        paintedDuringEncode |= first.encodingSnapshot() || second.encodingSnapshot();
         const auto start = std::chrono::steady_clock::now();
         first.frame();
         second.frame();
@@ -1031,13 +1046,13 @@ void testConcurrentSnapshotEncoding(HWND window, Config config) {
     auto one = firstJob.get(), two = secondJob.get();
     require(one && two && one->bytes.size() > 8 * 1024 * 1024 && two->bytes.size() > 8 * 1024 * 1024,
             "Two large snapshots encode concurrently");
-    require(paintedDuringEncode && longest < std::chrono::milliseconds(150),
-            "Both terminals return frames during concurrent snapshot encoding");
     peak = std::max(peak, privateBytes());
     std::cout << "Concurrent snapshots: " << one->bytes.size() << " + " << two->bytes.size()
               << " bytes, peak private bytes increase " << peak - baseline
               << ", longest frame pair "
               << std::chrono::duration<double, std::milli>(longest).count() << " ms.\n";
+    require(longest < std::chrono::milliseconds(150),
+            "A frame pair takes less than 150 ms during concurrent snapshot encoding");
     const auto capacity = one->bytes.capacity() + two->bytes.capacity();
     auto reservation = TerminalTestAccess::reserveSnapshotMemory(Terminal::SnapshotProcessLimit - capacity);
     require(!Terminal::allocateSnapshotBuffer(1), "Both save buffers count against the process snapshot budget");
@@ -2774,6 +2789,14 @@ int wmain(int argc, wchar_t** argv) {
             DestroyWindow(window);
             return skip ? 77 : 0;
         }
+        if (testMode == L"--snapshots") {
+            testTerminalSnapshot(window, config);
+            testFragmentedSnapshot(window, config);
+            testConcurrentSnapshotEncoding(window, config);
+            std::filesystem::remove_all(scratch);
+            DestroyWindow(window);
+            return 0;
+        }
         if (testMode == L"--graphics-transport") {
             testKittyGraphics(window, config);
             testKittyExtensions(window, config, scratch);
@@ -2842,9 +2865,6 @@ int wmain(int argc, wchar_t** argv) {
         testTerminalReports(window, config);
         testProgramStatus(window, config);
         testScrollbackLineLimit(window, config);
-        testTerminalSnapshot(window, config);
-        testFragmentedSnapshot(window, config);
-        testConcurrentSnapshotEncoding(window, config);
         testGraphicsOutputChunking(window, config);
         testInputProbes(window, config, scratch);
         testKittyPasteTransport(window, config, scratch);
