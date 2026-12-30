@@ -110,13 +110,31 @@ For signed packages, pass `-SigningThumbprint`, `-SignTool`, `-TimestampUrl`, an
 
 ## Publish a release
 
-Update the numeric version or `STILL_VERSION_SUFFIX` in [CMakeLists.txt](../CMakeLists.txt) in the PR you want to ship, or open a version PR after the changes have merged. Use `-alpha.N`, `-beta.N`, or `-rc.N` for prereleases and an empty suffix for a stable release. Merge one version bump at a time and let its publish job finish before merging the next.
+### Prepare and sign a tag
 
-On each push to `main`, Windows CI builds, tests, and verifies packages on Windows 2022 and Windows 2025 for x64 and Windows 11 for ARM64. When the configured version is newer than the release tags on origin, Actions tags the verified commit as `v<version>` and publishes the Windows 2025 and Windows 11 ARM64 artifacts after all three jobs pass. Stable releases wait for approval in **release-stable**. Approve from **Review deployments** in the workflow run.
+Merge the desired `CMakeLists.txt` version into `main` and check Windows CI. Use `-alpha.N`, `-beta.N` or `-rc.N` for prereleases and an empty `STILL_VERSION_SUFFIX` for stable releases. Branch pushes and version changes alone never publish a release.
 
-For initial setup, create **release-stable** under **Settings → Environments**, restrict deployments to `main`, configure required reviewers, and set the environment variable `STILL_STABLE_RELEASE_ENABLED` to `true`. With a single eligible maintainer, leave **Prevent self-review** off so they can approve. [GitHub environment protection rules](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers)
+From a trusted checkout with SignRelay configured as Git's OpenPGP signer, supply the exact version on `origin/main`. For example, to release 0.1.0-alpha.6, run
 
-If CI fails before the release tag is created, the next push to `main` can publish the same version after its own Windows checks pass. If publication fails after creating the tag, use **Re-run failed jobs** on the original workflow run to resume publication for the tagged commit. Use a higher version when shipping a source fix for an already tagged version. Preserve public tags and release attachments.
+```powershell
+.\scripts\tag-release.ps1 -Version 0.1.0-alpha.6
+```
+
+The script refreshes `origin/main`, checks the version and remote tags, signs `v<version>` with the annotation `Release v<version>`, verifies the signature and pushes only that object. After a network failure, the same command can reuse a matching verified local tag.
+
+### Configure GitHub before the first release
+
+1. Protect `main` and restrict creation of `v*` tags to release maintainers using repository rulesets. Block updates and deletions. A tag selects the workflow code that runs, so restrict who can create tags even with signature checks enabled.
+2. Allow `v*` **tags** in `release-preview` and `release-stable`. Replace any branch-only deployment restriction. Configure [required reviewers](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#required-reviewers) for `release-stable` and set its environment variable `STILL_STABLE_RELEASE_ENABLED` to `true`. With a single eligible maintainer, allow self-review. Approve stable deployments from **Review deployments**. The variable alone does not enforce review.
+3. CI imports [the public key](../scripts/release-key.asc) and checks the exact signing fingerprint in [release-common.ps1](../scripts/release-common.ps1). To rotate keys, verify the new fingerprint independently, update both files through review and merge before signing new tags. Keep private keys off CI.
+
+### Verify and recover
+
+A `v*` tag push starts signature, name, version, release order and `main` ancestry checks. Windows 2022 and 2025 test x64, and Windows 11 tests ARM64. After all three pass, CI checks the same signed tag object again and publishes the verified Windows 2025 and ARM64 packages. Keep PR titles and descriptions in English for generated release notes.
+
+Wait for publication before pushing a newer version. Use **Re-run failed jobs** on the original run to resume an incomplete draft. A changed tag or conflicting attachment stops publication. Use a higher version for source fixes and preserve public tags and attachments.
+
+Run `pwsh -NoProfile -File tests/release.ps1` with Git and GnuPG to test against a disposable local remote under `build/`.
 
 ## Validate a dependency update
 
