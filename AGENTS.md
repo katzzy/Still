@@ -50,23 +50,33 @@ For every visible UI change, capture a screenshot of the running local build and
 
 ## Releases
 
-### Versioning and commands
+### Release commands
 
-Check `CMakeLists.txt` and current origin tags first. Keep the existing version for ordinary changes. Compare numeric versions first, then Alpha, Beta, RC and stable in ascending order.
+Treat these commands as explicit release requests. Accept equivalent natural-language instructions in any language.
 
-| User command | Action |
+| Command | Action |
 | --- | --- |
-| `A发布命令` | Select the next Alpha. |
-| `B发布命令` | Select the next Beta. |
-| `RC发布命令` | Select the next RC. |
-| `正式发布` | Clear `STILL_VERSION_SUFFIX`. Increment the patch if that stable tag exists. |
-| `发布当前版本` | Sign and push the current `origin/main` version without a bump. |
+| `release alpha` | Prepare the next Alpha release. |
+| `release beta` | Prepare the next Beta release. |
+| `release rc` | Prepare the next release candidate. |
+| `release stable` | Prepare a stable release. |
+| `release current` | Sign and push the current version on `origin/main` without changing it. |
 
-For prereleases, keep the numeric version and increment the highest sequence for that channel across the configuration and remote tags. Start at 1 when entering a new channel. If a later channel or stable tag already exists for that number, increment the patch and start at 1.
+### Version selection
+
+- Read `CMakeLists.txt` and fetch the latest tags from `origin` before selecting a version. Keep the existing version for ordinary development.
+- Compare numeric versions first. For the same numeric version, order channels from earliest to latest as Alpha, Beta, RC and Stable.
+- For a prerelease, increment the highest sequence number in the configuration and remote tags for the requested channel and numeric version. Start at 1 if that channel has no sequence yet.
+- If a later channel already exists for that numeric version, increment the patch version and start the requested prerelease channel at 1.
+- For a stable release, clear `STILL_VERSION_SUFFIX`. Increment the patch version if the stable tag already exists.
+- Never reuse a published version or downgrade a release.
 
 ### Signing and publication
 
-- Create a release tag only on an explicit release command. If the target version requires changes, update `CMakeLists.txt`, verify, commit and push the work branch. Wait for an explicit PR request. After merge, use the current-version command to release.
+- Create a release tag only on an explicit release command. If the target version requires changes, update `CMakeLists.txt`, verify, commit and push the work branch. Wait for an explicit PR request. After merge, use `release current` to publish.
 - For a requested version already on `origin/main`, run `.\scripts\tag-release.ps1 -Version <version>` without the `v` prefix. SignRelay signs the annotated tag locally. Verify before pushing that tag alone.
 - Only a signed `v*` tag push can publish. Windows CI validates all three Windows runners and publishes verified x64 and ARM64 packages. Stable releases use `release-stable`. See the [developer guide](docs/development.md#publish-a-release) for setup and key rotation.
+
+### Release recovery
+
 - When asked to retry publication, use **Re-run failed jobs** on the original run. Ship source fixes under a higher version. Preserve published tags and assets.
