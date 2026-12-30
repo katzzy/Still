@@ -2553,9 +2553,11 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
         return false;
     }, "ConPTY and VT agree on the grid size");
 
+    // No input is sent during resizing. Pace frames with Bash's timed read so that
+    // starting 65 external sleep processes doesn't consume the completion deadline.
     command(term, L"printf '\\033[?1049h'; for ((i=0; i<65; i++)); do "
                   L"printf '\\033[H\\033[2J%04d %s%s\\r\\n' \"$i\" 'RESIZE_' 'STREAM'; "
-                  L"printf '正在输出 中文 🔒 | %.0s' {1..20}; sleep .04; done; "
+                  L"printf '正在输出 中文 🔒 | %.0s' {1..20}; read -r -t .04 || :; done; "
                   L"printf '\\033[?1049lRESIZE_%s\\n' 'DONE'");
     waitUntil([&] { return screen(term).find(L"RESIZE_STREAM") != std::wstring::npos; },
               "Fullscreen Unicode output is active");
@@ -2570,8 +2572,14 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
         require(!term.finished(), "The private ConPTY host stays connected during fullscreen redraws");
         Sleep(30);
     }
-    waitUntil([&] { return screen(term).find(L"RESIZE_DONE") != std::wstring::npos; },
-              "Fullscreen output exits and restores the shell after repeated resizing");
+    try {
+        waitUntil([&] { return screen(term).find(L"RESIZE_DONE") != std::wstring::npos; },
+                  "Fullscreen output exits and restores the shell after repeated resizing");
+    } catch (...) {
+        std::cerr << "Last resize screen (first row contains the frame number), status: "
+                  << narrow(term.status()) << '\n' << narrow(screen(term)) << std::endl;
+        throw;
+    }
 
     command(term, L"printf '\\033[?25l\\033[5m%s%s\\033[0m\\n' 'TEXT_' 'BLINK'; sleep 1; printf '\\033[?25h'");
     waitUntil([&] {
