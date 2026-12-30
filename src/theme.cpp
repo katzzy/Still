@@ -106,6 +106,8 @@ ChromePalette::ChromePalette(const ThemeColors& theme, bool contrast)
       selected(blend(window, theme.accent, 16)), pressed(blend(window, theme.accent, 24)),
       ink(theme.chromeForeground), muted(theme.chromeMuted), disabled(blend(window, ink, 46)),
       selectedInk(ink), edge(theme.border), focus(theme.accent), highContrast(contrast) {
+    editSelection = theme.selectionBackground;
+    editSelectionInk = theme.selectionForeground;
     divider = theme.divider;
     activePane = theme.activePane;
     progressTrack = blend(window, ink, 21);
@@ -128,6 +130,8 @@ ChromePalette::ChromePalette(const ThemeColors& theme, bool contrast)
     hover = selected = pressed = focus = systemRgb(COLOR_HIGHLIGHT);
     ink = muted = edge = systemRgb(COLOR_WINDOWTEXT);
     selectedInk = systemRgb(COLOR_HIGHLIGHTTEXT);
+    editSelection = selected;
+    editSelectionInk = selectedInk;
     disabled = systemRgb(COLOR_GRAYTEXT);
     progressTrack = divider = scroll = ink;
     tabGlyph = selectedInk;

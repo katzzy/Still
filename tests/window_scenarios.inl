@@ -584,6 +584,50 @@ bool testScrollRendering(Graphics& graphics) {
     return compare(0);
 }
 
+bool testScrollTracking(HWND control, UINT firstRow) {
+    RECT client{};
+    if (!GetClientRect(control, &client) || (GetWindowLongPtrW(control, GWL_STYLE) & WS_VSCROLL)) {
+        std::fputs("Still scrollbars must not expose a native track during scrolling.\n", stderr);
+        return false;
+    }
+    const int width = GetSystemMetricsForDpi(SM_CXVSCROLL, GetDpiForWindow(control));
+    const auto point = [&](int y) { return MAKELPARAM(client.right + width / 2, y); };
+    const auto top = [&] { return SendMessageW(control, firstRow, 0, 0); };
+    UINT lines = 3;
+    SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+    // A dropdown may open scrolled to its selection. Start the wheel and drag
+    // checks at a known row, with the pointer coordinates inside the control.
+    if (firstRow == LB_GETTOPINDEX) SendMessageW(control, LB_SETTOPINDEX, 0, 0);
+    POINT cursor{client.right / 2, client.bottom / 2};
+    ClientToScreen(control, &cursor);
+    const auto wheel = [&](int delta) {
+        SendMessageW(control, WM_MOUSEWHEEL, MAKEWPARAM(0, delta), MAKELPARAM(cursor.x, cursor.y));
+        return top();
+    };
+    const auto initial = top();
+    const auto partial = wheel(-WHEEL_DELTA / 2);
+    const auto scrolled = wheel(-WHEEL_DELTA / 2);
+    const auto restored = wheel(WHEEL_DELTA);
+    if (initial != 0 || partial != 0 || (lines ? scrolled <= 0 : scrolled != 0) || restored != 0) {
+        std::fprintf(stderr, "Wheel tracking: rows %lld -> %lld -> %lld -> %lld, lines=%u, client=%ldx%ld, dpi=%u.\n",
+                     initial, partial, scrolled, restored, lines, client.right, client.bottom, GetDpiForWindow(control));
+        return false;
+    }
+    const auto capture = GetCapture();
+    SendMessageW(control, WM_LBUTTONDOWN, MK_LBUTTON, point(width + 2));
+    SendMessageW(control, WM_MOUSEMOVE, MK_LBUTTON, point(client.bottom));
+    const auto dragged = top();
+    SendMessageW(control, WM_LBUTTONUP, 0, point(client.bottom));
+    SendMessageW(control, WM_LBUTTONDOWN, MK_LBUTTON, point(width / 2));
+    SendMessageW(control, WM_LBUTTONUP, 0, point(width / 2));
+    if (dragged < 2 || top() != dragged - 1 || GetCapture() != capture) {
+        std::fprintf(stderr, "Scrollbar drag and up arrow reached rows %lld and %lld, capture restored=%d.\n",
+                     dragged, top(), GetCapture() == capture);
+        return false;
+    }
+    return true;
+}
+
 bool testShellMenuAppearance(HWND owner) {
     const Config config;
     PopupMenu popup(96, config, ShellChosen);
@@ -632,7 +676,12 @@ bool testShellMenuAppearance(HWND owner) {
     }
     if (bitmap) DeleteObject(bitmap);
     if (dc) DeleteDC(dc);
-    return matched;
+    if (!matched) return false;
+    for (int index = 0; index < 512; ++index) popup.append(label, index + 3);
+    if (!popup.show(owner, anchor, L"Long menu")) return false;
+    const bool tracked = testScrollTracking(popup.list, LB_GETTOPINDEX);
+    SendMessageW(popup.list, WM_KEYDOWN, VK_ESCAPE, 0);
+    return tracked && !popup.window;
 }
 
 bool testPasteReview(HWND owner) {
@@ -675,6 +724,8 @@ bool testPasteReview(HWND owner) {
             UINT lines = 3;
             SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
             scenario.scrolls = !lines || SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > firstLine;
+            SendMessageW(edit, EM_LINESCROLL, 0, -100);
+            scenario.scrolls &= testScrollTracking(edit, EM_GETFIRSTVISIBLELINE);
             SendMessageW(edit, EM_SETSEL, 0, 0);
             SendMessageW(edit, WM_CHAR, L'\r', 1);
             SendMessageW(edit, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"echo 已编辑\r\n"));
@@ -747,6 +798,33 @@ bool testDownloadCommit() {
            std::distance(std::filesystem::directory_iterator(directory), std::filesystem::directory_iterator{}) == 1;
 }
 
+bool testEditMenu(HWND editor, bool readOnly) {
+    SendMessageW(editor, EM_SETSEL, 0, 1);
+    SendMessageW(editor, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(editor), -1);
+    const auto list = GetFocus();
+    const auto root = GetAncestor(list, GA_ROOT);
+    wchar_t name[64]{};
+    GetClassNameW(root, name, static_cast<int>(std::size(name)));
+    if (std::wstring_view(name) != L"StillTerminal.PopupMenu") return false;
+    const auto* menu = reinterpret_cast<PopupMenu*>(GetWindowLongPtrW(root, 0));
+    const auto enabled = [&](WPARAM command) {
+        const auto row = std::ranges::find(menu->items, command, &PopupMenu::Item::command);
+        return row != menu->items.end() && row->enabled;
+    };
+    const bool actions = menu && menu->owner == editor && enabled(WM_COPY) &&
+                         enabled(WM_CUT) == !readOnly && enabled(WM_CLEAR) == !readOnly &&
+                         (!readOnly || (!enabled(WM_PASTE) && !enabled(WM_UNDO)));
+    SendMessageW(list, WM_KEYDOWN, VK_END, 0);
+    SendMessageW(list, WM_KEYDOWN, VK_RETURN, 0);
+    MSG choice{};
+    if (!PeekMessageW(&choice, editor, EditMenuChosen, EditMenuChosen, PM_REMOVE) || choice.wParam != EM_SETSEL)
+        return false;
+    DispatchMessageW(&choice);
+    DWORD start{}, end{};
+    SendMessageW(editor, EM_GETSEL, reinterpret_cast<WPARAM>(&start), reinterpret_cast<LPARAM>(&end));
+    return actions && GetFocus() == editor && start == 0 && end == static_cast<DWORD>(GetWindowTextLengthW(editor));
+}
+
 bool testClipboardReview(HWND owner, std::wstring_view title, const auto& review,
                          const std::wstring& screenshot = {}) {
     struct Scenario {
@@ -781,7 +859,7 @@ bool testClipboardReview(HWND owner, std::wstring_view title, const auto& review
         SendMessageW(edit, EM_SCROLLCARET, 0, 0);
         state.inspected = captured && title == state.title && displayed == state.text &&
                           (GetWindowLongPtrW(edit, GWL_STYLE) & ES_READONLY) &&
-                          SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0;
+                          SendMessageW(edit, EM_GETFIRSTVISIBLELINE, 0, 0) > 0 && testEditMenu(edit, true);
         SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
     });
     const bool denied = timer && !review(text);
@@ -801,7 +879,8 @@ bool testPasteEditor(HWND owner, const Config& config) {
         if (!editor) return;
         KillTimer(parent, id);
         auto& inspected = *static_cast<bool*>(GetPropW(parent, L"Still.Test.PasteEditor"));
-        inspected = GetFocus() == editor && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY);
+        inspected = GetFocus() == editor && !(GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY) &&
+                    testEditMenu(editor, false);
         const auto length = GetWindowTextLengthW(editor);
         SendMessageW(editor, EM_SETSEL, static_cast<WPARAM>(length), length);
         SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\nthird line"));
@@ -873,9 +952,10 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         const auto accept = GetDlgItem(dialog, IDC_REVIEW_ACCEPT);
         const auto cancel = GetDlgItem(dialog, IDCANCEL);
         const auto focused = scenario.hasAction ? cancel : accept;
-        wchar_t actualHeading[64]{}, note[256]{};
+        wchar_t actualHeading[64]{};
+        std::wstring note(scenario.message.size() + 2, L'\0');
         GetDlgItemTextW(dialog, IDC_REVIEW_HEADING, actualHeading, static_cast<int>(std::size(actualHeading)));
-        GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note, static_cast<int>(std::size(note)));
+        note.resize(GetDlgItemTextW(dialog, IDC_REVIEW_NOTE, note.data(), static_cast<int>(note.size())));
         scenario.valid = !IsWindowEnabled(owner) && GetFocus() == focused && testButtonBackground(accept) &&
             (IsWindowVisible(cancel) != FALSE) == scenario.hasAction &&
             (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
@@ -887,7 +967,7 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         }
         if (!scenario.valid)
             std::fprintf(stderr, "Notice '%ls' (%ls), owner disabled=%d, default button focused=%d\n",
-                         actualHeading, note, !IsWindowEnabled(owner), GetFocus() == focused);
+                         actualHeading, note.c_str(), !IsWindowEnabled(owner), GetFocus() == focused);
         MSG key{focused, WM_KEYDOWN, static_cast<WPARAM>(scenario.hasAction ? VK_ESCAPE : VK_RETURN), 1};
         if (!IsDialogMessageW(dialog, &key)) DispatchMessageW(&key);
         PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
@@ -1051,7 +1131,7 @@ bool testProgrammingLigatures(HWND hwnd) {
     return true;
 }
 
-bool testSettingsSelector(HWND selector, const Config& config) {
+bool testControlPixels(HWND selector, const auto& check) {
     RECT area{};
     if (!selector || !GetClientRect(selector, &area)) return false;
     const auto screen = GetDC(selector);
@@ -1063,13 +1143,20 @@ bool testSettingsSelector(HWND selector, const Config& config) {
     if (dc && bitmap) {
         const auto previous = SelectObject(dc, bitmap);
         SendMessageW(selector, WM_PRINTCLIENT, reinterpret_cast<WPARAM>(dc), PRF_CLIENT);
-        const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
-        const ChromePalette colors(config, highContrastEnabled());
-        themed = sample == winColor(colors.field) || sample == winColor(colors.hover);
+        themed = check(dc, area);
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);
     if (dc) DeleteDC(dc);
+    return themed;
+}
+
+bool testSettingsSelector(HWND selector, const Config& config) {
+    const bool themed = testControlPixels(selector, [&](HDC dc, RECT area) {
+        const auto sample = GetPixel(dc, area.right / 2, area.bottom / 2);
+        const ChromePalette colors(config, highContrastEnabled());
+        return sample == winColor(colors.field) || sample == winColor(colors.hover);
+    });
     return themed && (GetWindowLongPtrW(selector, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&
            SendMessageW(selector, CB_GETCOUNT, 0, 0) == 2 && SendMessageW(selector, CB_GETCURSEL, 0, 0) == 0;
 }
@@ -1201,9 +1288,23 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                             editFrame && testSettingsSelector(selector, *activeConfig()) &&
                             testSettingsPreview(dialog, *activeConfig());
         const auto customize = GetDlgItem(dialog, 116);
+        const auto fontField = GetDlgItem(dialog, 200);
+        effectiveSettings &= testEditMenu(fontField, false);
+        const ChromePalette colors(*activeConfig(), highContrastEnabled());
+        effectiveSettings &= testControlPixels(fontField, [&](HDC dc, RECT area) {
+            for (int x = 0; x < area.right; ++x)
+                if (GetPixel(dc, x, area.bottom / 2) == winColor(colors.editSelection)) return true;
+            std::fputs("Selected settings text should use the theme selection color.\n", stderr);
+            return false;
+        });
         effectiveSettings &= testButtonBackground(customize);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(116, BN_CLICKED), reinterpret_cast<LPARAM>(customize));
         const auto role = GetDlgItem(dialog, 117);
+        COMBOBOXINFO info{sizeof(info)};
+        SendMessageW(role, CB_SHOWDROPDOWN, TRUE, 0);
+        effectiveSettings &= GetComboBoxInfo(role, &info) && testScrollTracking(info.hwndList, LB_GETTOPINDEX) &&
+                             SendMessageW(role, CB_GETDROPPEDSTATE, 0, 0) && SendMessageW(role, CB_GETCURSEL, 0, 0) == 0;
+        SendMessageW(role, CB_SHOWDROPDOWN, FALSE, 0);
         const auto overrideEdit = GetDlgItem(dialog, 205);
         effectiveSettings &= role && testSettingsEdit(overrideEdit) && SendMessageW(role, CB_GETCOUNT, 0, 0) ==
             std::size(ThemeColorFields) + std::size(AnsiColorNames);
@@ -1229,6 +1330,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         effectiveSettings &= std::wstring_view(overrideText) == L"AbCdEf";
         selectRole(2);
         SetWindowTextW(overrideEdit, L"#876543");
+        if (!highContrastEnabled() && !testControlPixels(role, [&](HDC dc, RECT area) {
+            return GetPixel(dc, MulDiv(15, GetDpiForWindow(role), 96), area.bottom / 2) == winColor(0x876543);
+        })) {
+            std::fputs("The color selector must preview the current unsaved override.\n", stderr);
+            effectiveSettings = false;
+        }
         selectRole(0);
         selectRole(2);
         GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
@@ -1244,6 +1351,46 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
         if (!channelShown) std::fputs("Startup settings should show the selected update channel.\n", stderr);
         effectiveSettings &= channelShown;
+        SendMessageW(navigation, LB_SETCURSEL, 3, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
+        SetFocus(actions);
+        const auto selectAction = [&](int index) {
+            SendMessageW(actions, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(111, CBN_SELCHANGE), reinterpret_cast<LPARAM>(actions));
+        };
+        SetWindowTextW(binding, L"Alt+V");
+        selectAction(1);
+        const bool switched = actions && binding && GetFocus() == actions && GetWindowTextLengthW(binding) == 0;
+        selectAction(0);
+        wchar_t restored[32]{};
+        GetWindowTextW(binding, restored, static_cast<int>(std::size(restored)));
+        if (!switched || GetDlgItem(dialog, 111) != actions || GetDlgItem(dialog, 201) != binding ||
+            std::wstring_view(restored) != L"Alt+V") {
+            std::fputs("Changing shortcut actions must keep the selector, focus and pending binding.\n", stderr);
+            effectiveSettings = false;
+        }
+        SendMessageW(navigation, LB_SETCURSEL, 2, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        for (int i = 0; i < 2; ++i) SendMessageW(GetDlgItem(dialog, 108), BM_CLICK, 0, 0);
+        const auto profiles = GetDlgItem(dialog, 107), name = GetDlgItem(dialog, 200);
+        const auto chooseProfile = [&](int index) {
+            SendMessageW(profiles, CB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, CBN_SELCHANGE), reinterpret_cast<LPARAM>(profiles));
+        };
+        wchar_t originalName[64]{};
+        GetWindowTextW(name, originalName, static_cast<int>(std::size(originalName)));
+        SetWindowTextW(name, L"Invalid[");
+        chooseProfile(0);
+        const bool rejectedProfile = SendMessageW(profiles, CB_GETCURSEL, 0, 0) == 1 &&
+                                     GetWindowTextLengthW(GetDlgItem(dialog, 103)) > 0;
+        SetWindowTextW(name, originalName);
+        chooseProfile(0);
+        if (!rejectedProfile || GetDlgItem(dialog, 107) != profiles || GetDlgItem(dialog, 200) != name ||
+            SendMessageW(profiles, CB_GETCURSEL, 0, 0) != 0 || GetWindowTextLengthW(GetDlgItem(dialog, 103))) {
+            std::fputs("Profile switching must restore invalid selections and clear resolved errors.\n", stderr);
+            effectiveSettings = false;
+        }
         DestroyWindow(dialog);
     }
     if (!effectiveSettings)
@@ -2027,7 +2174,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto deadline = GetTickCount64() + 5000;
                 while (!window.files_.needsApproval() && GetTickCount64() < deadline) Sleep(1);
                 if (!require(window.files_.needsApproval(), "Existing snapshots require overwrite approval")) return false;
-                window.files_.approve(replace);
+                if (replace) window.files_.approve(true);
+                else if (!testNotice(hwnd, L"Save terminal snapshot", L"Replace the existing file?\r\n\r\n" + path,
+                                     true, [&] { window.advanceSave(); })) return false;
                 if (window.files_.writeForTest().wait_for(std::chrono::seconds(5)) != std::future_status::ready ||
                     window.finishWrite() != (replace ? S_OK : HRESULT_FROM_WIN32(ERROR_CANCELLED))) return false;
             }
@@ -2841,7 +2990,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 const auto brush = SendMessageW(hwnd, WM_CTLCOLOREDIT, reinterpret_cast<WPARAM>(dc),
                                                 reinterpret_cast<LPARAM>(window.searchBar_.input()));
                 const ChromePalette palette(window.config_, contrast);
-                const auto background = winColor(palette.field);
+                const auto background = winColor(palette.editor(true, false, GetFocus() == window.searchBar_.input()).fill);
                 const auto foreground = winColor(palette.ink);
                 matches &= brush == reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH)) &&
                            GetDCBrushColor(dc) == background && GetBkColor(dc) == background &&
@@ -2859,6 +3008,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      (GetWindowLongPtrW(window.searchBar_.closeButton(), GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW,
                      "Search uses an inset native editor and styled buttons")) return false;
         SendMessageW(window.searchBar_.input(), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(L"search query"));
+        if (!require(testEditMenu(window.searchBar_.input(), false),
+                     "Search uses the edit menu and restores focus after Select all")) return false;
         SendMessageW(window.searchBar_.next(), BM_CLICK, 0, 0);
         if (!require(!window.searchBar_.status().empty(), "Find displays a search result or progress")) return false;
         const MSG escapeSearch{window.searchBar_.input(), WM_KEYDOWN, VK_ESCAPE, 1};

@@ -191,12 +191,12 @@ int SearchBar::layout(RECT client, int top, UINT dpi) {
     const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
     const int y = top + gap, lineHeight = scale(18);
     searchField_ = sizeRect(inset, y, inputWidth, height);
-    MoveWindow(searchInput_, inset * 2, y + (height - lineHeight) / 2,
-               inputWidth - inset * 2, lineHeight, TRUE);
-    int x = searchField_.right + gap;
-    MoveWindow(searchNext_, x, y, scale(54), height, TRUE);
-    x += scale(54) + gap;
-    MoveWindow(searchClose_, x, y, scale(54), height, TRUE);
+    const int next = searchField_.right + gap, x = next + scale(54) + gap;
+    arrangeChildren({
+        {searchInput_, inset * 2, y + (height - lineHeight) / 2, inputWidth - inset * 2, lineHeight},
+        {searchNext_, next, y, scale(54), height},
+        {searchClose_, x, y, scale(54), height}
+    });
     searchResult_ = {x + scale(64), y, client.right - inset, y + height};
     return top + height + 2 * gap;
 }

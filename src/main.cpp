@@ -28,7 +28,7 @@ void showCommandLineMessage(const std::wstring& message, bool error) {
         return WriteFile(output, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr) != FALSE;
     };
     if (write() || (AttachConsole(ATTACH_PARENT_PROCESS) && write())) return;
-    MessageBoxW(nullptr, message.c_str(), L"Still Terminal", MB_OK | (error ? MB_ICONERROR : MB_ICONINFORMATION));
+    showNotice(nullptr, L"Still Terminal", message.c_str());
 }
 
 std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
@@ -51,6 +51,7 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
 }
 
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
+    instance = module;
     const std::wstring_view command(arguments);
     if (command.starts_with(ImageWorkerArgument)) return runImageWorker(command.substr(ImageWorkerArgument.size()));
     if (command == L"--installer-detect-shells") {
@@ -103,8 +104,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     if (benchmarkEnabled()) benchmarkEvent(L"entry");
     if (!checkVt()) {
         const auto report = L"Restore ghostty-vt.dll from the Still Terminal package.\r\n\r\n" + diagnosticSummary();
-        MessageBoxW(nullptr, report.c_str(),
-                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(nullptr, L"Still Terminal", report.c_str());
         return 1;
     }
     std::wstring configError;
@@ -117,8 +117,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     }
     if (!checkConpty()) {
         const auto report = L"Restore conpty.dll and OpenConsole.exe from the Still Terminal package.\r\n\r\n" + diagnosticSummary();
-        MessageBoxW(nullptr, report.c_str(),
-                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        showNotice(nullptr, L"Still Terminal", report.c_str());
         return 1;
     }
     struct WindowApartment {
@@ -136,7 +135,11 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
 #endif
 } catch (...) {
     diagnoseException(DiagnosticOperation::Startup);
-    MessageBoxW(nullptr, L"Still Terminal encountered an unexpected error during startup or message dispatch.",
-                L"Still Terminal", MB_OK | MB_ICONERROR);
+    constexpr auto message = L"Still Terminal encountered an unexpected error during startup or message dispatch.";
+    try {
+        showNotice(nullptr, L"Still Terminal", message);
+    } catch (...) {
+        OutputDebugStringW(message);
+    }
     return 1;
 }

@@ -96,12 +96,14 @@ private:
         const LONG top = footer + (client.bottom - footer - height) / 2;
         const auto close = std::max(inset, static_cast<int>(client.right) - button - inset);
         const int caption = chrome_.height();
-        MoveWindow(canvas_, 0, caption, client.right, std::max(0L, footer - caption), TRUE);
-        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_FIT), inset, top, button, height, TRUE);
-        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_ACTUAL), inset + button + gap, top, button, height, TRUE);
         const int status = 2 * (inset + button) + gap;
-        MoveWindow(GetDlgItem(dialog_, IDC_IMAGE_STATUS), status, top, std::max(0, close - status - inset), height, TRUE);
-        MoveWindow(GetDlgItem(dialog_, IDCANCEL), close, top, button, height, TRUE);
+        arrangeChildren({
+            {canvas_, 0, caption, client.right, std::max(0L, footer - caption)},
+            {GetDlgItem(dialog_, IDC_IMAGE_FIT), inset, top, button, height},
+            {GetDlgItem(dialog_, IDC_IMAGE_ACTUAL), inset + button + gap, top, button, height},
+            {GetDlgItem(dialog_, IDC_IMAGE_STATUS), status, top, std::max(0, close - status - inset), height},
+            {GetDlgItem(dialog_, IDCANCEL), close, top, button, height}
+        });
         InvalidateRect(dialog_, nullptr, TRUE);
         clampPan();
     }
@@ -140,7 +142,10 @@ private:
         } else {
             status = failed_ ? L"Image could not be opened." : L"Loading image…";
         }
-        SetDlgItemTextW(dialog_, IDC_IMAGE_STATUS, status.c_str());
+        if (status != status_) {
+            SetDlgItemTextW(dialog_, IDC_IMAGE_STATUS, status.c_str());
+            status_ = std::move(status);
+        }
         InvalidateRect(canvas_, nullptr, FALSE);
     }
 
@@ -184,7 +189,8 @@ private:
             }
             graphics_.resetDevice();
             graphicsReady_ = false;
-            SetDlgItemTextW(dialog_, IDC_IMAGE_STATUS, L"Image could not be displayed.");
+            status_ = L"Image could not be displayed.";
+            SetDlgItemTextW(dialog_, IDC_IMAGE_STATUS, status_.c_str());
         }
         SetDCBrushColor(dc, background_);
         FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
@@ -309,7 +315,7 @@ private:
     ChromePalette palette_;
     DialogChrome chrome_;
     ViewerImage image_;
-    std::wstring path_;
+    std::wstring path_, status_;
     std::future<ViewerImage> loading_;
     std::shared_ptr<std::atomic_bool> cancelled_ = std::make_shared<std::atomic_bool>(false);
     Graphics graphics_;

@@ -1,11 +1,32 @@
 #pragma once
 
 #include "theme.h"
+#include <initializer_list>
 #include <windows.h>
 
 namespace still {
 COLORREF winColor(uint32_t color);
 bool highContrastEnabled();
+struct ChildBounds {
+    HWND window;
+    int x, y, width, height;
+};
+void arrangeChildren(std::initializer_list<ChildBounds> children);
+// Reuse a top-down 32-bit surface during drag, scroll and selection tracking.
+class ChromeBuffer {
+public:
+    ChromeBuffer() = default;
+    ChromeBuffer(const ChromeBuffer&) = delete;
+    ChromeBuffer& operator=(const ChromeBuffer&) = delete;
+    ~ChromeBuffer();
+    HDC prepare(HDC target, int width, int height);
+    uint32_t* pixels() const { return pixels_; }
+private:
+    HDC dc_{};
+    HBITMAP bitmap_{};
+    uint32_t* pixels_{};
+    int width_ = 0, height_ = 0;
+};
 class DialogChrome {
 public:
     void attach(HWND dialog, const ThemeColors& theme, bool highContrast);
@@ -25,12 +46,17 @@ private:
 
 inline constexpr UINT ThemeChanged = WM_APP + 41;
 inline constexpr wchar_t ThemeListener[] = L"Still.ThemeListener";
+inline constexpr UINT EditMenuChosen = WM_APP + 42;
+void styleChromeEdit(HWND edit, const ChromePalette& palette);
 void styleChromeButton(HWND button);
 void trackChromeHover(HWND control);
 void styleChromeLabel(HWND label);
-void styleChromeScroll(HWND control, const ChromePalette& palette, bool frame = false);
+enum class ScrollControl { Edit, Menu, Dropdown };
+void styleChromeScroll(HWND control, const ChromePalette& palette, ScrollControl kind = ScrollControl::Edit);
 void setDialogIcon(HWND dialog);
-void setDialogCaptionColors(HWND dialog, bool dark, COLORREF paper, COLORREF ink);
+void styleWindowFrame(HWND window, const ChromePalette& palette);
+void paintWindowFrame(HWND window, const ChromePalette& palette);
+int frameHitTest(HWND window, POINT point);
 void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary);
 bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);

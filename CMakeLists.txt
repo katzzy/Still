@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 project(StillTerminal VERSION 0.1.0 LANGUAGES C CXX RC)
-set(STILL_VERSION_SUFFIX "-alpha.5")
+set(STILL_VERSION_SUFFIX "-alpha.6")
 set(STILL_RELEASE_VERSION "${PROJECT_VERSION}${STILL_VERSION_SUFFIX}")
 set(STILL_FILE_FLAGS 0)
 if(STILL_VERSION_SUFFIX)
@@ -160,7 +160,7 @@ function(add_still_window target)
   add_executable(${target} WIN32 src/main.cpp src/config_document.cpp src/graphics.cpp src/text_atlas.cpp
     src/accessibility.cpp src/accessibility_text.cpp src/window.cpp src/window_layout.cpp
     src/window_geometry.cpp src/window_input.cpp src/workspace.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
-    src/window_chrome.cpp
+    src/window_chrome.cpp src/window_edit.cpp
     src/window_config.cpp src/window_settings.cpp src/window_image_viewer.cpp src/updates.cpp
     src/window_benchmark.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
