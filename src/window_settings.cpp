@@ -1312,7 +1312,8 @@ private:
             if (const auto range = settingRange(specs[index].key)) {
                 const auto number = _wtoi(readField(index).c_str());
                 const int current = std::clamp(number, range->minimum, range->maximum);
-                const int next = std::clamp(current + (id % 2 ? 1 : -1), range->minimum, range->maximum);
+                const int step = (id - StepBase) % 2 == 0 ? -1 : 1;
+                const int next = std::clamp(current + step, range->minimum, range->maximum);
                 SetWindowTextW(fields[index], std::to_wstring(next).c_str());
             }
             return;

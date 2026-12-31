@@ -645,6 +645,10 @@ bool testShellMenuAppearance(HWND owner) {
     popup.append(L"Windows PowerShell", 2);
     if (!popup.show(owner, anchor, L"Choose Shell")) return false;
     SendMessageW(popup.list, LB_SETCURSEL, 1, 0);
+    if (const auto previews = environment(L"STILL_TEST_HEADER_SCREENSHOTS"); !previews.empty()) {
+        RedrawWindow(popup.window, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        if (!captureDialog(popup.window, std::filesystem::path(previews) / L"shell-menu.bmp")) return false;
+    }
     SendMessageW(popup.list, WM_KEYDOWN, VK_RETURN, 0);
     MSG choice{};
     if (popup.window || !PeekMessageW(&choice, owner, ShellChosen, ShellChosen, PM_REMOVE) || choice.wParam != 2)
@@ -663,15 +667,25 @@ bool testShellMenuAppearance(HWND owner) {
         popup.paintFrame(dc, area);
         const bool frameMatches = GetPixel(dc, 0, 0) == popup.edge && GetPixel(dc, 5, 14) == popup.surface;
         DRAWITEMSTRUCT draw{ODT_LISTBOX, 0, 0, ODA_DRAWENTIRE, 0, nullptr, dc, area, 0};
-        popup.draw(draw);
-        const auto background = GetPixel(dc, 5, 14), leading = GetPixel(dc, 12, 14);
+        // The check mark's exact pixels depend on font rasterization.
+        const auto hasMark = [&](UINT item) {
+            draw.itemID = item;
+            popup.draw(draw);
+            for (int y = 1; y < height - 1; ++y)
+                for (int x = popup.scale(8); x < popup.scale(26); ++x)
+                    if (GetPixel(dc, x, y) != popup.surface) return true;
+            return false;
+        };
+        const bool ordinaryMarked = hasMark(1);
+        const bool defaultMarked = hasMark(0);
+        const auto background = GetPixel(dc, 5, 14);
         draw.itemState = ODS_SELECTED;
         popup.draw(draw);
         const auto hover = GetPixel(dc, 5, 14), margin = GetPixel(dc, 0, 0);
-        matched = frameMatches && background == popup.surface && leading == popup.surface &&
+        matched = frameMatches && background == popup.surface && defaultMarked && !ordinaryMarked &&
                   hover == popup.highlight && margin == popup.surface;
-        if (!matched) std::fprintf(stderr, "Menu pixels %08lX %08lX %08lX %08lX, surface %08lX, hover %08lX.\n",
-                                   background, leading, hover, margin, popup.surface, popup.highlight);
+        if (!matched) std::fprintf(stderr, "Menu marks default=%d ordinary=%d, background=%08lX hover=%08lX margin=%08lX.\n",
+                                   defaultMarked, ordinaryMarked, background, hover, margin);
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);

@@ -330,6 +330,7 @@ struct PopupMenu {
             RoundRect(dc, row.left + scale(3), row.top + scale(1), row.right - scale(3), row.bottom - scale(1),
                       radius, radius);
         }
+        SelectObject(dc, regular);
         if (commandMessage == ShellChosen && static_cast<int>(draw.itemID) == defaultIndex) {
             SetBkMode(dc, TRANSPARENT);
             SetTextColor(dc, selected ? highlightedText : text);
@@ -339,7 +340,6 @@ struct PopupMenu {
         }
         row.left += scale(commandMessage == ShellChosen ? 26 : 14);
         row.right -= scale(10);
-        SelectObject(dc, regular);
         SetTextColor(dc, item.enabled ? (selected ? highlightedText : text) : disabledText);
         SetBkMode(dc, TRANSPARENT);
         auto labelRow = row;
