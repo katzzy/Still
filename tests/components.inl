@@ -151,6 +151,10 @@ void testWorkspace() {
     require(tab.labelDirty() && tab.label() == L"Split", "A split invalidates the cached title");
     require(workspace.refreshProgress(workspace.active()) && tab.progress.state == TerminalProgress::Error &&
             !workspace.refreshProgress(workspace.active()), "An error in another pane outranks focused progress");
+    TerminalTestAccess::output(*tab.root->first->terminal, "\x1b]133;C\x07\x1b]133;D;1\x07");
+    tab.invalidateLabel();
+    require(tab.label() == L"Split" && tab.commandState() == ProgramStatus::CommandState::Failed,
+            "Background errors must preserve the focused pane title");
     workspace.focusPane(tab.root->first.get());
     require(tab.label() == L"Original", "Changing focus refreshes the title without a window");
     workspace.focusPane(tab.root->second.get());

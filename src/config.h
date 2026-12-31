@@ -56,6 +56,7 @@ struct SessionConfig {
     size_t scrollback = 16 * 1024 * 1024;
     size_t scrollbackLines = 0;
     bool scrollbackCompression = false;
+    std::wstring tabTitle = L"auto";
     bool scrollOnInput = true;
     bool kittyImagePreviews = true;
     bool shellIntegration = true;

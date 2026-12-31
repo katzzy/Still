@@ -62,7 +62,7 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadLine 会话，Still 不另存历史文件。原生菜单不可用时，会切换到终端内的键盘列表。
 
-右击带有命令标记的输出，可选择 **Copy Command** 复制命令，或在 Shell 提示符下选择 **Insert Command** 填入命令。多行输入会先进入粘贴审阅。**Open Current Directory** 在资源管理器打开当前目录。**Recent Directories** 在新标签页打开所选目录，每个窗口只在内存中保留最近 12 个目录。耗时至少两秒的命令结束后，标签页会显示运行秒数。
+右击带有命令标记的输出，可选择 **Copy Command** 复制命令，或在 Shell 提示符下选择 **Insert Command** 填入命令。多行输入会先进入粘贴审阅。**Open Current Directory** 在资源管理器打开当前目录。**Recent Directories** 在新标签页打开所选目录，每个窗口只在内存中保留最近 12 个目录。耗时至少两秒的命令结束后，悬停在标签页上可查看运行秒数。
 
 在已启用集成的 PowerShell 7 中，直接输入 `src` 等子目录名即可进入，同名命令优先。输入 `..` 返回上一级，`...` 返回上两级。路径包含空格时请用 `cd`。安装 zoxide 后，可开启 `pwsh-zoxide` 并新建会话，用 `z 项目名` 跳转到访问过的目录。已有的 `z` 命令优先。
 
@@ -78,7 +78,7 @@ F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadL
 
 程序可以发送 `OSC 9;4`，在所属标签页下沿显示进度。Windows 任务栏同步当前标签页的进度。多个分屏同时上报时，按错误、暂停、确定进度、不确定进度的顺序显示，同级优先显示焦点分屏。收到 `OSC 9;4;0` 或终端会话退出时清除进度。
 
-标签页标题也可以显示 Shell 集成报告的命令活动和失败，以及 OSC 7501 程序状态。多个分屏同时报告时优先显示错误和等待输入的请求，同级优先显示焦点分屏。
+自动标题跟随焦点分屏。悬停可查看目录、启动配置和状态。图标显示 Shell 集成报告的命令活动和失败，以及 OSC 7501 程序状态。多个分屏同时报告时优先显示错误和等待输入的请求，同级优先显示焦点分屏。
 
 ## 搜索、复制和粘贴
 
@@ -266,6 +266,7 @@ EDITOR=notepad.exe
 | `long-command-notifications` | `on` | 后台 Shell 命令运行至少十秒并结束后发送通知。 |
 | `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
+| `tab-title` | `auto` | 可选 `auto`、`directory`、`profile` 或 `application`。手动命名优先。 |
 | `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |
 | `allow-window-resize` | `off` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
 | `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |

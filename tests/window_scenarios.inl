@@ -1881,9 +1881,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
-            const auto shellLabel = shellName(window.workspace_.tabs()[0].focus->terminal->shell());
+            const auto& tabLabel = window.workspace_.tabs()[0].displayTitle;
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
-                   tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
+                   tab.hit.right - tab.hit.left - window.scale(37) >= std::min(window.scale(200), window.graphics_.labelWidth(tabLabel)) &&
                    window.chrome_.plus.right == window.chrome_.shellMenu.left && window.chrome_.shellMenu.right < window.chrome_.caption[0].left &&
                    clientHit(tab.hit) && clientHit(window.chrome_.plus) && clientHit(window.chrome_.shellMenu);
         };

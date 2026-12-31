@@ -632,6 +632,13 @@ StartingDirectory Terminal::inheritedDirectory(bool retry) {
     return directory;
 }
 
+std::wstring Terminal::tabDirectory() {
+    // Header layout must never probe the filesystem or wait for a network share.
+    auto directory = inheritedDirectory(true);
+    if (!directory.path.empty()) return directory.path;
+    return directory.previous.empty() ? config_.directory : directory.previous;
+}
+
 std::wstring Terminal::directory() {
     auto resolved = inheritedDirectory().resolve();
     return resolved.empty() ? config_.directory : resolved;

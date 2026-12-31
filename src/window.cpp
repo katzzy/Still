@@ -1593,7 +1593,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         Update update{window, config, candidateBindings, std::move(font), points,
                       changes.colors, changes.layout, changes.keys,
                       window->window_};
-        update.layoutChanged |= static_cast<bool>(update.font);
+        update.layoutChanged |= static_cast<bool>(update.font) || previous.tabTitle != config.tabTitle;
         updates.push_back(std::move(update));
     }
     if (validateOnly) return true;
@@ -1676,6 +1676,25 @@ void Window::finishOutputFrame() {
     }
 }
 
+void Window::updateTabTips() {
+    if (!tabTip_) return;
+    TOOLINFOW tool{sizeof(tool)};
+    tool.hwnd = window_;
+    tool.uFlags = TTF_SUBCLASS;
+    tool.lpszText = LPSTR_TEXTCALLBACKW;
+    const auto count = static_cast<size_t>(SendMessageW(tabTip_, TTM_GETTOOLCOUNT, 0, 0));
+    for (size_t i = count; i > chrome_.tabs.size(); --i) {
+        tool.uId = i;
+        SendMessageW(tabTip_, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+    for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
+        tool.uId = i + 1;
+        tool.rect = chrome_.tabs[i].hit;
+        if (!IsRectEmpty(&chrome_.tabs[i].close)) tool.rect.right = chrome_.tabs[i].close.left;
+        SendMessageW(tabTip_, i < count ? TTM_NEWTOOLRECTW : TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+}
+
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     if (taskbar_.created(message)) {
         if (!destroyed_ && taskbar_.connect()) updateTaskbarProgress();
@@ -1683,6 +1702,17 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
     switch (message) {
+    case WM_NOTIFY: {
+        auto* info = reinterpret_cast<NMTTDISPINFOW*>(lparam);
+        if (tabTip_ && info && info->hdr.hwndFrom == tabTip_ && info->hdr.code == TTN_GETDISPINFOW &&
+            info->hdr.idFrom && info->hdr.idFrom <= workspace_.tabs().size()) {
+            const auto& tab = workspace_.tabs()[info->hdr.idFrom - 1];
+            tipText_ = tab.displayTitle + L"\n" + tab.details;
+            info->lpszText = tipText_.data();
+            return 0;
+        }
+        break;
+    }
     case ShellChosen: {
         if (destroyed_ || closeReviewActive_ || lparam != configGeneration) return 0;
         if (wparam == ShowSettings) openConfig();
@@ -1901,6 +1931,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_CREATE: {
         taskbar_.listen();
+        tabTip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                  window_, nullptr, instance, nullptr);
+        if (tabTip_) {
+            SendMessageW(tabTip_, TTM_SETDELAYTIME, TTDT_INITIAL, 400);
+            SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, MulDiv(420, GetDpiForWindow(window_), 96));
+        }
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
         BOOL animations = TRUE;
@@ -2072,9 +2109,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 workspace_.tabs()[i].invalidateLabel();
                 headerDirty_ = true;
                 RECT client{};
-                if (workspace_.tabs().size() == 1 && !IsIconic(window_) &&
+                if (!IsIconic(window_) &&
                     GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
                     layoutChrome(client.right);
+                    if (workspace_.tabs()[i].successUntil > GetTickCount64())
+                        SetTimer(window_, SuccessTimer, 250, nullptr);
                     client.bottom = header();
                     InvalidateRect(window_, &client, FALSE);
                 } else if (i < chrome_.tabs.size()) {
@@ -2132,7 +2171,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == PaneFocusTimer) {
+        if (wparam == SuccessTimer) {
+            const auto now = GetTickCount64();
+            if (std::ranges::none_of(workspace_.tabs(), [now](const Tab& tab) { return tab.successUntil > now; }))
+                KillTimer(window_, SuccessTimer);
+            redraw();
+        } else if (wparam == PaneFocusTimer) {
             KillTimer(window_, PaneFocusTimer);
             redraw(Refresh::Visual);
         } else if (wparam == TabHintTimer || wparam == LeaderTimer) {

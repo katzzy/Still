@@ -62,7 +62,7 @@ In PowerShell 7 with PSReadLine 2.2 or newer, press **F7** to search recent comm
 
 F7 uses Still’s searchable menu with mouse support. It takes history from the active PSReadLine session and falls back to a keyboard list when the native menu is unavailable. Still keeps no separate history file.
 
-Right-click marked output to **Copy Command** or **Insert Command** at a shell prompt. Multiline input goes through paste review. **Open Current Directory** opens Explorer. **Recent Directories** opens a folder in a new tab and keeps up to 12 locations in memory per window. The tab shows elapsed seconds for completed commands lasting at least two seconds.
+Right-click marked output to **Copy Command** or **Insert Command** at a shell prompt. Multiline input goes through paste review. **Open Current Directory** opens Explorer. **Recent Directories** opens a folder in a new tab and keeps up to 12 locations in memory per window. The tab tooltip shows elapsed seconds for completed commands lasting at least two seconds.
 
 In PowerShell 7, type a child folder name such as `src` to enter it. Commands take precedence. Use `..` to go up one level and `...` to go up two. Use `cd` for paths containing spaces. With zoxide installed, enable `pwsh-zoxide` and open a new session to jump to a visited folder with `z project`. Existing `z` commands take precedence.
 
@@ -78,7 +78,7 @@ Closing a pane, tab, or window stops its shell and the processes it started in t
 
 Programs can send `OSC 9;4` to display progress along the bottom of their tab. The Windows taskbar mirrors the current tab. For a split tab, errors and pauses take priority, followed by determinate and indeterminate progress. The focused pane wins ties. Progress clears when the program sends `OSC 9;4;0` or the terminal session exits.
 
-The tab label can also show command activity and failures from shell integration, or program status from OSC 7501. If several panes report status, errors and requests for input take priority. The focused pane wins ties.
+Automatic titles follow the focused pane. Hover over a tab to see its folder, profile and status. Icons show command activity and failures from shell integration or program status from OSC 7501. If several panes report status, errors and requests for input take priority. The focused pane wins ties.
 
 ## Search, copy, and paste
 
@@ -267,6 +267,7 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `long-command-notifications` | `on` | Notify on completion of background shell commands lasting at least ten seconds. |
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
+| `tab-title` | `auto` | Choose `auto`, `directory`, `profile` or `application`. Manual names take priority. |
 | `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
 | `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
 | `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |

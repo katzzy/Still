@@ -161,11 +161,29 @@ ScrollbarLayout Window::scrollbarLayout(const Pane& pane) const {
 void Window::layoutChrome(int width) {
     headerDirty_ = true;
     int labelWidth = 0;
-    if (workspace_.tabs().size() == 1) {
-        const auto& title = workspace_.tabs()[workspace_.active()].label();
-        labelWidth = std::max(graphics_.labelWidth(title), graphics_.labelWidth(shellName(terminal()->shell())));
+    const auto& tabs = workspace_.tabs();
+    for (const auto& tab : tabs) tab.displayTitle = tab.label(config_.tabTitle);
+    for (const auto& tab : tabs) {
+        if (tab.customTitle.empty()) {
+            const auto& base = tab.label(config_.tabTitle);
+            size_t start = tab.folder.size() - std::min(tab.folder.size(), base.size());
+            size_t number = 1;
+            for (const auto& other : tabs) {
+                if (&other == &tab || other.label(config_.tabTitle) != base) continue;
+                if (tab.directoryLabel && other.directoryLabel && tab.folder != other.folder) {
+                    while (start && other.folder.ends_with(tab.folder.substr(start))) {
+                        const auto slash = start > 1 ? tab.folder.find_last_of(L"/\\", start - 2) : std::wstring::npos;
+                        start = slash == std::wstring::npos ? 0 : slash + 1;
+                    }
+                    tab.displayTitle = tab.folder.substr(start);
+                } else if (&other < &tab) ++number;
+            }
+            if (number > 1) tab.displayTitle += L" (" + std::to_wstring(number) + L")";
+        }
+        labelWidth = std::max(labelWidth, graphics_.labelWidth(tab.displayTitle));
     }
     chrome_ = layoutHeader(width, dpi_, workspace_.tabs().size(), workspace_.active(), chrome_.offset, labelWidth);
+    updateTabTips();
 }
 
 void Window::layout() {

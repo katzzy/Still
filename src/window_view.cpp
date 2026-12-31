@@ -228,6 +228,8 @@ void Window::compositeHeader(int width) {
         paintHeader(width);
         return;
     }
+    if (headerDirty_ && std::ranges::any_of(workspace_.tabs(), [](const Tab& tab) { return tab.labelDirty(); }))
+        layoutChrome(width);
     const bool update = !availableUpdate().empty();
     if (!graphics_.beginHeader(width, header(), headerDirty_ || headerUpdate_ != update)) return;
     headerDirty_ = false;
@@ -250,7 +252,7 @@ void Window::paintHeader(int width) {
         const auto& tab = workspace_.tabs()[i];
         const auto& geometry = chrome_.tabs[i];
         if (IsRectEmpty(&geometry.hit)) continue;
-        const auto& title = tab.label();
+        const auto& title = tab.displayTitle;
         const bool hovered = PtInRect(&geometry.hit, input_.hover()) != FALSE;
         const bool selected = i == workspace_.active();
         const auto colors = palette.tab(selected, hovered);
@@ -273,10 +275,15 @@ void Window::paintHeader(int width) {
             if (paused) {
                 graphics_.fill({x + scale(3), y - scale(4), x + scale(5), y + scale(4)}, ink);
                 graphics_.fill({x + scale(7), y - scale(4), x + scale(ChromeMetrics::tabInset), y + scale(4)}, ink);
-            } else if (error) {
+            } else if (error || command == Command::Waiting) {
                 graphics_.fill({x + scale(5), y - scale(5), x + scale(7), y + scale(1)}, ink);
                 graphics_.fill({x + scale(5), y + scale(3), x + scale(7), y + scale(5)}, ink);
-            } else if (command == Command::Succeeded) {
+            } else if (command == Command::Snapshot || command == Command::Exited) {
+                graphics_.roundOutline({x, y - scale(5), x + scale(11), y + scale(5)}, static_cast<float>(scale(1)), ink);
+                if (command == Command::Snapshot)
+                    graphics_.line(x + scale(2), y, x + scale(9), y, ink);
+                else graphics_.fill({x + scale(3), y - scale(2), x + scale(8), y + scale(2)}, ink);
+            } else if (command == Command::Succeeded && now < tab.successUntil) {
                 const auto color = palette.highContrast ? tabText : palette.semantic.success;
                 graphics_.line(x + scale(1), y, x + scale(5), y + scale(4), color);
                 graphics_.line(x + scale(5), y + scale(4), x + scale(12), y - scale(4), color);
@@ -513,8 +520,8 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Tab;
         item.id = tab.id;
-        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.label();
-        item.status = progressStatus(tab.progress);
+        item.name = L"Tab " + std::to_wstring(index + 1) + L": " + tab.displayTitle;
+        item.status = tab.progress.state == TerminalProgress::None ? tab.details : progressStatus(tab.progress);
         if (hasPendingNotification(*tab.root)) item.name += L", attention requested";
         item.selected = index == workspace_.active();
         if (index < chrome_.tabs.size()) item.screen = screenRect(chrome_.tabs[index].hit);

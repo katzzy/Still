@@ -203,7 +203,7 @@ void Window::focusPane(Pane* pane) {
     if (!pane || pane == focus()) return;
     beginSessionSwitch();
     workspace_.focusPane(pane);
-    if (workspace_.tabs()[workspace_.active()].maximized) layout();
+    layout();
     finishSessionSwitch();
 }
 
