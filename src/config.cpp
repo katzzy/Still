@@ -119,6 +119,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     error.clear();
     Config config;
     config.themes = loadThemes(root);
+    config.keymaps = still::loadKeymaps(root);
     auto sections = document.readSections(error, strict);
     if (!error.empty()) return std::nullopt;
     Settings empty;
@@ -168,7 +169,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             } else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
             else if (same(key, L"theme")) valid = config.themes->find(value) != nullptr;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
-            else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
+            else if (same(key, L"shortcut-style")) valid = config.keymaps->find(value) != nullptr;
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
             else if (same(key, L"update-channel")) valid = updateChannel(value).has_value();
             else if (same(key, L"answerback")) valid = validAnswerback(value);
@@ -197,10 +198,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                                                    static_cast<long>(config.scrollback / MiB), 1, 128)) * MiB;
     config.scrollbackLines = static_cast<size_t>(number(setting(L"scrollback-lines"), 0, 0, 1000000));
     config.scrollbackCompression = same(setting(L"scrollback-compression"), L"on");
-    if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
-        config.shortcutStyle = ShortcutStyle::Windows;
-    if (_wcsicmp(setting(L"shortcut-style").c_str(), L"tui") == 0)
-        config.shortcutStyle = ShortcutStyle::Tui;
+    if (const auto* map = config.keymaps->find(setting(L"shortcut-style"))) config.shortcutStyle = *map;
     config.shortcuts = std::move(sectionValues(L"shortcuts"));
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");

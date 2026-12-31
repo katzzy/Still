@@ -1,6 +1,7 @@
 #pragma once
 
 #include "theme.h"
+#include "keymap.h"
 
 #include <windows.h>
 #include <array>
@@ -11,7 +12,6 @@
 #include <utility>
 #include <vector>
 
-enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class ConfirmCloseSurface { Running, Never, Always };
@@ -71,7 +71,8 @@ struct Config : SessionConfig, ThemeSettings {
     bool fontLigatures = true;
     float points = 12;
     int padding = 12;
-    ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
+    still::Keymaps keymaps = still::loadKeymaps();
+    still::Keymap shortcutStyle = still::builtinKeymap(L"mac");
     ConfirmCloseSurface confirmCloseSurface = ConfirmCloseSurface::Running;
     Settings shortcuts;
     std::vector<LaunchProfile> profiles;

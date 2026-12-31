@@ -35,27 +35,8 @@ struct ScrollbarLayout {
     RECT track{}, thumb{};
 };
 
-enum class ShortcutAction {
-    NextTab, PreviousTab, NextPane, PreviousPane, NewTab, NewWindow, Close, SplitRight, SplitDown,
-    Search, Copy, Paste, OpenConfig, ShellMenu, ZoomIn, ZoomOut, ResetZoom, ScrollUp, ScrollDown, CopyDiagnostics,
-    PreviousPrompt, NextPrompt, ScrollTop, ScrollBottom,
-};
-
-struct ShortcutBinding {
-    ShortcutAction action;
-    WPARAM key = 0;
-    GhosttyMods mods = 0;
-};
-
 struct PopupMenu;
 std::shared_ptr<PopupMenu> openEditMenu(HWND edit, POINT anchor, const ChromePalette& palette);
-std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured);
-std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error = nullptr);
-std::wstring_view shortcutName(size_t index);
-std::wstring shortcutChord(WPARAM key, GhosttyMods mods);
-std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods);
-std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, const std::vector<ShortcutBinding>& bindings,
-                                         WPARAM key, GhosttyMods mods);
 GhosttyMods modifiers();
 GhosttyKey physicalKey(WPARAM key, LPARAM extra);
 size_t keySlot(WPARAM vk, LPARAM flags);

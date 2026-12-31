@@ -1301,7 +1301,7 @@ void checkInstalledCodex(HWND window, const Config& config, const std::filesyste
         const LaunchProfile profile{L"Codex", executable, options, config.directory,
                                     {{L"CODEX_HOME", home.wstring()}, {L"OPENAI_API_KEY", L""}}};
         auto tui = config;
-        tui.shortcutStyle = ShortcutStyle::Tui;
+        tui.shortcutStyle = still::builtinKeymap(L"tui");
         Terminal codex(window, 15, tui, profile.directory, std::nullopt, &profile);
         codex.start();
         const auto hasMenu = [&] {
@@ -1467,7 +1467,7 @@ void testCodexTranscript(HWND window, const Config& config, const std::filesyste
         {{L"CODEX_HOME", home.wstring()}, {L"OPENAI_API_KEY", L""}, {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"},
          {L"NO_PROXY", L"127.0.0.1"}}};
     auto tui = config;
-    tui.shortcutStyle = ShortcutStyle::Tui;
+    tui.shortcutStyle = still::builtinKeymap(L"tui");
     Terminal codex(window, 21, tui, work.wstring(), std::nullopt, &profile);
     codex.resize(110, 30, 8, 16);
     codex.start();
@@ -1782,7 +1782,7 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
                                 {L"TEMP", temp.wstring()}, {L"OPENAI_API_KEY", L""},
                                 {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"}}};
     Config config;
-    config.shortcutStyle = ShortcutStyle::Tui;
+    config.shortcutStyle = still::builtinKeymap(L"tui");
     Terminal codex(window, 19, config, work.wstring(), std::nullopt, &profile);
     const auto readPaste = [&](size_t limit) {
         auto request = still::readClipboardAsync(limit);
@@ -1945,7 +1945,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         profile.clipboardWrite = ClipboardPolicy::Allow;
         profile.clipboardRead = nativeProbe ? ClipboardPolicy::Deny : ClipboardPolicy::Allow;
         auto tui = config;
-        tui.shortcutStyle = ShortcutStyle::Tui;
+        tui.shortcutStyle = still::builtinKeymap(L"tui");
         Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
         TerminalTestAccess::setClipboardReadFixture(probe, L"中文");
         probe.focus(true);
@@ -2771,6 +2771,17 @@ static int testResourceCatalog() {
     fs::remove_all(root / L"themes");
     if (!ocean || ocean->colors.foreground != 0x26343d || ocean->colors.background != 0x112233 ||
         still::ChromePalette(ocean->colors, false).semantic.warning != 0x123456) return 1;
+    fs::create_directory(root / L"keymaps");
+    std::ofstream(root / L"keymaps/custom.ini") << "[keymap]\nversion=1\nid=personal\nextends=mac\n"
+        "[bindings]\ncopy=Ctrl+Shift+C, F8\npaste=none";
+    std::ofstream(root / L"keymaps/invalid.ini") << "[keymap]\nversion=1\nid=bad\n[bindings]\ncopy=F9\npaste=F9";
+    const auto maps = still::loadKeymaps(root);
+    const auto* custom = maps->find(L"personal");
+    fs::remove_all(root / L"keymaps");
+    if (!custom || maps->errors.size() != 1 || !custom->leftAlt ||
+        still::shortcutFor(*custom, VK_F8, 0) != still::ShortcutAction::Copy ||
+        still::shortcutFor(*custom, 'V', GHOSTTY_MODS_ALT) ||
+        still::shortcutFor(*custom, 'C', GHOSTTY_MODS_ALT)) return 1;
     fs::remove_all(dir);
     fs::remove(root);
     if (catalog.entries.size() == 2 && catalog.find(L"Child") && catalog.entries.front().id == L"base" &&

@@ -120,180 +120,6 @@ GhosttyMods modifiers() {
     return mods;
 }
 
-constexpr const wchar_t* shortcutNames[] = {
-    L"next-tab", L"previous-tab", L"next-pane", L"previous-pane", L"new-tab", L"new-window", L"close",
-    L"split-right", L"split-down", L"search", L"copy", L"paste", L"open-config", L"shell-menu",
-    L"zoom-in", L"zoom-out", L"reset-zoom", L"scroll-up", L"scroll-down", L"copy-diagnostics",
-    L"previous-prompt", L"next-prompt", L"scroll-top", L"scroll-bottom",
-};
-static_assert(std::size(shortcutNames) == static_cast<size_t>(ShortcutAction::ScrollBottom) + 1);
-
-constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
-    GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
-
-constexpr std::pair<const wchar_t*, WPARAM> namedShortcutKeys[] = {
-    {L"Tab", VK_TAB}, {L"PageUp", VK_PRIOR}, {L"PageDown", VK_NEXT}, {L"Up", VK_UP},
-    {L"Down", VK_DOWN}, {L"Left", VK_LEFT}, {L"Right", VK_RIGHT}, {L"Enter", VK_RETURN},
-    {L"Esc", VK_ESCAPE}, {L"Insert", VK_INSERT}, {L"Delete", VK_DELETE}, {L"Home", VK_HOME},
-    {L"End", VK_END}, {L"Backspace", VK_BACK}, {L"Space", VK_SPACE}, {L",", VK_OEM_COMMA},
-    {L"[", VK_OEM_4}, {L"]", VK_OEM_6}, {L"=", VK_OEM_PLUS}, {L"-", VK_OEM_MINUS},
-};
-
-std::wstring_view shortcutName(size_t index) {
-    return index < std::size(shortcutNames) ? shortcutNames[index] : L"";
-}
-
-std::wstring shortcutChord(WPARAM key, GhosttyMods mods) {
-    if (mods & GHOSTTY_MODS_ALT_SIDE) return {};
-    std::wstring chord;
-    if (mods & GHOSTTY_MODS_CTRL) chord += L"Ctrl+";
-    if (mods & GHOSTTY_MODS_ALT) chord += L"Alt+";
-    if (mods & GHOSTTY_MODS_SHIFT) chord += L"Shift+";
-    if (key >= VK_F1 && key <= VK_F24) return chord + L"F" + std::to_wstring(key - VK_F1 + 1);
-    if (chord.empty()) return {};
-    if ((key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9')) return chord + static_cast<wchar_t>(key);
-    for (const auto& [name, code] : namedShortcutKeys)
-        if (key == code) return chord + name;
-    return {};
-}
-
-bool linkModifiers(ShortcutStyle style, GhosttyMods mods) {
-    if (mods & GHOSTTY_MODS_ALT_SIDE) return false;
-    constexpr auto alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
-    const auto required = style == ShortcutStyle::Mac ? alt : style == ShortcutStyle::Tui ? ctrl | shift : ctrl;
-    return (mods & ShortcutModifiers) == required;
-}
-
-std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured) {
-    const auto action = std::find_if(std::begin(shortcutNames), std::end(shortcutNames),
-        [&](const wchar_t* option) { return _wcsicmp(name.c_str(), option) == 0; });
-    if (action == std::end(shortcutNames)) return std::nullopt;
-    ShortcutBinding binding{static_cast<ShortcutAction>(action - std::begin(shortcutNames))};
-    if (_wcsicmp(configured.c_str(), L"none") == 0) return binding;
-    auto uppercase = configured;
-    std::transform(uppercase.begin(), uppercase.end(), uppercase.begin(), [](wchar_t c) { return std::towupper(c); });
-    std::wstring_view chord = uppercase;
-    for (auto plus = chord.find(L'+'); plus != chord.npos; plus = chord.find(L'+')) {
-        const auto modifier = chord.substr(0, plus);
-        if (modifier == L"CTRL") binding.mods |= GHOSTTY_MODS_CTRL;
-        else if (modifier == L"SHIFT") binding.mods |= GHOSTTY_MODS_SHIFT;
-        else if (modifier == L"ALT") binding.mods |= GHOSTTY_MODS_ALT;
-        else return std::nullopt;
-        chord.remove_prefix(plus + 1);
-    }
-    if (chord.size() == 1 && ((chord[0] >= L'A' && chord[0] <= L'Z') ||
-                             (chord[0] >= L'0' && chord[0] <= L'9'))) binding.key = chord[0];
-    for (const auto& [label, key] : namedShortcutKeys)
-        if (_wcsicmp(chord.data(), label) == 0) binding.key = key;
-    if (chord.size() >= 2 && chord.size() <= 3 && chord.front() == L'F' &&
-        chord.find_first_not_of(L"0123456789", 1) == chord.npos) {
-        const auto function = std::wcstol(chord.data() + 1, nullptr, 10);
-        if (function >= 1 && function <= 24) binding.key = VK_F1 + function - 1;
-    }
-    if (!binding.key || (!binding.mods && (binding.key < VK_F1 || binding.key > VK_F24))) return std::nullopt;
-    return binding;
-}
-
-std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error) {
-    std::vector<ShortcutBinding> bindings;
-    std::map<std::pair<WPARAM, GhosttyMods>, ShortcutAction> chords;
-    for (const auto& [name, chord] : settings) {
-        const auto binding = readBinding(name, chord);
-        if (!binding) {
-            if (error && std::ranges::any_of(shortcutNames, [&](const auto* known) {
-                    return _wcsicmp(name.c_str(), known) == 0;
-                })) {
-                *error = L"Invalid shortcut for [shortcuts] " + name + L".";
-                return {};
-            }
-            continue;
-        }
-        // Explicit chords may override built-in presets. Two explicit actions
-        // cannot claim the same chord when saving or reloading.
-        if (error && binding->key) {
-            const auto [it, inserted] = chords.try_emplace({binding->key, binding->mods}, binding->action);
-            if (!inserted && it->second != binding->action) {
-                *error = L"The shortcut for " + name + L" is already assigned.";
-                return {};
-            }
-        }
-        bindings.push_back(*binding);
-    }
-    return bindings;
-}
-
-std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, WPARAM key, GhosttyMods mods) {
-    constexpr GhosttyMods alt = GHOSTTY_MODS_ALT, ctrl = GHOSTTY_MODS_CTRL, shift = GHOSTTY_MODS_SHIFT;
-    if (style == ShortcutStyle::Mac && (mods & GHOSTTY_MODS_ALT_SIDE)) return std::nullopt;
-    mods &= ShortcutModifiers;
-    if (mods == (ctrl | alt)) {
-        if (key == VK_PRIOR) return ShortcutAction::PreviousPrompt;
-        if (key == VK_NEXT) return ShortcutAction::NextPrompt;
-    }
-    if (style != ShortcutStyle::Tui && mods == shift) {
-        if (key == VK_PRIOR) return ShortcutAction::ScrollUp;
-        if (key == VK_NEXT) return ShortcutAction::ScrollDown;
-        if (key == VK_HOME) return ShortcutAction::ScrollTop;
-        if (key == VK_END) return ShortcutAction::ScrollBottom;
-    }
-
-    const auto primary = style == ShortcutStyle::Mac ? alt : ctrl;
-    if (mods == primary && key == VK_OEM_COMMA) return ShortcutAction::OpenConfig;
-    if (mods == (primary | shift) && key == VK_F12) return ShortcutAction::CopyDiagnostics;
-    if (mods == primary || mods == (primary | shift)) {
-        if (key == VK_OEM_PLUS || key == VK_ADD) return ShortcutAction::ZoomIn;
-        if (key == VK_OEM_MINUS || key == VK_SUBTRACT) return ShortcutAction::ZoomOut;
-        if (key == '0' && (mods == primary || style == ShortcutStyle::Windows)) return ShortcutAction::ResetZoom;
-    }
-
-    if (style == ShortcutStyle::Mac && (mods == alt || mods == (alt | shift))) {
-        const bool shifted = (mods & shift) != 0;
-        if (key == VK_OEM_4) return shifted ? ShortcutAction::PreviousTab : ShortcutAction::PreviousPane;
-        if (key == VK_OEM_6) return shifted ? ShortcutAction::NextTab : ShortcutAction::NextPane;
-        if (key == 'D') return shifted ? ShortcutAction::SplitDown : ShortcutAction::SplitRight;
-    }
-    if (style == ShortcutStyle::Tui && mods == (ctrl | shift)) {
-        if (key == VK_PRIOR) return ShortcutAction::PreviousTab;
-        if (key == VK_NEXT) return ShortcutAction::NextTab;
-        if (key == VK_OEM_4) return ShortcutAction::PreviousPane;
-        if (key == VK_OEM_6) return ShortcutAction::NextPane;
-    }
-    if (style == ShortcutStyle::Windows && (mods == ctrl || mods == (ctrl | shift))) {
-        if (key == VK_TAB) return (mods & shift) ? ShortcutAction::PreviousTab : ShortcutAction::NextTab;
-        if (key == VK_OEM_4) return ShortcutAction::PreviousPane;
-        if (key == VK_OEM_6) return ShortcutAction::NextPane;
-    }
-    if (style != ShortcutStyle::Mac && mods == (ctrl | shift)) {
-        if (key == 'D') return ShortcutAction::SplitRight;
-        if (key == 'E') return ShortcutAction::SplitDown;
-    }
-
-    const GhosttyMods command = style == ShortcutStyle::Mac ? alt : (ctrl | shift);
-    if (mods != command) return std::nullopt;
-    switch (key) {
-    case 'T': return ShortcutAction::NewTab;
-    case VK_DOWN: return ShortcutAction::ShellMenu;
-    case 'N': return ShortcutAction::NewWindow;
-    case 'W': return ShortcutAction::Close;
-    case 'F': return ShortcutAction::Search;
-    case 'C': return ShortcutAction::Copy;
-    case 'V': return ShortcutAction::Paste;
-    default: return std::nullopt;
-    }
-}
-
-std::optional<ShortcutAction> shortcutFor(ShortcutStyle style, const std::vector<ShortcutBinding>& bindings,
-                                          WPARAM key, GhosttyMods mods) {
-    if ((mods & GHOSTTY_MODS_ALT_SIDE) && (mods & GHOSTTY_MODS_CTRL)) return std::nullopt;
-    for (const auto& binding : bindings)
-        if (binding.key == key && binding.mods == (mods & ShortcutModifiers)) return binding.action;
-    const auto preset = shortcutFor(style, key, mods);
-    if (std::any_of(bindings.begin(), bindings.end(), [&](const ShortcutBinding& item) {
-        return item.action == preset;
-    })) return std::nullopt;
-    return preset;
-}
-
 GhosttyKey physicalKey(WPARAM key, LPARAM extra) {
     if (!(extra & (1 << 24)) && (extra & (0xff << 16))) {
         switch (key) {
@@ -812,7 +638,7 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
     auto* selected = input_.gesture().pointerButtons.any() ? input_.gesture().pointerPane : paneAt(*workspace_.tabs()[workspace_.active()].root, point);
     const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
     if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
-        (config_.shortcutStyle != ShortcutStyle::Tui || !target ||
+        (!config_.shortcutStyle.applicationWheel || !target ||
          (mod & GHOSTTY_MODS_SHIFT) || !selected->terminal->mouseReporting())) {
         const int steps = input_.zoomSteps(delta);
         if (steps) zoomFont(steps);
@@ -1016,7 +842,7 @@ bool Window::pretranslate(const MSG& message) try {
     if (!repeat) input_.trackShortcut(key, false);
     if (key == VK_OEM_COMMA && input_.shortcutHeld(key)) return true;
     if ((!repeat || (input_.shortcutHeld(key))) &&
-        (message.hwnd == window_ || config_.shortcutStyle == ShortcutStyle::Mac || key == VK_OEM_COMMA) &&
+        (message.hwnd == window_ || config_.shortcutStyle.childShortcuts || key == VK_OEM_COMMA) &&
         shortcut(key, mods, message.hwnd, repeat)) {
         input_.trackShortcut(key, true);
         return true;

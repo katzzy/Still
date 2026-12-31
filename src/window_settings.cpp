@@ -24,7 +24,6 @@ constexpr const wchar_t* updateChannels[] = {updateChannelKey(UpdateChannel::Aut
     updateChannelKey(UpdateChannel::Stable), updateChannelKey(UpdateChannel::Prerelease), nullptr};
 const wchar_t* const shells[] = {shellKey(Shell::PowerShell), shellKey(Shell::PowerShell7),
                                  shellKey(Shell::Cmd), shellKey(Shell::Bash), nullptr};
-constexpr const wchar_t* presets[] = {L"mac", L"windows", L"tui", nullptr};
 constexpr const wchar_t* clipboardPolicies[] = {L"ask", L"allow", L"deny", nullptr};
 constexpr const wchar_t* confirmCloseModes[] = {L"true", L"false", L"always", nullptr};
 constexpr const wchar_t* profileClipboardPolicies[] = {L"", L"ask", L"allow", L"deny", nullptr};
@@ -66,7 +65,7 @@ constexpr Field profile[] = {
     {L"", L"En&vironment (KEY=value)"},
 };
 constexpr size_t ProfileEnvironment = std::size(profile) - 1;
-constexpr Field shortcut[] = {{L"shortcut-style", L"&Preset", L"mac", presets}, {L"", L"&Binding (optional)"}};
+constexpr Field shortcut[] = {{L"shortcut-style", L"&Preset", L"mac"}, {L"", L"&Binding (optional)"}};
 
 Text getText(HWND control) {
     Text text(static_cast<size_t>(GetWindowTextLengthW(control)) + 1, L'\0');
@@ -89,10 +88,7 @@ Text terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"bash") return config.bash;
     if (key == L"check-for-updates") return toggleValue(config.automaticUpdateChecks);
     if (key == L"update-channel") return updateChannelKey(config.updateChannel);
-    if (key == L"shortcut-style") {
-        if (config.shortcutStyle == ShortcutStyle::Windows) return L"windows";
-        return config.shortcutStyle == ShortcutStyle::Tui ? L"tui" : L"mac";
-    }
+    if (key == L"shortcut-style") return config.shortcutStyle.key;
     if (key == L"bell") return toggleValue(config.bell);
     if (key == L"confirm-close-surface") {
         switch (config.confirmCloseSurface) {
@@ -667,6 +663,15 @@ private:
     }
 
     bool populateResource(HWND entry, const Field& spec, const Text& value) const {
+        if (same(spec.key, L"shortcut-style")) {
+            SendMessageW(entry, CB_RESETCONTENT, 0, 0);
+            for (const auto& item : theme.keymaps->entries) {
+                const auto label = item.label + (item.builtin ? L"" : L" (user)");
+                const auto index = SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+                if (same(value, item.key)) SendMessageW(entry, CB_SETCURSEL, index, 0);
+            }
+            return true;
+        }
         if (!same(spec.key, L"theme")) return false;
         SendMessageW(entry, CB_RESETCONTENT, 0, 0);
         for (const auto& item : theme.themes->entries) {
@@ -902,8 +907,8 @@ private:
         }
         if (page == Page::Shortcuts && index == 1) {
             const auto preset = fields.empty() ? fieldValue(0) : readField(0);
-            const auto style = preset == L"windows" ? ShortcutStyle::Windows :
-                               preset == L"tui" ? ShortcutStyle::Tui : ShortcutStyle::Mac;
+            const auto* style = theme.keymaps->find(preset);
+            if (!style) return {};
             auto bindings = readBindings(theme.shortcuts);
             std::erase_if(bindings, [&](const auto& binding) {
                 return binding.action == static_cast<ShortcutAction>(action) ||
@@ -914,13 +919,11 @@ private:
                     same(edit.key, Text(shortcutName(action)))) continue;
                 if (const auto binding = readBinding(edit.key, *edit.after)) bindings.push_back(*binding);
             }
-            constexpr GhosttyMods mods[] = {GHOSTTY_MODS_CTRL, GHOSTTY_MODS_ALT, GHOSTTY_MODS_SHIFT,
-                GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT, GHOSTTY_MODS_ALT | GHOSTTY_MODS_SHIFT,
-                GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT};
-            for (const auto chordMods : mods)
-                for (WPARAM key = 1; key <= 0xfe; ++key)
-                    if (shortcutFor(style, bindings, key, chordMods) == static_cast<ShortcutAction>(action))
-                        if (const auto chord = shortcutChord(key, chordMods); !chord.empty()) return chord + L" (preset)";
+            const auto command = static_cast<ShortcutAction>(action);
+            if (auto it = style->chords.find(command); it != style->chords.end())
+                for (const auto& [key, mods] : it->second)
+                    if (shortcutFor(*style, bindings, key, mods) == command)
+                        return shortcutChord(key, mods) + L" (preset)";
             return L"No preset binding";
         }
         return {};
@@ -942,7 +945,7 @@ private:
             const bool multiline = page == Page::Profiles && index == ProfileEnvironment;
             const bool browse = page == Page::Startup && index >= 2;
             HWND entry;
-            if (same(spec.key, L"theme")) {
+            if (same(spec.key, L"theme") || same(spec.key, L"shortcut-style")) {
                 entry = selector(id, FieldLeft, y);
                 populateResource(entry, spec, value);
             } else if (spec.options) {
@@ -967,6 +970,10 @@ private:
     }
 
     Text readField(size_t index) const {
+        if (same(specs[index].key, L"shortcut-style")) {
+            const auto selected = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
+            return selected < theme.keymaps->entries.size() ? theme.keymaps->entries[selected].key : initial[index];
+        }
         if (same(specs[index].key, L"theme")) {
             const auto selected = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
             return selected < theme.themes->entries.size() ? theme.themes->entries[selected].key : initial[index];
