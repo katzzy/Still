@@ -1,4 +1,5 @@
 #include "config.h"
+#include "setting_limits.h"
 
 #include <memory>
 
@@ -101,6 +102,20 @@ std::wstring settingValue(const Settings& settings, const wchar_t* key, const wc
 }
 }
 
+std::optional<std::wstring> Config::resourceWarning() const {
+    for (const auto* errors : {&themes->errors, &keymaps->errors, &fonts->errors})
+        if (!errors->empty()) return errors->front();
+    return std::nullopt;
+}
+
+ConfigDiff::ConfigDiff(const Config& previous, const Config& next)
+    : family(previous.font != next.font || previous.fontFallback != next.fontFallback ||
+             previous.fonts->files != next.fonts->files),
+      typography(family || previous.fontLigatures != next.fontLigatures || previous.points != next.points),
+      colors(static_cast<const ThemeColors&>(previous) != static_cast<const ThemeColors&>(next)),
+      layout(previous.padding != next.padding),
+      keys(previous.shortcutStyle != next.shortcutStyle || previous.shortcuts != next.shortcuts) {}
+
 void applyAppearance(Config& config, const Settings& values) {
     applyTheme(config, values);
     const auto* profile = config.fonts->find(settingValue(values, L"font-profile", L"default"));
@@ -160,20 +175,9 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     if (strict) {
         for (const auto& [key, value] : terminal) {
             bool valid = true;
-            if (same(key, L"font-size")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= MinFontPoints && parsed <= MaxFontPoints;
-            }
-            else if (same(key, L"padding")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= 0 && parsed <= 40;
-            } else if (same(key, L"scrollback-mib")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= 1 && parsed <= 128;
-            } else if (same(key, L"scrollback-lines")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= 0 && parsed <= 1000000;
-            } else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
+            if (const auto* range = settingRange(key.c_str()))
+                valid = range->contains(number(value, -1, LONG_MIN, LONG_MAX));
+            else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
             else if (same(key, L"font-profile")) valid = config.fonts->find(value) != nullptr;
             else if (same(key, L"theme")) valid = config.themes->find(value) != nullptr;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
@@ -191,6 +195,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                 valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
                 error = L"Invalid value for [terminal] " + key + L".";
+                if (same(key, L"theme") || same(key, L"shortcut-style") || same(key, L"font-profile"))
+                    error += L" " + config.resourceWarning().value_or(L"Unknown resource " + value);
                 return std::nullopt;
             }
         }
@@ -306,7 +312,7 @@ bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcu
         edits = defaultShellEdits(*selected);
     }
     if (shortcuts != L"-") {
-        if (shortcuts != L"mac" && shortcuts != L"windows" && shortcuts != L"tui") return false;
+        if (!still::loadKeymaps()->find(std::wstring(shortcuts))) return false;
         edits.push_back({L"terminal", L"shortcut-style", {}, std::wstring(shortcuts)});
     }
     if (fontSize != L"-") {

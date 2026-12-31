@@ -1463,6 +1463,33 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                          restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
     if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
     constexpr std::string_view external = "; external save\r\n[terminal]\r\npadding=15\r\nshell=cmd\r\n";
+    const auto themes = folder / L"themes";
+    const auto ocean = themes / L"ocean.ini";
+    const std::string header = "[theme]\nversion=1\nid=ocean\nextends=still-dark\n[terminal]\nbackground=";
+    const bool resources = std::filesystem::create_directory(themes, error) &&
+        write(ocean, header + "#123456") && write(path, "[terminal]\ntheme=ocean\npadding=11\n") &&
+        await([&] { return activeConfig()->background == 0x123456; }) &&
+        write(ocean, header + "#abcdef") && await([&] { return activeConfig()->background == 0xabcdef; }) &&
+        write(ocean, header + "broken") && await(warned) && activeConfig()->background == 0xabcdef &&
+        write(ocean, header + "#222222") && await([&] { return !warned() && activeConfig()->background == 0x222222; });
+    if (!resources) std::fputs("Theme files must reload independently and preserve the last valid palette.\n", stderr);
+    const auto maps = folder / L"keymaps";
+    const auto fonts = folder / L"fonts";
+    const auto custom = maps / L"custom.ini";
+    const auto dev = fonts / L"dev.ini";
+    const bool discovered = std::filesystem::create_directory(maps, error) &&
+        std::filesystem::create_directory(fonts, error) &&
+        write(custom, "[keymap]\nversion=1\nid=custom\nextends=mac\n[bindings]\ncopy=F8") &&
+        write(dev, "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=16") &&
+        await([] { return activeConfig()->fonts->find(L"dev") && activeConfig()->keymaps->find(L"custom"); });
+    if (!discovered) std::fputs("New font and keymap profiles should appear without touching config.ini.\n", stderr);
+    std::filesystem::remove(custom, error);
+    std::filesystem::remove(dev, error);
+    std::filesystem::remove(maps, error);
+    std::filesystem::remove(fonts, error);
+    std::filesystem::remove(ocean, error);
+    std::filesystem::remove(themes, error);
+    write(path, "[terminal]\r\npadding=11\r\nshell=cmd\r\n");
     const bool prepared = write(replacement, external);
     setConfigReplaceTestHook([](const std::wstring& target) {
         const auto next = std::filesystem::path(target).parent_path() / L"config.next";
@@ -1498,7 +1525,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      deleted, recreated, restored);
     return accepted && !requestConfigReload() && initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
-           deleted && recreated && concurrentSave && restored && terminal.id() == session;
+           deleted && recreated && resources && discovered && concurrentSave && restored && terminal.id() == session;
 }
 
 bool testUpdateReleaseSelection() {

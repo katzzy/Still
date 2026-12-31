@@ -85,6 +85,13 @@ struct Config : SessionConfig, ThemeSettings {
     bool longCommandNotifications = true;
     bool automaticUpdateChecks = true;
     UpdateChannel updateChannel = UpdateChannel::Automatic;
+
+    std::optional<std::wstring> resourceWarning() const;
+};
+
+struct ConfigDiff {
+    bool family, typography, colors, layout, keys;
+    ConfigDiff(const Config& previous, const Config& next);
 };
 
 void applyAppearance(Config& config, const Settings& values);

@@ -1347,19 +1347,16 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         const auto points = std::clamp(config.points + window->zoomOffset_,
                                        static_cast<float>(MinFontPoints), static_cast<float>(MaxFontPoints));
         std::unique_ptr<Graphics> font;
-        const bool fontChanged = config.font != previous.font || config.fontFallback != previous.fontFallback ||
-                                 config.fonts->files != previous.fonts->files;
-        if (fontChanged || config.fontLigatures != previous.fontLigatures || points != window->points_) {
+        const ConfigDiff changes(previous, config);
+        if (changes.typography || points != window->points_) {
             font = std::make_unique<Graphics>();
             auto fontConfig = config;
             fontConfig.points = points;
-            if (!font->prepareFont(fontConfig, GetDpiForWindow(window->window_), !fontChanged)) return false;
+            if (!font->prepareFont(fontConfig, GetDpiForWindow(window->window_), !changes.family)) return false;
         }
         if (validateOnly) continue;
         Update update{window, config, candidateBindings, std::move(font), points,
-                      static_cast<const ThemeColors&>(previous) != static_cast<const ThemeColors&>(config),
-                      previous.padding != config.padding,
-                      previous.shortcutStyle != config.shortcutStyle || previous.shortcuts != config.shortcuts,
+                      changes.colors, changes.layout, changes.keys,
                       window->window_};
         update.layoutChanged |= static_cast<bool>(update.font);
         updates.push_back(std::move(update));
