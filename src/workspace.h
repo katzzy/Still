@@ -15,6 +15,7 @@ struct Pane {
     RECT area{}, divider{};
     bool stacked = false;
     double ratio = 0.5;
+    ULONGLONG lastFocused = 0;
     bool notificationPending = false;
     struct Grid {
         int columns, rows, cellWidth, cellHeight;
@@ -36,6 +37,7 @@ struct Tab {
     Pane* focus = nullptr;
     UINT_PTR id = 0;
     TerminalProgress progress;
+    std::wstring customTitle;
     bool maximized = false;
     Pane* visibleRoot() const { return maximized ? focus : root.get(); }
 
@@ -77,6 +79,7 @@ public:
     void resizeDivider(bool stacked, int delta);
     void equalize();
     void maximize();
+    void rename(std::wstring title) { tabs_[active_].customTitle = std::move(title); }
     void moveTab(size_t from, size_t to);
     std::unique_ptr<Pane> removeTab(size_t index);
     void split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked);

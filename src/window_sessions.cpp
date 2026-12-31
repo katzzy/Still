@@ -34,6 +34,7 @@ void Window::beginSessionSwitch() {
 
 void Window::finishSessionSwitch() {
     if (auto* current = terminal()) {
+        focus()->lastFocused = GetTickCount64();
         current->focus(activated_ && GetFocus() == window_);
         if (activated_) {
             focus()->notificationPending = false;

@@ -120,6 +120,9 @@ private:
     void split(bool stacked);
     void closePane();
     void retire(std::unique_ptr<Pane> pane);
+    bool execute(ShortcutAction command, HWND source = nullptr);
+    void openPicker(ShortcutAction mode);
+    std::vector<ShortcutAction> recentCommands_;
     void cyclePane(int direction);
     void focusPane(Pane* pane);
     void layout();

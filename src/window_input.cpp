@@ -759,7 +759,17 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     if (repeat && !(*action >= ShortcutAction::ResizeLeft && *action <= ShortcutAction::ResizeRight) &&
         *action != ShortcutAction::ZoomIn && *action != ShortcutAction::ZoomOut &&
         *action != ShortcutAction::ScrollUp && *action != ShortcutAction::ScrollDown) return true;
+    return execute(*action, source);
+}
+
+bool Window::execute(ShortcutAction command, HWND source) {
+    const auto action = &command;
     switch (*action) {
+    case ShortcutAction::Palette:
+    case ShortcutAction::Sessions:
+    case ShortcutAction::RenameTab:
+        openPicker(command);
+        break;
     case ShortcutAction::NewTab: newTab(); break;
     case ShortcutAction::ShellMenu: openShellMenu(); break;
     case ShortcutAction::NewWindow:

@@ -17,10 +17,10 @@ Terminal* findSession(Pane& pane, UINT_PTR id) {
 }
 
 const std::wstring& Tab::label() const {
-    if (!labelDirty_) return label_;
+    if (!labelDirty_) return customTitle.empty() ? label_ : customTitle;
     bool encoding = false;
     visitLeaves(*root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
-    if (encoding) return label_;
+    if (encoding) return customTitle.empty() ? label_ : customTitle;
     auto* source = focus->terminal.get();
     auto summary = source->programSummary();
     visitLeaves(*root, [&](Pane& pane) {
@@ -35,7 +35,7 @@ const std::wstring& Tab::label() const {
     commandState_ = summary.command;
     label_ = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
     labelDirty_ = false;
-    return label_;
+    return customTitle.empty() ? label_ : customTitle;
 }
 
 bool Workspace::refreshProgress(size_t index) {

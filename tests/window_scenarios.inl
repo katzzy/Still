@@ -1822,6 +1822,15 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
+        {
+            PopupMenu picker(96, window.config_, PickerChosen);
+            picker.options = {{L"Split Right", 1, false, L"Unavailable"}, {L"Split Down", 2}, {L"Paste", 3}};
+            picker.query = L"sPl";
+            picker.filterHistory();
+            if (!require(picker.items.size() == 3 && picker.firstEnabled() == 2 &&
+                         picker.items[2].command == 2, "Command filtering retains actions and skips disabled rows"))
+                return false;
+        }
         const auto compactHeader = [&] {
             const auto& tab = window.chrome_.tabs[0];
             const auto clientHit = [&](RECT area) {
