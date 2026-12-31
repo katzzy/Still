@@ -1697,6 +1697,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             state.config_.confirmCloseSurface = ConfirmCloseSurface::Always;
             state.split(false);
             const auto pane = state.terminal()->id();
+            auto& workspace = state.workspace_;
+            auto* root = workspace.visibleRoot();
+            if (!require(workspace.neighbor(-1, 0) == root->first.get() && !workspace.neighbor(1, 0),
+                         "Directional navigation finds the adjacent pane and stops at edges")) return false;
+            workspace.resizeDivider(false, 24);
+            const auto ratio = root->ratio;
+            workspace.maximize();
+            state.layout();
+            if (!require(workspace.visibleRoot() == state.focus() && ratio > 0.5, "Maximize shows the resized active pane")) return false;
+            workspace.maximize();
+            state.layout();
+            if (!require(workspace.visibleRoot() == root && root->ratio == ratio, "Restore retains divider position")) return false;
+            workspace.equalize();
+            state.layout();
             const bool split = state.workspace_.tabs().front().root->first &&
                 testCloseReview(owner, L"Close this split?", false, [&] { state.closePane(); }) &&
                 state.terminal()->id() == pane &&

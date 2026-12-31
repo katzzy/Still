@@ -311,7 +311,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
         return;
     }
     if (workspace_.tabs().empty()) return;
-    auto* selected = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
+    auto* selected = paneAt(*workspace_.visibleRoot(), point);
     if (!selected) return;
     if (!selected->terminal) {
         SetFocus(window_);
@@ -454,7 +454,7 @@ void Window::updateHover(POINT previous, POINT point) {
         return;
     }
     if (workspace_.tabs().empty() || (point.y < header() && previous.y < header())) return;
-    auto& root = *workspace_.tabs()[workspace_.active()].root;
+    auto& root = *workspace_.visibleRoot();
     const bool links = linkModifiers(config_.shortcutStyle, modifiers());
     enum class Target { None, Divider, Scrollbar, Recovery, Link };
     const auto hit = [&](POINT position) -> std::tuple<Pane*, Target, int, int> {
@@ -635,7 +635,7 @@ void Window::wheel(POINT point, int delta, bool horizontal) {
     if (!input_.gesture().pressedLink.empty() || input_.gesture().pressedImage) cancelDrag();
     ScreenToClient(window_, &point);
     auto mod = modifiers();
-    auto* selected = input_.gesture().pointerButtons.any() ? input_.gesture().pointerPane : paneAt(*workspace_.tabs()[workspace_.active()].root, point);
+    auto* selected = input_.gesture().pointerButtons.any() ? input_.gesture().pointerPane : paneAt(*workspace_.visibleRoot(), point);
     const auto target = selected && selected->terminal ? selected->terminal->id() : 0;
     if (!horizontal && (mod & GHOSTTY_MODS_CTRL) &&
         (!config_.shortcutStyle.applicationWheel || !target ||
@@ -756,7 +756,8 @@ void Window::releaseKeys() {
 bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     const auto action = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
     if (!action) return false;
-    if (repeat && *action != ShortcutAction::ZoomIn && *action != ShortcutAction::ZoomOut &&
+    if (repeat && !(*action >= ShortcutAction::ResizeLeft && *action <= ShortcutAction::ResizeRight) &&
+        *action != ShortcutAction::ZoomIn && *action != ShortcutAction::ZoomOut &&
         *action != ShortcutAction::ScrollUp && *action != ShortcutAction::ScrollDown) return true;
     switch (*action) {
     case ShortcutAction::NewTab: newTab(); break;
@@ -788,6 +789,53 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
         if (!workspace_.tabs().empty()) {
             const auto step = *action == ShortcutAction::PreviousTab ? workspace_.tabs().size() - 1 : 1;
             selectTab((workspace_.active() + step) % workspace_.tabs().size());
+        }
+        break;
+    case ShortcutAction::Tab1:
+    case ShortcutAction::Tab2:
+    case ShortcutAction::Tab3:
+    case ShortcutAction::Tab4:
+    case ShortcutAction::Tab5:
+    case ShortcutAction::Tab6:
+    case ShortcutAction::Tab7:
+    case ShortcutAction::Tab8:
+    case ShortcutAction::Tab9:
+        selectTab(static_cast<size_t>(*action) - static_cast<size_t>(ShortcutAction::Tab1));
+        break;
+    case ShortcutAction::LastTab:
+        if (focus()) selectTab(workspace_.lastTab());
+        break;
+    case ShortcutAction::MoveTabLeft:
+    case ShortcutAction::MoveTabRight:
+        cancelDrag();
+        workspace_.moveTab(workspace_.active(), workspace_.active() + (*action == ShortcutAction::MoveTabLeft ? -1 : 1));
+        layout();
+        redraw();
+        break;
+    case ShortcutAction::FocusLeft:
+    case ShortcutAction::FocusDown:
+    case ShortcutAction::FocusUp:
+    case ShortcutAction::FocusRight:
+        focusPane(workspace_.neighbor((*action == ShortcutAction::FocusRight) - (*action == ShortcutAction::FocusLeft),
+                                      (*action == ShortcutAction::FocusDown) - (*action == ShortcutAction::FocusUp)));
+        break;
+    case ShortcutAction::ResizeLeft:
+    case ShortcutAction::ResizeDown:
+    case ShortcutAction::ResizeUp:
+    case ShortcutAction::ResizeRight:
+    case ShortcutAction::MaximizePane:
+    case ShortcutAction::EqualizePanes:
+        if (focus()) {
+            cancelDrag();
+            if (*action == ShortcutAction::MaximizePane) workspace_.maximize();
+            else if (*action == ShortcutAction::EqualizePanes) workspace_.equalize();
+            else {
+                const bool vertical = *action == ShortcutAction::ResizeUp || *action == ShortcutAction::ResizeDown;
+                const int sign = *action == ShortcutAction::ResizeLeft || *action == ShortcutAction::ResizeUp ? -1 : 1;
+                workspace_.resizeDivider(vertical, sign * (vertical ? graphics_.cellHeight() : 2 * graphics_.cellWidth()));
+            }
+            layout();
+            redraw();
         }
         break;
     case ShortcutAction::PreviousPane: cyclePane(-1); break;
@@ -882,7 +930,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         if (LOWORD(lparam) == HTCLIENT && !workspace_.tabs().empty() && GetCapture() != window_) {
             POINT point{};
             if (GetCursorPos(&point) && ScreenToClient(window_, &point)) {
-                const auto* pane = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
+                const auto* pane = paneAt(*workspace_.visibleRoot(), point);
                 const auto mods = modifiers();
                 const bool plain = !(mods & (GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER));
                 if (pane && pane->terminal && (linkModifiers(config_.shortcutStyle, mods) ||

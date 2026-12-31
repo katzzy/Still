@@ -54,7 +54,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                            activated_ && GetFocus() == window_, blink_, textBlink_,
                            palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
-        if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.tabs()[workspace_.active()].root.get() != &pane) {
+        if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.visibleRoot() != &pane) {
             const auto marker = paneIndicator(pane.area, content, dpi_, padding());
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
         }
@@ -349,7 +349,7 @@ void Window::paint(HDC dc) {
         graphicsReady_ = graphics_.initialize(window_, config_) && graphics_.setFont(points_, dpi_);
         if (graphicsReady_) layout();
     }
-    Pane* backgroundPane = workspace_.tabs().empty() ? nullptr : workspace_.tabs()[workspace_.active()].root.get();
+    Pane* backgroundPane = workspace_.tabs().empty() ? nullptr : workspace_.visibleRoot();
     while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
     const bool benchmarking = benchmarkEnabled();
     const bool trace = benchmarking && benchmarkStagesEnabled();
@@ -378,7 +378,7 @@ void Window::paint(HDC dc) {
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
     if (!workspace_.tabs().empty())
-        paintPane(*workspace_.tabs()[workspace_.active()].root, backgroundPane, backgroundFrame);
+        paintPane(*workspace_.visibleRoot(), backgroundPane, backgroundFrame);
     if (reaper_.delayed()) {
         const auto banner = bounds(sizeRect(0, client.bottom - scale(ChromeMetrics::compactHeight), client.right, scale(ChromeMetrics::compactHeight)));
         graphics_.fill(banner, palette_.panel);
@@ -417,7 +417,7 @@ void Window::redraw(Refresh refresh) {
 #endif
     if (refresh == Refresh::All) headerDirty_ = true;
     if (refresh == Refresh::All && !workspace_.tabs().empty())
-        visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) { pane.needsSnapshot = true; });
+        visitLeaves(*workspace_.visibleRoot(), [](Pane& pane) { pane.needsSnapshot = true; });
     InvalidateRect(window_, nullptr, FALSE);
     if (refresh != Refresh::Visual) queueAccessibility();
 }
@@ -461,7 +461,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
     }
     if (workspace_.tabs().empty()) return;
     size_t number = 0;
-    visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
+    visitLeaves(*workspace_.visibleRoot(), [&](Pane& pane) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Pane;
         item.id = pane.terminal->id();

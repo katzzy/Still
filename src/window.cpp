@@ -1094,7 +1094,7 @@ void Window::openTerminalMenu(POINT screenPoint) {
     } else {
         auto point = screenPoint;
         if (!ScreenToClient(window_, &point)) return;
-        pane = paneAt(*workspace_.tabs()[workspace_.active()].root, point);
+        pane = paneAt(*workspace_.visibleRoot(), point);
         if (pane) {
             const auto bar = scrollbarLayout(*pane);
             if (PtInRect(&bar.track, point)) return;
