@@ -68,7 +68,7 @@ ctest --test-dir build -C Release -R '^codex-interaction$' --output-on-failure
 
 Check the default dark theme, Windows high contrast, keyboard navigation, and applicable hover, focus, and disabled states. For terminal UI, also exercise typing, multiline paste with a trailing newline, and interactive split resizing.
 
-Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark and system-color title bars from `window-regressions`. The Windows 2025 PR job attaches these screenshots to its CI run. For a release candidate, also record a desktop smoke test on Windows 10 22H2 (build 19045), including session shutdown.
+Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark and system-color title bars from `window-regressions`. The Windows x64 PR job attaches these screenshots to its CI run. For a release candidate, also record a desktop smoke test on Windows 10 22H2 (build 19045), including session shutdown.
 
 Set `STILL_TEST_NOTIFICATION_SCREENSHOTS` to an existing directory to capture the pending notification marker in a split pane in both themes.
 
@@ -76,7 +76,7 @@ Set `STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE` to an absolute local image path and `
 
 ### Run static analysis and fuzz testing
 
-Windows CI runs the configuration fuzz test on all three runners. The Windows 2022 job also runs MSVC static analysis and builds the fuzz test with AddressSanitizer. To reproduce that job locally, install Visual Studio's **C++ AddressSanitizer** component and run the build from an x64 Visual Studio developer shell.
+Windows CI runs the configuration fuzz test on both runners. The Windows x64 job also runs MSVC static analysis and builds the fuzz test with AddressSanitizer. To reproduce that job locally, install Visual Studio's **C++ AddressSanitizer** component and run the build from an x64 Visual Studio developer shell.
 
 ```powershell
 .\scripts\build.ps1 -BuildDirectory build\analysis -WarningsAsErrors -Analyze -FuzzAddressSanitizer

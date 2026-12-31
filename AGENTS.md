@@ -75,7 +75,7 @@ Treat these commands as explicit release requests. Accept equivalent natural-lan
 
 - Create a release tag only on an explicit release command. If the target version requires changes, update `CMakeLists.txt`, verify, commit and push the work branch. Wait for an explicit PR request. After merge, use `release current` to publish.
 - For a requested version already on `origin/main`, run `.\scripts\tag-release.ps1 -Version <version>` without the `v` prefix. SignRelay signs the annotated tag locally. Verify before pushing that tag alone.
-- Only a signed `v*` tag push can publish. Windows CI validates all three Windows runners and publishes verified x64 and ARM64 packages. Stable releases use `release-stable`. See the [release guide](docs/releases.md#publish-a-release) for setup and key rotation.
+- Only a signed `v*` tag push can publish. Windows CI validates both Windows runners and publishes verified x64 and ARM64 packages. Stable releases use `release-stable`. See the [release guide](docs/releases.md#publish-a-release) for setup and key rotation.
 
 ### Release recovery
 

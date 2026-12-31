@@ -885,13 +885,20 @@ bool testPasteEditor(HWND owner, const Config& config) {
         SendMessageW(editor, EM_SETSEL, static_cast<WPARAM>(length), length);
         SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\nthird line"));
         BYTE keys[256]{};
-        GetKeyboardState(keys);
+        if (!GetKeyboardState(keys)) {
+            inspected = false;
+            SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+            return;
+        }
         const auto previous = keys[VK_CONTROL];
         keys[VK_CONTROL] = 0x80;
-        SetKeyboardState(keys);
-        SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 0);
-        keys[VK_CONTROL] = previous;
-        SetKeyboardState(keys);
+        if (SetKeyboardState(keys)) {
+            SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 0);
+            keys[VK_CONTROL] = previous;
+            if (!SetKeyboardState(keys)) inspected = false;
+        } else {
+            inspected = false;
+        }
         if (IsWindowVisible(dialog)) {
             inspected = false;
             SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
