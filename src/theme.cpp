@@ -1,4 +1,5 @@
 #include "theme.h"
+#include "resources.h"
 #include <windows.h>
 #include "terminal_vt.h"
 
@@ -21,10 +22,54 @@ std::optional<size_t> colorIndex(std::wstring_view key) {
 }
 }
 
-std::optional<size_t> findThemePreset(std::wstring_view key) {
-    for (size_t i = 0; i < std::size(ThemePresets); ++i)
-        if (matches(key, ThemePresets[i].key)) return i;
-    return std::nullopt;
+const ThemePreset* ThemeCatalog::find(std::wstring_view key) const {
+    for (const auto& entry : entries)
+        if (matches(key, entry.key.c_str())) return &entry;
+    return nullptr;
+}
+
+static Themes buildThemes(const std::filesystem::path& root) {
+    auto sources = still::loadResources(L"theme", root);
+    auto catalog = std::make_shared<ThemeCatalog>();
+    catalog->errors = std::move(sources.errors);
+    for (const auto& item : sources.entries) {
+        const auto* parent = catalog->find(item.parent);
+        if (!item.parent.empty() && !parent) {
+            catalog->errors.push_back(item.path + L": invalid parent " + item.parent);
+            continue;
+        }
+        auto colors = parent ? parent->colors : ThemeColors{};
+        std::wstring invalid;
+        for (const auto& [section, fields] : item.sections) {
+            if (section == L"theme") continue;
+            for (const auto& [key, value] : fields) {
+                const auto rgb = parseThemeColor(value);
+                const auto index = colorIndex(section == L"ansi" ? L"ansi-" + key : key);
+                if (rgb == DefaultThemeColor) invalid = key;
+                else if (section == L"semantic") {
+                    if (!colors.semantic) colors.semantic = item.get(L"theme", L"appearance") == L"light" ?
+                        SemanticPalette::light() : still::ChromePalette(colors, false).semantic;
+                    if (key == L"error") colors.semantic->error = rgb;
+                    else if (key == L"warning") colors.semantic->warning = rgb;
+                    else if (key == L"success") colors.semantic->success = rgb;
+                    else invalid = key;
+                } else if (!index || (section != L"terminal" && section != L"window" && section != L"ansi"))
+                    invalid = key;
+                else if (*index < std::size(ThemeColorFields)) colors.*ThemeColorFields[*index].member = rgb;
+                else colors.ansi[*index - std::size(ThemeColorFields)] = rgb;
+            }
+        }
+        if (!invalid.empty()) catalog->errors.push_back(item.path + L": invalid color " + invalid);
+        else catalog->entries.push_back({item.id, item.name, colors, item.builtin});
+    }
+    if (!catalog->find(L"still-dark"))
+        catalog->entries.push_back({L"still-dark", L"Still Dark", {}});
+    return catalog;
+}
+
+Themes loadThemes(const std::filesystem::path& root) {
+    static const auto builtin = buildThemes({});
+    return root.empty() ? builtin : buildThemes(root);
 }
 
 uint32_t parseThemeColor(std::wstring_view value) {
@@ -59,10 +104,10 @@ uint32_t themeColorAt(const ThemeColors& colors, size_t index) {
 }
 
 void applyTheme(ThemeSettings& config, const Settings& values) {
-    config.themeIndex = 0;
+    config.themeId = L"still-dark";
     for (const auto& [key, value] : values) {
         if (!matches(key, L"theme")) continue;
-        config.themeIndex = findThemePreset(value).value_or(0);
+        if (const auto* selected = config.themes->find(value)) config.themeId = selected->key;
         break;
     }
     static_cast<ThemeColors&>(config) = config.preset().colors;
@@ -125,6 +170,7 @@ ChromePalette::ChromePalette(const ThemeColors& theme, bool contrast)
         field = blend(window, 0xffffff, 55);
         hover = blend(window, focus, 8);
     }
+    if (theme.semantic) semantic = *theme.semantic;
     if (!highContrast) return;
     window = panel = field = systemRgb(COLOR_WINDOW);
     hover = selected = pressed = focus = systemRgb(COLOR_HIGHLIGHT);

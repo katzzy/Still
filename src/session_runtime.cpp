@@ -197,10 +197,11 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     }
     // Startup errors belong in the session status, including on unattended desktops.
     SetThreadErrorMode(GetThreadErrorMode() | SEM_FAILCRITICALERRORS, nullptr);
-    const bool bash = !launch.profile && launch.shell == Shell::Bash;
-    const auto executable = launch.executable ? *launch.executable :
-        launch.profile ? profileExecutable(*launch.profile) : shellPath(launch.shell, launch.config);
-    const std::wstring name = launch.profile ? launch.profile->name : shellName(launch.shell);
+    const auto& target = launch.profile ? *launch.profile : shellProfile(launch.shell);
+    const bool standard = target.shell && target.arguments == shellProfile(*target.shell).arguments;
+    const bool bash = standard && target.shell == Shell::Bash;
+    const auto executable = launch.executable ? *launch.executable : launchExecutable(target, launch.config);
+    const auto& name = target.name;
     const auto executableRecovery = bash ? RecoveryAction::LocateBash : RecoveryAction::Restart;
     if (executable.empty()) {
         diagnose(DiagnosticOperation::StartProcess, DiagnosticDomain::Win32, ERROR_FILE_NOT_FOUND, id_);
@@ -224,7 +225,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
         const auto detail = L" (Windows error " + std::to_wstring(error) + L").";
         if (error == ERROR_DIRECTORY || !directoryExists(directory)) {
             finish(L"The starting folder is unavailable" + detail, RecoveryAction::ChooseFolder);
-        } else if (alias && !launch.profile && launch.shell == Shell::PowerShell7) {
+        } else if (alias && target.shell == Shell::PowerShell7) {
             finish(L"Could not start the PowerShell 7 app execution alias" + detail +
                    L" Enable the PowerShell alias in Windows Settings or install PowerShell 7.");
         } else if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) {
@@ -322,10 +323,10 @@ void SessionRuntime::run(const SessionLaunch& launch) {
     auto command = L"\"" + application + L"\"";
     // Expand the quoted script path once so percent signs in its filename stay literal.
     if (batch) command += L" /d /v:off /s /c \"\"%STILL_LAUNCH_SCRIPT%\"";
-    if (launch.profile && !launch.profile->arguments.empty()) command += L" " + launch.profile->arguments;
+    if (!bash && !target.arguments.empty()) command += L" " + target.arguments;
     if (batch) command += L"\"";
     std::wstring integrationScript;
-    const bool integrate = launch.config.shellIntegration && !launch.profile && !benchmarkEnabled();
+    const bool integrate = launch.config.shellIntegration && standard && !benchmarkEnabled();
     if (integrate && bash) {
         integrationScript = still::applicationFilePath(L"still-integration.bash");
         const auto scriptAttributes = GetFileAttributesW(integrationScript.c_str());
@@ -333,7 +334,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
             integrationScript.clear();
     }
     if (bash) {
-        std::wstring arguments = L" --login -i";
+        std::wstring arguments = L" " + target.arguments;
 #ifdef STILL_SMOKE_TESTS
         if (!smokeRcPath_.empty()) {
             arguments = L" --noprofile --rcfile \"" + smokeRcPath_ + L"\" -i";

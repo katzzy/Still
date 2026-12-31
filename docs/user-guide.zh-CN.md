@@ -167,7 +167,55 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 同一 Windows 用户的安装版和便携版共用这个文件。仓库提供了 PowerShell 7、Codex CLI 和 Claude Code 的启动配置示例。 [配置示例](../config.ini.example)
 
+### 自定义资源
+
+在 `config.ini` 旁创建 `themes`、`keymaps` 和 `fonts` 目录。每个 INI 文件定义一项资源，可以直接使用 UTF-8。文件名自定，`id` 在同类中必须唯一，不区分大小写。可用英文字母、数字、短横线、下划线和点，最长 80 个字符。保存后 Still 会重新读取资源。若正在使用的资源无效，仍沿用上一次有效配置。可参考[内置资源](../resources)。
+
+例如在 `themes/ocean.ini` 中继承 Still Dark，修改背景和警告色。
+
+```ini
+[theme]
+version=1
+id=ocean
+name=Ocean
+extends=still-dark
+
+[terminal]
+background=#101820
+
+[semantic]
+warning=#ffb040
+```
+
+在 `keymaps/personal.ini` 中继承默认键位，为复制设置两个组合键。用 `Comma` 表示逗号键，`none` 禁用操作。`[shortcuts]` 的显式绑定优先于方案。
+
+```ini
+[keymap]
+version=1
+id=personal
+extends=mac
+
+[bindings]
+copy=Ctrl+Shift+C, F8
+```
+
+在 `fonts/dev.ini` 中定义字体方案。私有 TTF、OTF 可放在 `fonts` 或它的一级子目录中。在字体框中输入部分名称，展开箭头可查看匹配的等宽字体。选择 **Font profile** 会清除之前的字体、字号和连字覆盖，点击 **Apply** 后保存。
+
+```ini
+[font]
+version=1
+id=dev
+family=Consolas
+size=14
+ligatures=off
+fallback=JetBrains Mono, Courier New
+```
+
+在 `config.ini` 的 `[terminal]` 下设置 `theme=ocean`、`shortcut-style=personal` 和 `font-profile=dev`。已有的颜色、`font`、`font-size`、`font-ligatures` 仍会覆盖方案中的值。
+
 ### 启动配置
+
+在 **Profiles** 页可以复制本机可用的内置 Shell。设置 `executable=shell:pwsh` 可复用 PowerShell 7 的路径发现机制，也支持 `shell:cmd`、`shell:powershell` 和 `shell:bash`。保留默认启动参数时使用原有 Shell 集成。自定义启动参数会关闭自动集成。
 
 在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
 
@@ -196,16 +244,17 @@ EDITOR=notepad.exe
 | `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
 | `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
 | `directory` | `%USERPROFILE%` | 后备起始目录 |
-| `font` | `JetBrains Mono` | Still 内置的字体。也可指定本机已安装、各字形样式格宽一致的等宽字体族。指定的字体不可用或不兼容时，依次回退到 JetBrains Mono、Consolas、Courier New。 |
+| `font-profile` | `default` | `fonts/` 下的字体方案 ID。默认方案依次回退到 JetBrains Mono、Consolas、Courier New。 |
+| `font` | `JetBrains Mono` | 内置、私有或系统已安装的等宽字体族，要求各字形样式格宽一致。 |
 | `font-ligatures` | `on` | JetBrains Mono 等支持编程连字的字体会对相邻的 ASCII 字符显示连字。字符各自保留原来的列，光标移到连字上时会显示独立字符。设为 `off` 可关闭。 |
 | `font-size` | `12` | 整数磅值，配置和缩放范围均为 8–36 |
 | `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
-| `theme` | `still-dark` | `still-dark` 或 `still-light` |
+| `theme` | `still-dark` | `still-dark`、`still-light` 或 `themes/` 下的主题 ID |
 | `background` / `foreground` | 由主题提供 | 十六进制 RGB 覆盖值 |
 | `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |
 | `scrollback-lines` | `0` | 每个会话的额外历史行数上限。设为 `0` 时不限制行数。旧历史按整页淘汰。 |
 | `scrollback-compression` | `off` | 设为 `on` 后，新会话空闲时会压缩可压缩的历史。 |
-| `shortcut-style` | `mac` | `mac`、`windows` 或 `tui` |
+| `shortcut-style` | `mac` | `mac`、`windows`、`tui` 或 `keymaps/` 下的键位方案 ID |
 | `bell` | `on` | 设为 `off` 可关闭后台标签页的提示标记。 |
 | `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
 | `default-profile` | 空 | 默认使用的启动配置名称 |

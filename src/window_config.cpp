@@ -1,5 +1,6 @@
 #include "window.h"
 #include "diagnostics.h"
+#include "resources.h"
 #include "win32_resource.h"
 
 #include <atomic>
@@ -22,11 +23,34 @@ struct Reload {
 
 std::optional<Config> parseWindowConfig(const ConfigDocument& document, std::wstring& error,
                                         std::vector<ShortcutBinding>& bindings) {
-    auto config = parseConfig(document, error);
+    auto config = parseConfig(document, error, true, std::filesystem::path(configPath()).parent_path());
     if (!config) return std::nullopt;
     bindings = readBindings(config->shortcuts, &error);
     if (!error.empty()) return std::nullopt;
     return config;
+}
+
+using ResourceStamp = std::map<std::filesystem::path, std::pair<std::filesystem::file_time_type, uintmax_t>>;
+
+ResourceStamp resourceStamp(const std::filesystem::path& directory) {
+    namespace fs = std::filesystem;
+    ResourceStamp stamp;
+    for (const auto folder : {L"themes", L"keymaps", L"fonts"}) {
+        std::error_code ec;
+        size_t count = 0;
+        for (fs::recursive_directory_iterator it(directory / folder, ec), end; !ec && it != end; it.increment(ec)) {
+            if (++count > 4096) break;
+            if (it.depth() || std::wstring_view(folder) != L"fonts") it.disable_recursion_pending();
+            const auto ext = resourceKey(it->path().extension().wstring());
+            if (ext != L".ini" && ext != L".ttf" && ext != L".otf") continue;
+            if (it->is_regular_file(ec)) {
+                const auto time = it->last_write_time(ec);
+                if (!ec) stamp[it->path()] = {time, it->file_size(ec)};
+            }
+            if (ec) break;
+        }
+    }
+    return stamp;
 }
 
 class ConfigMonitor {
@@ -129,6 +153,7 @@ private:
         } change;
         HANDLE handles[] = {stop.get(), reload.get(), nullptr};
         std::optional<std::string> bytes;
+        ResourceStamp resources;
         std::wstring lastError;
         bool hadFile = false;
         bool read = true;
@@ -137,8 +162,8 @@ private:
 
         for (;;) {
             if (!handles[2]) {
-                const auto notification = FindFirstChangeNotificationW(configFilePath(directory).c_str(), FALSE,
-                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
+                const auto notification = FindFirstChangeNotificationW(configFilePath(directory).c_str(), TRUE,
+                    FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_SIZE);
                 if (notification != INVALID_HANDLE_VALUE) handles[2] = change.value = notification;
             }
             if (read) {
@@ -149,24 +174,29 @@ private:
                         if (WaitForSingleObject(stop.get(), 100) == WAIT_OBJECT_0) break;
                         document = readConfigDocument(path, error);
                     }
-                    if (document && document->exists) {
-                        hadFile = true;
-                        if (force || !bytes || *bytes != document->bytes || !lastError.empty()) {
+                    auto stamp = resourceStamp(directory);
+                    if (document && (document->exists || !hadFile)) {
+                        const bool created = document->exists && !hadFile;
+                        hadFile = document->exists;
+                        if (force || created || stamp != resources || !bytes || *bytes != document->bytes || !lastError.empty()) {
+                            resources = std::move(stamp);
                             bytes = document->bytes;
                             std::vector<ShortcutBinding> bindings;
                             auto config = parseWindowConfig(*document, error, bindings);
                             const bool valid = config.has_value();
-                            if (valid || error != lastError || force)
-                                queue({std::move(config), valid ? L"Configuration loaded." : error, !valid, std::move(bindings)});
+                            if (valid || error != lastError || force) {
+                                std::wstring status = document->exists ? L"Configuration loaded." :
+                                    L"Config.ini has not been created. Save settings to create it.";
+                                const auto warning = valid ? config->resourceWarning() : std::optional(error);
+                                queue({std::move(config), warning.value_or(status), warning.has_value(), std::move(bindings)});
+                            }
                             lastError = error;
                         }
-                    } else if (!document || hadFile || !lastError.empty()) {
+                    } else {
                         bytes.reset();
                         if (document) error = L"Config.ini is missing. The current settings are still active.";
                         if (error != lastError || force) queue({{}, error, true});
                         lastError = error;
-                    } else if (force) {
-                        queue({{}, L"Config.ini has not been created. Save settings to create it."});
                     }
                     force = false;
                 } catch (...) {

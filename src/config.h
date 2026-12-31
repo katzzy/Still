@@ -1,6 +1,8 @@
 #pragma once
 
 #include "theme.h"
+#include "keymap.h"
+#include "font_catalog.h"
 
 #include <windows.h>
 #include <array>
@@ -11,7 +13,6 @@
 #include <utility>
 #include <vector>
 
-enum class ShortcutStyle { Mac, Windows, Tui };
 enum class Shell { Bash, Cmd, PowerShell, PowerShell7 };
 inline constexpr Shell BuiltinShells[] = {Shell::Bash, Shell::Cmd, Shell::PowerShell, Shell::PowerShell7};
 enum class ConfirmCloseSurface { Running, Never, Always };
@@ -44,7 +45,10 @@ struct LaunchProfile {
     Settings environment;
     std::optional<ClipboardPolicy> clipboardWrite;
     std::optional<ClipboardPolicy> clipboardRead;
+    std::optional<Shell> shell;
 };
+
+const LaunchProfile& shellProfile(Shell shell);
 
 struct SessionConfig {
     std::wstring bash;
@@ -67,11 +71,15 @@ struct SessionConfig {
 
 struct Config : SessionConfig, ThemeSettings {
     Shell shell = Shell::PowerShell;
+    Fonts fonts = loadFonts();
+    std::wstring fontProfile = L"default";
     std::wstring font = DefaultTerminalFont;
+    std::vector<std::wstring> fontFallback = fonts->find(fontProfile)->fallback;
     bool fontLigatures = true;
     float points = 12;
     int padding = 12;
-    ShortcutStyle shortcutStyle = ShortcutStyle::Mac;
+    still::Keymaps keymaps = still::loadKeymaps();
+    still::Keymap shortcutStyle = still::builtinKeymap(L"mac");
     ConfirmCloseSurface confirmCloseSurface = ConfirmCloseSurface::Running;
     Settings shortcuts;
     std::vector<LaunchProfile> profiles;
@@ -80,6 +88,13 @@ struct Config : SessionConfig, ThemeSettings {
     bool longCommandNotifications = true;
     bool automaticUpdateChecks = true;
     UpdateChannel updateChannel = UpdateChannel::Automatic;
+
+    std::optional<std::wstring> resourceWarning() const;
+};
+
+struct ConfigDiff {
+    bool family, typography, colors, layout, keys;
+    ConfigDiff(const Config& previous, const Config& next);
 };
 
 void applyAppearance(Config& config, const Settings& values);
@@ -102,7 +117,8 @@ public:
 
 std::optional<ConfigDocument> decodeConfigDocument(std::string bytes, std::wstring& error);
 std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error);
-std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict = true);
+std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict = true,
+                                  const std::filesystem::path& root = {});
 struct ConfigConflict {
     size_t index = 0;
     std::optional<std::wstring> onDisk;
@@ -174,6 +190,7 @@ inline constexpr wchar_t ClaudeProfileName[] = L"Claude Code";
 std::optional<LaunchProfile> detectLaunchProfile(const std::wstring& name);
 std::optional<LaunchProfile> resolveLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
+std::wstring launchExecutable(const LaunchProfile& profile, const SessionConfig& config);
 bool isBatchScript(const std::wstring& path);
 bool isProfileExecutable(const std::wstring& path);
 std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, const LaunchProfile* profile = nullptr,

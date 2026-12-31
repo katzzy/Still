@@ -1,4 +1,7 @@
 #include "config.h"
+#include "setting_limits.h"
+#include "resources.h"
+#include <stdexcept>
 
 #include <memory>
 
@@ -60,14 +63,46 @@ bool fileExists(const std::wstring& path) {
 
 }
 
-const wchar_t* shellKey(Shell shell) {
-    switch (shell) {
-    case Shell::Bash: return L"bash";
-    case Shell::Cmd: return L"cmd";
-    case Shell::PowerShell7: return L"pwsh";
-    default: return L"powershell";
-    }
+namespace {
+// Slots are the stable installer bit positions. Only trusted embedded files
+// can select integration behavior or supply a system executable name.
+struct ShellEntry {
+    std::wstring id, executable;
+    LaunchProfile profile;
+};
+
+const ShellEntry& shellEntry(Shell shell) {
+    static const auto entries = [] {
+        std::array<ShellEntry, std::size(BuiltinShells)> table{};
+        const auto sources = still::loadResources(L"shell", {});
+        for (const auto& item : sources.entries) {
+            const auto slot = item.get(L"shell", L"slot");
+            const auto path = item.get(L"shell", L"executable");
+            if (slot.size() != 1 || slot.front() < L'0' || slot.front() > L'9' ||
+                path.empty() || path.find_first_of(L":/\\") != path.npos)
+                throw std::logic_error("Invalid embedded shell profile");
+            const auto index = static_cast<size_t>(slot.front() - L'0');
+            auto& entry = table.at(index);
+            if (!entry.id.empty()) throw std::logic_error("Duplicate shell slot");
+            entry.id = item.id;
+            entry.executable = path;
+            entry.profile.name = item.name;
+            entry.profile.executable = L"shell:" + item.id;
+            entry.profile.shell = BuiltinShells[index];
+            entry.profile.arguments = item.get(L"shell", L"arguments");
+        }
+        for (const auto& entry : table)
+            if (entry.id.empty()) throw std::logic_error("Missing embedded shell profile");
+        return table;
+    }();
+    return entries.at(static_cast<size_t>(shell));
 }
+}
+
+const LaunchProfile& shellProfile(Shell shell) { return shellEntry(shell).profile; }
+const wchar_t* shellKey(Shell shell) { return shellEntry(shell).id.c_str(); }
+const wchar_t* shellName(Shell shell) { return shellProfile(shell).name.c_str(); }
+const wchar_t* shellExecutableName(Shell shell) { return shellEntry(shell).executable.c_str(); }
 
 std::wstring widen(std::string_view text) {
     if (text.empty()) return {};
@@ -101,10 +136,30 @@ std::wstring settingValue(const Settings& settings, const wchar_t* key, const wc
 }
 }
 
+std::optional<std::wstring> Config::resourceWarning() const {
+    for (const auto* errors : {&themes->errors, &keymaps->errors, &fonts->errors})
+        if (!errors->empty()) return errors->front();
+    return std::nullopt;
+}
+
+ConfigDiff::ConfigDiff(const Config& previous, const Config& next)
+    : family(previous.font != next.font || previous.fontFallback != next.fontFallback ||
+             previous.fonts->files != next.fonts->files),
+      typography(family || previous.fontLigatures != next.fontLigatures || previous.points != next.points),
+      colors(static_cast<const ThemeColors&>(previous) != static_cast<const ThemeColors&>(next)),
+      layout(previous.padding != next.padding),
+      keys(previous.shortcutStyle != next.shortcutStyle || previous.shortcuts != next.shortcuts) {}
+
 void applyAppearance(Config& config, const Settings& values) {
     applyTheme(config, values);
+    const auto* profile = config.fonts->find(settingValue(values, L"font-profile", L"default"));
+    if (!profile) profile = config.fonts->find(L"default");
+    config.fontProfile = profile->key;
+    config.font = profile->family;
+    config.fontFallback = profile->fallback;
+    config.points = static_cast<float>(profile->size);
     if (auto font = settingValue(values, L"font"); !font.empty()) config.font = std::move(font);
-    config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures").c_str(), L"off") != 0;
+    config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures", profile->ligatures ? L"on" : L"off").c_str(), L"off") != 0;
     config.points = static_cast<float>(number(settingValue(values, L"font-size"), static_cast<long>(config.points),
                                               MinFontPoints, MaxFontPoints));
     config.padding = static_cast<int>(number(settingValue(values, L"padding"), config.padding, 0, 40));
@@ -114,9 +169,13 @@ static bool validAnswerback(std::wstring_view value) {
     return value.size() <= 128 && std::ranges::all_of(value, [](wchar_t ch) { return ch >= 32 && ch <= 126; });
 }
 
-std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict) {
+std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict,
+                                  const std::filesystem::path& root) {
     error.clear();
     Config config;
+    config.themes = loadThemes(root);
+    config.fonts = loadFonts(root);
+    config.keymaps = still::loadKeymaps(root);
     auto sections = document.readSections(error, strict);
     if (!error.empty()) return std::nullopt;
     Settings empty;
@@ -150,23 +209,13 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     if (strict) {
         for (const auto& [key, value] : terminal) {
             bool valid = true;
-            if (same(key, L"font-size")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= MinFontPoints && parsed <= MaxFontPoints;
-            }
-            else if (same(key, L"padding")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= 0 && parsed <= 40;
-            } else if (same(key, L"scrollback-mib")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= 1 && parsed <= 128;
-            } else if (same(key, L"scrollback-lines")) {
-                const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
-                valid = parsed >= 0 && parsed <= 1000000;
-            } else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
-            else if (same(key, L"theme")) valid = findThemePreset(value).has_value();
+            if (const auto* range = settingRange(key.c_str()))
+                valid = range->contains(number(value, -1, LONG_MIN, LONG_MAX));
+            else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
+            else if (same(key, L"font-profile")) valid = config.fonts->find(value) != nullptr;
+            else if (same(key, L"theme")) valid = config.themes->find(value) != nullptr;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
-            else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
+            else if (same(key, L"shortcut-style")) valid = config.keymaps->find(value) != nullptr;
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
             else if (same(key, L"update-channel")) valid = updateChannel(value).has_value();
             else if (same(key, L"answerback")) valid = validAnswerback(value);
@@ -180,6 +229,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                 valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
                 error = L"Invalid value for [terminal] " + key + L".";
+                if (same(key, L"theme") || same(key, L"shortcut-style") || same(key, L"font-profile"))
+                    error += L" " + config.resourceWarning().value_or(L"Unknown resource " + value);
                 return std::nullopt;
             }
         }
@@ -195,10 +246,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                                                    static_cast<long>(config.scrollback / MiB), 1, 128)) * MiB;
     config.scrollbackLines = static_cast<size_t>(number(setting(L"scrollback-lines"), 0, 0, 1000000));
     config.scrollbackCompression = same(setting(L"scrollback-compression"), L"on");
-    if (_wcsicmp(setting(L"shortcut-style").c_str(), L"windows") == 0)
-        config.shortcutStyle = ShortcutStyle::Windows;
-    if (_wcsicmp(setting(L"shortcut-style").c_str(), L"tui") == 0)
-        config.shortcutStyle = ShortcutStyle::Tui;
+    if (const auto* map = config.keymaps->find(setting(L"shortcut-style"))) config.shortcutStyle = *map;
     config.shortcuts = std::move(sectionValues(L"shortcuts"));
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");
@@ -241,6 +289,15 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             }
         }
         if (profile.executable.empty()) continue;
+        if (!_wcsnicmp(profile.executable.c_str(), L"shell:", 6)) {
+            profile.shell = parseShell(std::wstring_view(profile.executable).substr(6));
+            if (!profile.shell) {
+                if (!strict) continue;
+                error = L"Unknown shell in [" + section + L"] executable.";
+                return std::nullopt;
+            }
+            if (profile.arguments.empty()) profile.arguments = shellProfile(*profile.shell).arguments;
+        }
         profile.environment = std::move(sectionValues(L"environment:" + profile.name));
         config.profiles.push_back(std::move(profile));
     }
@@ -250,7 +307,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
 Config readLegacyConfig() {
     std::wstring error;
     const auto document = readConfigDocument(configFilePath(configPath()), error);
-    return parseConfig(document.value_or(ConfigDocument{}), error, false).value_or(Config{});
+    return parseConfig(document.value_or(ConfigDocument{}), error, false, std::filesystem::path(configPath()).parent_path()).value_or(Config{});
 }
 
 SessionConfig readInstallerShellConfig() {
@@ -298,7 +355,7 @@ bool saveInstallerPreferences(std::wstring_view shell, std::wstring_view shortcu
         edits = defaultShellEdits(*selected);
     }
     if (shortcuts != L"-") {
-        if (shortcuts != L"mac" && shortcuts != L"windows" && shortcuts != L"tui") return false;
+        if (!still::loadKeymaps()->find(std::wstring(shortcuts))) return false;
         edits.push_back({L"terminal", L"shortcut-style", {}, std::wstring(shortcuts)});
     }
     if (fontSize != L"-") {
@@ -434,32 +491,14 @@ std::optional<Shell> parseShell(std::wstring_view value) {
     return std::nullopt;
 }
 
-const wchar_t* shellName(Shell shell) {
-    switch (shell) {
-    case Shell::Cmd: return L"Command Prompt";
-    case Shell::PowerShell: return L"Windows PowerShell";
-    case Shell::PowerShell7: return L"PowerShell 7";
-    default: return L"Git Bash";
-    }
-}
-
-const wchar_t* shellExecutableName(Shell shell) {
-    switch (shell) {
-    case Shell::Bash: return L"bash.exe";
-    case Shell::Cmd: return L"cmd.exe";
-    case Shell::PowerShell7: return L"pwsh.exe";
-    default: return L"powershell.exe";
-    }
-}
-
 std::wstring shellPath(Shell shell, const SessionConfig& config) {
     if (shell == Shell::Bash) return findBash(config);
     if (shell == Shell::PowerShell7) return findPowerShell7();
     wchar_t system[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system, static_cast<UINT>(std::size(system)));
     if (!length || length >= std::size(system)) return {};
-    return std::wstring(system, length) + (shell == Shell::Cmd ? L"\\cmd.exe"
-        : L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+    const auto folder = shell == Shell::Cmd ? L"\\" : L"\\WindowsPowerShell\\v1.0\\";
+    return std::wstring(system, length) + folder + shellExecutableName(shell);
 }
 
 std::optional<std::wstring> availableShellPath(Shell shell, const SessionConfig& config, bool allowAlias) {
@@ -663,7 +702,13 @@ std::optional<LaunchProfile> detectLaunchProfile(const std::wstring& name) {
 
 std::optional<LaunchProfile> resolveLaunchProfile(const Config& config, const std::wstring& name) {
     if (const auto* profile = findLaunchProfile(config, name)) return *profile;
+    if (const auto shell = parseShell(name)) return shellProfile(*shell);
     return detectLaunchProfile(name);
+}
+
+std::wstring launchExecutable(const LaunchProfile& profile, const SessionConfig& config) {
+    if (profile.shell) return availableShellPath(*profile.shell, config, true).value_or(std::wstring{});
+    return profileExecutable(profile);
 }
 
 std::wstring profileExecutable(const LaunchProfile& profile) {
@@ -709,7 +754,8 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
     entries.erase(L"STILL_HISTORY_HOST");
     entries.erase(L"STILL_PWSH_AUTO_CD");
     entries.erase(L"STILL_PWSH_ZOXIDE");
-    if (!profile && shell == Shell::PowerShell7 && config.shellIntegration) {
+    const bool integrated = !profile || (profile->shell && profile->arguments == shellProfile(shell).arguments);
+    if (integrated && shell == Shell::PowerShell7 && config.shellIntegration) {
         if (!config.pwshAutoCd) entries[L"STILL_PWSH_AUTO_CD"] = L"off";
         if (config.pwshZoxide) entries[L"STILL_PWSH_ZOXIDE"] = L"on";
         std::wstring host(32768, L'\0');
@@ -724,11 +770,11 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
     // Codex checks for this variable to enable Kitty image previews on Windows.
     if (config.kittyImagePreviews) entries[L"KITTY_WINDOW_ID"] = L"0";
     else entries.erase(L"KITTY_WINDOW_ID");
-    if (!profile && shell == Shell::Bash) {
+    if (integrated && shell == Shell::Bash) {
         entries[L"CHERE_INVOKING"] = L"1";
         entries.erase(L"MSYSTEM");
     }
-    if (!profile && config.shellIntegration && !config.shellIntegrationCursor)
+    if (integrated && config.shellIntegration && !config.shellIntegrationCursor)
         entries[L"STILL_SHELL_INTEGRATION_CURSOR"] = L"off";
     if (!integrationScript.empty() && shell == Shell::Bash) {
         entries[L"STILL_SHELL_INTEGRATION"] = integrationScript;

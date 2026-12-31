@@ -2,6 +2,7 @@
 
 #include "terminal.h"
 #include "workspace.h"
+#include "resources.h"
 #include "frame_scheduler.h"
 #include "terminal_graphics.h"
 #include "inline_media.h"
@@ -469,7 +470,7 @@ void testUnicodeSelection(HWND window, const Config& config) {
 
 void testThemeRegistry() {
     Config config;
-    for (const auto& preset : ThemePresets) {
+    for (const auto& preset : loadThemes()->entries) {
         applyAppearance(config, {{L"theme", preset.key}});
         require(&config.preset() == &preset && static_cast<const ThemeColors&>(config) == preset.colors,
                 "Each theme key resolves to its own preset without stale overrides");
@@ -1256,6 +1257,22 @@ void testKittyExtensions(HWND window, const Config& config, const std::filesyste
 }
 
 void testCliProfiles(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    ConfigDocument document;
+    document.text = L"[profile:Work]\nexecutable=shell:cmd\narguments=/d /c echo STILL-PROFILE-%MARKER%\n"
+                    L"[environment:Work]\nMARKER=OK\n";
+    std::wstring error;
+    const auto parsed = parseConfig(document, error);
+    require(parsed && parsed->profiles.size() == 1, "Shell-backed profiles parse like executable profiles");
+    const auto builtIn = resolveLaunchProfile(*parsed, L"cmd");
+    const auto work = resolveLaunchProfile(*parsed, L"Work");
+    require(builtIn && work && builtIn->shell == Shell::Cmd && work->shell == Shell::Cmd &&
+            launchExecutable(*work, *parsed) == shellPath(Shell::Cmd, config),
+            "A copied shell profile resolves the same trusted executable as the built-in");
+    Terminal session(window, 32, *parsed, scratch.wstring(), std::nullopt, &*work);
+    session.start();
+    waitUntil([&] { return session.finished(); }, "Run a configured shell profile inside ConPTY");
+    require(screen(session).find(L"STILL-PROFILE-OK") != std::wstring::npos,
+            "A shell-backed profile preserves its arguments and environment");
     const auto bin = scratch / L"CLI (%TEMP%) & !";
     std::filesystem::create_directory(bin);
     const auto codexExe = bin / L"codex.exe";
@@ -1300,7 +1317,7 @@ void checkInstalledCodex(HWND window, const Config& config, const std::filesyste
         const LaunchProfile profile{L"Codex", executable, options, config.directory,
                                     {{L"CODEX_HOME", home.wstring()}, {L"OPENAI_API_KEY", L""}}};
         auto tui = config;
-        tui.shortcutStyle = ShortcutStyle::Tui;
+        tui.shortcutStyle = still::builtinKeymap(L"tui");
         Terminal codex(window, 15, tui, profile.directory, std::nullopt, &profile);
         codex.start();
         const auto hasMenu = [&] {
@@ -1466,7 +1483,7 @@ void testCodexTranscript(HWND window, const Config& config, const std::filesyste
         {{L"CODEX_HOME", home.wstring()}, {L"OPENAI_API_KEY", L""}, {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"},
          {L"NO_PROXY", L"127.0.0.1"}}};
     auto tui = config;
-    tui.shortcutStyle = ShortcutStyle::Tui;
+    tui.shortcutStyle = still::builtinKeymap(L"tui");
     Terminal codex(window, 21, tui, work.wstring(), std::nullopt, &profile);
     codex.resize(110, 30, 8, 16);
     codex.start();
@@ -1781,7 +1798,7 @@ void testPrivateClipboard(const std::filesystem::path& scratch, std::wstring_vie
                                 {L"TEMP", temp.wstring()}, {L"OPENAI_API_KEY", L""},
                                 {L"STILL_CODEX_FIXTURE_KEY", L"local-fixture"}}};
     Config config;
-    config.shortcutStyle = ShortcutStyle::Tui;
+    config.shortcutStyle = still::builtinKeymap(L"tui");
     Terminal codex(window, 19, config, work.wstring(), std::nullopt, &profile);
     const auto readPaste = [&](size_t limit) {
         auto request = still::readClipboardAsync(limit);
@@ -1944,7 +1961,7 @@ void testInputProbes(HWND window, const Config& config, const std::filesystem::p
         profile.clipboardWrite = ClipboardPolicy::Allow;
         profile.clipboardRead = nativeProbe ? ClipboardPolicy::Deny : ClipboardPolicy::Allow;
         auto tui = config;
-        tui.shortcutStyle = ShortcutStyle::Tui;
+        tui.shortcutStyle = still::builtinKeymap(L"tui");
         Terminal probe(window, 8, tui, profile.directory, std::nullopt, &profile);
         TerminalTestAccess::setClipboardReadFixture(probe, L"中文");
         probe.focus(true);
@@ -2748,6 +2765,57 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
 }
 }
 
+static int testResourceCatalog() {
+    namespace fs = std::filesystem;
+    const auto root = fs::current_path() / (L"catalog-" + std::to_wstring(GetCurrentProcessId()));
+    const auto dir = root / L"examples";
+    if (!fs::create_directories(dir)) return 1;
+    const auto write = [&](const char* name, const char* fields) {
+        std::ofstream(dir / name) << "[example]\nversion=1\n" << fields;
+    };
+    write("a.ini", "id=child\nextends=BASE");
+    write("b.ini", "id=base");
+    write("c.ini", "id=BASE");
+    write("d.ini", "id=loop\nextends=loop");
+    write("e.ini", "id=missing\nextends=absent");
+    const auto catalog = still::loadResources(L"example", root);
+    fs::create_directory(root / L"themes");
+    std::ofstream(root / L"themes/ocean.ini") << "[theme]\nversion=1\nid=ocean\nextends=still-light\n"
+        "[terminal]\nbackground=#112233\n[semantic]\nwarning=#123456";
+    const auto themes = loadThemes(root);
+    const auto* ocean = themes->find(L"ocean");
+    fs::remove_all(root / L"themes");
+    if (!ocean || ocean->colors.foreground != 0x26343d || ocean->colors.background != 0x112233 ||
+        still::ChromePalette(ocean->colors, false).semantic.warning != 0x123456) return 1;
+    fs::create_directory(root / L"keymaps");
+    std::ofstream(root / L"keymaps/custom.ini") << "[keymap]\nversion=1\nid=personal\nextends=mac\n"
+        "[bindings]\ncopy=Ctrl+Shift+C, F8\npaste=none";
+    std::ofstream(root / L"keymaps/invalid.ini") << "[keymap]\nversion=1\nid=bad\n[bindings]\ncopy=F9\npaste=F9";
+    const auto maps = still::loadKeymaps(root);
+    const auto* custom = maps->find(L"personal");
+    fs::remove_all(root / L"keymaps");
+    if (!custom || maps->errors.size() != 1 || !custom->leftAlt ||
+        still::shortcutFor(*custom, VK_F8, 0) != still::ShortcutAction::Copy ||
+        still::shortcutFor(*custom, 'V', GHOSTTY_MODS_ALT) ||
+        still::shortcutFor(*custom, 'C', GHOSTTY_MODS_ALT)) return 1;
+    fs::create_directory(root / L"fonts");
+    std::ofstream(root / L"fonts/dev.ini") << "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=15\n"
+        "fallback=Courier New, JetBrains Mono\nligatures=off";
+    ConfigDocument document;
+    document.text = L"[terminal]\nfont-profile=dev\nfont-size=17";
+    std::wstring error;
+    const auto config = parseConfig(document, error, true, root);
+    fs::remove_all(root / L"fonts");
+    if (!config || config->font != L"Consolas" || config->points != 17 || config->fontLigatures ||
+        config->fontFallback.front() != L"Courier New") return 1;
+    fs::remove_all(dir);
+    fs::remove(root);
+    if (catalog.entries.size() == 2 && catalog.find(L"Child") && catalog.entries.front().id == L"base" &&
+        catalog.errors.size() == 3) return 0;
+    std::puts("Resource discovery must order parents and reject duplicates, cycles and missing parents.");
+    return 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc == 2 && std::wstring_view(argv[1]) == L"--resize-clock") {
         for (int i = 0; i < 65; ++i) {
@@ -2785,6 +2853,7 @@ int wmain(int argc, wchar_t** argv) {
             testInstallerContract(argv[2]);
             return 0;
         }
+        if (testMode == L"--catalog") return testResourceCatalog();
         if (testMode == L"--components") {
             testInputQueueLeases();
             testStartingDirectories();

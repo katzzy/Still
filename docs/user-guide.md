@@ -168,7 +168,55 @@ Appearance, shortcuts, bell, and scroll-on-input update in open windows. Launch 
 
 The installer and portable ZIP share this file for the current Windows account. The repository includes examples for PowerShell 7, Codex CLI, and Claude Code. [Example configuration](../config.ini.example)
 
+### Custom resources
+
+Create `themes`, `keymaps` and `fonts` beside `config.ini`. Each UTF-8 INI file describes one preset. Use a unique case-insensitive ID of up to 80 ASCII letters, digits, dots, underscores or hyphens. Still watches these folders and keeps the last working configuration if an active preset becomes invalid. See the [built-in examples](../resources).
+
+Save this example as `themes/ocean.ini` to inherit Still Dark and change the background and warning color.
+
+```ini
+[theme]
+version=1
+id=ocean
+name=Ocean
+extends=still-dark
+
+[terminal]
+background=#101820
+
+[semantic]
+warning=#ffb040
+```
+
+Use `keymaps/personal.ini` to give Copy two bindings. Use `Comma` for the comma key and `none` to disable a command. Explicit `[shortcuts]` entries take precedence.
+
+```ini
+[keymap]
+version=1
+id=personal
+extends=mac
+
+[bindings]
+copy=Ctrl+Shift+C, F8
+```
+
+Define a profile in `fonts/dev.ini`. Put private TTF or OTF files directly in `fonts` or one folder below. Type part of a family name and open the arrow beside the field to filter compatible fonts. Choosing **Font profile** clears the family, size and ligature overrides when you apply the change.
+
+```ini
+[font]
+version=1
+id=dev
+family=Consolas
+size=14
+ligatures=off
+fallback=JetBrains Mono, Courier New
+```
+
+Select these IDs with `theme=ocean`, `shortcut-style=personal` and `font-profile=dev` in the existing `[terminal]` section of `config.ini`. Explicit colors, `font`, `font-size` and `font-ligatures` override the preset values.
+
 ### Launch profiles
+
+Copy any available built-in shell from **Profiles**. Set `executable=shell:pwsh` to reuse PowerShell 7 discovery. The other targets are `shell:cmd`, `shell:powershell` and `shell:bash`. Keeping the default arguments preserves shell integration. Custom arguments disable automatic integration.
 
 Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
 
@@ -197,16 +245,17 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
 | `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
 | `directory` | `%USERPROFILE%` | Fallback starting folder |
-| `font` | `JetBrains Mono` | Bundled font. You can also specify an installed monospaced family with consistent cell widths across styles. Still falls back to JetBrains Mono, Consolas, then Courier New. |
+| `font-profile` | `default` | A profile ID from `fonts/`. The default fallback order is JetBrains Mono, Consolas, then Courier New. |
+| `font` | `JetBrains Mono` | A bundled, private or installed monospaced family with consistent cell widths across styles. |
 | `font-ligatures` | `on` | Shows programming ligatures between adjacent ASCII characters in JetBrains Mono or another font that supports them. Characters retain their terminal columns. Moving the cursor onto a ligature reveals its individual characters. Set to `off` to disable ligatures. |
 | `font-size` | `12` | Integer points, 8–36. Zoom uses the same range. |
 | `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
-| `theme` | `still-dark` | `still-dark` or `still-light` |
+| `theme` | `still-dark` | `still-dark`, `still-light` or a theme ID from `themes/` |
 | `background` / `foreground` | From the theme | Hex RGB overrides |
 | `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
 | `scrollback-lines` | `0` | Additional history limit per session, with `0` meaning no line limit. Old history is removed by whole pages. |
 | `scrollback-compression` | `off` | Set to `on` to compress eligible history while new sessions are idle. |
-| `shortcut-style` | `mac` | `mac`, `windows`, or `tui` |
+| `shortcut-style` | `mac` | `mac`, `windows`, `tui` or a keymap ID from `keymaps/` |
 | `bell` | `on` | Set to `off` to disable the background-tab marker. |
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
 | `default-profile` | Empty | Name of the launch profile to use by default |

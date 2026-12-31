@@ -170,7 +170,7 @@ public:
 
 bool testWindowGeometry() {
     const ChromePalette contrast(ThemeColors{}, true);
-    for (const auto& preset : ThemePresets) {
+    for (const auto& preset : loadThemes()->entries) {
         for (bool highContrast : {false, true}) {
             const ChromePalette colors(preset.colors, highContrast);
             const auto focused = colors.editor(true, false, true);
@@ -1445,7 +1445,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool duplicateShortcut = rejected("copy=Ctrl+Shift+C\r\npaste=ctrl+shift+c\r\n");
     const bool validShortcut = write(path, shortcutBase + "copy=Alt+V\r\npaste=none\r\nunknown=ignored\r\n") &&
         await([&] { return !warned() && activeConfig()->shortcuts.size() == 3; }) &&
-        shortcutFor(ShortcutStyle::Mac, readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
+        shortcutFor(still::builtinKeymap(L"mac"), readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
     if (!profileConflict || !invalidShortcut || !duplicateShortcut || !validShortcut)
         std::fputs("Effective profile conflict and merged shortcut validation must agree with hot reload.\n", stderr);
     const std::string unavailableFont = "[terminal]\r\npadding=9\r\nfont=Still Test Uninstalled Font\r\n";
@@ -1463,6 +1463,33 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                          restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
     if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
     constexpr std::string_view external = "; external save\r\n[terminal]\r\npadding=15\r\nshell=cmd\r\n";
+    const auto themes = folder / L"themes";
+    const auto ocean = themes / L"ocean.ini";
+    const std::string header = "[theme]\nversion=1\nid=ocean\nextends=still-dark\n[terminal]\nbackground=";
+    const bool resources = std::filesystem::create_directory(themes, error) &&
+        write(ocean, header + "#123456") && write(path, "[terminal]\ntheme=ocean\npadding=11\n") &&
+        await([&] { return activeConfig()->background == 0x123456; }) &&
+        write(ocean, header + "#abcdef") && await([&] { return activeConfig()->background == 0xabcdef; }) &&
+        write(ocean, header + "broken") && await(warned) && activeConfig()->background == 0xabcdef &&
+        write(ocean, header + "#222222") && await([&] { return !warned() && activeConfig()->background == 0x222222; });
+    if (!resources) std::fputs("Theme files must reload independently and preserve the last valid palette.\n", stderr);
+    const auto maps = folder / L"keymaps";
+    const auto fonts = folder / L"fonts";
+    const auto custom = maps / L"custom.ini";
+    const auto dev = fonts / L"dev.ini";
+    const bool discovered = std::filesystem::create_directory(maps, error) &&
+        std::filesystem::create_directory(fonts, error) &&
+        write(custom, "[keymap]\nversion=1\nid=custom\nextends=mac\n[bindings]\ncopy=F8") &&
+        write(dev, "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=16") &&
+        await([] { return activeConfig()->fonts->find(L"dev") && activeConfig()->keymaps->find(L"custom"); });
+    if (!discovered) std::fputs("New font and keymap profiles should appear without touching config.ini.\n", stderr);
+    std::filesystem::remove(custom, error);
+    std::filesystem::remove(dev, error);
+    std::filesystem::remove(maps, error);
+    std::filesystem::remove(fonts, error);
+    std::filesystem::remove(ocean, error);
+    std::filesystem::remove(themes, error);
+    write(path, "[terminal]\r\npadding=11\r\nshell=cmd\r\n");
     const bool prepared = write(replacement, external);
     setConfigReplaceTestHook([](const std::wstring& target) {
         const auto next = std::filesystem::path(target).parent_path() / L"config.next";
@@ -1498,7 +1525,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                      deleted, recreated, restored);
     return accepted && !requestConfigReload() && initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
-           deleted && recreated && concurrentSave && restored && terminal.id() == session;
+           deleted && recreated && resources && discovered && concurrentSave && restored && terminal.id() == session;
 }
 
 bool testUpdateReleaseSelection() {
@@ -1856,12 +1883,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         constexpr auto shortcut = GHOSTTY_MODS_ALT;
         constexpr auto shifted = GHOSTTY_MODS_ALT | GHOSTTY_MODS_SHIFT;
         constexpr auto windowsShortcut = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_SHIFT;
-        window.config_.shortcutStyle = ShortcutStyle::Mac;
-        if (!require(shortcutFor(ShortcutStyle::Mac, VK_OEM_COMMA, shortcut) == ShortcutAction::OpenConfig &&
-                     shortcutFor(ShortcutStyle::Windows, VK_OEM_COMMA, GHOSTTY_MODS_CTRL) == ShortcutAction::OpenConfig &&
-                     !shortcutFor(ShortcutStyle::Mac, VK_OEM_COMMA, shortcut | GHOSTTY_MODS_ALT_SIDE) &&
-                     !shortcutFor(ShortcutStyle::Mac, VK_OEM_COMMA, GHOSTTY_MODS_CTRL) &&
-                     !shortcutFor(ShortcutStyle::Windows, VK_OEM_COMMA, shortcut),
+        window.config_.shortcutStyle = still::builtinKeymap(L"mac");
+        if (!require(shortcutFor(still::builtinKeymap(L"mac"), VK_OEM_COMMA, shortcut) == ShortcutAction::OpenConfig &&
+                     shortcutFor(still::builtinKeymap(L"windows"), VK_OEM_COMMA, GHOSTTY_MODS_CTRL) == ShortcutAction::OpenConfig &&
+                     !shortcutFor(still::builtinKeymap(L"mac"), VK_OEM_COMMA, shortcut | GHOSTTY_MODS_ALT_SIDE) &&
+                     !shortcutFor(still::builtinKeymap(L"mac"), VK_OEM_COMMA, GHOSTTY_MODS_CTRL) &&
+                     !shortcutFor(still::builtinKeymap(L"windows"), VK_OEM_COMMA, shortcut),
                      "The configuration shortcut follows the selected profile")) return false;
 
         const auto configFolder = std::filesystem::current_path() / (L"配置 " + std::to_wstring(GetCurrentProcessId()));
@@ -1931,7 +1958,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      powerShell7.defaultProfile.empty() && powerShell7.points == configured.points &&
                      powerShell7.profiles.size() == configured.profiles.size(),
                      "Config defaults to PowerShell and preserves explicit shell settings")) return false;
-        if (!require(configured.shortcutStyle == ShortcutStyle::Tui && configured.shortcuts.size() == 1 &&
+        if (!require(configured.shortcutStyle == still::builtinKeymap(L"tui") && configured.shortcuts.size() == 1 &&
                      defaults.kittyImagePreviews && !configured.kittyImagePreviews &&
                      configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
                      configured.profiles[0].arguments == L"--no-alt-screen" &&
@@ -2257,29 +2284,29 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      physicalKey(VK_NUMPAD8, keypadUp) == GHOSTTY_KEY_NUMPAD_8,
                      "Num Lock and extended scans preserve physical keypad identity")) return false;
 
-        if (!require(!shortcutFor(ShortcutStyle::Mac, 'C', GHOSTTY_MODS_CTRL) &&
-                     !shortcutFor(ShortcutStyle::Mac, 'T', windowsShortcut) &&
-                     shortcutFor(ShortcutStyle::Mac, 'C', shortcut) == ShortcutAction::Copy &&
-                     shortcutFor(ShortcutStyle::Mac, 'V', shortcut) == ShortcutAction::Paste &&
-                     shortcutFor(ShortcutStyle::Mac, 'F', shortcut) == ShortcutAction::Search,
+        if (!require(!shortcutFor(still::builtinKeymap(L"mac"), 'C', GHOSTTY_MODS_CTRL) &&
+                     !shortcutFor(still::builtinKeymap(L"mac"), 'T', windowsShortcut) &&
+                     shortcutFor(still::builtinKeymap(L"mac"), 'C', shortcut) == ShortcutAction::Copy &&
+                     shortcutFor(still::builtinKeymap(L"mac"), 'V', shortcut) == ShortcutAction::Paste &&
+                     shortcutFor(still::builtinKeymap(L"mac"), 'F', shortcut) == ShortcutAction::Search,
                      "Mac-style commands leave Ctrl chords available to Bash")) return false;
         const auto bindings = readBindings({{L"search", L"Ctrl+Shift+S"}, {L"paste", L"none"},
                                             {L"zoom-in", L"invalid"}});
-        if (!require(!shortcutFor(ShortcutStyle::Mac, bindings, 'F', shortcut) &&
-                     !shortcutFor(ShortcutStyle::Mac, bindings, 'V', shortcut) &&
-                     shortcutFor(ShortcutStyle::Mac, bindings, 'S', windowsShortcut) == ShortcutAction::Search &&
-                     shortcutFor(ShortcutStyle::Mac, bindings, VK_OEM_PLUS, shortcut) == ShortcutAction::ZoomIn &&
-                     !shortcutFor(ShortcutStyle::Tui, 'D', shortcut) &&
-                     !shortcutFor(ShortcutStyle::Tui, VK_TAB, GHOSTTY_MODS_SHIFT) &&
-                     !shortcutFor(ShortcutStyle::Tui, VK_PRIOR, GHOSTTY_MODS_SHIFT),
+        if (!require(!shortcutFor(still::builtinKeymap(L"mac"), bindings, 'F', shortcut) &&
+                     !shortcutFor(still::builtinKeymap(L"mac"), bindings, 'V', shortcut) &&
+                     shortcutFor(still::builtinKeymap(L"mac"), bindings, 'S', windowsShortcut) == ShortcutAction::Search &&
+                     shortcutFor(still::builtinKeymap(L"mac"), bindings, VK_OEM_PLUS, shortcut) == ShortcutAction::ZoomIn &&
+                     !shortcutFor(still::builtinKeymap(L"tui"), 'D', shortcut) &&
+                     !shortcutFor(still::builtinKeymap(L"tui"), VK_TAB, GHOSTTY_MODS_SHIFT) &&
+                     !shortcutFor(still::builtinKeymap(L"tui"), VK_PRIOR, GHOSTTY_MODS_SHIFT),
                      "Overrides replace preset chords and the TUI preset preserves app navigation")) return false;
         constexpr auto promptShortcut = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT;
         const auto promptBindings = readBindings({{L"previous-prompt", L"none"}, {L"next-prompt", L"Ctrl+Shift+P"}});
-        if (!require(shortcutFor(ShortcutStyle::Mac, VK_PRIOR, promptShortcut) == ShortcutAction::PreviousPrompt &&
-                     shortcutFor(ShortcutStyle::Windows, VK_NEXT, promptShortcut) == ShortcutAction::NextPrompt &&
-                     shortcutFor(ShortcutStyle::Windows, VK_DOWN, windowsShortcut) == ShortcutAction::ShellMenu &&
-                     !shortcutFor(ShortcutStyle::Tui, promptBindings, VK_PRIOR, promptShortcut) &&
-                     shortcutFor(ShortcutStyle::Tui, promptBindings, 'P', windowsShortcut) == ShortcutAction::NextPrompt,
+        if (!require(shortcutFor(still::builtinKeymap(L"mac"), VK_PRIOR, promptShortcut) == ShortcutAction::PreviousPrompt &&
+                     shortcutFor(still::builtinKeymap(L"windows"), VK_NEXT, promptShortcut) == ShortcutAction::NextPrompt &&
+                     shortcutFor(still::builtinKeymap(L"windows"), VK_DOWN, windowsShortcut) == ShortcutAction::ShellMenu &&
+                     !shortcutFor(still::builtinKeymap(L"tui"), promptBindings, VK_PRIOR, promptShortcut) &&
+                     shortcutFor(still::builtinKeymap(L"tui"), promptBindings, 'P', windowsShortcut) == ShortcutAction::NextPrompt,
                      "Prompt shortcuts can be overridden without shadowing the shell menu")) return false;
 
         BYTE originalKeys[256]{};
@@ -2581,13 +2608,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.terminal()->id() == original, "Alt+Shift+[ selects the previous tab")) return false;
         window.shortcut(VK_OEM_6, shifted);
         if (!require(window.terminal()->id() == second, "Alt+Shift+] selects the next tab")) return false;
-        window.config_.shortcutStyle = ShortcutStyle::Windows;
+        window.config_.shortcutStyle = still::builtinKeymap(L"windows");
         if (!require(!window.shortcut('T', shortcut) &&
                      window.shortcut(VK_TAB, GHOSTTY_MODS_CTRL) && window.terminal()->id() == original &&
                      window.shortcut(VK_TAB, windowsShortcut) && window.terminal()->id() == second &&
-                     shortcutFor(ShortcutStyle::Windows, 'T', windowsShortcut) == ShortcutAction::NewTab,
+                     shortcutFor(still::builtinKeymap(L"windows"), 'T', windowsShortcut) == ShortcutAction::NewTab,
                      "Windows style restores legacy tab shortcuts")) return false;
-        window.config_.shortcutStyle = ShortcutStyle::Mac;
+        window.config_.shortcutStyle = still::builtinKeymap(L"mac");
 
         mouse(WM_LBUTTONDOWN, window.chrome_.tabs[0].hit);
         if (!require(window.input_.gesture().tabDrag == 0, "Mouse down starts tab drag")) return false;
@@ -2844,7 +2871,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             std::copy(std::begin(keyboard), std::end(keyboard), modKeys);
             modKeys[VK_MENU] = modKeys[VK_LMENU] = 0x80;
             modKeys[VK_RMENU] = modKeys[VK_CONTROL] = modKeys[VK_SHIFT] = 0;
-            const auto style = std::exchange(window.config_.shortcutStyle, ShortcutStyle::Mac);
+            const auto style = std::exchange(window.config_.shortcutStyle, still::builtinKeymap(L"mac"));
             const bool modified = SetKeyboardState(modKeys) && testImageViewerDialog(hwnd, L"2 × 1", click);
             const bool restored = SetKeyboardState(keyboard) != FALSE;
             window.config_.shortcutStyle = style;
@@ -2899,7 +2926,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Dragging across cells still highlights the selection")) return false;
 
         TerminalTestAccess::output(*window.terminal(), "\x1b[5;5Hhttps://example.test\x1b[?1000h");
-        const auto startsLink = [&](ShortcutStyle style, int control = 0, int shift = 0, int alt = 0) {
+        const auto startsLink = [&](const still::Keymap& style, int control = 0, int shift = 0, int alt = 0) {
             BYTE mouseKeys[256]{};
             if (control) mouseKeys[VK_CONTROL] = mouseKeys[control] = 0x80;
             if (shift) mouseKeys[VK_SHIFT] = mouseKeys[shift] = 0x80;
@@ -2914,19 +2941,19 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             SetKeyboardState(originalKeys);
             return pressed;
         };
-        const bool linkPresets = startsLink(ShortcutStyle::Mac, 0, 0, VK_LMENU) &&
-                                 !startsLink(ShortcutStyle::Mac, 0, 0, VK_RMENU) &&
-                                 startsLink(ShortcutStyle::Windows, VK_LCONTROL) &&
-                                 !startsLink(ShortcutStyle::Tui, VK_LCONTROL) &&
-                                 startsLink(ShortcutStyle::Tui, VK_LCONTROL, VK_LSHIFT);
+        const bool linkPresets = startsLink(still::builtinKeymap(L"mac"), 0, 0, VK_LMENU) &&
+                                 !startsLink(still::builtinKeymap(L"mac"), 0, 0, VK_RMENU) &&
+                                 startsLink(still::builtinKeymap(L"windows"), VK_LCONTROL) &&
+                                 !startsLink(still::builtinKeymap(L"tui"), VK_LCONTROL) &&
+                                 startsLink(still::builtinKeymap(L"tui"), VK_LCONTROL, VK_LSHIFT);
         TerminalTestAccess::output(*window.terminal(), "\x1b[?1000l");
-        window.config_.shortcutStyle = ShortcutStyle::Mac;
+        window.config_.shortcutStyle = still::builtinKeymap(L"mac");
         if (!require(linkPresets && window.input_.gesture().pressedLink.empty() && canceled(),
                      "Only the preset link chord overrides mouse reporting and dragging cancels the link")) return false;
 
         ShowWindow(hwnd, SW_SHOWNORMAL);
         SetFocus(hwnd);
-        window.config_.shortcutStyle = ShortcutStyle::Windows;
+        window.config_.shortcutStyle = still::builtinKeymap(L"windows");
         mouse(WM_MOUSEMOVE, cell);
         BYTE hoverKeys[256]{};
         hoverKeys[VK_CONTROL] = hoverKeys[VK_LCONTROL] = 0x80;
@@ -2941,7 +2968,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.pretranslate(MSG{hwnd, WM_KEYUP, VK_CONTROL});
         const bool cleared = !window.linkHoverCell(*window.focus()) && GetUpdateRect(hwnd, nullptr, FALSE);
         SetKeyboardState(originalKeys);
-        window.config_.shortcutStyle = ShortcutStyle::Mac;
+        window.config_.shortcutStyle = still::builtinKeymap(L"mac");
         if (!require(pressed && highlighted && released && cleared,
                      "Pressing and releasing the link modifier repaints under a stationary pointer")) return false;
         window.terminal()->select(4 * window.graphics_.cellWidth(), 4 * window.graphics_.cellHeight(), true, true);

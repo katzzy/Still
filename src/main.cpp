@@ -12,7 +12,7 @@ constexpr wchar_t Usage[] =
     L"Still.exe [--working-directory <folder>] [--shell <name> | --profile <name>] [--size <columns,rows>]\r\n"
     L"Still.exe --help\r\n\r\n"
     L"Shells: bash, cmd, powershell, pwsh.\r\n"
-    L"Profiles include detected Codex CLI and Claude Code installations and [profile:<name>] sections in config.ini.\r\n"
+    L"Profiles include built-in shells, detected Codex CLI and Claude Code installations and [profile:<name>] sections in config.ini.\r\n"
     L"--size opens the window with the requested terminal grid, within the display's size limits.";
 
 void showCommandLineMessage(const std::wstring& message, bool error) {
@@ -39,8 +39,8 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
     if (options.profile.empty()) return {};
     auto profile = resolveLaunchProfile(config, options.profile);
     if (!profile) return L"Unknown launch profile: " + options.profile;
-    auto executable = profileExecutable(*profile);
-    if (!isProfileExecutable(executable))
+    auto executable = launchExecutable(*profile, config);
+    if (executable.empty() || (!profile->shell && !isProfileExecutable(executable)))
         return L"Executable is unavailable or invalid for launch profile: " + profile->name;
     if (options.directory.empty() && !profile->directory.empty() && !directoryExists(profile->directory))
         return L"Starting folder is unavailable for launch profile: " + profile->directory;
