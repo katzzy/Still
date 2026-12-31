@@ -18,6 +18,9 @@ function global:prompt {
     if (-not $state.ReadLine) {
         $reader = Get-Item Function:PSConsoleHostReadLine -ErrorAction Ignore
         if ($reader) {
+            if ($PSVersionTable.PSVersion.Major -ge 7 -and (Get-Module PSReadLine)) {
+                PSReadLine\Set-PSReadLineOption -HistorySearchCursorMovesToEnd -ErrorAction Ignore
+            }
             $state.ReadLine = $reader.ScriptBlock
             function global:PSConsoleHostReadLine {
                 $state = $global:StillIntegration

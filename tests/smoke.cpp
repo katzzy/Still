@@ -231,6 +231,20 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
                 return cursor.viewport_has_value && cursor.viewport_x == promptColumn;
             }, "Erase the two typed characters from the predicted draft");
         }
+        command(term, L"Set-PSReadLineOption -HistorySaveStyle SaveNothing; "
+                      L"Set-PSReadLineKeyHandler -Key UpArrow -Function HistorySearchBackward; "
+                      L"[Microsoft.PowerShell.PSConsoleReadLine]::AddToHistory('cd .'); 'STILL_HISTORY_READY'");
+        waitUntil([&] { return atPrompt() && screen(term).find(L"\nSTILL_HISTORY_READY") != std::wstring::npos; },
+                  "Seed PowerShell history for prefix search");
+        const auto column = term.frame().cursor.viewport_x;
+        term.key(GHOSTTY_KEY_C, 0, GHOSTTY_KEY_ACTION_PRESS, "c", 'c');
+        key(term, GHOSTTY_KEY_ARROW_UP);
+        waitUntil([&] {
+            const auto cursor = term.frame().cursor;
+            return cursor.viewport_has_value && cursor.viewport_x == column + 4;
+        }, "PowerShell history search places the cursor after the recalled command");
+        for (int i = 0; i < 4; ++i) key(term, GHOSTTY_KEY_BACKSPACE);
+        waitUntil([&] { return term.frame().cursor.viewport_x == column; }, "Clear recalled command");
     }
     command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
             L"Set-Location -LiteralPath '" + dir.wstring() + L"'");

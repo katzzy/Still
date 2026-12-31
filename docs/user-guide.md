@@ -201,7 +201,7 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
 | `default-profile` | Empty | Name of the launch profile to use by default |
 | `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
-| `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. |
+| `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. In PowerShell 7, PSReadLine history searches place the cursor at the end of the recalled command. |
 | `shell-integration-cursor` | `on` | Sets the integrated shell prompt cursor to a blinking bar. Use `off` to keep the shell’s cursor style. |
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
