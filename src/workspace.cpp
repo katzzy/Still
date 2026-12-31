@@ -183,6 +183,7 @@ void Workspace::split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second,
     tabs_[active_].maximized = false;
     leaf->first = std::move(first);
     leaf->first->terminal = std::move(leaf->terminal);
+    leaf->first->lastFocused = leaf->lastFocused;
     leaf->first->notificationPending = std::exchange(leaf->notificationPending, false);
     leaf->second = std::move(second);
     leaf->stacked = stacked;

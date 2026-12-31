@@ -115,6 +115,15 @@ namespace still {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT ShellChosen = WM_APP + 10;
 constexpr UINT TerminalMenuChosen = WM_APP + 11;
+constexpr UINT QuerySessions = WM_APP + 75, ActivateSession = WM_APP + 76;
+constexpr ULONG_PTR SessionListVersion = 0x53544c31;
+struct SessionEntry {
+    UINT_PTR id;
+    ULONGLONG lastFocused;
+    unsigned attention;
+    wchar_t label[768];
+};
+
 constexpr UINT PickerChosen = WM_APP + 74;
 constexpr UINT HistoryAnchor = WM_APP + 73;
 
@@ -269,7 +278,8 @@ struct PopupMenu {
     int scale(int dip) const { return MulDiv(dip, dpi, 96); }
 
     int width(HWND parent) const {
-        if (history) return scale(490);
+        if (history) return scale(commandMessage == PickerChosen &&
+            commandContext == static_cast<LPARAM>(ShortcutAction::Sessions) ? 640 : 490);
         LONG content = 0;
         if (const auto dc = GetDC(parent)) {
             const auto previous = SelectObject(dc, regular);
@@ -358,7 +368,7 @@ struct PopupMenu {
     int defaultIndex = -1;
     size_t dividerIndex = SIZE_MAX;
     std::vector<Item> items;
-    bool history = false;
+    bool history = false, userSelected = false;
     std::vector<Item> options;
     std::wstring prompt;
     std::vector<std::pair<HWND, UINT_PTR>> sessions;
@@ -384,7 +394,17 @@ struct PopupMenu {
     int choice = 0;
     int maxRows = 0;
 
+    void rankSessions() {
+        std::stable_sort(options.begin(), options.end(), [](const auto& a, const auto& b) {
+            if ((a.shortcut == L"Attention") != (b.shortcut == L"Attention")) return a.shortcut == L"Attention";
+            if ((a.shortcut == L"Current") != (b.shortcut == L"Current")) return b.shortcut == L"Current";
+            return a.lastFocused > b.lastFocused;
+        });
+    }
+
     void filterHistory() {
+        const auto previous = list && userSelected ? SendMessageW(list, LB_GETCURSEL, 0, 0) : LB_ERR;
+        const auto keep = static_cast<size_t>(previous) < items.size() ? items[previous].command : 0;
         items.clear();
         if (commandMessage == PickerChosen) {
             append(prompt + query, 0, false, false);
@@ -413,7 +433,12 @@ struct PopupMenu {
         constexpr auto flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
         SetWindowPos(window, nullptr, 0, 0, area.right, height + 2 * scale(4), flags);
         SetWindowPos(list, nullptr, 0, 0, area.right - 2 * scale(4), height, flags);
-        SendMessageW(list, LB_SETCURSEL, firstEnabled(), 0);
+        int selected = firstEnabled();
+        if (keep) {
+            const auto found = std::ranges::find(items, keep, &Item::command);
+            if (found != items.end()) selected = static_cast<int>(found - items.begin());
+        }
+        SendMessageW(list, LB_SETCURSEL, selected, 0);
         SendMessageW(list, WM_SETREDRAW, TRUE, 0);
         InvalidateRect(list, nullptr, FALSE);
     }
@@ -463,9 +488,10 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
     const auto& work = monitor.rcWork;
     const int row = scale(ChromeMetrics::compactHeight), inset = scale(4);
     const int visible = std::clamp<int>((work.bottom - work.top - 2 * inset) / row, 1,
-                                        history ? std::clamp<int>(static_cast<int>(commands.size() + options.size()) + 1, 2, 9)
+                                        history ? std::clamp<int>(static_cast<int>(commands.size() + options.size()) + 1,
+                                            commandMessage == PickerChosen ? 9 : 2, 9)
                                                 : static_cast<int>(items.size()));
-    const bool scroll = visible < static_cast<int>(history ? commands.size() + options.size() + 1 : items.size());
+    const bool scroll = commandMessage == PickerChosen || visible < static_cast<int>(history ? commands.size() + options.size() + 1 : items.size());
     maxRows = visible;
     const int height = std::min(visible, static_cast<int>(items.size())) * row + 2 * inset;
     const int widthPx = std::min<int>(width(parent) + (scroll ? GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) : 0),
@@ -552,6 +578,7 @@ LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam
         } else if (wparam >= 32 && popup.query.size() < (popup.commandMessage == PickerChosen ? 128u : 4096u)) {
             popup.query.push_back(static_cast<wchar_t>(wparam));
         } else return 0;
+        popup.userSelected = false;
         popup.filterHistory();
         return 0;
     }
@@ -561,6 +588,7 @@ LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam
         return 0;
     }
     if (message == WM_KEYDOWN && (wparam == VK_UP || wparam == VK_DOWN || wparam == VK_HOME || wparam == VK_END)) {
+        popup.userSelected = true;
         const int count = static_cast<int>(popup.items.size());
         const int step = wparam == VK_UP || wparam == VK_END ? -1 : 1;
         auto index = static_cast<int>(SendMessageW(list, LB_GETCURSEL, 0, 0));
@@ -574,6 +602,7 @@ LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam
     }
     const bool clicked = message == WM_LBUTTONUP || message == WM_RBUTTONUP;
     if (message == WM_MOUSEMOVE || clicked) {
+        popup.userSelected = true;
         const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
         if (!HIWORD(hit)) {
             const auto index = LOWORD(hit);
@@ -1087,6 +1116,59 @@ static std::vector<Window*> threadWindows() {
     return std::move(enumeration.windows);
 }
 
+// Only exchange session labels with other windows from the same Still executable.
+static bool peerWindow(HWND handle) {
+    wchar_t name[64]{};
+    DWORD pid{};
+    if (!GetClassNameW(handle, name, 64) || wcscmp(name, ClassName) || !IsWindowVisible(handle) ||
+        !GetWindowThreadProcessId(handle, &pid) || pid == GetCurrentProcessId()) return false;
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    wchar_t peer[4096]{}, self[4096]{};
+    DWORD length = static_cast<DWORD>(std::size(peer));
+    const bool same = QueryFullProcessImageNameW(process, 0, peer, &length) &&
+        GetModuleFileNameW(nullptr, self, static_cast<DWORD>(std::size(self))) == length && !_wcsicmp(self, peer);
+    CloseHandle(process);
+    return same;
+}
+
+void Window::collectSessions(PopupMenu& menu, bool local) {
+    size_t number = 0;
+    for (auto& tab : workspace_.tabs()) {
+        ++number;
+        size_t paneIndex = 0;
+        visitLeaves(*tab.root, [&](Pane& pane) {
+            auto& term = *pane.terminal;
+            auto dir = term.inheritedDirectory(true);
+            const auto& title = tab.customTitle.empty() ? term.title() : tab.customTitle;
+            auto label = std::to_wstring(number) + L"." + std::to_wstring(++paneIndex) + L"   " + title;
+            if (title != shellName(term.shell())) label += std::wstring(L"   ·   ") + shellName(term.shell());
+            label += L"   " +
+                (!dir.path.empty() ? dir.path : !dir.previous.empty() ? dir.previous : dir.fallback.value_or(L""));
+            menu.sessions.emplace_back(window_, term.id());
+            const bool attention = pane.notificationPending ||
+                term.programSummary().command == ProgramStatus::CommandState::Failed;
+            menu.options.push_back({std::move(label), menu.sessions.size(), true,
+                                    attention ? L"Attention" : local && &pane == focus() ? L"Current" : L"", pane.lastFocused});
+        });
+    }
+}
+
+void Window::activateSession(UINT_PTR id) {
+    if (destroyed_ || !IsWindowEnabled(window_)) return;
+    const auto& tabs = workspace_.tabs();
+    for (size_t i = 0; i < tabs.size(); ++i) {
+        if (auto* pane = findSessionPane(*tabs[i].root, id)) {
+            selectTab(i);
+            focusPane(pane);
+            if (IsIconic(window_)) ShowWindow(window_, SW_RESTORE);
+            SetForegroundWindow(window_);
+            SetFocus(window_);
+            return;
+        }
+    }
+}
+
 void Window::openPicker(ShortcutAction mode) {
     if (!focus()) return;
     if (popup_ && popup_->window) popup_->close(false);
@@ -1097,29 +1179,9 @@ void Window::openPicker(ShortcutAction mode) {
     const auto title = sessions ? L"Switch session" : rename ? L"Rename tab" : L"Command palette";
     menu->prompt = std::wstring(title) + L"   ›   ";
     if (sessions) {
-        for (auto* owner : threadWindows()) {
-            if (owner->destroyed_) continue;
-            size_t number = 0;
-            for (auto& tab : owner->workspace_.tabs()) {
-                ++number;
-                size_t paneIndex = 0;
-                visitLeaves(*tab.root, [&](Pane& pane) {
-                    auto& term = *pane.terminal;
-                    auto label = std::to_wstring(number) + L"." + std::to_wstring(++paneIndex) + L"   " +
-                        tab.label() + L"   ·   " + shellName(term.shell()) + L"   " + term.inheritedDirectory().path;
-                    menu->sessions.emplace_back(owner->window_, term.id());
-                    const bool attention = pane.notificationPending ||
-                        term.programSummary().command == ProgramStatus::CommandState::Failed;
-                    menu->options.push_back({std::move(label), menu->sessions.size(), true,
-                                             attention ? L"Attention" : &pane == focus() ? L"Current" : L"", pane.lastFocused});
-                });
-            }
-        }
-        std::stable_sort(menu->options.begin(), menu->options.end(), [](const auto& a, const auto& b) {
-            if ((a.shortcut == L"Attention") != (b.shortcut == L"Attention")) return a.shortcut == L"Attention";
-            if ((a.shortcut == L"Current") != (b.shortcut == L"Current")) return b.shortcut == L"Current";
-            return a.lastFocused > b.lastFocused;
-        });
+        for (auto* owner : threadWindows())
+            if (!owner->destroyed_) owner->collectSessions(*menu, owner == this);
+        menu->rankSessions();
     } else if (!rename) {
         auto order = recentCommands_;
         for (size_t i = 0; !shortcutName(i).empty(); ++i) {
@@ -1161,6 +1223,23 @@ void Window::openPicker(ShortcutAction mode) {
                 enabled = false;
                 hint = L"Tab unavailable";
             }
+            if ((action == ShortcutAction::MoveTabLeft && !workspace_.active()) ||
+                (action == ShortcutAction::MoveTabRight && workspace_.active() + 1 == workspace_.tabs().size()) ||
+                (action == ShortcutAction::LastTab && workspace_.lastTab() == workspace_.active()) ||
+                ((action == ShortcutAction::PreviousTab || action == ShortcutAction::NextTab) && workspace_.tabs().size() < 2)) {
+                enabled = false;
+                hint = L"No target tab";
+            }
+            if (action >= ShortcutAction::FocusLeft && action <= ShortcutAction::FocusRight && enabled &&
+                !workspace_.neighbor((action == ShortcutAction::FocusRight) - (action == ShortcutAction::FocusLeft),
+                                     (action == ShortcutAction::FocusDown) - (action == ShortcutAction::FocusUp))) {
+                enabled = false;
+                hint = L"No adjacent pane";
+            }
+            if (action == ShortcutAction::Copy && !terminal()->hasSelection()) {
+                enabled = false;
+                hint = L"No selection";
+            }
             menu->options.push_back({std::move(label), static_cast<WPARAM>(action), enabled, std::move(hint)});
         }
     }
@@ -1169,7 +1248,14 @@ void Window::openPicker(ShortcutAction mode) {
     GetClientRect(window_, &client);
     POINT anchor{(client.right - menu->width(window_)) / 2, header() + scale(12)};
     ClientToScreen(window_, &anchor);
-    if (menu->show(window_, anchor, title)) popup_ = std::move(menu);
+    if (!menu->show(window_, anchor, title)) return;
+    popup_ = std::move(menu);
+    if (sessions) {
+        EnumWindows([](HWND peer, LPARAM request) -> BOOL {
+            if (peerWindow(peer)) PostMessageW(peer, QuerySessions, static_cast<WPARAM>(request), 0);
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(window_));
+    }
 }
 
 void Window::openShellMenu() {
@@ -1621,6 +1707,49 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         ClientToScreen(window_, &anchor);
         return MAKELPARAM(anchor.x, anchor.y);
     }
+    case QuerySessions: {
+        const auto requester = reinterpret_cast<HWND>(wparam);
+        if (destroyed_ || !peerWindow(requester) ||
+            GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != requester) return 0;
+        PopupMenu list(dpi_, palette_, PickerChosen);
+        collectSessions(list, false);
+        if (list.options.empty()) return 0;
+        std::vector<SessionEntry> entries(list.options.size());
+        for (size_t i = 0; i < entries.size(); ++i) {
+            auto& entry = entries[i];
+            entry.id = list.sessions[i].second;
+            entry.lastFocused = list.options[i].lastFocused;
+            entry.attention = list.options[i].shortcut == L"Attention";
+            wcsncpy_s(entry.label, list.options[i].label.c_str(), _TRUNCATE);
+        }
+        COPYDATASTRUCT data{SessionListVersion, static_cast<DWORD>(entries.size() * sizeof(SessionEntry)), entries.data()};
+        SendMessageTimeoutW(requester, WM_COPYDATA, reinterpret_cast<WPARAM>(window_), reinterpret_cast<LPARAM>(&data),
+                            SMTO_ABORTIFHUNG | SMTO_BLOCK, 75, nullptr);
+        return 0;
+    }
+    case WM_COPYDATA: {
+        const auto peer = reinterpret_cast<HWND>(wparam);
+        const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
+        if (!popup_ || !popup_->list || popup_->commandMessage != PickerChosen ||
+            popup_->commandContext != static_cast<LPARAM>(ShortcutAction::Sessions) ||
+            !data || data->dwData != SessionListVersion || !data->lpData || data->cbData % sizeof(SessionEntry) ||
+            data->cbData > SessionLimit * sizeof(SessionEntry) || !peerWindow(peer) ||
+            std::ranges::any_of(popup_->sessions, [peer](auto session) { return session.first == peer; })) return FALSE;
+        const auto* entries = static_cast<const SessionEntry*>(data->lpData);
+        for (size_t i = 0; i < data->cbData / sizeof(SessionEntry); ++i) {
+            const auto& entry = entries[i];
+            if (!entry.id || entry.label[std::size(entry.label) - 1]) continue;
+            popup_->sessions.emplace_back(peer, entry.id);
+            popup_->options.push_back({entry.label, popup_->sessions.size(), true,
+                                       entry.attention ? L"Attention" : L"Other window", entry.lastFocused});
+        }
+        popup_->rankSessions();
+        popup_->filterHistory();
+        return TRUE;
+    }
+    case ActivateSession:
+        if (GetForegroundWindow() == window_) activateSession(wparam);
+        return 0;
     case PickerChosen: {
         if (!popup_ || popup_->commandMessage != PickerChosen || popup_->commandContext != lparam ||
             popup_->window || !focus()) return 0;
@@ -1632,19 +1761,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (static_cast<ShortcutAction>(lparam) == ShortcutAction::Sessions) {
             if (!wparam || wparam > menu->sessions.size()) return 0;
             const auto [handle, id] = menu->sessions[wparam - 1];
-            for (auto* owner : threadWindows()) {
-                if (owner->window_ != handle || owner->destroyed_) continue;
-                const auto& tabs = owner->workspace_.tabs();
-                for (size_t i = 0; i < tabs.size(); ++i) {
-                    if (auto* pane = findSessionPane(*tabs[i].root, id)) {
-                        owner->selectTab(i);
-                        owner->focusPane(pane);
-                        if (IsIconic(handle)) ShowWindow(handle, SW_RESTORE);
-                        SetForegroundWindow(handle);
-                        SetFocus(handle);
-                        return 0;
-                    }
-                }
+            if (peerWindow(handle)) {
+                if (IsIconic(handle)) ShowWindowAsync(handle, SW_RESTORE);
+                SetForegroundWindow(handle);
+                PostMessageW(handle, ActivateSession, id, 0);
+            } else {
+                for (auto* owner : threadWindows())
+                    if (owner->window_ == handle) owner->activateSession(id);
             }
         } else if (std::ranges::any_of(menu->items, [&](const auto& item) {
             return item.enabled && item.command == wparam;

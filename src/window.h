@@ -122,6 +122,8 @@ private:
     void retire(std::unique_ptr<Pane> pane);
     bool execute(ShortcutAction command, HWND source = nullptr);
     void openPicker(ShortcutAction mode);
+    void collectSessions(PopupMenu& menu, bool local);
+    void activateSession(UINT_PTR id);
     std::vector<ShortcutAction> recentCommands_;
     void cyclePane(int direction);
     void focusPane(Pane* pane);
