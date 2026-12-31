@@ -28,6 +28,7 @@ struct Tab {
     Tab(std::unique_ptr<Pane> pane, UINT_PTR session)
         : root(std::move(pane)), focus(root.get()), id(session) {}
     const std::wstring& label() const;
+    ProgramStatus::CommandState commandState() const { return commandState_; }
     bool labelDirty() const { return labelDirty_; }
     void invalidateLabel() const { labelDirty_ = true; }
 
@@ -38,6 +39,7 @@ struct Tab {
 
 private:
     mutable std::wstring label_;
+    mutable ProgramStatus::CommandState commandState_ = ProgramStatus::CommandState::None;
     mutable bool labelDirty_ = true;
 };
 

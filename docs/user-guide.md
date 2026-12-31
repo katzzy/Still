@@ -58,6 +58,16 @@ Still enables shell integration for built-in Git Bash, Windows PowerShell, and P
 
 Set `shell-integration=off` under `[terminal]` to disable automatic startup, or `shell-integration-cursor=off` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
 
+In PowerShell 7 with PSReadLine 2.2 or newer, press **F7** to search recent commands. Type to filter, use **↑/↓** to choose, **Enter** to edit the command, or **Esc** to cancel. At the end of a draft, **→** accepts an inline prediction and **Ctrl+→** accepts one word. Brackets and quotes pair automatically. Backspace removes an empty pair and Esc clears the draft. These editing shortcuts skip Vi mode and respect custom handlers.
+
+F7 uses Still’s searchable menu with mouse support. It takes history from the active PSReadLine session and falls back to a keyboard list when the native menu is unavailable. Still keeps no separate history file.
+
+Right-click marked output to **Copy Command** or **Insert Command** at a shell prompt. Multiline input goes through paste review. **Open Current Directory** opens Explorer. **Recent Directories** opens a folder in a new tab and keeps up to 12 locations in memory per window. The tab shows elapsed seconds for completed commands lasting at least two seconds.
+
+In PowerShell 7, type a child folder name such as `src` to enter it. Commands take precedence. Use `..` to go up one level and `...` to go up two. Use `cd` for paths containing spaces. With zoxide installed, enable `pwsh-zoxide` and open a new session to jump to a visited folder with `z project`. Existing `z` commands take precedence.
+
+The tab icon shows a triangle while a command runs, a check mark on success, or a cross on failure. Background command notifications omit command text.
+
 ### Close a session
 
 By default, Still asks for confirmation when closing an active session that is away from a recognized shell prompt or has no prompt markers. Change this behavior with [`confirm-close-surface`](#terminal-settings).
@@ -201,8 +211,11 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
 | `default-profile` | Empty | Name of the launch profile to use by default |
 | `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
-| `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. |
+| `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. In PowerShell 7, PSReadLine history searches place the cursor at the end of the recalled command. |
 | `shell-integration-cursor` | `on` | Sets the integrated shell prompt cursor to a blinking bar. Use `off` to keep the shell’s cursor style. |
+| `pwsh-auto-cd` | `on` | Enter a child folder by name or type two to eight dots to navigate up in PowerShell 7. |
+| `pwsh-zoxide` | `off` | Use `zoxide.exe` on PATH to record visited folders in the zoxide database and enable `z` in PowerShell 7. |
+| `long-command-notifications` | `on` | Notify on completion of background shell commands lasting at least ten seconds. |
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
 | `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |

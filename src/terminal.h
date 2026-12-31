@@ -75,6 +75,7 @@ public:
     using ProgramSummary = ProgramStatus::ProgramSummary;
     ProgramSummary programSummary();
     bool takeProgramStatusChange() { return programs_.takeChanged(); }
+    ProgramStatus::CommandState takeLongCommand() { return programs_.takeLongCommand(); }
     std::optional<GhosttyTerminalResizeWindowGrid> takeWindowResizeRequest();
     void applyLiveConfig(const Config& config, bool colorsChanged) noexcept;
     using ClipboardWrite = ClipboardProtocol::ClipboardWrite;
@@ -124,6 +125,8 @@ public:
                 bool line = false, bool rectangle = false);
     void selectAll();
     bool trackCommandOutput(POINT cell);
+    std::wstring commandInput();
+    bool atShellPrompt();
     std::string exportOutput(OutputRange range, GhosttyFormatterFormat format);
     void endSelectionGesture();
     void clearSearch();

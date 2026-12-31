@@ -53,6 +53,7 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
     instance = module;
     const std::wstring_view command(arguments);
+    if (command == L"--history-picker") return runHistoryPicker();
     if (command.starts_with(ImageWorkerArgument)) return runImageWorker(command.substr(ImageWorkerArgument.size()));
     if (command == L"--installer-detect-shells") {
         const auto config = readInstallerShellConfig();

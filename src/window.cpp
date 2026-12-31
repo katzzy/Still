@@ -115,6 +115,7 @@ namespace still {
 constexpr wchar_t ClassName[] = L"StillTerminal.Window";
 constexpr UINT ShellChosen = WM_APP + 10;
 constexpr UINT TerminalMenuChosen = WM_APP + 11;
+constexpr UINT HistoryAnchor = WM_APP + 73;
 
 static void clearDesktopNotification(HWND window) {
     KillTimer(window, DesktopNotificationTimer);
@@ -144,7 +145,7 @@ static void showDesktopNotification(HWND window, const Terminal::DesktopNotifica
 }
 enum class TerminalMenuAction : WPARAM {
     Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen, SaveSnapshot, OpenSnapshot,
-    ViewImage,
+    ViewImage, CopyInput, InsertInput, OpenDirectory, RecentDirectories, DirectoryBase,
 };
 constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
@@ -266,6 +267,7 @@ struct PopupMenu {
     int scale(int dip) const { return MulDiv(dip, dpi, 96); }
 
     int width(HWND parent) const {
+        if (history) return scale(490);
         LONG content = 0;
         if (const auto dc = GetDC(parent)) {
             const auto previous = SelectObject(dc, regular);
@@ -348,6 +350,37 @@ struct PopupMenu {
     int defaultIndex = -1;
     size_t dividerIndex = SIZE_MAX;
     std::vector<Item> items;
+    bool history = false;
+    std::vector<std::wstring> commands;
+    std::wstring query;
+    int choice = 0;
+    int maxRows = 0;
+
+    void filterHistory() {
+        items.clear();
+        append(query.empty() ? L"Search history…" : L"History   " + query, 0, false, false);
+        for (size_t i = 0; i < commands.size(); ++i) {
+            const auto& label = commands[i];
+            if (query.empty() || FindStringOrdinal(FIND_FROMSTART, label.c_str(), -1, query.c_str(), -1, TRUE) >= 0)
+                append(label, i + 100);
+        }
+        if (items.size() == 1) append(L"No matching commands", 0, false, false);
+        if (!list) return;
+        SendMessageW(list, WM_SETREDRAW, FALSE, 0);
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        for (const auto& item : items)
+            SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(item.label.c_str()));
+        const int rows = std::min(maxRows, static_cast<int>(items.size()));
+        const int height = rows * scale(ChromeMetrics::compactHeight);
+        RECT area{};
+        GetClientRect(window, &area);
+        constexpr auto flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+        SetWindowPos(window, nullptr, 0, 0, area.right, height + 2 * scale(4), flags);
+        SetWindowPos(list, nullptr, 0, 0, area.right - 2 * scale(4), height, flags);
+        SendMessageW(list, LB_SETCURSEL, 1, 0);
+        SendMessageW(list, WM_SETREDRAW, TRUE, 0);
+        InvalidateRect(list, nullptr, FALSE);
+    }
 };
 
 std::shared_ptr<PopupMenu> openEditMenu(HWND edit, POINT anchor, const ChromePalette& palette) {
@@ -394,13 +427,15 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
     const auto& work = monitor.rcWork;
     const int row = scale(ChromeMetrics::compactHeight), inset = scale(4);
     const int visible = std::clamp<int>((work.bottom - work.top - 2 * inset) / row, 1,
-                                        static_cast<int>(items.size()));
-    const bool scroll = visible < static_cast<int>(items.size());
-    const int height = visible * row + 2 * inset;
+                                        history ? std::clamp<int>(static_cast<int>(commands.size()) + 1, 2, 9)
+                                                : static_cast<int>(items.size()));
+    const bool scroll = visible < static_cast<int>(history ? commands.size() + 1 : items.size());
+    maxRows = visible;
+    const int height = std::min(visible, static_cast<int>(items.size())) * row + 2 * inset;
     const int widthPx = std::min<int>(width(parent) + (scroll ? GetSystemMetricsForDpi(SM_CXVSCROLL, dpi) : 0),
                                       work.right - work.left);
     anchor.x = std::clamp<LONG>(anchor.x, work.left, work.right - widthPx);
-    if (anchor.y + height > work.bottom) anchor.y -= height + aboveGap;
+    if (anchor.y + visible * row + 2 * inset > work.bottom) anchor.y -= visible * row + 2 * inset + aboveGap;
     anchor.y = std::clamp<LONG>(anchor.y, work.top, std::max(work.top, work.bottom - height));
     owner = parent;
     window = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_COMPOSITED, name, title, WS_POPUP | WS_CLIPCHILDREN,
@@ -423,6 +458,13 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
         }
     }
     ShowWindow(window, SW_SHOW);
+    if (history) {
+        SendMessageW(list, LB_SETCURSEL, 1, 0);
+        if (GetForegroundWindow() != window) {
+            DestroyWindow(window);
+            return false;
+        }
+    }
     SetFocus(list);
     return true;
 }
@@ -467,6 +509,16 @@ LRESULT CALLBACK PopupMenu::procedure(HWND window, UINT message, WPARAM wparam, 
 LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
                                            UINT_PTR id, DWORD_PTR data) {
     auto& popup = *reinterpret_cast<PopupMenu*>(data);
+    if (popup.history && message == WM_CHAR) {
+        if (wparam == VK_BACK && !popup.query.empty()) {
+            popup.query.pop_back();
+            if (!popup.query.empty() && IS_HIGH_SURROGATE(popup.query.back())) popup.query.pop_back();
+        } else if (wparam >= 32 && popup.query.size() < 4096) {
+            popup.query.push_back(static_cast<wchar_t>(wparam));
+        } else return 0;
+        popup.filterHistory();
+        return 0;
+    }
     if (message == WM_NCDESTROY) RemoveWindowSubclass(list, listProcedure, id);
     if (message == WM_KEYDOWN && wparam == VK_ESCAPE) {
         popup.close(true);
@@ -509,9 +561,55 @@ LRESULT CALLBACK PopupMenu::listProcedure(HWND list, UINT message, WPARAM wparam
     const auto commandMessage = popup.commandMessage;
     const auto commandContext = popup.commandContext;
     const auto command = popup.items[selected].command;
+    if (popup.history) {
+        popup.choice = static_cast<int>(command);
+        popup.close(false);
+        return 0;
+    }
     popup.close(true);
     PostMessageW(owner, commandMessage, command, commandContext);
     return 0;
+}
+
+int runHistoryPicker() {
+    const auto pipe = GetStdHandle(STD_INPUT_HANDLE);
+    if (GetFileType(pipe) != FILE_TYPE_PIPE) return 1;
+    std::string input;
+    char buffer[8192];
+    DWORD count = 0;
+    while (ReadFile(pipe, buffer, sizeof(buffer), &count, nullptr) && count) {
+        if (input.size() + count > 8 * 1024 * 1024) return 1;
+        input.append(buffer, count);
+    }
+    const auto parent = GetForegroundWindow();
+    wchar_t name[64]{};
+    if (!GetClassNameW(parent, name, 64) || wcscmp(name, ClassName)) return 1;
+    DWORD_PTR position = 0;
+    if (!SendMessageTimeoutW(parent, HistoryAnchor, 0, 0, SMTO_ABORTIFHUNG, 500, &position) || !position) return 1;
+    std::wstring error;
+    PopupMenu menu(GetDpiForWindow(parent), readStartupConfig(error), 0);
+    menu.history = true;
+    std::string_view lines(input);
+    bool first = true;
+    while (!lines.empty()) {
+        const auto end = lines.find('\n');
+        if (end == lines.npos || menu.commands.size() >= 32768) return 1;
+        auto label = widen(lines.substr(0, end));
+        if (!label.empty() && label.back() == '\r') label.pop_back();
+        if (first) menu.query = std::move(label);
+        else menu.commands.push_back(std::move(label));
+        first = false;
+        lines.remove_prefix(end + 1);
+    }
+    menu.filterHistory();
+    POINT anchor{GET_X_LPARAM(position), GET_Y_LPARAM(position)};
+    if (GetForegroundWindow() != parent || !menu.show(parent, anchor, L"Command History", menu.scale(22))) return 1;
+    MSG message{};
+    while (menu.window && GetMessageW(&message, nullptr, 0, 0) > 0) {
+        TranslateMessage(&message);
+        DispatchMessageW(&message);
+    }
+    return menu.choice;
 }
 
 const wchar_t* recoveryLabel(RecoveryAction action) {
@@ -1017,8 +1115,16 @@ void Window::openTerminalMenu(POINT screenPoint) {
     popup->append(L"Paste", static_cast<WPARAM>(TerminalMenuAction::Paste), false, !pane->terminal->readOnly());
     popup->append(L"Copy", static_cast<WPARAM>(TerminalMenuAction::Copy), false, pane->terminal->hasSelection());
     popup->append(L"Select All", static_cast<WPARAM>(TerminalMenuAction::SelectAll));
-    popup->append(L"Copy This Command's Output", static_cast<WPARAM>(TerminalMenuAction::CopyCommand),
-                  false, pane->terminal->trackCommandOutput(cell));
+    const bool output = pane->terminal->trackCommandOutput(cell);
+    const bool input = output && !pane->terminal->commandInput().empty();
+    popup->append(L"Copy Command", static_cast<WPARAM>(TerminalMenuAction::CopyInput), false, input);
+    popup->append(L"Insert Command", static_cast<WPARAM>(TerminalMenuAction::InsertInput), false,
+                  input && pane->terminal->atShellPrompt());
+    popup->append(L"Copy This Command's Output", static_cast<WPARAM>(TerminalMenuAction::CopyCommand), false, output);
+    popup->append(L"Open Current Directory", static_cast<WPARAM>(TerminalMenuAction::OpenDirectory),
+                  false, !pane->terminal->readOnly());
+    popup->append(L"Recent Directories…", static_cast<WPARAM>(TerminalMenuAction::RecentDirectories),
+                  false, !recentDirectories_.empty());
     popup->append(L"Save Screen…", static_cast<WPARAM>(TerminalMenuAction::SaveScreen));
     popup->append(L"Save Selection…", static_cast<WPARAM>(TerminalMenuAction::SaveSelection),
                   false, pane->terminal->hasSelection());
@@ -1369,9 +1475,58 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     }
+    case HistoryAnchor: {
+        if (!terminal() || !focus()) return 0;
+        const auto& cursor = terminal()->publishedFrame().cursor;
+        if (!cursor.viewport_has_value) return 0;
+        POINT anchor{focus()->area.left + padding() + cursor.viewport_x * graphics_.cellWidth(),
+                     focus()->area.top + padding() + (cursor.viewport_y + 1) * graphics_.cellHeight()};
+        ClientToScreen(window_, &anchor);
+        return MAKELPARAM(anchor.x, anchor.y);
+    }
     case TerminalMenuChosen:
         if (destroyed_ || !terminal() || terminal()->id() != static_cast<UINT_PTR>(lparam)) return 0;
+        if (wparam >= static_cast<WPARAM>(TerminalMenuAction::DirectoryBase)) {
+            const auto index = wparam - static_cast<WPARAM>(TerminalMenuAction::DirectoryBase);
+            if (index < menuDirectories_.size()) newTab(menuDirectories_[index]);
+            return 0;
+        }
         switch (static_cast<TerminalMenuAction>(wparam)) {
+        case TerminalMenuAction::DirectoryBase: break;
+        case TerminalMenuAction::RecentDirectories: {
+            menuDirectories_ = recentDirectories_;
+            auto menu = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, lparam);
+            for (size_t i = 0; i < menuDirectories_.size(); ++i)
+                menu->append(menuDirectories_[i], static_cast<WPARAM>(TerminalMenuAction::DirectoryBase) + i);
+            POINT anchor{};
+            GetCursorPos(&anchor);
+            if (menu->show(window_, anchor, L"Open Directory in New Tab")) popup_ = std::move(menu);
+            break;
+        }
+        case TerminalMenuAction::OpenDirectory: {
+            const auto path = terminal()->directory();
+            if (directoryExists(path)) ShellExecuteW(window_, L"explore", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            break;
+        }
+        case TerminalMenuAction::CopyInput: {
+            const auto text = terminal()->commandInput();
+            if (!text.empty()) writeClipboard(window_, text);
+            break;
+        }
+        case TerminalMenuAction::InsertInput: {
+            auto text = terminal()->commandInput();
+            if (text.empty() || !terminal()->atShellPrompt()) break;
+            auto result = terminal()->paste(text, false);
+            if (result == PasteResult::NeedsConfirmation) {
+                const auto owner = window_;
+                if (!reviewPaste(owner, text, config_, points_) || !ownsWindow(owner, this)) return 0;
+                auto* target = focusedSession(static_cast<UINT_PTR>(lparam));
+                if (!target || !target->atShellPrompt()) return 0;
+                result = target->paste(text, true);
+            }
+            showPasteResult(result);
+            break;
+        }
         case TerminalMenuAction::Paste: paste(); break;
         case TerminalMenuAction::Copy: copy(); break;
         case TerminalMenuAction::SelectAll:
@@ -1584,6 +1739,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             source->needsSnapshot = true;
             const bool interactiveOutput = updated->takeInteractiveOutput();
             auto notices = updated->takeDesktopNotifications();
+            const auto completed = updated->takeLongCommand();
+            if (!foreground && config_.longCommandNotifications && notices.empty() &&
+                completed != ProgramStatus::CommandState::None) {
+                notices.push_back({L"Still Terminal", completed == ProgramStatus::CommandState::Failed ?
+                                   L"Background command failed" : L"Background command completed"});
+            }
             const bool bell = updated->takeBell();
             if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
                 source->notificationPending = true;
@@ -1593,6 +1754,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             for (const auto& notice : notices) showDesktopNotification(window_, notice);
             updateTabProgress(i);
             const bool statusChanged = updated->takeProgramStatusChange();
+            if (statusChanged && !updated->readOnly()) {
+                auto path = updated->inheritedDirectory().path;
+                if (!path.empty()) {
+                    std::erase_if(recentDirectories_, [&](const auto& old) { return !_wcsicmp(old.c_str(), path.c_str()); });
+                    recentDirectories_.insert(recentDirectories_.begin(), std::move(path));
+                    if (recentDirectories_.size() > 12) recentDirectories_.pop_back();
+                }
+            }
             const bool titleChanged = updated->takeTitleChange();
             if (statusChanged || titleChanged || updated->finished()) {
                 workspace_.tabs()[i].invalidateLabel();

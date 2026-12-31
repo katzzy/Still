@@ -20,17 +20,21 @@ struct TerminalProgress {
 // only when the UI needs a new wakeup.
 class ProgramStatus {
 public:
+    enum class CommandState { None, Running, Succeeded, Failed };
     struct ProgramSummary {
         unsigned priority = 0;
         std::wstring label;
+        CommandState command = CommandState::None;
     };
     bool update(const GhosttyTerminalProgramStatus& report);
-    bool updateCommand(const GhosttyTerminalSemanticPrompt& event);
+    using Clock = std::chrono::steady_clock;
+    bool updateCommand(const GhosttyTerminalSemanticPrompt& event, Clock::time_point now = Clock::now());
     bool updateProgress(const GhosttyTerminalProgressReport& report) noexcept;
     bool settle();
     bool reset();
     ProgramSummary summary(bool finished) const;
     bool takeChanged() { return programStatusChanged_.exchange(false); }
+    CommandState takeLongCommand() { return longCommand_.exchange(CommandState::None); }
     TerminalProgress progress() const { return progress_.load(); }
 
 private:
@@ -46,6 +50,9 @@ private:
     std::deque<ProgramRecord> programRecords_;
     GhosttySemanticPromptKind commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
     std::optional<int32_t> commandExitCode_;
+    std::optional<Clock::time_point> commandStart_;
+    std::chrono::seconds duration_{};
+    std::atomic<CommandState> longCommand_{CommandState::None};
     std::atomic_bool programStatusChanged_{false};
 };
 

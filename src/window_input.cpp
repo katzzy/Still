@@ -20,13 +20,50 @@ struct ImeContext {
     HIMC value;
     ~ImeContext() { if (value) ImmReleaseContext(window, value); }
 };
+
+// A running browser may receive the URL from a short-lived launcher. Let the
+// browser choose the destination window, including when it has several open.
+BOOL CALLBACK grantBrowserForeground(HWND window, LPARAM executable) {
+    if (!IsWindowVisible(window) || GetWindow(window, GW_OWNER)) return TRUE;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return TRUE;
+    wchar_t path[MAX_PATH];
+    DWORD length = MAX_PATH;
+    const bool granted = QueryFullProcessImageNameW(process, 0, path, &length) &&
+        _wcsicmp(path, reinterpret_cast<const wchar_t*>(executable)) == 0 && AllowSetForegroundWindow(pid);
+    CloseHandle(process);
+    return !granted;
+}
+
+void openWebLink(HWND owner, const std::wstring& target) {
+    const auto* scheme = _wcsnicmp(target.c_str(), L"https:", 6) == 0 ? L"https" : L"http";
+    wchar_t executable[MAX_PATH];
+    DWORD length = MAX_PATH;
+    const bool running = GetForegroundWindow() == owner &&
+        AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_EXECUTABLE, scheme, L"open", executable, &length) == S_OK &&
+        !EnumWindows(grantBrowserForeground, reinterpret_cast<LPARAM>(executable));
+
+    SHELLEXECUTEINFOW browser{sizeof(browser)};
+    browser.fMask = running ? 0 : SEE_MASK_NOCLOSEPROCESS;
+    browser.hwnd = owner;
+    browser.lpVerb = L"open";
+    browser.lpFile = target.c_str();
+    browser.nShow = SW_SHOWNORMAL;
+    if (ShellExecuteExW(&browser) && browser.hProcess) {
+        const auto pid = GetProcessId(browser.hProcess);
+        if (pid && GetForegroundWindow() == owner) AllowSetForegroundWindow(pid);
+        CloseHandle(browser.hProcess);
+    }
+}
 }
 
 void Window::openTerminalLink(const std::wstring& target, Terminal& terminal) {
     const auto owner = window_;
     auto link = localFileLink(target);
     if (!link) {
-        ShellExecuteW(owner, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        openWebLink(owner, target);
         return;
     }
     const std::filesystem::path path(link->path);

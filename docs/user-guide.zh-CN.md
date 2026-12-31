@@ -58,6 +58,16 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 在 `[terminal]` 中设置 `shell-integration=off` 可以关闭自动加载。设置 `shell-integration-cursor=off` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
 
+在 PowerShell 7 中使用 PSReadLine 2.2 或更高版本时，按 **F7** 搜索历史命令。输入文字筛选，按 **↑/↓** 选择，按 **Enter** 填入并继续编辑，按 **Esc** 取消。在行尾按 **→** 接受整条内联预测，按 **Ctrl+→** 接受一个词。括号和引号会自动配对，退格可删除空配对，Esc 可清空输入。这些编辑增强跳过 Vi 模式并保留自定义按键。
+
+F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadLine 会话，Still 不另存历史文件。原生菜单不可用时，会切换到终端内的键盘列表。
+
+右击带有命令标记的输出，可选择 **Copy Command** 复制命令，或在 Shell 提示符下选择 **Insert Command** 填入命令。多行输入会先进入粘贴审阅。**Open Current Directory** 在资源管理器打开当前目录。**Recent Directories** 在新标签页打开所选目录，每个窗口只在内存中保留最近 12 个目录。耗时至少两秒的命令结束后，标签页会显示运行秒数。
+
+在已启用集成的 PowerShell 7 中，直接输入 `src` 等子目录名即可进入，同名命令优先。输入 `..` 返回上一级，`...` 返回上两级。路径包含空格时请用 `cd`。安装 zoxide 后，可开启 `pwsh-zoxide` 并新建会话，用 `z 项目名` 跳转到访问过的目录。已有的 `z` 命令优先。
+
+命令运行时，标签页左侧显示三角形，成功后显示对勾，失败后显示叉号。后台命令完成通知不包含命令内容。
+
 ### 关闭会话
 
 默认情况下，如果要关闭的活跃会话未处于可识别的 Shell 提示符，或没有提示符标记，Still 会先弹出确认。可通过 [`confirm-close-surface`](#终端设置) 调整此行为。
@@ -200,8 +210,11 @@ EDITOR=notepad.exe
 | `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
 | `default-profile` | 空 | 默认使用的启动配置名称 |
 | `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
-| `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。 |
+| `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。在 PowerShell 7 中，PSReadLine 搜索历史记录后会将光标移到命令末尾。 |
 | `shell-integration-cursor` | `on` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `off` 可沿用 Shell 的光标样式。 |
+| `pwsh-auto-cd` | `on` | 在 PowerShell 7 中直接输入子目录名进入目录，或输入 2 至 8 个点返回上级目录。 |
+| `pwsh-zoxide` | `off` | 使用 PATH 中的 `zoxide.exe` 将访问过的目录记入 zoxide 数据库，并在 PowerShell 7 启用 `z` 命令。 |
+| `long-command-notifications` | `on` | 后台 Shell 命令运行至少十秒并结束后发送通知。 |
 | `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
 | `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |

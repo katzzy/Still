@@ -82,6 +82,7 @@ const Config* activeConfig();
 HWND createWindow(LaunchOptions options, Config config, bool rememberSize = false);
 void openWindow(LaunchOptions options, Config config);
 bool registerWindowClass(HINSTANCE module);
+int runHistoryPicker();
 int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError);
 #ifdef STILL_WINDOW_TESTS
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
@@ -279,6 +280,7 @@ private:
     UINT dpi_ = 96;
     std::unique_ptr<PopupMenu> popup_;
     std::weak_ptr<const RasterImage> menuImage_;
+    std::vector<std::wstring> recentDirectories_, menuDirectories_;
     int benchmarkFrame_ = -1;
 };
 }

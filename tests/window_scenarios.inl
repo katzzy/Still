@@ -2948,6 +2948,19 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
         auto* context = window.popup_.get();
         const PopupMenu shellStyle(window.dpi_, window.config_, ShellChosen);
+        for (const bool contrast : {false, true}) {
+            PopupMenu history(window.dpi_, ChromePalette(window.config_, contrast), 0);
+            history.history = true;
+            history.commands = {L"git status", L"echo Still", L"git log"};
+            history.query = L"STILL";
+            history.filterHistory();
+            if (!require(history.items.size() == 2 && history.items[1].command == 101 &&
+                         history.items[1].label == L"echo Still", "History filtering preserves the original index")) return false;
+            history.query = L"unmatched";
+            history.filterHistory();
+            if (!require(history.items.size() == 2 && !history.items[1].enabled,
+                         "An empty history result cannot insert a command")) return false;
+        }
         if (!context || !context->window || !context->list || context->items.size() < 8)
             return require(false, "The terminal context menu offers editing and export actions");
         if (!require(context->commandMessage == TerminalMenuChosen && context->surface == shellStyle.surface &&
