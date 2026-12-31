@@ -884,7 +884,18 @@ bool testPasteEditor(HWND owner, const Config& config) {
         const auto length = GetWindowTextLengthW(editor);
         SendMessageW(editor, EM_SETSEL, static_cast<WPARAM>(length), length);
         SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\nthird line"));
-        SendMessageW(dialog, WM_COMMAND, IDC_REVIEW_ACCEPT, 0);
+        BYTE keys[256]{};
+        GetKeyboardState(keys);
+        const auto previous = keys[VK_CONTROL];
+        keys[VK_CONTROL] = 0x80;
+        SetKeyboardState(keys);
+        SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 0);
+        keys[VK_CONTROL] = previous;
+        SetKeyboardState(keys);
+        if (IsWindowVisible(dialog)) {
+            inspected = false;
+            SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+        }
     });
     std::wstring text = L"first line\nsecond line";
     const bool accepted = timer && reviewPaste(owner, text, config, config.points);

@@ -780,6 +780,15 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::SplitDown: split(true); break;
     case ShortcutAction::Search: toggleSearch(true); break;
     case ShortcutAction::OpenConfig: openConfig(); break;
+    case ShortcutAction::CopyLastCommand:
+    case ShortcutAction::CopyLastOutput:
+    case ShortcutAction::SelectLastOutput:
+        if (terminal() && terminal()->lastOutput(command == ShortcutAction::SelectLastOutput)) {
+            if (command == ShortcutAction::CopyLastOutput) copy(true);
+            else if (command == ShortcutAction::SelectLastOutput) redrawPane(*focus());
+            else if (auto text = terminal()->commandInput(); !text.empty()) writeClipboard(window_, text);
+        } else MessageBeep(MB_ICONINFORMATION);
+        break;
     case ShortcutAction::CopyDiagnostics: {
         const auto report = diagnosticSummary();
         if (!writeClipboard(window_, report))

@@ -14,6 +14,7 @@ public:
     void select(GhosttyTerminal vt, TerminalSize size, int x, int y, bool begin, bool word,
                 int scrollDirection, bool line, bool rectangle);
     void selectAll(GhosttyTerminal vt);
+    bool lastOutput(GhosttyTerminal vt, bool select);
     bool track(GhosttyTerminal vt, TerminalSize size, POINT cell);
     bool command(GhosttyTerminal vt, GhosttySelection& selection);
     void end(GhosttyTerminal vt);

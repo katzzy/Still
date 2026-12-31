@@ -125,6 +125,38 @@ void TerminalSelection::selectAll(GhosttyTerminal vt) {
         searchSelection_ = false;
 }
 
+bool TerminalSelection::lastOutput(GhosttyTerminal vt, bool select) {
+    if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
+    size_t history{};
+    uint16_t cursor{};
+    if (ghostty_terminal_get(vt, GHOSTTY_TERMINAL_DATA_SCROLLBACK_ROWS, &history) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_get(vt, GHOSTTY_TERMINAL_DATA_CURSOR_Y, &cursor) != GHOSTTY_SUCCESS) return false;
+    // Only consider output preceding a shell-marked prompt, even when scrolled up.
+    bool prompt = false;
+    GhosttyPoint point{GHOSTTY_POINT_TAG_SCREEN, {}};
+    for (size_t y = history + cursor + 1, checked = 0; y && checked < 8192; ++checked) {
+        point.value.coordinate.y = static_cast<uint32_t>(--y);
+        GhosttyGridRef ref{};
+        GhosttyCell cell{};
+        GhosttyCellSemanticContent kind{};
+        if (ghostty_terminal_grid_ref(vt, point, &ref) != GHOSTTY_SUCCESS ||
+            ghostty_grid_ref_cell(&ref, &cell) != GHOSTTY_SUCCESS ||
+            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &kind) != GHOSTTY_SUCCESS) return false;
+        if (kind == GHOSTTY_CELL_SEMANTIC_PROMPT || kind == GHOSTTY_CELL_SEMANTIC_INPUT) {
+            prompt = true;
+            continue;
+        }
+        if (!prompt) continue;
+        GhosttySelection output{};
+        if (ghostty_terminal_select_output(vt, &ref, &output) != GHOSTTY_SUCCESS ||
+            ghostty_terminal_grid_ref_track(vt, point, &commandCell_) != GHOSTTY_SUCCESS) return false;
+        if (!select) return true;
+        clear(vt);
+        return ghostty_terminal_set(vt, GHOSTTY_TERMINAL_OPT_SELECTION, &output) == GHOSTTY_SUCCESS;
+    }
+    return false;
+}
+
 bool TerminalSelection::track(GhosttyTerminal vt, TerminalSize size, POINT cell) {
     if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
     if (cell.x < 0 || cell.y < 0 || cell.x >= size.columns || cell.y >= size.rows) return false;

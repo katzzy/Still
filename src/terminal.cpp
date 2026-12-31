@@ -951,6 +951,12 @@ void Terminal::selectAll() {
     core_.selection().selectAll(core_.vt());
 }
 
+bool Terminal::lastOutput(bool select) {
+    if (!ready_) return false;
+    std::lock_guard lock(core_.mutex());
+    return core_.selection().lastOutput(core_.vt(), select);
+}
+
 bool Terminal::trackCommandOutput(POINT cell) {
     if (!ready_) return false;
     std::lock_guard lock(core_.mutex());
