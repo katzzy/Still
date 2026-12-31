@@ -81,7 +81,11 @@ void Window::openTerminalLink(const std::wstring& target, Terminal& terminal) {
         }
     }
     const auto attributes = GetFileAttributesW(link->path.c_str());
-    if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        ShellExecuteW(owner, L"explore", link->path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        return;
+    }
+    if (attributes == INVALID_FILE_ATTRIBUTES) {
         MessageBeep(MB_ICONWARNING);
         return;
     }
@@ -713,7 +717,7 @@ void Window::updateAfterKeyboardInput(const Terminal& terminal, PasteResult resu
 
 void Window::insertText(std::wstring_view text, unsigned repeat) {
     auto* current = terminal();
-    if (copying_ || !current || text.empty()) return;
+    if (!hints_.empty() || copying_ || !current || text.empty()) return;
     const auto unit = narrow(text);
     PasteResult result;
     if (repeat == 1) {
@@ -751,6 +755,24 @@ void Window::releaseKeys() {
     }
     auto* current = terminal();
     input_.releaseKeys(current);
+}
+
+void Window::hintKey(WPARAM key, GhosttyMods mods) {
+    if (key == VK_SHIFT || key == VK_MENU || key == VK_CONTROL) return;
+    const auto index = hintKeys.find(static_cast<wchar_t>(key));
+    auto hints = std::exchange(hints_, {});
+    redraw();
+    if (index >= hints.size() || !terminal()) return;
+    const auto& hint = hints[index];
+    if (hint.copyOnly || (mods & GHOSTTY_MODS_SHIFT)) {
+        writeClipboard(window_, hint.target);
+        return;
+    }
+    auto session = focus()->terminal;
+    const auto owner = window_;
+    if (session->linkAt(hint.cell.x, hint.cell.y) != hint.target) return;
+    if (showNotice(owner, L"Open this target?", hint.target.c_str(), L"&Open") &&
+        ownsWindow(owner, this) && terminal() == session.get()) openTerminalLink(hint.target, *session);
 }
 
 void Window::leaveCopyMode() {
@@ -844,6 +866,16 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
 bool Window::execute(ShortcutAction command, HWND source) {
     const auto action = &command;
     switch (*action) {
+    case ShortcutAction::Hints:
+        if (terminal()) {
+            cancelDrag();
+            releaseKeys();
+            SetFocus(window_);
+            hints_ = terminal()->visibleHints();
+            if (hints_.empty()) MessageBeep(MB_ICONINFORMATION);
+            redraw();
+        }
+        break;
     case ShortcutAction::CopyMode:
         if (terminal()) {
             cancelDrag();
@@ -997,6 +1029,11 @@ bool Window::pretranslate(const MSG& message) try {
     // A focus change can send the release to a different window. A fresh press clears the old record.
     const bool repeat = (message.lParam & (1 << 30)) != 0;
     if (!repeat) input_.trackShortcut(key, false);
+    if (message.hwnd == window_ && !hints_.empty()) {
+        if (!repeat) hintKey(key, mods);
+        input_.trackShortcut(key, true);
+        return true;
+    }
     if (message.hwnd == window_ && copying_) {
         if (!repeat || input_.shortcutHeld(key)) copyKey(key, mods);
         input_.trackShortcut(key, true);
@@ -1081,6 +1118,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         return 0;
     }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        hints_.clear();
         leaveCopyMode();
         click({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, message == WM_RBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_RIGHT :
               message == WM_MBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT,
@@ -1127,7 +1165,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         break;
     }
     case WM_CHAR: case WM_SYSCHAR: {
-        if (copying_) return 0;
+        if (copying_ || !hints_.empty()) return 0;
         auto character = static_cast<wchar_t>(wparam);
         if (character < L' ' || character == 0x7f) return 0;
         const auto scan = keyScan(lparam);

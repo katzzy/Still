@@ -54,6 +54,25 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
                            !copying_ && activated_ && GetFocus() == window_, blink_, textBlink_,
                            palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
+        if (&pane == focus() && !hints_.empty()) {
+            for (size_t i = 0; i < hints_.size(); ++i) {
+                auto cell = hints_[i].cell;
+                auto x = content.left + padding() + cell.x * graphics_.cellWidth();
+                if (cell.x >= 2 && static_cast<size_t>(cell.y) < frame.rows.size()) {
+                    const auto& row = frame.rows[cell.y];
+                    const auto blank = [&](int i) {
+                        return static_cast<size_t>(i) < row.size() && (row[i].text.empty() || row[i].text == L" ");
+                    };
+                    if (blank(cell.x - 1) && blank(cell.x - 2)) x -= 2 * graphics_.cellWidth();
+                }
+                const auto y = content.top + padding() + cell.y * graphics_.cellHeight();
+                const auto width = scale(18);
+                if (x + width > content.right || y + graphics_.cellHeight() > content.bottom) continue;
+                auto badge = bounds({x, y, x + width, y + graphics_.cellHeight()});
+                graphics_.round(badge, static_cast<float>(scale(3)), palette_.highContrast ? palette_.selected : palette_.focus);
+                graphics_.label(hintKeys.substr(i, 1), badge, palette_.highContrast ? palette_.selectedInk : palette_.window, true);
+            }
+        }
         if (copying_ && &pane == focus() && GetFocus() == window_) {
             const auto x = content.left + padding() + copyCell_.x * graphics_.cellWidth();
             const auto y = content.top + padding() + copyCell_.y * graphics_.cellHeight();

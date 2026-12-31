@@ -2056,6 +2056,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case WM_SETFOCUS: case WM_KILLFOCUS:
         if (message == WM_KILLFOCUS) {
+            hints_.clear();
             cancelPaste();
             releaseKeys();
         }

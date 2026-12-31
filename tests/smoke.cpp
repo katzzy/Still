@@ -2292,6 +2292,9 @@ void testTerminalLinks(HWND window, const Config& config) {
     require(links.linkAt(2, 3) == L"https://example.test/target" &&
             links.linkAt(3, 4).empty() && links.linkAt(24, 0).empty(),
             "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
+    const auto hints = links.visibleHints();
+    require(hints.size() == 2 && hints[0].target == L"https://example.test/path" &&
+            hints[1].target == L"https://example.test/target", "Hints deduplicate wrapped links and respect OSC 8");
     require(links.linkAt(6, 3).empty(), "Unsupported OSC 8 targets override printed web URLs");
     require(links.frame(POINT{2, 3}).hoveredLink == LinkRange{72, 76} &&
             !links.frame(POINT{6, 3}).hoveredLink,

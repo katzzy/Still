@@ -120,6 +120,12 @@ public:
     void scroll(int direction, bool byPrompt = false);
     void scrollPage(int direction);
     void scrollTo(double fraction);
+    struct Hint {
+        POINT cell;
+        std::wstring target;
+        bool copyOnly;
+    };
+    std::vector<Hint> visibleHints();
     std::wstring linkAt(int column, int row);
     void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0,
                 bool line = false, bool rectangle = false);

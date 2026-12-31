@@ -191,6 +191,9 @@ private:
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
                  uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32);
     void releaseKeys();
+    static constexpr std::wstring_view hintKeys = L"ASDFGHJKLQWERTYUIOPZXCVBNM";
+    std::vector<Terminal::Hint> hints_;
+    void hintKey(WPARAM key, GhosttyMods mods);
     bool copying_ = false;
     POINT copyCell_{};
     CopyShape copyShape_ = CopyShape::None;

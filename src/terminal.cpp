@@ -804,6 +804,69 @@ void Terminal::scrollTo(double fraction) {
     }
     ghostty_terminal_scroll_viewport(core_.vt(), scroll);
 }
+namespace {
+bool copyToken(std::wstring_view token) {
+    if (token.size() >= 7 && token.size() <= 40 &&
+        token.find_first_not_of(L"0123456789abcdefABCDEF") == token.npos &&
+        token.find_first_of(L"abcdefABCDEF") != token.npos) return true;
+    for (int i = 0; i < 4; ++i) {
+        const auto dot = token.find(L'.');
+        if ((dot == token.npos) != (i == 3)) return false;
+        const auto part = token.substr(0, dot);
+        if (part.empty() || part.size() > 3 || part.find_first_not_of(L"0123456789") != part.npos ||
+            (part.size() == 3 && part > L"255")) return false;
+        if (dot != token.npos) token.remove_prefix(dot + 1);
+    }
+    return true;
+}
+}
+
+std::vector<Terminal::Hint> Terminal::visibleHints() {
+    std::vector<Hint> hints;
+    if (!ready_) return hints;
+    std::lock_guard lock(core_.mutex());
+    const auto vt = core_.vt();
+    const int columns = core_.size().columns;
+    // OSC 8 can begin inside a word. Only expand plain links at token boundaries.
+    std::wstring token;
+    int start = 0;
+    const auto flush = [&](int row) {
+        if (hints.size() < 26 && copyToken(token)) hints.push_back({{start, row}, token, true});
+        token.clear();
+    };
+    size_t skip = 0;
+    for (int y = 0; y < core_.size().rows && hints.size() < 26; ++y) {
+        for (int x = 0; x < columns && hints.size() < 26; ++x) {
+            const size_t index = static_cast<size_t>(y) * columns + x;
+            if (index < skip) continue;
+            GhosttyGridRef ref{};
+            if (ghostty_terminal_grid_ref(vt, viewportPoint(x, y), &ref) != GHOSTTY_SUCCESS) continue;
+            uint32_t cp{};
+            size_t count{};
+            const bool explicitLink = ghostty_grid_ref_hyperlink_uri(&ref, nullptr, 0, &count) == GHOSTTY_OUT_OF_SPACE;
+            const bool boundary = ghostty_grid_ref_graphemes(&ref, &cp, 1, &count) != GHOSTTY_SUCCESS ||
+                count != 1 || cp <= 32 || cp > 126 ||
+                std::wstring_view(L"<>\"'()[]{},;").find(static_cast<wchar_t>(cp)) != std::wstring_view::npos;
+            if (boundary || explicitLink) flush(y);
+            if (hints.size() == 26) break;
+            if (boundary && !explicitLink) continue;
+            if (token.empty()) {
+                LinkRange range{};
+                auto target = linkAtLocked(x, y, &range);
+                if (!target.empty()) {
+                    hints.push_back({{x, y}, std::move(target), false});
+                    skip = range.last + 1;
+                    continue;
+                }
+                start = x;
+            }
+            if (!explicitLink) token.push_back(static_cast<wchar_t>(cp));
+        }
+        flush(y);
+    }
+    return hints;
+}
+
 std::wstring Terminal::linkAt(int column, int row) {
     if (!ready_ || column < 0 || row < 0) return {};
     std::lock_guard lock(core_.mutex());
