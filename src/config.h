@@ -102,7 +102,8 @@ public:
 
 std::optional<ConfigDocument> decodeConfigDocument(std::string bytes, std::wstring& error);
 std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error);
-std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict = true);
+std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict = true,
+                                  const std::filesystem::path& root = {});
 struct ConfigConflict {
     size_t index = 0;
     std::optional<std::wstring> onDisk;

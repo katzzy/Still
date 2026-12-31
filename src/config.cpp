@@ -114,9 +114,11 @@ static bool validAnswerback(std::wstring_view value) {
     return value.size() <= 128 && std::ranges::all_of(value, [](wchar_t ch) { return ch >= 32 && ch <= 126; });
 }
 
-std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict) {
+std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& error, bool strict,
+                                  const std::filesystem::path& root) {
     error.clear();
     Config config;
+    config.themes = loadThemes(root);
     auto sections = document.readSections(error, strict);
     if (!error.empty()) return std::nullopt;
     Settings empty;
@@ -164,7 +166,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                 const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
                 valid = parsed >= 0 && parsed <= 1000000;
             } else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
-            else if (same(key, L"theme")) valid = findThemePreset(value).has_value();
+            else if (same(key, L"theme")) valid = config.themes->find(value) != nullptr;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = same(value, L"mac") || same(value, L"windows") || same(value, L"tui");
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
@@ -250,7 +252,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
 Config readLegacyConfig() {
     std::wstring error;
     const auto document = readConfigDocument(configFilePath(configPath()), error);
-    return parseConfig(document.value_or(ConfigDocument{}), error, false).value_or(Config{});
+    return parseConfig(document.value_or(ConfigDocument{}), error, false, std::filesystem::path(configPath()).parent_path()).value_or(Config{});
 }
 
 SessionConfig readInstallerShellConfig() {

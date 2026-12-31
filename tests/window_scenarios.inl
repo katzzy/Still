@@ -170,7 +170,7 @@ public:
 
 bool testWindowGeometry() {
     const ChromePalette contrast(ThemeColors{}, true);
-    for (const auto& preset : ThemePresets) {
+    for (const auto& preset : loadThemes()->entries) {
         for (bool highContrast : {false, true}) {
             const ChromePalette colors(preset.colors, highContrast);
             const auto focused = colors.editor(true, false, true);

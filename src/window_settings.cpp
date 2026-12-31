@@ -16,7 +16,7 @@ constexpr UINT_PTR PreviewTimer = 1;
 constexpr int Navigation = 100, Apply = 101, Reset = 102, Status = 103, Browse = 104, OpenFile = 105,
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
-              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, FirstField = 200;
+              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FirstField = 200;
 enum class Page { Appearance, Startup, Profiles, Shortcuts, Terminal, File };
 constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Shortcuts", L"Terminal", L"Config file"};
 constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
@@ -38,15 +38,10 @@ struct Field {
     const wchar_t* const* options = nullptr;
 };
 
-constexpr auto themes = [] {
-    std::array<const wchar_t*, std::size(ThemePresets) + 1> keys{};
-    for (size_t i = 0; i < std::size(ThemePresets); ++i) keys[i] = ThemePresets[i].key;
-    return keys;
-}();
 constexpr Field appearance[] = {
     {L"font", L"&Font family", DefaultTerminalFont}, {L"font-size", L"Font &size (pt)", L"12"},
     {L"font-ligatures", L"&Ligatures", L"on", toggle}, {L"padding", L"&Padding (DIP)", L"12"},
-    {L"theme", L"&Theme", themes[0], themes.data()},
+    {L"theme", L"&Theme", L"still-dark"},
 };
 constexpr Field startup[] = {
     {L"shell", L"Default &shell", L"powershell", shells}, {L"default-profile", L"Default &profile"},
@@ -118,7 +113,6 @@ Text terminalValue(const Config& config, std::wstring_view key) {
 
 const wchar_t* choiceLabel(std::wstring_view value) {
     if (value.empty()) return L"Inherit";
-    if (const auto index = findThemePreset(value)) return ThemePresets[*index].label;
     if (value == L"on") return L"On";
     if (value == L"off") return L"Off";
     if (value == L"auto") return L"Automatic (match installed version)";
@@ -672,10 +666,22 @@ private:
         return names;
     }
 
+    bool populateResource(HWND entry, const Field& spec, const Text& value) const {
+        if (!same(spec.key, L"theme")) return false;
+        SendMessageW(entry, CB_RESETCONTENT, 0, 0);
+        for (const auto& item : theme.themes->entries) {
+            const auto label = item.label + (item.builtin ? L"" : L" (user)");
+            const auto index = SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            if (same(value, item.key)) SendMessageW(entry, CB_SETCURSEL, index, 0);
+        }
+        return true;
+    }
+
     void refreshFields() {
         loading = true;
         for (size_t i = 0; i < fields.size(); ++i) {
             initial[i] = fieldValue(i);
+            if (populateResource(fields[i], specs[i], initial[i])) continue;
             if (initial[i] == readField(i)) continue;
             if (const auto options = specs[i].options) {
                 for (int index = 0; options[index]; ++index) {
@@ -722,6 +728,7 @@ private:
             specs = appearance;
             buildFields(43);
             button(customizeColors ? L"&Hide colors" : L"&Customize colors…", CustomizeColors, ContentLeft, 149, 100);
+            if (!customizeColors) button(L"Save theme &copy", ExportTheme, FieldLeft, 149, 100);
             if (customizeColors) {
                 const auto role = selector(ColorRole, FieldLeft, 149);
                 for (const auto& roleField : ThemeColorFields)
@@ -935,7 +942,10 @@ private:
             const bool multiline = page == Page::Profiles && index == ProfileEnvironment;
             const bool browse = page == Page::Startup && index >= 2;
             HWND entry;
-            if (spec.options) {
+            if (same(spec.key, L"theme")) {
+                entry = selector(id, FieldLeft, y);
+                populateResource(entry, spec, value);
+            } else if (spec.options) {
                 entry = selector(id, FieldLeft, y);
                 for (int option = 0; spec.options[option]; ++option) {
                     const auto* text = spec.options[option];
@@ -957,6 +967,10 @@ private:
     }
 
     Text readField(size_t index) const {
+        if (same(specs[index].key, L"theme")) {
+            const auto selected = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
+            return selected < theme.themes->entries.size() ? theme.themes->entries[selected].key : initial[index];
+        }
         if (const auto* options = specs[index].options) {
             const auto selected = SendMessageW(fields[index], CB_GETCURSEL, 0, 0);
             return selected == CB_ERR ? initial[index] : Text(options[selected]);
@@ -1216,6 +1230,34 @@ private:
             page = static_cast<Page>(index);
             lastField = -1;
             createPage();
+        } else if (id == ExportTheme && event == BN_CLICKED) {
+            updatePreview();
+            const auto folder = std::filesystem::path(configPath()).parent_path() / L"themes";
+            std::error_code ec;
+            std::filesystem::create_directories(folder, ec);
+            const auto idText = L"copy-" + std::to_wstring(GetTickCount64());
+            const auto path = folder / (idText + L".ini");
+            std::wstring data = L"\ufeff[theme]\r\nversion = 1\r\nid = " + idText +
+                L"\r\nname = " + previewStyle.preset().label + L" (" + idText + L")\r\n\r\n[terminal]\r\n";
+            const auto append = [&](const Text& key, uint32_t rgb) {
+                wchar_t hex[12]{};
+                swprintf_s(hex, L"#%06X", rgb);
+                data += key + L" = " + hex + L"\r\n";
+            };
+            for (size_t i = 0; i < ThemeColorCount; ++i) append(themeColorKey(i), themeColorAt(previewStyle, i));
+            const auto colors = ChromePalette(previewStyle, false).semantic;
+            data += L"\r\n[semantic]\r\n";
+            append(L"error", colors.error);
+            append(L"warning", colors.warning);
+            append(L"success", colors.success);
+            const auto file = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+            DWORD written = 0;
+            const auto size = static_cast<DWORD>(data.size() * sizeof(wchar_t));
+            const bool saved = file != INVALID_HANDLE_VALUE && WriteFile(file, data.data(), size, &written, nullptr) &&
+                               written == size;
+            if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
+            if (saved) requestConfigReload();
+            setStatus(saved ? L"Saved " + path.wstring() : L"Could not save theme copy.");
         } else if (id == CustomizeColors && event == BN_CLICKED) {
             if (!capture()) return;
             customizeColors = !customizeColors;
@@ -1332,6 +1374,7 @@ private:
             values.emplace_back(key, readField(index));
         }
         Config draft;
+        draft.themes = theme.themes;
         applyAppearance(draft, values);
         if (customizeColors) {
             const auto inherited = themeColorAt(draft.preset().colors, colorRole);

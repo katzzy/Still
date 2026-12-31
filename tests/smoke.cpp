@@ -470,7 +470,7 @@ void testUnicodeSelection(HWND window, const Config& config) {
 
 void testThemeRegistry() {
     Config config;
-    for (const auto& preset : ThemePresets) {
+    for (const auto& preset : loadThemes()->entries) {
         applyAppearance(config, {{L"theme", preset.key}});
         require(&config.preset() == &preset && static_cast<const ThemeColors&>(config) == preset.colors,
                 "Each theme key resolves to its own preset without stale overrides");
@@ -2763,6 +2763,14 @@ static int testResourceCatalog() {
     write("d.ini", "id=loop\nextends=loop");
     write("e.ini", "id=missing\nextends=absent");
     const auto catalog = still::loadResources(L"example", root);
+    fs::create_directory(root / L"themes");
+    std::ofstream(root / L"themes/ocean.ini") << "[theme]\nversion=1\nid=ocean\nextends=still-light\n"
+        "[terminal]\nbackground=#112233\n[semantic]\nwarning=#123456";
+    const auto themes = loadThemes(root);
+    const auto* ocean = themes->find(L"ocean");
+    fs::remove_all(root / L"themes");
+    if (!ocean || ocean->colors.foreground != 0x26343d || ocean->colors.background != 0x112233 ||
+        still::ChromePalette(ocean->colors, false).semantic.warning != 0x123456) return 1;
     fs::remove_all(dir);
     fs::remove(root);
     if (catalog.entries.size() == 2 && catalog.find(L"Child") && catalog.entries.front().id == L"base" &&
@@ -2772,7 +2780,6 @@ static int testResourceCatalog() {
 }
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 2 && std::wstring_view(argv[1]) == L"--catalog") return testResourceCatalog();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--resize-clock") {
         for (int i = 0; i < 65; ++i) {
             if (std::puts(".") == EOF || std::fflush(stdout) != 0) return 1;
@@ -2809,6 +2816,7 @@ int wmain(int argc, wchar_t** argv) {
             testInstallerContract(argv[2]);
             return 0;
         }
+        if (testMode == L"--catalog") return testResourceCatalog();
         if (testMode == L"--components") {
             testInputQueueLeases();
             testStartingDirectories();

@@ -22,7 +22,7 @@ struct Reload {
 
 std::optional<Config> parseWindowConfig(const ConfigDocument& document, std::wstring& error,
                                         std::vector<ShortcutBinding>& bindings) {
-    auto config = parseConfig(document, error);
+    auto config = parseConfig(document, error, true, std::filesystem::path(configPath()).parent_path());
     if (!config) return std::nullopt;
     bindings = readBindings(config->shortcuts, &error);
     if (!error.empty()) return std::nullopt;

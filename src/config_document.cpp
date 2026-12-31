@@ -374,7 +374,7 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
         document.set(edit);
     }
     if (checkConflicts) {
-        const auto config = parseConfig(document, error);
+        const auto config = parseConfig(document, error, true, std::filesystem::path(configPath()).parent_path());
         if (!config) return false;
         if (validate && !(error = validate(*config)).empty()) return false;
     }

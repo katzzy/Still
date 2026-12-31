@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <memory>
+#include <filesystem>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -16,6 +18,7 @@ struct SemanticPalette {
     static constexpr uint32_t danger = 0xc42b1c, onDanger = 0xffffff;
     static constexpr uint32_t linkOnDark = 0x69aaff, linkOnLight = 0x0059b3;
     uint32_t error = 0xe88385, warning = 0xe4b76f, success = 0x9ccb8f;
+    bool operator==(const SemanticPalette&) const = default;
     static constexpr SemanticPalette light() { return {0xa02125, 0x734b06, 0x416542}; }
 };
 
@@ -34,6 +37,7 @@ struct TerminalPalette {
 };
 
 struct ThemeColors : TerminalPalette {
+    std::optional<SemanticPalette> semantic;
     uint32_t chromeBackground = 0x1b242e;
     uint32_t chromeForeground = 0xe7eef2;
     uint32_t chromeMuted = 0xa8b6c3;
@@ -74,47 +78,31 @@ std::wstring ansiColorKey(size_t index);
 bool isThemeColorKey(std::wstring_view key);
 
 struct ThemePreset {
-    const wchar_t* key;
-    const wchar_t* label;
+    std::wstring key, label;
     ThemeColors colors;
+    bool builtin = true;
 };
 
-// The first entry supplies the defaults for new and unrecognized configurations.
-inline constexpr ThemePreset ThemePresets[] = {
-    {L"still-dark", L"Still Dark", {}},
-    {L"still-light", L"Still Light", [] {
-        ThemeColors preset;
-        static_cast<TerminalPalette&>(preset) = {
-            .background = 0xf8f5ef, .foreground = 0x26343d, .cursor = 0x215d54, .cursorText = 0xf9f8f3,
-            .selectionBackground = 0xcfe3da, .selectionForeground = 0x23433d,
-            .ansi = {
-                0x273640, 0xa13b43, 0x416542, 0x7a551a, 0x365e8d, 0x754a79, 0x246a69, 0x55636d,
-                0x65717b, 0xb73345, 0x3f6e37, 0x8b5d12, 0x245fa6, 0x863d82, 0x13746e, 0x394954,
-            },
-        };
-        preset.chromeBackground = 0xeee9df;
-        preset.chromeForeground = 0x25323a;
-        preset.chromeMuted = 0x56636c;
-        preset.accent = 0x24685d;
-        preset.border = 0xbcbbb0;
-        preset.divider = 0xa8aea5;
-        preset.activePane = 0x24685d;
-        return preset;
-    }()},
+struct ThemeCatalog {
+    std::vector<ThemePreset> entries;
+    std::vector<std::wstring> errors;
+    const ThemePreset* find(std::wstring_view key) const;
 };
+using Themes = std::shared_ptr<const ThemeCatalog>;
+Themes loadThemes(const std::filesystem::path& root = {});
 
 struct ThemeSettings : ThemeColors {
-    size_t themeIndex = 0;
+    Themes themes = loadThemes();
+    std::wstring themeId = L"still-dark";
     Settings colorOverrides;
 
-    const ThemePreset& preset() const { return ThemePresets[themeIndex]; }
+    const ThemePreset& preset() const { return *themes->find(themeId); }
 };
 
 inline constexpr size_t ThemeColorCount = std::size(ThemeColorFields) + std::size(AnsiColorNames);
 static_assert(std::size(AnsiColorNames) == ThemeColors{}.ansi.size());
 std::wstring themeColorKey(size_t index);
 uint32_t themeColorAt(const ThemeColors& colors, size_t index);
-std::optional<size_t> findThemePreset(std::wstring_view key);
 uint32_t parseThemeColor(std::wstring_view value);
 void applyTheme(ThemeSettings& config, const Settings& values);
 
