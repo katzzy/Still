@@ -92,7 +92,7 @@ The tab label can also show command activity and failures from shell integration
 
 ### Review a paste
 
-Still opens an editor for multiline text. Use **Enter** to add a line break, **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
+Still opens an editor for multiline text. Use **Enter** to add a line break, **Ctrl+Enter** or **Paste into terminal** to send the edited text, or **Esc** to cancel. Single-line text goes directly to the session.
 
 ![Review paste dialog with two editable PowerShell commands and the Cancel and Paste into terminal buttons](paste-review.jpg)
 
@@ -287,11 +287,28 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 | `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
 | `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
 | `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
-| `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Mouse wheel |
-| `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | Drag the scrollbar |
+| `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Copy mode or mouse wheel |
+| `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | Copy mode or scrollbar |
 | `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
 | `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| `command-palette` | Alt+P | Ctrl+Shift+P | Ctrl+Shift+P |
+| `session-switcher` | Alt+S | Ctrl+Shift+S | Ctrl+Shift+S |
+| `rename-tab` | Alt+R | Ctrl+Shift+R | Ctrl+Shift+R |
+| `tab-1` … `tab-9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
+| `last-tab` | Alt+Q | Ctrl+Shift+Q | — |
+| `move-tab-left` / `move-tab-right` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
+| `focus-left` / `focus-down` / `focus-up` / `focus-right` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
+| `resize-left` / `resize-down` / `resize-up` / `resize-right` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
+| `maximize-pane` | Alt+Enter | Ctrl+Shift+Enter | — |
+| `equalize-panes` | Alt+Shift+B | Ctrl+Shift+B | — |
+| `copy-mode` | Alt+M | Ctrl+Shift+M | Ctrl+Shift+M |
+| `quick-hints` | Alt+O | Ctrl+Shift+O | Ctrl+Shift+O |
+| `copy-last-output` | Alt+Shift+C | — | — |
+| `copy-last-command` | Alt+Shift+Y | — | — |
+| `select-last-output` | Alt+U | — | — |
+| `focus-next` / `focus-previous` | F6 / Shift+F6 | F6 / Shift+F6 | — |
+| `context-menu` | Shift+F10 | Shift+F10 | — |
 
 Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it. An explicit binding takes precedence over the preset. Two explicit actions must use different chords.
 
@@ -300,6 +317,25 @@ Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, 
 search=Ctrl+Shift+F
 paste=none
 ```
+
+### Working from the keyboard
+
+- **Find commands.** Press **Left Alt+P**, type a few letters, choose with ↑/↓ and press Enter. Esc cancels. The palette shows effective shortcuts and explains disabled actions. A dash in the table means you can run the command from the palette or bind it yourself.
+- **Switch sessions.** Press **Left Alt+S** to filter tabs and panes by title, shell or directory. Still asks other visible windows launched from the same executable for session labels, directories, IDs, last focus times and attention status. Replies join the open list. Use Left Alt+R to name the tab, or submit an empty name to restore its automatic title. Hold Left Alt to see bound tab numbers.
+- **Manage panes.** H, J, K and L correspond to left, down, up and right. Use the chords above to focus a neighbor or move the nearest divider on that axis. Hold to resize continuously. Repeat Maximize Pane to restore the layout. Equalize Panes allocates space by the number of leaves in each branch.
+- **Reach controls.** F6 and Shift+F6 cycle through the terminal, tab strip and open search bar. On the strip use ←/→ to switch tabs, Home/End for the first and last tabs, Tab or Shift+Tab to reach the new tab and profile buttons, Enter to activate and Esc to return. The Menu key opens the context menu. Ctrl+Enter in search copies the selection and closes search.
+- **Copy a command.** With shell markers, Left Alt+Shift+C copies the previous output, Left Alt+Shift+Y copies its command and Left Alt+U selects its output. Use copy mode if markers are unavailable.
+- **Follow hints.** Left Alt+O labels up to 26 visible targets. Press a letter to review and open a URL, OSC 8 link or local path. Files use Still’s existing editor or image viewer, and directories open in Explorer. IPv4 addresses and Git-style hexadecimal IDs copy directly. Shift+letter copies any target. Esc cancels.
+
+### Copy mode
+
+Press **Left Alt+M** to browse while the program keeps running. Move with arrows or H/J/K/L, use W/B for whitespace-separated words, 0 and $ for line boundaries, PageUp/PageDown for pages, and G or Shift+G for the top or bottom.
+
+Start a selection with V, Shift+V for lines or Ctrl+V for rectangles. Shift+arrows also extend a selection. Press / to search, type the query and press Enter to resume browsing. Use N or Shift+N to repeat forward or backward. Y or Enter copies and exits. Esc cancels the selection first, then exits.
+
+### Optional leader key
+
+Set `leader=F12` or another available chord under `[shortcuts]` to enable the prefix. Within 2.5 seconds press D or Shift+D to split, H/J/K/L to focus a pane, Z to maximize or restore, [ for copy mode, P for the command palette or ? for help. Esc cancels. Repeat the prefix to send it to the terminal.
 
 ## Updates
 
