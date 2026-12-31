@@ -178,7 +178,10 @@ void Window::layout() {
     }
     layoutChrome(client.right);
     for (size_t i = 0; i < workspace_.tabs().size(); ++i) {
-        visitLeaves(*workspace_.tabs()[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == workspace_.active() && (!workspace_.tabs()[i].maximized || &pane == focus())); });
+        const auto& tab = workspace_.tabs()[i];
+        visitLeaves(*tab.root, [&](Pane& pane) {
+            pane.terminal->setVisible(i == workspace_.active() && (!tab.maximized || &pane == focus()));
+        });
     }
     int top = header();
     if (searching()) top = searchBar_.layout(client, top, dpi_);

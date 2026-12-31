@@ -93,13 +93,15 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
             badge.left = std::max(badge.left, badge.right - scale(94));
             badge.bottom = std::min(badge.bottom, badge.top + scale(24));
             if (y < badge.bottom) {
-                badge.top = static_cast<float>(content.bottom - scale(24));
-                badge.bottom = static_cast<float>(content.bottom);
+                badge.bottom = static_cast<float>(content.bottom - scale(10));
+                badge.top = badge.bottom - scale(24);
             }
             graphics_.round(badge, static_cast<float>(scale(4)), palette_.selected);
             graphics_.label(text, badge, palette_.selectedInk, true);
         }
         if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.visibleRoot() != &pane) {
+            if (animateProgress_ && GetTickCount64() - pane.lastFocused < 320)
+                graphics_.roundOutline(bounds(pane.area), 0.f, palette_.activePane);
             const auto marker = paneIndicator(pane.area, content, dpi_, padding());
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
         }

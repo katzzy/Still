@@ -420,7 +420,10 @@ struct PopupMenu {
             if (query.empty() || FindStringOrdinal(FIND_FROMSTART, label.c_str(), -1, query.c_str(), -1, TRUE) >= 0)
                 append(label, i + 100);
         }
-        if (items.size() == 1) append(L"No matching commands", 0, false, false);
+        if (items.size() == 1) {
+            const bool sessionPicker = commandMessage == PickerChosen && commandContext == static_cast<LPARAM>(ShortcutAction::Sessions);
+            append(sessionPicker ? L"No matching sessions" : L"No matching commands", 0, false, false);
+        }
         if (!list) return;
         SendMessageW(list, WM_SETREDRAW, FALSE, 0);
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
@@ -1236,12 +1239,18 @@ void Window::openPicker(ShortcutAction mode) {
                 enabled = false;
                 hint = L"No adjacent pane";
             }
+            if (action >= ShortcutAction::ResizeLeft && action <= ShortcutAction::ResizeRight &&
+                workspace_.tabs()[workspace_.active()].maximized) {
+                enabled = false;
+                hint = L"Restore panes first";
+            }
             if (action == ShortcutAction::Copy && !terminal()->hasSelection()) {
                 enabled = false;
                 hint = L"No selection";
             }
             menu->options.push_back({std::move(label), static_cast<WPARAM>(action), enabled, std::move(hint)});
         }
+        std::stable_partition(menu->options.begin(), menu->options.end(), [](const auto& item) { return item.enabled; });
     }
     menu->filterHistory();
     RECT client{};
@@ -2122,7 +2131,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == TabHintTimer || wparam == LeaderTimer) {
+        if (wparam == PaneFocusTimer) {
+            KillTimer(window_, PaneFocusTimer);
+            redraw(Refresh::Visual);
+        } else if (wparam == TabHintTimer || wparam == LeaderTimer) {
             KillTimer(window_, wparam);
             if (wparam == LeaderTimer) leader_ = false;
             else tabHints_ = GetKeyState(VK_LMENU) < 0 && GetFocus() == window_;

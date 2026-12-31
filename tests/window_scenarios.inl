@@ -2670,6 +2670,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.leader_, "Leader starts a timed chord")) return false;
         SendMessageW(hwnd, WM_TIMER, LeaderTimer, 0);
         if (!require(!window.leader_, "Leader timeout restores normal keyboard routing")) return false;
+        window.execute(ShortcutAction::CopyMode);
+        const auto modeKey = [&](WPARAM key) {
+            return window.pretranslate(MSG{hwnd, WM_KEYDOWN, key, 1}) &&
+                   window.pretranslate(MSG{hwnd, WM_KEYUP, key, 1});
+        };
+        if (!require(modeKey('V') && window.copyShape_ == CopyShape::Character && modeKey(VK_ESCAPE) &&
+                     window.copying_ && window.copyShape_ == CopyShape::None && modeKey(VK_ESCAPE) &&
+                     !window.copying_, "Escape cancels the keyboard selection before leaving copy mode")) return false;
         window.shortcut(VK_OEM_4, shifted);
         if (!require(window.terminal()->id() == original, "Alt+Shift+[ selects the previous tab")) return false;
         window.shortcut(VK_OEM_6, shifted);

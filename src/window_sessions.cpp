@@ -26,6 +26,7 @@ std::unique_ptr<Pane> Window::pane(StartingDirectory directory, Shell shell, con
 
 void Window::beginSessionSwitch() {
     hints_.clear();
+    leader_ = false;
     leaveCopyMode();
     cancelPaste();
     cancelDrag();
@@ -37,6 +38,8 @@ void Window::beginSessionSwitch() {
 void Window::finishSessionSwitch() {
     if (auto* current = terminal()) {
         focus()->lastFocused = GetTickCount64();
+        if (workspace_.visibleRoot() != focus() && animateProgress_)
+            SetTimer(window_, PaneFocusTimer, 320, nullptr);
         current->focus(activated_ && GetFocus() == window_);
         if (activated_) {
             focus()->notificationPending = false;

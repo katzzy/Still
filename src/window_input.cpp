@@ -1108,7 +1108,11 @@ bool Window::pretranslate(const MSG& message) try {
     const auto binding = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
     const bool cycle = binding == ShortcutAction::FocusNext || binding == ShortcutAction::FocusPrevious;
     bool passLeader = false;
-    if (message.hwnd == window_ && leader_ && key != VK_SHIFT && key != VK_MENU && key != VK_CONTROL) {
+    if (message.hwnd == window_ && leader_ && (key == VK_SHIFT || key == VK_MENU || key == VK_CONTROL)) {
+        input_.trackShortcut(key, true);
+        return true;
+    }
+    if (message.hwnd == window_ && leader_) {
         if (repeat) return true;
         KillTimer(window_, LeaderTimer);
         leader_ = false;
@@ -1131,7 +1135,7 @@ bool Window::pretranslate(const MSG& message) try {
         return true;
     }
     if (message.hwnd == window_ && copying_) {
-        if (!repeat || input_.shortcutHeld(key)) copyKey(key, mods);
+        if (!repeat || (input_.shortcutHeld(key) && key != VK_ESCAPE && key != 'V')) copyKey(key, mods);
         input_.trackShortcut(key, true);
         return true;
     }
@@ -1150,7 +1154,11 @@ bool Window::pretranslate(const MSG& message) try {
     if (input_.shortcutHeld(key)) return true;
     if (message.hwnd != window_) {
         if (!searching()) return false;
-        if (key == VK_ESCAPE) { toggleSearch(false); return true; }
+        if (key == VK_ESCAPE) {
+            toggleSearch(false);
+            input_.trackShortcut(key, true);
+            return true;
+        }
         if (key == VK_TAB && !(mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER))) {
             const std::array controls{searchBar_.input(), searchBar_.next(), searchBar_.closeButton()};
             const auto current = std::find(controls.begin(), controls.end(), message.hwnd);
@@ -1219,6 +1227,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         return 0;
     }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        if (headerFocus_ != HeaderFocus::None || leader_ || !hints_.empty()) redraw();
         headerFocus_ = HeaderFocus::None;
         leader_ = false;
         hints_.clear();
@@ -1258,6 +1267,10 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         cancelDrag();
         break;
     case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
+        if (!hints_.empty()) {
+            hints_.clear();
+            redraw();
+        }
         wheel({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, GET_WHEEL_DELTA_WPARAM(wparam), message == WM_MOUSEHWHEEL);
         return 0;
     case WM_KEYUP: case WM_SYSKEYUP: {
