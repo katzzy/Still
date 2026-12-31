@@ -16,7 +16,7 @@ constexpr UINT_PTR PreviewTimer = 1;
 constexpr int Navigation = 100, Apply = 101, Reset = 102, Status = 103, Browse = 104, OpenFile = 105,
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
-              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FirstField = 200;
+              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FontList = 121, FontScheme = 122, FirstField = 200;
 enum class Page { Appearance, Startup, Profiles, Shortcuts, Terminal, File };
 constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Shortcuts", L"Terminal", L"Config file"};
 constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
@@ -58,13 +58,13 @@ constexpr Field terminal[] = {
     {L"clipboard-write", L"Clipboard &write", L"ask", clipboardPolicies},
     {L"confirm-close-surface", L"Confirm c&lose", L"true", confirmCloseModes},
 };
-constexpr Field profile[] = {
+constexpr Field profileFields[] = {
     {L"", L"&Name"}, {L"executable", L"&Executable"}, {L"arguments", L"&Arguments"}, {L"directory", L"&Folder"},
     {L"clipboard-write", L"Clipboard &write", L"", profileClipboardPolicies},
     {L"clipboard-read", L"Clipboard &read", L"", profileClipboardPolicies},
     {L"", L"En&vironment (KEY=value)"},
 };
-constexpr size_t ProfileEnvironment = std::size(profile) - 1;
+constexpr size_t ProfileEnvironment = std::size(profileFields) - 1;
 constexpr Field shortcut[] = {{L"shortcut-style", L"&Preset", L"mac"}, {L"", L"&Binding (optional)"}};
 
 Text getText(HWND control) {
@@ -246,6 +246,9 @@ public:
             if (wparam != PreviewTimer) return FALSE;
             updatePreview();
             return TRUE;
+        case WM_FONTCHANGE:
+            families.clear();
+            break;
         case WM_SETTINGCHANGE:
         case WM_SYSCOLORCHANGE:
         case WM_THEMECHANGED:
@@ -254,6 +257,16 @@ public:
         case WM_DPICHANGED:
             PostMessageW(window, WM_APP + 1, 0, 0);
             break;
+        case WM_APP + 2: {
+            const auto picker = GetDlgItem(window, FontList);
+            COMBOBOXINFO info{sizeof(info)};
+            RECT fieldRect{}, listRect{};
+            if (picker && SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0) && GetComboBoxInfo(picker, &info) &&
+                GetWindowRect(fields.front(), &fieldRect) && GetWindowRect(info.hwndList, &listRect))
+                SetWindowPos(info.hwndList, nullptr, fieldRect.left, listRect.top, 0, 0,
+                             SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
+            return TRUE;
+        }
         case WM_APP + 1:
             setDialogIcon(window);
             SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
@@ -682,8 +695,31 @@ private:
         return true;
     }
 
+    Text selectedFontProfile() const {
+        if (const auto* edit = findEdit(Text(TerminalSection), L"font-profile"))
+            return edit->after.value_or(L"default");
+        return theme.fontProfile;
+    }
+
+    void populateFonts() {
+        if (auto list = GetDlgItem(window, FontScheme)) {
+            SendMessageW(list, CB_RESETCONTENT, 0, 0);
+            const auto selected = selectedFontProfile();
+            for (const auto& profile : theme.fonts->profiles) {
+                const auto index = SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(profile.label.c_str()));
+                if (same(profile.key, selected)) SendMessageW(list, CB_SETCURSEL, index, 0);
+            }
+        }
+        if (fontFiles != theme.fonts->files) {
+            fontFiles = theme.fonts->files;
+            families.clear();
+            SendDlgItemMessageW(window, FontList, CB_RESETCONTENT, 0, 0);
+        }
+    }
+
     void refreshFields() {
         loading = true;
+        if (page == Page::Appearance) populateFonts();
         for (size_t i = 0; i < fields.size(); ++i) {
             initial[i] = fieldValue(i);
             if (populateResource(fields[i], specs[i], initial[i])) continue;
@@ -732,6 +768,13 @@ private:
         if (page == Page::Appearance) {
             specs = appearance;
             buildFields(43);
+            const auto fonts = selector(FontList, FieldLeft + 174, 43, 23);
+            SendMessageW(fonts, CB_SETDROPPEDWIDTH, scale(340), 0);
+            if (!customizeColors) {
+                control(L"Static", L"Font &profile", -1, 0, ContentLeft, 174, LabelWidth, 13);
+                selector(FontScheme, FieldLeft, 171);
+            }
+            populateFonts();
             button(customizeColors ? L"&Hide colors" : L"&Customize colors…", CustomizeColors, ContentLeft, 149, 100);
             if (!customizeColors) button(L"Save theme &copy", ExportTheme, FieldLeft, 149, 100);
             if (customizeColors) {
@@ -839,7 +882,7 @@ private:
     void buildProfileBody(bool custom) {
         EnableWindow(GetDlgItem(window, DeleteProfile), custom);
         if (custom) {
-            specs = profile;
+            specs = profileFields;
             buildFields(88);
         } else if (!selectedProfile.empty()) {
             control(L"Static", L"Detected on this computer. Copy this profile to customize it.",
@@ -879,6 +922,16 @@ private:
                 if (binding.action == static_cast<ShortcutAction>(action))
                     return binding.key ? shortcutChord(binding.key, binding.mods) : L"none";
             return {};
+        }
+        if (page == Page::Appearance && index < 3) {
+            const auto* edit = findEdit(Text(TerminalSection), spec.key);
+            if (edit && edit->after && !edit->after->empty()) return *edit->after;
+            if (!edit && !findEdit(Text(TerminalSection), L"font-profile")) return terminalValue(theme, spec.key);
+            if (const auto* profile = theme.fonts->find(selectedFontProfile())) {
+                if (index == 0) return profile->family;
+                if (index == 1) return std::to_wstring(profile->size);
+                return profile->ligatures ? L"on" : L"off";
+            }
         }
         if (page == Page::Appearance && isThemeColorKey(spec.key)) {
             if (const auto* edit = findEdit(Text(TerminalSection), spec.key)) return edit->after.value_or(L"");
@@ -959,7 +1012,7 @@ private:
             } else {
                 entry = control(L"Edit", value.c_str(), id, WS_TABSTOP | WS_BORDER |
                     (multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN : ES_AUTOHSCROLL),
-                    FieldLeft, y, browse ? 129 : FieldWidth, multiline ? 44 : FieldHeight);
+                    FieldLeft, y, browse ? 129 : same(spec.key, L"font") ? 171 : FieldWidth, multiline ? 44 : FieldHeight);
                 SendMessageW(entry, EM_SETLIMITTEXT, multiline ? 32768 : 8192, 0);
                 const auto cue = fieldCue(index);
                 if (!cue.empty()) SendMessageW(entry, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
@@ -1237,6 +1290,29 @@ private:
             page = static_cast<Page>(index);
             lastField = -1;
             createPage();
+        } else if (id == FontScheme && event == CBN_SELCHANGE) {
+            const auto index = static_cast<size_t>(SendDlgItemMessageW(window, FontScheme, CB_GETCURSEL, 0, 0));
+            if (index >= theme.fonts->profiles.size() || !capture()) return;
+            editValue(Text(TerminalSection), L"font-profile", theme.fonts->profiles[index].key);
+            for (const auto key : {L"font", L"font-size", L"font-ligatures"})
+                editValue(Text(TerminalSection), key, std::nullopt);
+            refreshFields();
+        } else if (id == FontList && event == CBN_DROPDOWN) {
+            const auto list = GetDlgItem(window, FontList);
+            PostMessageW(window, WM_APP + 2, 0, 0);
+            if (families.empty()) families = terminalFamilies(*theme.fonts);
+            SendMessageW(list, CB_RESETCONTENT, 0, 0);
+            const auto query = getText(fields.front());
+            const bool exact = std::ranges::any_of(families, [&](const auto& name) { return same(name, query); });
+            for (const auto& name : families) {
+                if (!exact && !query.empty() && FindStringOrdinal(FIND_FROMSTART, name.c_str(), -1,
+                    query.c_str(), -1, TRUE) < 0) continue;
+                SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(name.c_str()));
+            }
+        } else if (id == FontList && event == CBN_SELCHANGE) {
+            const auto list = GetDlgItem(window, FontList);
+            const auto index = static_cast<int>(SendMessageW(list, CB_GETCURSEL, 0, 0));
+            if (index >= 0) SetWindowTextW(fields.front(), itemText(list, index, CB_GETLBTEXTLEN, CB_GETLBTEXT).c_str());
         } else if (id == ExportTheme && event == BN_CLICKED) {
             updatePreview();
             const auto folder = std::filesystem::path(configPath()).parent_path() / L"themes";
@@ -1382,6 +1458,8 @@ private:
         }
         Config draft;
         draft.themes = theme.themes;
+        draft.fonts = theme.fonts;
+        values.emplace_back(L"font-profile", selectedFontProfile());
         applyAppearance(draft, values);
         if (customizeColors) {
             const auto inherited = themeColorAt(draft.preset().colors, colorRole);
@@ -1395,17 +1473,13 @@ private:
         }
         const auto dpi = GetDpiForWindow(window);
         const bool fontChanged = !previewText || previewDpi != dpi || previewStyle.font != draft.font ||
+                                 previewStyle.fonts->files != draft.fonts->files || previewStyle.fontFallback != draft.fontFallback ||
                                  previewStyle.points != draft.points || previewStyle.fontLigatures != draft.fontLigatures;
         if (!fontChanged && previewStyle.padding == draft.padding &&
             static_cast<const ThemeColors&>(previewStyle) == static_cast<const ThemeColors&>(draft)) return;
         if (fontChanged) {
             Graphics prepared;
-            bool ready = prepared.prepareFont(draft, dpi, false);
-            if (!ready) {
-                auto fallback = draft;
-                fallback.font = DefaultTerminalFont;
-                ready = prepared.prepareFont(fallback, dpi, false);
-            }
+            const bool ready = prepared.prepareFont(draft, dpi, true);
             if (ready) previewText = prepared.previewLayout(L"PS>  x => y   x != y");
         }
         previewStyle = std::move(draft);
@@ -1525,6 +1599,8 @@ private:
     ChromePalette palette;
     DialogChrome chrome;
     Config defaults;
+    std::vector<Text> families;
+    std::vector<FontCatalog::File> fontFiles;
     Config previewStyle;
     bool customizeColors = false;
     size_t colorRole = 0;

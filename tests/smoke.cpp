@@ -2782,6 +2782,16 @@ static int testResourceCatalog() {
         still::shortcutFor(*custom, VK_F8, 0) != still::ShortcutAction::Copy ||
         still::shortcutFor(*custom, 'V', GHOSTTY_MODS_ALT) ||
         still::shortcutFor(*custom, 'C', GHOSTTY_MODS_ALT)) return 1;
+    fs::create_directory(root / L"fonts");
+    std::ofstream(root / L"fonts/dev.ini") << "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=15\n"
+        "fallback=Courier New, JetBrains Mono\nligatures=off";
+    ConfigDocument document;
+    document.text = L"[terminal]\nfont-profile=dev\nfont-size=17";
+    std::wstring error;
+    const auto config = parseConfig(document, error, true, root);
+    fs::remove_all(root / L"fonts");
+    if (!config || config->font != L"Consolas" || config->points != 17 || config->fontLigatures ||
+        config->fontFallback.front() != L"Courier New") return 1;
     fs::remove_all(dir);
     fs::remove(root);
     if (catalog.entries.size() == 2 && catalog.find(L"Child") && catalog.entries.front().id == L"base" &&

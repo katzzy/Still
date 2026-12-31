@@ -1347,7 +1347,8 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         const auto points = std::clamp(config.points + window->zoomOffset_,
                                        static_cast<float>(MinFontPoints), static_cast<float>(MaxFontPoints));
         std::unique_ptr<Graphics> font;
-        const bool fontChanged = config.font != previous.font;
+        const bool fontChanged = config.font != previous.font || config.fontFallback != previous.fontFallback ||
+                                 config.fonts->files != previous.fonts->files;
         if (fontChanged || config.fontLigatures != previous.fontLigatures || points != window->points_) {
             font = std::make_unique<Graphics>();
             auto fontConfig = config;

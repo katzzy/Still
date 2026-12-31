@@ -103,8 +103,14 @@ std::wstring settingValue(const Settings& settings, const wchar_t* key, const wc
 
 void applyAppearance(Config& config, const Settings& values) {
     applyTheme(config, values);
+    const auto* profile = config.fonts->find(settingValue(values, L"font-profile", L"default"));
+    if (!profile) profile = config.fonts->find(L"default");
+    config.fontProfile = profile->key;
+    config.font = profile->family;
+    config.fontFallback = profile->fallback;
+    config.points = static_cast<float>(profile->size);
     if (auto font = settingValue(values, L"font"); !font.empty()) config.font = std::move(font);
-    config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures").c_str(), L"off") != 0;
+    config.fontLigatures = _wcsicmp(settingValue(values, L"font-ligatures", profile->ligatures ? L"on" : L"off").c_str(), L"off") != 0;
     config.points = static_cast<float>(number(settingValue(values, L"font-size"), static_cast<long>(config.points),
                                               MinFontPoints, MaxFontPoints));
     config.padding = static_cast<int>(number(settingValue(values, L"padding"), config.padding, 0, 40));
@@ -119,6 +125,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     error.clear();
     Config config;
     config.themes = loadThemes(root);
+    config.fonts = loadFonts(root);
     config.keymaps = still::loadKeymaps(root);
     auto sections = document.readSections(error, strict);
     if (!error.empty()) return std::nullopt;
@@ -167,6 +174,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                 const auto parsed = number(value, -1, LONG_MIN, LONG_MAX);
                 valid = parsed >= 0 && parsed <= 1000000;
             } else if (isThemeColorKey(key)) valid = parseThemeColor(value) != DefaultThemeColor;
+            else if (same(key, L"font-profile")) valid = config.fonts->find(value) != nullptr;
             else if (same(key, L"theme")) valid = config.themes->find(value) != nullptr;
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = config.keymaps->find(value) != nullptr;

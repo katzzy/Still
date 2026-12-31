@@ -2,6 +2,7 @@
 
 #include "theme.h"
 #include "keymap.h"
+#include "font_catalog.h"
 
 #include <windows.h>
 #include <array>
@@ -67,7 +68,10 @@ struct SessionConfig {
 
 struct Config : SessionConfig, ThemeSettings {
     Shell shell = Shell::PowerShell;
+    Fonts fonts = loadFonts();
+    std::wstring fontProfile = L"default";
     std::wstring font = DefaultTerminalFont;
+    std::vector<std::wstring> fontFallback = fonts->find(fontProfile)->fallback;
     bool fontLigatures = true;
     float points = 12;
     int padding = 12;

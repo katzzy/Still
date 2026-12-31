@@ -33,8 +33,7 @@ public:
 
         ComPtr<IDWriteFontSetBuilder1> builder;
         if (FAILED(factory_->CreateFontSetBuilder(&builder))) return;
-        for (const auto id : {IDR_TERMINAL_FONT_REGULAR, IDR_TERMINAL_FONT_BOLD,
-                              IDR_TERMINAL_FONT_ITALIC, IDR_TERMINAL_FONT_BOLD_ITALIC}) {
+        for (int id = 301; id < 301 + STILL_FONT_COUNT; ++id) {
             const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA);
             if (!resource) return;
             const auto bytes = LoadResource(nullptr, resource);
@@ -67,6 +66,22 @@ IDWriteFontCollection* bundledTerminalFonts(IDWriteFactory* factory) {
     // All windows use the shared DirectWrite factory. Keep the loader registered for the life of its font files.
     static const BundledTerminalFonts bundled(factory);
     return bundled.get();
+}
+
+ComPtr<IDWriteFontCollection1> privateFonts(IDWriteFactory* factory, const FontCatalog& catalog) {
+    ComPtr<IDWriteFactory5> modern;
+    ComPtr<IDWriteFontSetBuilder1> builder;
+    if (catalog.files.empty() || FAILED(factory->QueryInterface(IID_PPV_ARGS(&modern))) ||
+        FAILED(modern->CreateFontSetBuilder(&builder))) return {};
+    for (const auto& file : catalog.files) {
+        ComPtr<IDWriteFontFile> reference;
+        if (SUCCEEDED(factory->CreateFontFileReference(file.first.c_str(), nullptr, &reference)))
+            builder->AddFontFile(reference.Get());
+    }
+    ComPtr<IDWriteFontSet> set;
+    ComPtr<IDWriteFontCollection1> collection;
+    if (SUCCEEDED(builder->CreateFontSet(&set))) modern->CreateFontCollectionFromFontSet(set.Get(), &collection);
+    return collection;
 }
 
 HRESULT terminalFontAdvance(IDWriteFontCollection* fonts, const wchar_t* name, double& advance) {
@@ -115,6 +130,36 @@ HRESULT terminalFontAdvance(IDWriteFontCollection* fonts, const wchar_t* name, d
     advance = static_cast<double>(cellAdvance) / unitsPerEm;
     return S_OK;
 }
+}
+
+std::vector<std::wstring> terminalFamilies(const FontCatalog& catalog) {
+    ComPtr<IDWriteFactory> factory;
+    std::vector<std::wstring> names;
+    if (FAILED(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                    reinterpret_cast<IUnknown**>(factory.GetAddressOf())))) return names;
+    ComPtr<IDWriteFontCollection> system;
+    factory->GetSystemFontCollection(&system, TRUE);
+    const auto local = privateFonts(factory.Get(), catalog);
+    for (auto* fonts : {bundledTerminalFonts(factory.Get()), static_cast<IDWriteFontCollection*>(local.Get()), system.Get()}) {
+        if (!fonts) continue;
+        for (UINT32 i = 0; i < fonts->GetFontFamilyCount(); ++i) {
+            ComPtr<IDWriteFontFamily> family;
+            ComPtr<IDWriteLocalizedStrings> labels;
+            UINT32 length{}, index{};
+            BOOL exists{};
+            if (FAILED(fonts->GetFontFamily(i, &family)) || FAILED(family->GetFamilyNames(&labels))) continue;
+            if (FAILED(labels->FindLocaleName(L"en-us", &index, &exists)) || !exists) index = 0;
+            if (FAILED(labels->GetStringLength(index, &length)) || length > 256) continue;
+            std::wstring name(length + 1, L'\0');
+            if (FAILED(labels->GetString(index, name.data(), length + 1))) continue;
+            name.resize(length);
+            double advance{};
+            if (SUCCEEDED(terminalFontAdvance(fonts, name.c_str(), advance))) names.push_back(std::move(name));
+        }
+    }
+    std::ranges::sort(names);
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    return names;
 }
 
 class Graphics::ShapingRenderer final : public Microsoft::WRL::RuntimeClass<
@@ -212,8 +257,15 @@ bool Graphics::prepareFont(const Config& config, UINT dpi, bool allowFontFallbac
     if (config.fontLigatures && !createTypography(&ligatureTypography_, true)) return false;
     ComPtr<IDWriteFontCollection> systemFonts;
     if (FAILED(write_->GetSystemFontCollection(&systemFonts))) return false;
+    const auto local = privateFonts(write_.Get(), *config.fonts);
     const auto selectFont = [&](const wchar_t* name) {
-        auto* fonts = _wcsicmp(name, DefaultTerminalFont) == 0 ? bundledTerminalFonts(write_.Get()) : systemFonts.Get();
+        auto* fonts = bundledTerminalFonts(write_.Get());
+        const auto contains = [&](IDWriteFontCollection* collection) {
+            UINT32 index{};
+            BOOL exists{};
+            return collection && SUCCEEDED(collection->FindFamilyName(name, &index, &exists)) && exists;
+        };
+        if (!contains(fonts)) fonts = contains(local.Get()) ? local.Get() : systemFonts.Get();
         const auto result = terminalFontAdvance(fonts, name, fontAdvance_);
         if (SUCCEEDED(result)) {
             font_ = name;
@@ -224,9 +276,8 @@ bool Graphics::prepareFont(const Config& config, UINT dpi, bool allowFontFallbac
     const auto hr = selectFont(config.font.c_str());
     if (FAILED(hr)) {
         if (!allowFontFallback) return false;
-        const std::array<const wchar_t*, 3> fallbacks{DefaultTerminalFont, L"Consolas", L"Courier New"};
-        if (std::ranges::none_of(fallbacks, [&](const auto* name) {
-                return _wcsicmp(config.font.c_str(), name) != 0 && SUCCEEDED(selectFont(name));
+        if (std::ranges::none_of(config.fontFallback, [&](const auto& name) {
+                return _wcsicmp(config.font.c_str(), name.c_str()) != 0 && SUCCEEDED(selectFont(name.c_str()));
             })) return false;
         const auto reason = hr == DWRITE_E_NOFONT && _wcsicmp(config.font.c_str(), DefaultTerminalFont) != 0 ?
                                 L" is not installed" :
