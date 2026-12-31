@@ -44,6 +44,7 @@ bool linkModifiers(const Keymap& style, GhosttyMods mods);
 std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured);
 std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring* error = nullptr);
 std::wstring_view shortcutName(size_t index);
+std::wstring actionHint(const Keymap& style, const std::vector<ShortcutBinding>& bindings, ShortcutAction action);
 std::wstring shortcutChord(WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(const Keymap& style, WPARAM key, GhosttyMods mods);
 std::optional<ShortcutAction> shortcutFor(const Keymap& style, const std::vector<ShortcutBinding>& bindings,

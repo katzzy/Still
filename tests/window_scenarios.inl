@@ -1203,12 +1203,12 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
     if (dc && bitmap && pixels) {
         const auto previous = SelectObject(dc, bitmap);
         const auto combo = GetDlgItem(dialog, Ligatures);
-        const auto original = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+        const auto original = static_cast<int>(SendMessageW(combo, BM_GETCHECK, 0, 0));
         const DRAWITEMSTRUCT item{ODT_STATIC, PreviewControl, 0, ODA_DRAWENTIRE, 0,
                                   GetDlgItem(dialog, PreviewControl), dc, {0, 0, Width, Height}, 0};
         const auto draw = [&](int enabled) {
-            SendMessageW(combo, CB_SETCURSEL, enabled, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(Ligatures, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+            SendMessageW(combo, BM_SETCHECK, enabled, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(Ligatures, BN_CLICKED), reinterpret_cast<LPARAM>(combo));
             SendMessageW(dialog, WM_DRAWITEM, PreviewControl, reinterpret_cast<LPARAM>(&item));
             GdiFlush();
         };
@@ -1294,14 +1294,20 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         !saveConfigEdits({{L"terminal", L"padding", {}, L"9"}}, writeError) && !writeError.empty();
     bool effectiveSettings = false;
     if (const auto dialog = openSettings(window, *activeConfig())) {
+        const auto navigation = GetDlgItem(dialog, 100);
+        const bool general = SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 8 &&
+            SendDlgItemMessageW(dialog, 200, CB_GETCOUNT, 0, 0) >= 2 &&
+            SendDlgItemMessageW(dialog, 202, CB_GETCOUNT, 0, 0) == 4;
+        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         wchar_t font[64]{}, points[8]{};
         GetDlgItemTextW(dialog, 200, font, static_cast<int>(std::size(font)));
         GetDlgItemTextW(dialog, 201, points, static_cast<int>(std::size(points)));
-        const auto selector = GetDlgItem(dialog, 202);
+        const auto selector = GetDlgItem(dialog, 204);
         const bool editFrame = testSettingsEdit(GetDlgItem(dialog, 201)) &&
                                testSettingsEdit(GetDlgItem(dialog, 203));
         if (!editFrame) std::fputs("Settings text fields should reserve space for a single centered custom frame.\n", stderr);
-        effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
+        effectiveSettings = general && std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
                             editFrame && testSettingsSelector(selector, *activeConfig()) &&
                             testSettingsPreview(dialog, *activeConfig());
@@ -1361,15 +1367,14 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
         effectiveSettings &= GetDlgItem(dialog, 205) == overrideEdit && GetDlgItem(dialog, 117) == role &&
                              GetWindowTextLengthW(overrideEdit) == 0;
-        const auto navigation = GetDlgItem(dialog, 100);
-        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(navigation, LB_SETCURSEL, 6, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
-        const auto channel = GetDlgItem(dialog, 205);
+        const auto channel = GetDlgItem(dialog, 201);
         const bool channelShown = channel && (GetWindowLongPtrW(channel, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&
             SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
-        if (!channelShown) std::fputs("Startup settings should show the selected update channel.\n", stderr);
+        if (!channelShown) std::fputs("Updates should show the selected update channel.\n", stderr);
         effectiveSettings &= channelShown;
-        SendMessageW(navigation, LB_SETCURSEL, 3, 0);
+        SendMessageW(navigation, LB_SETCURSEL, 5, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
         SetFocus(actions);
@@ -2059,9 +2064,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             PopupMenu customized(96, window.config_, ShellChosen);
             window.populateShellMenu(customized, true, true, true, true);
             window.config_ = std::move(saved);
-            if (!require(missing.items.size() == 4 && missing.items[0].command == 1 &&
+            if (!require(missing.items.size() == 3 && missing.items[0].command == 1 &&
                          missing.items[1].command == 2 && missing.defaultIndex == 1 &&
-                         missing.items[2].command == 4 && missing.items.back().command == AddGitBash &&
+                         missing.items[2].command == 4 &&
                          installed.items.size() == 5 && installed.items[0].label == L"Git Bash" &&
                          installed.items[0].command == 0 && installed.items[3].label == L"PowerShell 7" &&
                          installed.items[3].command == 3 && installed.items[4].command == 4 && installed.defaultIndex == 0,

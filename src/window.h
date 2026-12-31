@@ -51,7 +51,8 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
 INT_PTR reviewSettingsConflict(HWND owner, const wchar_t* description);
 bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action = nullptr);
 std::wstring chooseFolder(HWND owner);
-HWND openSettings(HWND owner, const Config& config);
+enum class SettingsTarget { Default, Profiles, File };
+HWND openSettings(HWND owner, const Config& config, SettingsTarget target = SettingsTarget::Default);
 bool translateSettings(MSG& message);
 void refreshSettings(const std::wstring& status);
 Config readStartupConfig(std::wstring& error);

@@ -153,11 +153,11 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 ### 打开并编辑配置
 
-要更改默认 Shell，请在 **Settings** 中选择 Shell，应用后新建标签页。如果启动的是其他命令，检查 `[terminal]` 下的 `default-profile`。指定的启动配置优先于 `shell`。
+要更改默认 Shell，请在 **Settings → General → Default profile** 中选择 Shell 或启动配置，应用后新建标签页。如果启动的是其他命令，检查 `[terminal]` 下的 `default-profile`。指定的启动配置优先于 `shell`。
 
 [在 GitHub 查看外观设置截图](https://github.com/katzzy/Still/blob/main/docs/settings-appearance.png)
 
-默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**Reset field** 会在保存时移除所选字段的覆盖值。
+默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**↺** 会在保存时移除所选字段的覆盖值。
 
 在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。启动时若无法读取配置或配置校验失败，Still 会使用默认设置，并在设置窗口显示原因。重载失败时，当前生效的设置会保留。编辑中文路径或字体名时，使用 UTF-16 LE 或带 BOM 的 UTF-8 编码。
 
@@ -347,13 +347,13 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 
 ### 选择更新渠道
 
-在 **Settings → Startup** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
+在 **Settings → Updates** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
 
 - **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel=auto`）。
 - **Stable only** 只检查正式发布（`update-channel=stable`）。
 - **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
 
-要关闭后台检查，在 **Settings → Startup** 中将 **Check for updates** 设为 **Off**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
+要关闭后台检查，在 **Settings → Updates** 中将 **Check for updates** 设为 **Off**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
 
 ## 终端兼容性
 
@@ -375,7 +375,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 
 | 遇到的问题 | 可以检查什么 |
 | --- | --- |
-| 菜单中没有 Git Bash | 用 **Add Git Bash…** 选择 Git for Windows 的 `bin\bash.exe`，或在 `[terminal]` 中设置 `bash`。 |
+| 菜单中没有 Git Bash | 用 **Manage profiles… → Locate Git Bash…** 选择 Git for Windows 的 `bin\bash.exe`，或在 `[terminal]` 中设置 `bash`。 |
 | 启动时提示缺少依赖 | 重新安装或完整解压软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。 |
 | 会话在其他文件夹启动 | 检查启动配置的 `directory`、可能切换目录的 Shell 启动脚本，以及上一会话是否通过 OSC 7 报告过当前目录。 |
 | 应用快捷键触发了 Still 的操作 | 切换到 `tui` 预设，或在 `[shortcuts]` 中修改冲突的绑定。 |

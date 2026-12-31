@@ -157,7 +157,7 @@ enum class TerminalMenuAction : WPARAM {
     Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen, SaveSnapshot, OpenSnapshot,
     ViewImage, CopyInput, InsertInput, OpenDirectory, RecentDirectories, DirectoryBase,
 };
-constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
+constexpr WPARAM ManageProfiles = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
 constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
 constexpr WPARAM ShowSettings = static_cast<WPARAM>(-4);
@@ -296,7 +296,7 @@ struct PopupMenu {
             SelectObject(dc, previous);
             ReleaseDC(parent, dc);
         }
-        return std::clamp(static_cast<int>(content) + scale(32), scale(166), scale(340));
+        return std::clamp(static_cast<int>(content) + scale(commandMessage == ShellChosen ? 48 : 32), scale(166), scale(340));
     }
 
     void paintFrame(HDC dc, RECT area) const {
@@ -319,7 +319,7 @@ struct PopupMenu {
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(NULL_PEN));
         const auto colorBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        if (draw.itemID == dividerIndex) {
+        if (draw.itemID == dividerIndex || std::ranges::find(dividers, draw.itemID) != dividers.end()) {
             const RECT divider{row.left + scale(ChromeMetrics::gap), row.top, row.right - scale(ChromeMetrics::gap), row.top + 1};
             SetDCBrushColor(dc, edge);
             FillRect(dc, &divider, colorBrush);
@@ -330,7 +330,14 @@ struct PopupMenu {
             RoundRect(dc, row.left + scale(3), row.top + scale(1), row.right - scale(3), row.bottom - scale(1),
                       radius, radius);
         }
-        row.left += scale(14);
+        if (commandMessage == ShellChosen && static_cast<int>(draw.itemID) == defaultIndex) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, selected ? highlightedText : text);
+            auto mark = row;
+            mark.left += scale(8);
+            DrawTextW(dc, L"✓", -1, &mark, DT_SINGLELINE | DT_VCENTER);
+        }
+        row.left += scale(commandMessage == ShellChosen ? 26 : 14);
         row.right -= scale(10);
         SelectObject(dc, regular);
         SetTextColor(dc, item.enabled ? (selected ? highlightedText : text) : disabledText);
@@ -366,6 +373,7 @@ struct PopupMenu {
     HBRUSH brush{};
     HFONT regular{};
     int defaultIndex = -1;
+    std::vector<size_t> dividers;
     size_t dividerIndex = SIZE_MAX;
     std::vector<Item> items;
     bool history = false, userSelected = false;
@@ -1201,15 +1209,7 @@ void Window::openPicker(ShortcutAction mode) {
                 if (upper) c = static_cast<wchar_t>(towupper(c));
                 upper = c == L' ';
             }
-            std::wstring hint;
-            const auto& style = config_.shortcutStyle;
-            for (auto& binding : bindings_)
-                if (binding.action == action && binding.key) { hint = shortcutChord(binding.key, binding.mods); break; }
-            if (hint.empty()) {
-                if (auto it = style.chords.find(action); it != style.chords.end())
-                    for (auto [key, mods] : it->second)
-                        if (shortcutFor(style, bindings_, key, mods) == action) { hint = shortcutChord(key, mods); break; }
-            }
+            auto hint = actionHint(config_.shortcutStyle, bindings_, action);
             bool enabled = true;
             if (action == ShortcutAction::Leader && hint.empty()) {
                 enabled = false;
@@ -1279,11 +1279,14 @@ void Window::openShellMenu() {
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), powerShell7,
                       detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value(),
                       !powerShell7 && !powerShell7Alias().empty());
-    popup->append(L"Settings…", ShowSettings);
-    if (!configWarning.empty()) popup->append(L"Config.ini needs attention", ShowSettings - 1, false, false);
+    popup->dividers.push_back(popup->items.size());
+    popup->append(L"Manage profiles…", ManageProfiles);
+    popup->append(configWarning.empty() ? L"Settings…" : L"Settings…  ·  Config error", ShowSettings,
+                  false, true, actionHint(config_.shortcutStyle, bindings_, ShortcutAction::OpenConfig));
+    popup->dividers.push_back(popup->items.size());
     if (const auto version = availableUpdate(); !version.empty())
         popup->append(L"Update available · " + std::wstring(version), OpenUpdate);
-    if (updateCheckInProgress()) popup->append(L"Checking for updates…", CheckUpdates, false, false);
+    else if (updateCheckInProgress()) popup->append(L"Checking for updates…", CheckUpdates, false, false);
     else popup->append(L"Check for updates…", CheckUpdates);
     popup->append(L"About Still Terminal…", ShowAbout);
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
@@ -1317,7 +1320,6 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
         const auto& profile = config_.profiles[i];
         popup.append(profile.name, i + std::size(BuiltinShells), &profile == defaultProfile);
     }
-    if (!hasBash) popup.append(L"Add Git Bash…", AddGitBash);
 }
 
 void Window::openTerminalMenu(POINT screenPoint) {
@@ -1515,7 +1517,8 @@ void Window::updateCaption() {
 }
 
 void Window::openConfig() {
-    openSettings(window_, settingsConfig(window_).value_or(config_));
+    openSettings(window_, settingsConfig(window_).value_or(config_),
+                 configWarning.empty() ? SettingsTarget::Default : SettingsTarget::File);
 }
 
 std::optional<Config> Window::settingsConfig(HWND owner) {
@@ -1719,9 +1722,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         else if (wparam == CheckUpdates && !updateCheckInProgress()) checkForUpdates(window_);
         else if (wparam == OpenUpdate) openUpdateRelease(window_);
         else if (wparam == ShowAbout) showNotice(window_, L"About Still Terminal", L"Version " STILL_VERSION);
-        else if (wparam == AddGitBash) {
-            if (locateBash()) newTab({}, Shell::Bash);
-        } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
+        else if (wparam == ManageProfiles) openSettings(window_, settingsConfig(window_).value_or(config_), SettingsTarget::Profiles);
+        else if (wparam == LaunchCodex || wparam == LaunchClaude) {
             const auto* name = wparam == LaunchCodex ? CodexProfileName : ClaudeProfileName;
             if (const auto profile = resolveLaunchProfile(config_, name)) newTab({}, std::nullopt, &*profile);
             else showNotice(window_, L"Still Terminal", (std::wstring(name) + L" is no longer available.").c_str());

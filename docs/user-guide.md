@@ -154,11 +154,11 @@ The Paste shortcut continues to offer multiline confirmation. Native Windows app
 
 ### Edit settings
 
-To change your default shell, choose it in **Settings**, apply the change and open a new tab. If a different command starts, check `default-profile` in `[terminal]`. A named profile takes priority over `shell`.
+Choose a shell or launch profile under **Settings → General → Default profile**, apply the change and open a new tab. If a different command starts, check `default-profile` in `[terminal]`. A named profile takes priority over `shell`.
 
 [Appearance settings screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/settings-appearance.png)
 
-Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
+Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **↺** removes the selected override when you save.
 
 The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
 
@@ -348,13 +348,13 @@ Still checks GitHub in the background while the terminal is open. A dot beside *
 
 ### Choose an update channel
 
-In **Settings → Startup**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
+In **Settings → Updates**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
 
 - **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel=auto`).
 - **Stable only** checks for stable releases (`update-channel=stable`).
 - **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
 
-To turn off background checks, set **Check for updates** to **Off** in **Settings → Startup**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
+To turn off background checks, set **Check for updates** to **Off** in **Settings → Updates**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
 
 ## Terminal compatibility
 
@@ -376,7 +376,7 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 
 | Symptom | What to check |
 | --- | --- |
-| Git Bash is missing | Use **Add Git Bash…** to select the Git for Windows `bin\bash.exe`, or set `bash` under `[terminal]`. |
+| Git Bash is missing | Use **Manage profiles… → Locate Git Bash…** to select the Git for Windows `bin\bash.exe`, or set `bash` under `[terminal]`. |
 | Still reports a missing dependency | Reinstall or extract the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` from the same release next to `Still.exe`. |
 | A session starts in another folder | Check the profile's `directory`, startup scripts that may change folders, and whether the preceding shell reported its current folder via OSC 7. |
 | Terminal app keys trigger Still shortcuts | Try the `tui` preset or remap the conflicting action in `[shortcuts]`. |

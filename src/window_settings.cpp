@@ -1,5 +1,6 @@
 #include "window.h"
 #include "resource.h"
+#include "updates.h"
 #include "settings_draft.h"
 #include "settings_schema.h"
 #include "setting_limits.h"
@@ -16,10 +17,11 @@ namespace still {
 namespace {
 using Text = std::wstring;
 constexpr UINT_PTR PreviewTimer = 1;
-constexpr int Navigation = 100, Apply = 101, Reset = 102, Status = 103, Browse = 104, OpenFile = 105,
+constexpr int Navigation = 100, Apply = 101, Status = 103, Browse = 104, OpenFile = 105,
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
-              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FontList = 121, FontScheme = 122, FirstField = 200;
+              CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FontList = 121, FontScheme = 122,
+              CheckNow = 123, FirstField = 200, ResetBase = 300, StepBase = 400;
 using namespace settings_schema;
 
 Text getText(HWND control) {
@@ -54,6 +56,13 @@ public:
     HWND window = nullptr;
     bool recording = false;
 
+    void navigate(SettingsTarget target) {
+        if (target == SettingsTarget::Default) return;
+        const auto next = target == SettingsTarget::Profiles ? Page::Profiles : Page::File;
+        SendMessageW(navigation, LB_SETCURSEL, static_cast<WPARAM>(next), 0);
+        command(Navigation, LBN_SELCHANGE);
+    }
+
     void initialize(HWND dialog) {
         window = dialog;
         setDialogIcon(window);
@@ -73,7 +82,7 @@ public:
         for (const auto* label : pages) SendMessageW(navigation, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         SendMessageW(navigation, LB_SETCURSEL, 0, 0);
         status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 13);
-        button(L"&Reset field", Reset, 11, 287, 76);
+        control(L"Static", L"↺  Reset to default", -1, 0, 14, 290, 112, 14);
         button(L"&Apply", Apply, 245, 287, 60);
         button(L"&OK", IDOK, 311, 287, 60);
         button(L"&Cancel", IDCANCEL, 377, 287, 60);
@@ -114,6 +123,8 @@ public:
             source = *latest;
         }
         if (auto config = Window::settingsConfig(owner)) {
+            detectedProfiles.clear();
+            profilesDetected = false;
             theme = std::move(*config);
             updateTheme();
         }
@@ -587,7 +598,9 @@ private:
             initial[i] = fieldValue(i);
             if (populateResource(fields[i], specs[i], initial[i])) continue;
             if (initial[i] == readField(i)) continue;
-            if (const auto options = specs[i].options) {
+            if (specs[i].options == toggle) {
+                SendMessageW(fields[i], BM_SETCHECK, initial[i] == L"on" ? BST_CHECKED : BST_UNCHECKED, 0);
+            } else if (const auto options = specs[i].options) {
                 for (int index = 0; options[index]; ++index) {
                     if (same(initial[i], options[index])) SendMessageW(fields[i], CB_SETCURSEL, index, 0);
                 }
@@ -659,20 +672,31 @@ private:
                     0, customizeColors ? FieldLeft : ContentLeft, 197, 197, 13);
             control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 213, 302, 51);
             updatePreview();
-        } else if (page == Page::Startup) {
-            specs = startup;
+        } else if (page == Page::General) {
+            detectProfiles();
+            specs = general;
             buildFields(43);
-            button(L"&Browse…", Browse, 377, 85, 60);
-            button(L"Browse…", BrowseBash, 377, 106, 60);
-            control(L"Static", L"Check GitHub for new releases in the background.",
-                    -1, 0, ContentLeft, 172, 302, 13);
-            control(L"Static", L"New tabs can inherit the active terminal’s folder.",
-                    -1, 0, ContentLeft, 196, 295, 24);
+            button(L"&Browse…", Browse, 377, 64, 60);
+            control(L"Static", L"New tabs inherit the active folder when the shell reports it. "
+                    L"A profile can specify its own starting folder.", -1, 0, ContentLeft, 144, 300, 32);
+            control(L"Static", L"Automatic titles follow the focused pane. Renaming a tab overrides this setting.",
+                    -1, 0, ContentLeft, 183, 300, 32);
+        } else if (page == Page::Updates) {
+            specs = updates;
+            buildFields(43);
+            control(L"Static", L"Still Terminal  " STILL_VERSION, -1, 0, ContentLeft, 108, 300, 15);
+            button(L"Check for &updates…", CheckNow, ContentLeft, 130, 125);
+            control(L"Static", L"Manual checks use the saved update channel.", -1, 0, ContentLeft, 157, 302, 22);
+        } else if (page == Page::Interaction) {
+            specs = interaction;
+            buildFields(43);
+            control(L"Static", L"Clipboard permissions apply to programs in new sessions. "
+                    L"Individual profiles can override them.", -1, 0, ContentLeft, 122, 302, 32);
         } else if (page == Page::Terminal) {
             specs = terminal;
             buildFields(43);
-            control(L"Static", L"Scrollback, shell integration, images, and clipboard settings apply to new sessions.",
-                    -1, 0, ContentLeft, 252, 302, 13);
+            control(L"Static", L"Scrollback, shell integration and image previews apply to new sessions.",
+                    -1, 0, ContentLeft, 165, 302, 26);
         } else if (page == Page::Profiles) {
             buildProfiles();
         } else if (page == Page::Shortcuts) {
@@ -711,7 +735,7 @@ private:
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
-    void buildProfiles() {
+    void detectProfiles() {
         if (!profilesDetected) {
             profilesDetected = true;
             for (const auto shell : BuiltinShells)
@@ -719,6 +743,22 @@ private:
             for (const auto* name : {CodexProfileName, ClaudeProfileName})
                 if (auto detected = detectLaunchProfile(name)) detectedProfiles.push_back(std::move(*detected));
         }
+    }
+
+    Text defaultLaunch() const {
+        auto value = draftValue(Text(TerminalSection), L"default-profile").value_or(L"");
+        return value.empty() ? draftValue(Text(TerminalSection), L"shell").value_or(shellKey(defaults.shell)) : value;
+    }
+
+    void setLaunch(const Text& value) {
+        if (auto shell = parseShell(value)) {
+            editValue(Text(TerminalSection), L"shell", shellKey(*shell));
+            editValue(Text(TerminalSection), L"default-profile", std::nullopt);
+        } else editValue(Text(TerminalSection), L"default-profile", value);
+    }
+
+    void buildProfiles() {
+        detectProfiles();
         const auto names = availableProfiles();
         if (std::ranges::none_of(names, [&](const auto& name) { return same(name, selectedProfile); }))
             selectedProfile = names.empty() ? Text{} : names.front();
@@ -736,6 +776,7 @@ private:
         button(L"&New", NewProfile, ContentLeft, 65, 63);
         EnableWindow(button(L"&Copy", CopyProfile, 205, 65, 63), !selectedProfile.empty());
         button(L"&Delete", DeleteProfile, 275, 65, 63);
+        button(L"Locate Git Bash…", BrowseBash, 344, 65, 93);
         profileBody = pageControls.size();
         buildProfileBody(customProfile());
     }
@@ -761,6 +802,7 @@ private:
 
     Text fieldValue(size_t index) const {
         const auto& spec = specs[index];
+        if (page == Page::General && index == 0) return defaultLaunch();
         if (page == Page::Profiles) {
             if (index == 0) return selectedProfile;
             const auto* current = findLaunchProfile(theme, selectedProfile);
@@ -811,13 +853,6 @@ private:
     }
 
     Text fieldCue(size_t index) const {
-        if (page == Page::Startup) {
-            if (index == 1) return L"Use the default shell";
-            if (index == 3) {
-                const auto bash = shellPath(Shell::Bash, theme);
-                return bash.empty() ? L"Git Bash not detected" : bash;
-            }
-        }
         if (page == Page::Profiles) {
             if (index == 1) return L"Required";
             if (index == 2) return L"No arguments";
@@ -859,35 +894,72 @@ private:
             const auto value = fieldValue(index);
             initial.push_back(value);
             const int id = FirstField + static_cast<int>(index);
-            control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, LabelWidth, 13);
+            const bool reset = page != Page::Profiles || (index >= 2 && index < ProfileEnvironment);
+            control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, reset ? 84 : LabelWidth, 13);
             const bool multiline = page == Page::Profiles && index == ProfileEnvironment;
-            const bool browse = page == Page::Startup && index >= 2;
+            const bool browse = page == Page::General && index == 1;
             HWND entry;
-            if (spec.choices != Choices::Static) {
+            if (page == Page::General && index == 0) {
+                entry = selector(id, FieldLeft, y);
+                launchValues.clear();
+                const auto add = [&](const Text& key, const Text& label) {
+                    const auto row = SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+                    launchValues.push_back(key);
+                    if (same(key, value)) SendMessageW(entry, CB_SETCURSEL, row, 0);
+                };
+                for (const auto& item : detectedProfiles)
+                    if (item.shell) add(shellKey(*item.shell), item.name);
+                for (const auto& name : availableProfiles()) {
+                    const auto builtin = std::ranges::any_of(detectedProfiles, [&](const auto& item) {
+                        return item.shell && same(name, item.name);
+                    });
+                    if (!builtin) add(name, name);
+                }
+                if (SendMessageW(entry, CB_GETCURSEL, 0, 0) == CB_ERR) add(value, value + L" (unavailable)");
+            } else if (spec.options == toggle) {
+                entry = control(L"Button", L"", id, WS_TABSTOP | BS_AUTOCHECKBOX | BS_NOTIFY,
+                                FieldLeft, y, 20, FieldHeight);
+                SendMessageW(entry, BM_SETCHECK, value == L"on" ? BST_CHECKED : BST_UNCHECKED, 0);
+            } else if (spec.choices != Choices::Static) {
                 entry = selector(id, FieldLeft, y);
                 populateResource(entry, spec, value);
             } else if (spec.options) {
                 entry = selector(id, FieldLeft, y);
                 for (int option = 0; spec.options[option]; ++option) {
                     const auto* text = spec.options[option];
-                    const auto* label = choiceLabel(text);
+                    static constexpr const wchar_t* titleLabels[] = {
+                        L"Automatic", L"Working directory", L"Profile name", L"Application title"
+                    };
+                    const auto* label = spec.options == titles ? titleLabels[option] : choiceLabel(text);
                     SendMessageW(entry, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
                     if (same(value, text)) SendMessageW(entry, CB_SETCURSEL, option, 0);
                 }
             } else {
                 entry = control(L"Edit", value.c_str(), id, WS_TABSTOP | WS_BORDER |
                     (multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN : ES_AUTOHSCROLL),
-                    FieldLeft, y, browse ? 129 : same(spec.key, L"font") ? 171 : FieldWidth, multiline ? 44 : FieldHeight);
+                    FieldLeft, y, browse ? 129 : same(spec.key, L"font") ? 171 : settingRange(spec.key) ? 156 : FieldWidth, multiline ? 44 : FieldHeight);
                 SendMessageW(entry, EM_SETLIMITTEXT, multiline ? 32768 : 8192, 0);
                 const auto cue = fieldCue(index);
                 if (!cue.empty()) SendMessageW(entry, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
             fields.push_back(entry);
+            if (settingRange(spec.key)) {
+                const int step = StepBase + 2 * static_cast<int>(index);
+                button(L"−", step, FieldLeft + 160, y, 17);
+                button(L"+", step + 1, FieldLeft + 180, y, 17);
+            }
+            if (reset) button(L"↺", ResetBase + static_cast<int>(index), FieldLeft - 20, y, 17);
             y += 21;
         }
     }
 
     Text readField(size_t index) const {
+        if (page == Page::General && index == 0) {
+            const auto row = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
+            return row < launchValues.size() ? launchValues[row] : initial[index];
+        }
+        if (specs[index].options == toggle)
+            return SendMessageW(fields[index], BM_GETCHECK, 0, 0) == BST_CHECKED ? L"on" : L"off";
         if (specs[index].choices == Choices::Keymaps) {
             const auto selected = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
             return selected < theme.keymaps->entries.size() ? theme.keymaps->entries[selected].key : initial[index];
@@ -908,16 +980,14 @@ private:
         for (size_t index = 0; !dirty && index < fields.size(); ++index)
             dirty = readField(index) != initial[index];
         EnableWindow(GetDlgItem(window, Apply), dirty);
-        EnableWindow(GetDlgItem(window, Reset),
-            lastField >= 0 && static_cast<size_t>(lastField) < fields.size() &&
-            (page != Page::Profiles || (lastField >= 2 && static_cast<size_t>(lastField) < ProfileEnvironment)));
     }
 
     void captureField(size_t index) {
         const auto value = readField(index);
         if (value == initial[index]) return;
         const auto* key = specs[index].key;
-        if (page == Page::Shortcuts && index == 1)
+        if (page == Page::General && index == 0) setLaunch(value);
+        else if (page == Page::Shortcuts && index == 1)
             editValue(L"shortcuts", Text(shortcutName(action)), value.empty() ? std::nullopt : std::optional(value));
         else if (value.empty() && (same(key, L"font") || (page == Page::Appearance && isThemeColorKey(key))))
             editValue(Text(TerminalSection), key, std::nullopt);
@@ -1051,6 +1121,7 @@ private:
         } else if (page == Page::Shortcuts && index == 1) {
             editValue(L"shortcuts", Text(shortcutName(action)), std::nullopt);
         } else {
+            if (page == Page::General && index == 0) editValue(Text(TerminalSection), L"shell", std::nullopt);
             editValue(Text(TerminalSection), specs[index].key, std::nullopt);
         }
         rebuild();
@@ -1115,10 +1186,30 @@ private:
 
     void command(int id, int event) {
         if (loading) return;
+        if (id >= StepBase && id < StepBase + 2 * static_cast<int>(fields.size())) {
+            const auto index = (id - StepBase) / 2;
+            if (const auto range = settingRange(specs[index].key)) {
+                const auto number = _wtoi(readField(index).c_str());
+                const int current = std::clamp(number, range->minimum, range->maximum);
+                const int next = std::clamp(current + (id % 2 ? 1 : -1), range->minimum, range->maximum);
+                SetWindowTextW(fields[index], std::to_wstring(next).c_str());
+            }
+            return;
+        }
+        if (id >= ResetBase && id < ResetBase + static_cast<int>(fields.size())) {
+            lastField = id - ResetBase;
+            resetField();
+            return;
+        }
         if (id >= FirstField && id < FirstField + static_cast<int>(fields.size())) {
             if (event == EN_SETFOCUS || event == CBN_SETFOCUS) {
                 lastField = id - FirstField;
                 updateActions();
+            }
+            if (event == BN_CLICKED && specs[id - FirstField].options == toggle) {
+                updateActions();
+                updatePreview();
+                return;
             }
             if (event == EN_CHANGE || event == CBN_SELCHANGE) updateActions();
             if (page == Page::Shortcuts && id == FirstField && event == CBN_SELCHANGE) {
@@ -1274,7 +1365,7 @@ private:
             updateActions();
         } else if (id == Browse) {
             const auto path = chooseFolder(window);
-            if (!path.empty() && IsWindow(window) && page == Page::Startup) SetWindowTextW(fields[2], path.c_str());
+            if (!path.empty() && IsWindow(window) && page == Page::General) SetWindowTextW(fields[1], path.c_str());
         } else if (id == BrowseBash) {
             std::wstring path(32768, L'\0');
             OPENFILENAMEW picker{sizeof(picker)};
@@ -1284,13 +1375,17 @@ private:
             picker.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
             picker.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0\0";
             picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameW(&picker) && IsWindow(window) && page == Page::Startup)
-                SetWindowTextW(fields[3], path.c_str());
+            if (GetOpenFileNameW(&picker) && IsWindow(window) && page == Page::Profiles && capture()) {
+                path.resize(std::wcslen(path.c_str()));
+                editValue(Text(TerminalSection), L"bash", path);
+                updateActions();
+                setStatus(L"Git Bash path selected. Apply to use it.");
+            }
         } else if (id == NewProfile) createProfile(false);
         else if (id == CopyProfile) createProfile(true);
         else if (id == DeleteProfile) removeProfile();
         else if (id == Record) { recording = true; setStatus(L"Press the key combination. Press Esc to cancel."); }
-        else if (id == Reset) resetField();
+        else if (id == CheckNow) checkForUpdates(window);
         else if (id == OpenFile) openConfigFile(window);
         else if (id == ReloadFile) {
             if (!requestConfigReload()) setStatus(L"Reload unavailable. Restart Still Terminal to reload settings.");
@@ -1481,7 +1576,8 @@ private:
     std::vector<Text> initial;
     std::span<const Field> specs;
     Text selectedProfile;
-    Page page = Page::Appearance;
+    Page page = Page::General;
+    std::vector<Text> launchValues;
     size_t action = 0, profileBody = 0;
     int lastField = -1, hotPage = LB_ERR;
     HWND navigation = nullptr, status = nullptr, heading = nullptr;
@@ -1512,8 +1608,9 @@ INT_PTR CALLBACK settingsProcedure(HWND window, UINT message, WPARAM wparam, LPA
 }
 }
 
-HWND openSettings(HWND owner, const Config& config) {
+HWND openSettings(HWND owner, const Config& config, SettingsTarget target) {
     if (settings) {
+        settings->navigate(target);
         ShowWindow(settings->window, SW_RESTORE);
         SetForegroundWindow(settings->window);
         return settings->window;
@@ -1522,6 +1619,7 @@ HWND openSettings(HWND owner, const Config& config) {
     const auto dialog = CreateDialogParamW(instance, MAKEINTRESOURCEW(IDD_SETTINGS), owner, settingsProcedure, 0);
     if (dialog && settings) {
         if (!lastStatus.empty()) settings->refresh(lastStatus);
+        settings->navigate(target);
         ShowWindow(dialog, SW_SHOWNORMAL);
     } else {
         settings.reset();
