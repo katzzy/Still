@@ -281,12 +281,15 @@ if(BUILD_TESTING)
   target_link_libraries(still-config-fuzz PRIVATE bcrypt shell32 version "${GHOSTTY_IMPORT}")
   add_dependencies(still-config-fuzz still-runtime)
   add_test(NAME config-fuzz COMMAND still-config-fuzz)
-  set_tests_properties(config-fuzz PROPERTIES TIMEOUT 30)
   if(STILL_FUZZ_ASAN)
     target_compile_options(still-config-fuzz PRIVATE /fsanitize=address /Zi)
     target_link_options(still-config-fuzz PRIVATE /DEBUG /INCREMENTAL:NO)
     get_filename_component(msvc_bin "${CMAKE_CXX_COMPILER}" DIRECTORY)
-    set_tests_properties(config-fuzz PROPERTIES ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${msvc_bin}")
+    # Instrumented runs can exceed 30 seconds on shared Windows runners.
+    set_tests_properties(config-fuzz PROPERTIES TIMEOUT 90
+      ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:${msvc_bin}")
+  else()
+    set_tests_properties(config-fuzz PROPERTIES TIMEOUT 30)
   endif()
   # Let Windows PowerShell find its own modules when CTest was launched from PowerShell 7.
   set_tests_properties(git-bash-integration shell-integration PROPERTIES ENVIRONMENT_MODIFICATION "PSModulePath=unset:")
