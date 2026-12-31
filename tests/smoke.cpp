@@ -2,6 +2,7 @@
 
 #include "terminal.h"
 #include "workspace.h"
+#include "resources.h"
 #include "frame_scheduler.h"
 #include "terminal_graphics.h"
 #include "inline_media.h"
@@ -2748,7 +2749,30 @@ void testGitBashSession(HWND window, const Config& config, const std::filesystem
 }
 }
 
+static int testResourceCatalog() {
+    namespace fs = std::filesystem;
+    const auto root = fs::current_path() / (L"catalog-" + std::to_wstring(GetCurrentProcessId()));
+    const auto dir = root / L"examples";
+    if (!fs::create_directories(dir)) return 1;
+    const auto write = [&](const char* name, const char* fields) {
+        std::ofstream(dir / name) << "[example]\nversion=1\n" << fields;
+    };
+    write("a.ini", "id=child\nextends=BASE");
+    write("b.ini", "id=base");
+    write("c.ini", "id=BASE");
+    write("d.ini", "id=loop\nextends=loop");
+    write("e.ini", "id=missing\nextends=absent");
+    const auto catalog = still::loadResources(L"example", root);
+    fs::remove_all(dir);
+    fs::remove(root);
+    if (catalog.entries.size() == 2 && catalog.find(L"Child") && catalog.entries.front().id == L"base" &&
+        catalog.errors.size() == 3) return 0;
+    std::puts("Resource discovery must order parents and reject duplicates, cycles and missing parents.");
+    return 1;
+}
+
 int wmain(int argc, wchar_t** argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--catalog") return testResourceCatalog();
     if (argc == 2 && std::wstring_view(argv[1]) == L"--resize-clock") {
         for (int i = 0; i < 65; ++i) {
             if (std::puts(".") == EOF || std::fflush(stdout) != 0) return 1;
