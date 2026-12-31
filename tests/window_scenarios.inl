@@ -1388,6 +1388,21 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
         if (!channelShown) std::fputs("Updates should show the selected update channel.\n", stderr);
         effectiveSettings &= channelShown;
+        const auto checks = GetDlgItem(dialog, 200);
+        const auto initialCheck = SendMessageW(checks, BM_GETCHECK, 0, 0);
+        SendMessageW(checks, BM_CLICK, 0, 0);
+        const bool toggled = SendMessageW(checks, BM_GETCHECK, 0, 0) != initialCheck;
+        SendMessageW(checks, BM_CLICK, 0, 0);
+        if (!toggled || !testControlPixels(checks, [&](HDC dc, RECT area) {
+                return GetPixel(dc, area.right - 1, 0) == winColor(ChromePalette(*activeConfig(), highContrastEnabled()).panel);
+            })) {
+            std::fputs("Automatic checks should toggle and paint the settings panel background.\n", stderr);
+            effectiveSettings = false;
+        }
+        if (const auto directory = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS"); !directory.empty()) {
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            effectiveSettings &= captureDialog(dialog, std::filesystem::path(directory) / L"updates.bmp");
+        }
         SendMessageW(navigation, LB_SETCURSEL, 5, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);

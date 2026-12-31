@@ -49,6 +49,45 @@ LRESULT paintClient(HWND control, UINT message, WPARAM wparam, Draw draw) {
     return 0;
 }
 
+// Keep the checkbox's native keyboard, accessibility and BM_* semantics.
+LRESULT CALLBACK checkboxProc(HWND box, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(box, checkboxProc, id);
+    if (message == WM_ERASEBKGND) return TRUE;
+    if (message != WM_PAINT && message != WM_PRINTCLIENT) {
+        const auto result = DefSubclassProc(box, message, wparam, lparam);
+        if (message == BM_SETCHECK || message == BM_SETSTATE || message == WM_ENABLE ||
+            message == WM_SETFOCUS || message == WM_KILLFOCUS) InvalidateRect(box, nullptr, FALSE);
+        return result;
+    }
+    return paintClient(box, message, wparam, [&](HDC dc) {
+        const auto& palette = *reinterpret_cast<const ChromePalette*>(data);
+        const auto state = SendMessageW(box, BM_GETSTATE, 0, 0);
+        const bool checked = (state & BST_CHECKED) != 0;
+        const auto colors = palette.button(IsWindowEnabled(box) != FALSE, chromeButtonHovered(box),
+                                           (state & BST_PUSHED) != 0, GetFocus() == box, checked);
+        RECT area{};
+        GetClientRect(box, &area);
+        const auto saved = SaveDC(dc);
+        fill(dc, area, palette.panel);
+        const auto dip = [&](int value) { return MulDiv(value, GetDpiForWindow(box), 96); };
+        const int size = dip(17), x = dip(1), y = (area.bottom - size) / 2;
+        SelectObject(dc, GetStockObject(DC_BRUSH));
+        SelectObject(dc, GetStockObject(DC_PEN));
+        SetDCBrushColor(dc, winColor(colors.fill));
+        SetDCPenColor(dc, winColor(colors.edge));
+        RoundRect(dc, x, y, x + size, y + size, dip(8), dip(8));
+        if (checked) {
+            const auto pen = CreatePen(PS_SOLID, dip(2), winColor(colors.ink));
+            const auto old = SelectObject(dc, pen);
+            const POINT mark[]{{x + dip(4), y + dip(8)}, {x + dip(7), y + dip(11)}, {x + dip(13), y + dip(5)}};
+            Polyline(dc, mark, 3);
+            SelectObject(dc, old);
+            DeleteObject(pen);
+        }
+        RestoreDC(dc, saved);
+    });
+}
+
 LRESULT CALLBACK labelProc(HWND label, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR) {
     if (message == WM_NCDESTROY) RemoveWindowSubclass(label, labelProc, id);
     if (message == WM_ERASEBKGND) return TRUE;
@@ -456,6 +495,11 @@ int frameHitTest(HWND window, POINT point) {
 
 void styleChromeButton(HWND button) {
     SetWindowSubclass(button, chromeButtonProcedure, 1, OwnerDrawButton);
+}
+
+void styleChromeCheckbox(HWND box, const ChromePalette& palette) {
+    trackChromeHover(box);
+    SetWindowSubclass(box, checkboxProc, 1, reinterpret_cast<DWORD_PTR>(&palette));
 }
 
 void trackChromeHover(HWND control) {

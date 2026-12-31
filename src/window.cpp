@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <windowsx.h>
+#include <uxtheme.h>
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -1513,6 +1514,11 @@ void openConfigFile(HWND owner) {
 }
 
 void Window::updateCaption() {
+    if (tabTip_) {
+        SetWindowTheme(tabTip_, L"", L"");
+        SendMessageW(tabTip_, TTM_SETTIPBKCOLOR, winColor(palette_.panel), 0);
+        SendMessageW(tabTip_, TTM_SETTIPTEXTCOLOR, winColor(palette_.ink), 0);
+    }
     styleWindowFrame(window_, palette_);
 }
 
@@ -2022,6 +2028,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wparam);
+        if (tabTip_) SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, scale(420));
         if (searchBar_.input()) searchBar_.setFont(scale(13));
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
             OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");

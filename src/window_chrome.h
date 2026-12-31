@@ -48,6 +48,7 @@ inline constexpr UINT ThemeChanged = WM_APP + 41;
 inline constexpr wchar_t ThemeListener[] = L"Still.ThemeListener";
 inline constexpr UINT EditMenuChosen = WM_APP + 42;
 void styleChromeEdit(HWND edit, const ChromePalette& palette);
+void styleChromeCheckbox(HWND box, const ChromePalette& palette);
 void styleChromeButton(HWND button);
 void trackChromeHover(HWND control);
 void styleChromeLabel(HWND label);

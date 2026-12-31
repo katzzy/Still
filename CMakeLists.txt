@@ -190,7 +190,7 @@ function(add_still_window target)
     src/window_benchmark.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
   configure_still_target(${target})
-  target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi
+  target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi uxtheme
     imm32 comctl32 comdlg32 shell32 advapi32 user32 gdi32 ole32 oleaut32 uiautomationcore winhttp)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
