@@ -60,6 +60,10 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 在 PowerShell 7 中使用 PSReadLine 2.2 或更高版本时，按 **F7** 搜索历史命令。输入文字筛选，按 **↑/↓** 选择，按 **Enter** 填入并继续编辑，按 **Esc** 取消。在行尾按 **→** 接受整条内联预测，按 **Ctrl+→** 接受一个词。括号和引号会自动配对，退格可删除空配对，Esc 可清空输入。这些编辑增强跳过 Vi 模式并保留自定义按键。
 
+F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadLine 会话，Still 不另存历史文件。原生菜单不可用时，会切换到终端内的键盘列表。
+
+右击带有命令标记的输出，可选择 **Copy Command** 复制命令，或在 Shell 提示符下选择 **Insert Command** 填入命令。多行输入会先进入粘贴审阅。**Open Current Directory** 在资源管理器打开当前目录。**Recent Directories** 在新标签页打开所选目录，每个窗口只在内存中保留最近 12 个目录。耗时至少两秒的命令结束后，标签页会显示运行秒数。
+
 ### 关闭会话
 
 默认情况下，如果要关闭的活跃会话未处于可识别的 Shell 提示符，或没有提示符标记，Still 会先弹出确认。可通过 [`confirm-close-surface`](#终端设置) 调整此行为。

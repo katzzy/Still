@@ -510,11 +510,16 @@ std::optional<Terminal::Download> Terminal::takeDownload() {
 bool Terminal::needsCloseConfirmation(ConfirmCloseSurface mode) {
     if (mode == ConfirmCloseSurface::Never || finished()) return false;
     if (mode == ConfirmCloseSurface::Always) return true;
+    return !atShellPrompt();
+}
+
+bool Terminal::atShellPrompt() {
+    if (readOnly() || finished()) return false;
     std::lock_guard lock(core_.mutex());
     bool atPrompt = false;
-    return !core_.vt() ||
-           ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) != GHOSTTY_SUCCESS ||
-           !atPrompt;
+    return core_.vt() &&
+           ghostty_terminal_get(core_.vt(), GHOSTTY_TERMINAL_DATA_CURSOR_AT_PROMPT, &atPrompt) == GHOSTTY_SUCCESS &&
+           atPrompt;
 }
 
 void Terminal::settlePrograms() {
@@ -949,6 +954,44 @@ bool Terminal::trackCommandOutput(POINT cell) {
     if (!ready_) return false;
     std::lock_guard lock(core_.mutex());
     return core_.selection().track(core_.vt(), core_.size(), cell);
+}
+
+std::wstring Terminal::commandInput() {
+    if (!ready_) return {};
+    std::lock_guard lock(core_.mutex());
+    GhosttySelection output{}, input{};
+    GhosttyPoint point{GHOSTTY_POINT_TAG_SCREEN, {}};
+    if (!core_.selection().command(core_.vt(), output) ||
+        ghostty_terminal_point_from_grid_ref(core_.vt(), &output.start, point.tag, &point.value.coordinate)
+            != GHOSTTY_SUCCESS) return {};
+    // Walk back from the selected output, keeping only cells tagged as shell
+    // input. Never infer commands from prompt text or arbitrary output.
+    auto& [x, y] = point.value.coordinate;
+    bool found = false;
+    for (size_t i = 0; i < 65536; ++i) {
+        if (!x) {
+            if (!y) break;
+            --y;
+            x = core_.size().columns;
+        }
+        --x;
+        GhosttyGridRef ref{};
+        GhosttyCell cell{};
+        GhosttyCellSemanticContent kind{};
+        if (ghostty_terminal_grid_ref(core_.vt(), point, &ref) != GHOSTTY_SUCCESS ||
+            ghostty_grid_ref_cell(&ref, &cell) != GHOSTTY_SUCCESS ||
+            ghostty_cell_get(cell, GHOSTTY_CELL_DATA_SEMANTIC_CONTENT, &kind) != GHOSTTY_SUCCESS) return {};
+        if (kind == GHOSTTY_CELL_SEMANTIC_PROMPT) break;
+        if (kind != GHOSTTY_CELL_SEMANTIC_INPUT) {
+            if (!x && !found) break;
+            continue;
+        }
+        if (!found) input.end = ref;
+        input.start = ref;
+        found = true;
+        if (i == 65535) return {};
+    }
+    return found ? widen(formatOutput(core_.vt(), input, GHOSTTY_FORMATTER_FORMAT_PLAIN)) : std::wstring{};
 }
 
 std::string Terminal::exportOutput(OutputRange range, GhosttyFormatterFormat format) {

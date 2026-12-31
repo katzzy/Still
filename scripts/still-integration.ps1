@@ -9,7 +9,9 @@ $global:StillIntegration = @{
     Running = $false
     Directory = ''
     Cursor = $env:STILL_SHELL_INTEGRATION_CURSOR -ne 'off'
+    HistoryHost = $env:STILL_HISTORY_HOST
 }
+$env:STILL_HISTORY_HOST = $null
 $env:STILL_SHELL_INTEGRATION_CURSOR = $null
 
 function global:Initialize-StillEditing {
@@ -84,6 +86,33 @@ function global:Initialize-StillEditing {
                 if ($text -and $seen.Add($text)) { $text }
             })
             if (!$history.Count) { return }
+            # Only pass display strings down a private pipe. The picker returns an
+            # index into this session's history, never executable input.
+            if ($global:StillIntegration.HistoryHost) {
+                $picker = [Diagnostics.Process]::new()
+                try {
+                    $info = $picker.StartInfo
+                    $info.FileName = $global:StillIntegration.HistoryHost
+                    $info.Arguments = '--history-picker'
+                    $info.UseShellExecute = $false
+                    $info.RedirectStandardInput = $true
+                    $info.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
+                    if ($picker.Start()) {
+                        $writer = $picker.StandardInput
+                        $writer.AutoFlush = $false
+                        $writer.WriteLine(($line -replace '\p{Cc}', ' '))
+                        foreach ($entry in $history) { $writer.WriteLine(($entry -replace '\p{Cc}', ' ')) }
+                        $writer.Close()
+                        $picker.WaitForExit()
+                        if ($picker.ExitCode -eq 0) { return }
+                        $chosen = $picker.ExitCode - 100
+                        if ($chosen -ge 0 -and $chosen -lt $history.Count) {
+                            $psrl::Replace(0, $line.Length, $history[$chosen])
+                            return
+                        }
+                    }
+                } catch { } finally { $picker.Dispose() }
+            }
             $selected = $null
             $query = $line
             $index = 0

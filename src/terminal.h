@@ -124,6 +124,8 @@ public:
                 bool line = false, bool rectangle = false);
     void selectAll();
     bool trackCommandOutput(POINT cell);
+    std::wstring commandInput();
+    bool atShellPrompt();
     std::string exportOutput(OutputRange range, GhosttyFormatterFormat format);
     void endSelectionGesture();
     void clearSearch();

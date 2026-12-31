@@ -25,7 +25,8 @@ public:
         std::wstring label;
     };
     bool update(const GhosttyTerminalProgramStatus& report);
-    bool updateCommand(const GhosttyTerminalSemanticPrompt& event);
+    using Clock = std::chrono::steady_clock;
+    bool updateCommand(const GhosttyTerminalSemanticPrompt& event, Clock::time_point now = Clock::now());
     bool updateProgress(const GhosttyTerminalProgressReport& report) noexcept;
     bool settle();
     bool reset();
@@ -46,6 +47,8 @@ private:
     std::deque<ProgramRecord> programRecords_;
     GhosttySemanticPromptKind commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
     std::optional<int32_t> commandExitCode_;
+    std::optional<Clock::time_point> commandStart_;
+    std::chrono::seconds duration_{};
     std::atomic_bool programStatusChanged_{false};
 };
 

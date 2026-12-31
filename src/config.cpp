@@ -703,6 +703,16 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
         entries.erase(key);
     entries[L"TERM_PROGRAM"] = L"Still";
     entries[L"TERM_PROGRAM_VERSION"] = STILL_VERSION;
+    entries.erase(L"STILL_HISTORY_HOST");
+    if (!profile && shell == Shell::PowerShell7 && config.shellIntegration) {
+        std::wstring host(32768, L'\0');
+        const auto length = GetModuleFileNameW(nullptr, host.data(), static_cast<DWORD>(host.size()));
+        if (length && length < host.size()) {
+            host.resize(length);
+            if (_wcsicmp(std::filesystem::path(host).filename().c_str(), L"Still.exe") == 0)
+                entries[L"STILL_HISTORY_HOST"] = std::move(host);
+        }
+    }
     entries[L"TERM_FEATURES"] = widen(TerminalGraphicsFeatures);
     // Codex checks for this variable to enable Kitty image previews on Windows.
     if (config.kittyImagePreviews) entries[L"KITTY_WINDOW_ID"] = L"0";

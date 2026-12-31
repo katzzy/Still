@@ -60,6 +60,10 @@ Set `shell-integration=off` under `[terminal]` to disable automatic startup, or 
 
 In PowerShell 7 with PSReadLine 2.2 or newer, press **F7** to search recent commands. Type to filter, use **↑/↓** to choose, **Enter** to edit the command, or **Esc** to cancel. At the end of a draft, **→** accepts an inline prediction and **Ctrl+→** accepts one word. Brackets and quotes pair automatically. Backspace removes an empty pair and Esc clears the draft. These editing shortcuts skip Vi mode and respect custom handlers.
 
+F7 uses Still’s searchable menu with mouse support. It takes history from the active PSReadLine session and falls back to a keyboard list when the native menu is unavailable. Still keeps no separate history file.
+
+Right-click marked output to **Copy Command** or **Insert Command** at a shell prompt. Multiline input goes through paste review. **Open Current Directory** opens Explorer. **Recent Directories** opens a folder in a new tab and keeps up to 12 locations in memory per window. The tab shows elapsed seconds for completed commands lasting at least two seconds.
+
 ### Close a session
 
 By default, Still asks for confirmation when closing an active session that is away from a recognized shell prompt or has no prompt markers. Change this behavior with [`confirm-close-surface`](#terminal-settings).

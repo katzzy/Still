@@ -36,6 +36,8 @@ unsigned programPriority(GhosttyProgramStatusState state) {
 bool ProgramStatus::reset() {
     programRecords_.clear();
     commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
+    commandStart_.reset();
+    duration_ = {};
     commandExitCode_.reset();
     return changed();
 }
@@ -65,15 +67,22 @@ bool ProgramStatus::settle() {
     return count && changed();
 }
 
-bool ProgramStatus::updateCommand(const GhosttyTerminalSemanticPrompt& event) {
+bool ProgramStatus::updateCommand(const GhosttyTerminalSemanticPrompt& event, Clock::time_point now) {
     bool wake = false;
     if (event.kind == GHOSTTY_SEMANTIC_PROMPT_PROMPT_START) {
         if (event.prompt_kind != GHOSTTY_SEMANTIC_PROMPT_PROMPT_PRIMARY) return false;
         wake = settle();
     }
-    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) commandExitCode_.reset();
-    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END)
+    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START) {
+        commandStart_ = now;
+        duration_ = {};
+        commandExitCode_.reset();
+    }
+    if (event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
+        duration_ = std::chrono::duration_cast<std::chrono::seconds>(now - commandStart_.value_or(now));
+        commandStart_.reset();
         commandExitCode_ = event.has_exit_code ? std::optional<int32_t>(event.exit_code) : std::nullopt;
+    }
     if (commandStage_ != event.kind || event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
         commandStage_ = event.kind;
         wake = changed() || wake;
@@ -89,6 +98,8 @@ ProgramStatus::ProgramSummary ProgramStatus::summary(bool finished) const {
         summary = {1, L"Command completed"};
     else if (!finished && commandStage_ == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START)
         summary = {1, L"Command running"};
+    if (commandExitCode_ && duration_.count() >= 2)
+        summary.label = std::to_wstring(duration_.count()) + L"s · " + summary.label;
     const ProgramRecord* best = nullptr;
     auto priority = summary.priority;
     for (auto iter = programRecords_.rbegin(); iter != programRecords_.rend(); ++iter) {

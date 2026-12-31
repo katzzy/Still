@@ -96,6 +96,8 @@ set(SHELL_INTEGRATION_SCRIPTS
   "${CMAKE_CURRENT_SOURCE_DIR}/scripts/still-integration.ps1")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS scripts/still-integration.ps1)
 file(READ scripts/still-integration.ps1 POWERSHELL_INTEGRATION)
+# Keep individual UTF-16 literals below MSVC's limit.
+string(REPLACE "\n" "\n)still\"\nLR\"still(" POWERSHELL_INTEGRATION "${POWERSHELL_INTEGRATION}")
 configure_file(src/shell_integration.h.in shell_integration.h @ONLY)
 
 option(STILL_ENABLE_ANALYSIS "Run MSVC static code analysis" OFF)

@@ -442,6 +442,7 @@ void testUnicodeSelection(HWND window, const Config& config) {
         "\x1b]133;C\x07" "first output\r\nsecond output\r\n"
         "\x1b]133;D;0\x07\x1b]133;P;k=i\x07prompt> \x1b]133;B\x07");
     require(command.trackCommandOutput({1, 1}), "The clicked cell resolves to a command's output");
+    require(command.commandInput() == L"test-command", "Command input omits the shell prompt and output");
     const auto output = narrow(command.copy(nullptr, true));
     require(output == "first output\nsecond output",
             ("Copy This Command's Output omits command text and adjacent prompts. Actual bytes: [" + output + "]").c_str());
@@ -540,6 +541,15 @@ void testProgramStatus(HWND window, const Config& config) {
     require(term.programSummary().label == L"Command exited 7", "A new prompt preserves the last command failure");
     feed("\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;0\x07\x1b]133;P;k=i\x07");
     require(term.programSummary().label == L"Command completed", "A successful command replaces the previous failure");
+    ProgramStatus timed;
+    GhosttyTerminalSemanticPrompt event{};
+    event.kind = GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START;
+    const auto start = ProgramStatus::Clock::now();
+    timed.updateCommand(event, start);
+    event.kind = GHOSTTY_SEMANTIC_PROMPT_COMMAND_END;
+    event.has_exit_code = true;
+    timed.updateCommand(event, start + std::chrono::seconds(3));
+    require(timed.summary(false).label == L"3s · Command completed", "A slow command reports elapsed seconds");
     feed("\x1b" "c");
     require(term.programSummary().label.empty(), "A full reset removes status from the previous terminal state");
 }
