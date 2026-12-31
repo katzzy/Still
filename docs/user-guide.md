@@ -216,6 +216,8 @@ Select these IDs with `theme=ocean`, `shortcut-style=personal` and `font-profile
 
 ### Launch profiles
 
+Choose **Manage profiles…** beside **+**. Copy a built-in or detected entry to customize it. Select **Set as default** to change what **+** launches. **Clipboard permissions** switches between environment variables and permission overrides. Save with **Apply** or **OK**.
+
 Copy any available built-in shell from **Profiles**. Set `executable=shell:pwsh` to reuse PowerShell 7 discovery. The other targets are `shell:cmd`, `shell:powershell` and `shell:bash`. Keeping the default arguments preserves shell integration. Custom arguments disable automatic integration.
 
 Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
@@ -274,6 +276,8 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
 
 ## Keyboard shortcuts
+
+In **Settings → Shortcuts**, search by action or key combination. Select an action and choose **Record** or **Disable**. Use **↺** next to the binding to restore the preset.
 
 Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left Alt key and passes chords such as Ctrl+C to the shell. The `windows` preset uses Windows-style shortcuts. The `tui` preset reserves common app keys described in [Terminal apps](#terminal-apps).
 
@@ -354,7 +358,7 @@ In **Settings → Updates**, choose an **Update channel** for both background an
 - **Stable only** checks for stable releases (`update-channel=stable`).
 - **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
 
-To turn off background checks, set **Check for updates** to **Off** in **Settings → Updates**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
+To turn off background checks, clear **Automatic checks** in **Settings → Updates**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
 
 ## Terminal compatibility
 

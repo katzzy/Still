@@ -1379,8 +1379,8 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
         SetFocus(actions);
         const auto selectAction = [&](int index) {
-            SendMessageW(actions, CB_SETCURSEL, index, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(111, CBN_SELCHANGE), reinterpret_cast<LPARAM>(actions));
+            SendMessageW(actions, LB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(111, LBN_SELCHANGE), reinterpret_cast<LPARAM>(actions));
         };
         SetWindowTextW(binding, L"Alt+V");
         selectAction(1);
@@ -1393,25 +1393,59 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             std::fputs("Changing shortcut actions must keep the selector, focus and pending binding.\n", stderr);
             effectiveSettings = false;
         }
+        const auto previews = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS");
+        const auto captureSettings = [&](const wchar_t* file) {
+            if (previews.empty()) return true;
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            return captureDialog(dialog, std::filesystem::path(previews) / file);
+        };
+        effectiveSettings &= captureSettings(L"bindings.bmp");
+        const auto filter = GetDlgItem(dialog, 124);
+        SetWindowTextW(filter, L"Open Config");
+        if (!filter || SendMessageW(actions, LB_GETCOUNT, 0, 0) != 1) {
+            std::fputs("Filtering shortcuts should select the matching command.\n", stderr);
+            effectiveSettings = false;
+        }
+        SendDlgItemMessageW(dialog, 125, BM_CLICK, 0, 0);
+        GetWindowTextW(binding, restored, static_cast<int>(std::size(restored)));
+        effectiveSettings &= std::wstring_view(restored) == L"none";
+        SendDlgItemMessageW(dialog, 301, BM_CLICK, 0, 0);
+        effectiveSettings &= GetWindowTextLengthW(binding) == 0;
         SendMessageW(navigation, LB_SETCURSEL, 2, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         for (int i = 0; i < 2; ++i) SendMessageW(GetDlgItem(dialog, 108), BM_CLICK, 0, 0);
+        SendDlgItemMessageW(dialog, 127, BM_CLICK, 0, 0);
+        effectiveSettings &= GetDlgItem(dialog, 204) && !GetDlgItem(dialog, 206);
+        SendDlgItemMessageW(dialog, 127, BM_CLICK, 0, 0);
+        effectiveSettings &= !GetDlgItem(dialog, 204) && GetDlgItem(dialog, 206);
         const auto profiles = GetDlgItem(dialog, 107), name = GetDlgItem(dialog, 200);
         const auto chooseProfile = [&](int index) {
-            SendMessageW(profiles, CB_SETCURSEL, index, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, CBN_SELCHANGE), reinterpret_cast<LPARAM>(profiles));
+            SendMessageW(profiles, LB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, LBN_SELCHANGE), reinterpret_cast<LPARAM>(profiles));
         };
         wchar_t originalName[64]{};
         GetWindowTextW(name, originalName, static_cast<int>(std::size(originalName)));
         SetWindowTextW(name, L"Invalid[");
         chooseProfile(0);
-        const bool rejectedProfile = SendMessageW(profiles, CB_GETCURSEL, 0, 0) == 1 &&
+        const bool rejectedProfile = SendMessageW(profiles, LB_GETCURSEL, 0, 0) == 1 &&
                                      GetWindowTextLengthW(GetDlgItem(dialog, 103)) > 0;
         SetWindowTextW(name, originalName);
         chooseProfile(0);
         if (!rejectedProfile || GetDlgItem(dialog, 107) != profiles || GetDlgItem(dialog, 200) != name ||
-            SendMessageW(profiles, CB_GETCURSEL, 0, 0) != 0 || GetWindowTextLengthW(GetDlgItem(dialog, 103))) {
+            SendMessageW(profiles, LB_GETCURSEL, 0, 0) != 0 || GetWindowTextLengthW(GetDlgItem(dialog, 103))) {
             std::fputs("Profile switching must restore invalid selections and clear resolved errors.\n", stderr);
+            effectiveSettings = false;
+        }
+        SetWindowTextW(name, L"Development");
+        SetDlgItemTextW(dialog, 201, L"cmd.exe");
+        SendDlgItemMessageW(dialog, 126, BM_CLICK, 0, 0);
+        effectiveSettings &= captureSettings(L"profiles.bmp");
+        SendMessageW(navigation, LB_SETCURSEL, 0, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        wchar_t launchName[64]{};
+        GetDlgItemTextW(dialog, 200, launchName, static_cast<int>(std::size(launchName)));
+        if (std::wstring_view(launchName) != L"Development") {
+            std::fputs("Setting a renamed profile as default must update General before saving.\n", stderr);
             effectiveSettings = false;
         }
         DestroyWindow(dialog);

@@ -215,6 +215,8 @@ fallback=JetBrains Mono, Courier New
 
 ### 启动配置
 
+从 **+** 旁的菜单选择 **Manage profiles…**。复制内置或自动检测的配置后即可编辑。用 **Set as default** 更改 **+** 的启动项。**Clipboard permissions** 可切换到剪贴板权限设置，**Environment** 返回环境变量。用 **Apply** 或 **OK** 保存。
+
 在 **Profiles** 页可以复制本机可用的内置 Shell。设置 `executable=shell:pwsh` 可复用 PowerShell 7 的路径发现机制，也支持 `shell:cmd`、`shell:powershell` 和 `shell:bash`。保留默认启动参数时使用原有 Shell 集成。自定义启动参数会关闭自动集成。
 
 在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
@@ -273,6 +275,8 @@ EDITOR=notepad.exe
 | `check-for-updates` / `update-channel` | `on` / `auto` | [后台更新检查与发布渠道](#更新) |
 
 ## 快捷键
+
+在 **Settings → Shortcuts** 中按操作名称或按键组合搜索。选中操作后，用 **Record** 录制或用 **Disable** 禁用。点击绑定旁的 **↺** 可恢复预设。
 
 在 `[terminal]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt，并把 Ctrl+C 等组合键交给 Shell。`windows` 使用 Windows 风格的快捷键。`tui` 会把常用组合键留给[终端应用](#终端应用)。
 
@@ -353,7 +357,7 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 - **Stable only** 只检查正式发布（`update-channel=stable`）。
 - **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
 
-要关闭后台检查，在 **Settings → Updates** 中将 **Check for updates** 设为 **Off**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
+要关闭后台检查，在 **Settings → Updates** 中取消勾选 **Automatic checks**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
 
 ## 终端兼容性
 

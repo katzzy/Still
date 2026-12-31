@@ -21,7 +21,7 @@ constexpr int Navigation = 100, Apply = 101, Status = 103, Browse = 104, OpenFil
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
               CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FontList = 121, FontScheme = 122,
-              CheckNow = 123, FirstField = 200, ResetBase = 300, StepBase = 400;
+              CheckNow = 123, Filter = 124, DisableBinding = 125, SetDefault = 126, Advanced = 127, FirstField = 200, ResetBase = 300, StepBase = 400;
 using namespace settings_schema;
 
 Text getText(HWND control) {
@@ -234,7 +234,7 @@ public:
             if (item.CtlID == Preview) drawPreview(item.hDC, item.rcItem);
             else if (item.CtlType == ODT_COMBOBOX && (item.itemState & ODS_COMBOBOXEDIT))
                 drawSelector(item.hwndItem, item.hDC);
-            else if (item.CtlType == ODT_COMBOBOX || item.CtlID == Navigation) drawChoice(item);
+            else if (item.CtlType == ODT_COMBOBOX || item.CtlType == ODT_LISTBOX) drawChoice(item);
             else if (item.CtlType == ODT_BUTTON) drawDialogButton(item, palette, item.CtlID == IDOK);
             else return FALSE;
             return TRUE;
@@ -274,6 +274,11 @@ private:
             SendMessageW(child.window, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1),
                          std::max(1L, fieldSize.bottom - scale(6)));
             SendMessageW(child.window, CB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
+        } else if (_wcsicmp(klass, L"ListBox") == 0 && GetDlgCtrlID(child.window) != Navigation) {
+            const int rows = GetDlgCtrlID(child.window) == ProfileList ? 4 : 8;
+            const int height = std::max(1L, (rectangle.bottom - rectangle.top) / rows);
+            rectangle.bottom = rectangle.top + rows * height;
+            SendMessageW(child.window, LB_SETITEMHEIGHT, 0, height);
         } else if (isEdit(child.window)) {
             SendMessageW(child.window, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(scale(ChromeMetrics::gap), scale(ChromeMetrics::gap)));
         }
@@ -522,10 +527,20 @@ private:
         rect.left += scale(navigationItem ? 14 : 10);
         rect.right -= scale(ChromeMetrics::gap);
         if (item.CtlID == ColorRole) drawColorSample(dc, rect, item.itemID);
-        const auto label = itemText(item.hwndItem, static_cast<int>(item.itemID),
-            navigationItem ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, navigationItem ? LB_GETTEXT : CB_GETLBTEXT);
+        const bool list = item.CtlType == ODT_LISTBOX;
+        auto label = itemText(item.hwndItem, static_cast<int>(item.itemID),
+            list ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, list ? LB_GETTEXT : CB_GETLBTEXT);
         SetTextColor(dc, selected || hot ? winColor(palette.selectedInk) : ink);
         SetBkMode(dc, TRANSPARENT);
+        if (const auto split = label.rfind(L'\t'); list && split != Text::npos) {
+            auto hint = rect;
+            hint.left = rect.left + (rect.right - rect.left) / 2;
+            SetTextColor(dc, selected ? winColor(palette.selectedInk) : winColor(palette.muted));
+            DrawTextW(dc, label.c_str() + split + 1, -1, &hint, DT_SINGLELINE | DT_RIGHT | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            rect.right = hint.left - scale(4);
+            label.resize(split);
+            SetTextColor(dc, selected ? winColor(palette.selectedInk) : ink);
+        }
         DrawTextW(dc, label.c_str(), -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
         RestoreDC(dc, saved);
     }
@@ -595,6 +610,7 @@ private:
         loading = true;
         if (page == Page::Appearance) populateFonts();
         for (size_t i = 0; i < fields.size(); ++i) {
+            if (!fields[i]) continue;
             initial[i] = fieldValue(i);
             if (populateResource(fields[i], specs[i], initial[i])) continue;
             if (initial[i] == readField(i)) continue;
@@ -643,18 +659,20 @@ private:
         else updateHeading();
         if (page == Page::Appearance) {
             specs = appearance;
-            buildFields(43);
-            const auto fonts = selector(FontList, FieldLeft + 174, 43, 23);
-            SendMessageW(fonts, CB_SETDROPPEDWIDTH, scale(340), 0);
+            buildFields(43, 0, 4);
+            button(customizeColors ? L"Back to &appearance" : L"&Customize colors…", CustomizeColors, ContentLeft, 64, 100);
             if (!customizeColors) {
-                control(L"Static", L"Font &profile", -1, 0, ContentLeft, 174, LabelWidth, 13);
-                selector(FontScheme, FieldLeft, 171);
-            }
-            populateFonts();
-            button(customizeColors ? L"&Hide colors" : L"&Customize colors…", CustomizeColors, ContentLeft, 149, 100);
-            if (!customizeColors) button(L"Save theme &copy", ExportTheme, FieldLeft, 149, 100);
-            if (customizeColors) {
-                const auto role = selector(ColorRole, FieldLeft, 149);
+                button(L"Save theme &copy", ExportTheme, FieldLeft, 64, 100);
+                control(L"Static", L"Font &profile", -1, 0, ContentLeft, 93, LabelWidth, 13);
+                selector(FontScheme, FieldLeft, 90);
+                buildFields(111, 0, 0, 4);
+                const auto fonts = selector(FontList, FieldLeft + 174, 111, 23);
+                SendMessageW(fonts, CB_SETDROPPEDWIDTH, scale(340), 0);
+                populateFonts();
+            } else {
+                SetWindowTextW(heading, L"Theme colors");
+                control(L"Static", L"Color &role", -1, 0, ContentLeft, 97, LabelWidth, 13);
+                const auto role = selector(ColorRole, FieldLeft, 94);
                 for (const auto& roleField : ThemeColorFields)
                     SendMessageW(role, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(roleField.label));
                 for (const auto* name : AnsiColorNames) {
@@ -665,11 +683,11 @@ private:
                 std::ranges::copy(appearance, colorSpecs.begin());
                 specs = colorSpecs;
                 updateColorSpec();
-                buildFields(171, 0, std::size(appearance));
-                button(L"Reset all &colors", ResetColors, ContentLeft, 193, 100);
+                buildFields(117, 0, std::size(appearance));
+                button(L"Reset all &colors", ResetColors, ContentLeft, 146, 100);
             }
             control(L"Static", customizeColors ? L"" : L"Terminal preview", customizeColors ? PresetColor : -1,
-                    0, customizeColors ? FieldLeft : ContentLeft, 197, 197, 13);
+                    0, customizeColors ? FieldLeft : ContentLeft, customizeColors ? 149 : 197, 197, 13);
             control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 213, 302, 51);
             updatePreview();
         } else if (page == Page::General) {
@@ -701,15 +719,14 @@ private:
             buildProfiles();
         } else if (page == Page::Shortcuts) {
             specs = shortcut;
-            control(L"Static", L"&Action", -1, 0, ContentLeft, 67, LabelWidth, 13);
-            auto list = selector(ShortcutList, FieldLeft, 64);
-            for (size_t i = 0; !shortcutName(i).empty(); ++i)
-                SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(shortcutName(i).data()));
-            SendMessageW(list, CB_SETCURSEL, action, 0);
-            buildFields(43, 21);
-            button(L"&Record", Record, FieldLeft, 111, 72);
-            control(L"Static", L"Clear the binding to use the preset. Enter “none” to disable it.",
-                    -1, 0, ContentLeft, 139, 295, 25);
+            buildFields(43, 0, 0, 1);
+            const auto filter = control(L"Edit", L"", Filter, WS_TABSTOP | ES_AUTOHSCROLL, ContentLeft, 65, 302, FieldHeight);
+            SendMessageW(filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search actions or shortcuts"));
+            choiceList(ShortcutList, 87, 302, 117);
+            buildFields(211, 0, 1);
+            button(L"&Record", Record, FieldLeft, 234, 92);
+            button(L"&Disable", DisableBinding, 339, 234, 98);
+            filterActions();
         } else {
             control(L"Edit", configPath().c_str(), -1, WS_TABSTOP | WS_BORDER | ES_READONLY | ES_AUTOHSCROLL,
                     ContentLeft, 43, 302, FieldHeight);
@@ -735,6 +752,88 @@ private:
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
+    void loadAction(size_t next) {
+        action = next;
+        recording = false;
+        initial[1] = fieldValue(1);
+        const auto cue = fieldCue(1);
+        const auto previous = std::exchange(loading, true);
+        SetWindowTextW(fields[1], initial[1].c_str());
+        SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+        loading = previous;
+        updateActions();
+    }
+
+    void filterActions() {
+        const auto list = GetDlgItem(window, ShortcutList);
+        if (!list || fields.size() != 2) return;
+        const auto query = getText(GetDlgItem(window, Filter));
+        const auto* style = theme.keymaps->find(readField(0));
+        if (!style) return;
+        auto overrides = draftSection(L"shortcuts");
+        const Text current(shortcutName(action));
+        std::erase_if(overrides, [&](const auto& entry) { return same(entry.first, current); });
+        const auto pending = readField(1);
+        if (!pending.empty()) overrides.emplace_back(current, pending);
+        const auto bindings = readBindings(overrides);
+        const auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        int selected = -1;
+        for (size_t i = 0; !shortcutName(i).empty(); ++i) {
+            auto label = Text(shortcutName(i));
+            bool upper = true;
+            for (auto& ch : label) {
+                if (ch == L'-') ch = L' ';
+                if (upper) ch = static_cast<wchar_t>(towupper(ch));
+                upper = ch == L' ';
+            }
+            const auto command = static_cast<ShortcutAction>(i);
+            auto hint = actionHint(*style, bindings, command);
+            const auto custom = std::ranges::find(bindings, command, &ShortcutBinding::action);
+            if (custom != bindings.end()) hint = custom->key ? hint + L"  ·  Custom" : L"Disabled";
+            label += L"\t" + (hint.empty() ? Text(L"—") : hint);
+            if (!query.empty() && FindStringOrdinal(FIND_FROMSTART, label.c_str(), -1, query.c_str(), -1, TRUE) < 0)
+                continue;
+            const auto row = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            SendMessageW(list, LB_SETITEMDATA, row, i);
+            if (i == action) selected = static_cast<int>(row);
+        }
+        const bool found = SendMessageW(list, LB_GETCOUNT, 0, 0) > 0;
+        for (int id : {FirstField + 1, Record, DisableBinding, ResetBase + 1})
+            EnableWindow(GetDlgItem(window, id), found);
+        if (found) {
+            if (selected < 0) {
+                selected = 0;
+                captureField(1);
+                loadAction(static_cast<size_t>(SendMessageW(list, LB_GETITEMDATA, 0, 0)));
+            }
+            SendMessageW(list, LB_SETTOPINDEX, top, 0);
+            SendMessageW(list, LB_SETCURSEL, selected, 0);
+        }
+        RedrawWindow(list, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
+    }
+
+    void checkBinding() {
+        const auto value = readField(1);
+        const auto parsed = readBinding(Text(shortcutName(action)), value);
+        Text message;
+        if (!value.empty() && !parsed) message = L"Enter a valid shortcut or use Record.";
+        if (parsed && parsed->key) {
+            for (const auto& other : readBindings(draftSection(L"shortcuts"))) {
+                if (other.action != parsed->action && other.key == parsed->key && other.mods == parsed->mods)
+                    message = L"Already assigned to " + Text(shortcutName(static_cast<size_t>(other.action))) + L".";
+            }
+        }
+        setStatus(message);
+    }
+
+    HWND choiceList(int id, int y, int width, int height) {
+        const auto list = control(L"ListBox", L"", id, WS_TABSTOP | LBS_NOTIFY |
+            LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, ContentLeft, y, width, height);
+        styleChromeScroll(list, palette, ScrollControl::Menu);
+        return list;
+    }
+
     void detectProfiles() {
         if (!profilesDetected) {
             profilesDetected = true;
@@ -751,10 +850,17 @@ private:
     }
 
     void setLaunch(const Text& value) {
-        if (auto shell = parseShell(value)) {
+        if (auto shell = parseShell(value); shell && !draftValue(L"profile:" + value, L"executable")) {
             editValue(Text(TerminalSection), L"shell", shellKey(*shell));
             editValue(Text(TerminalSection), L"default-profile", std::nullopt);
         } else editValue(Text(TerminalSection), L"default-profile", value);
+    }
+
+    Text profileKey(const Text& name) const {
+        if (std::ranges::any_of(profileNames(), [&](const auto& entry) { return same(entry, name); })) return name;
+        for (const auto& item : detectedProfiles)
+            if (item.shell && same(item.name, name)) return shellKey(*item.shell);
+        return name;
     }
 
     void buildProfiles() {
@@ -762,21 +868,22 @@ private:
         const auto names = availableProfiles();
         if (std::ranges::none_of(names, [&](const auto& name) { return same(name, selectedProfile); }))
             selectedProfile = names.empty() ? Text{} : names.front();
-        control(L"Static", L"&Profile", -1, 0, ContentLeft, 46, LabelWidth, 13);
-        const auto list = selector(ProfileList, FieldLeft, 43);
+        const auto list = choiceList(ProfileList, 39, 196, 62);
+        const auto current = defaultLaunch();
+        const auto custom = profileNames();
         for (size_t i = 0; i < names.size(); ++i) {
-            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(names[i].c_str()));
-            if (same(names[i], selectedProfile)) SendMessageW(list, CB_SETCURSEL, i, 0);
+            const auto key = profileKey(names[i]);
+            const bool user = std::ranges::find(custom, names[i]) != custom.end();
+            Text label = names[i] + L"\t";
+            if (same(current, key)) label += L"✓ ";
+            label += user ? L"Custom" : key == names[i] ? L"Detected" : L"Built-in";
+            SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            if (same(names[i], selectedProfile)) SendMessageW(list, LB_SETCURSEL, i, 0);
         }
-        if (names.empty()) {
-            SendMessageW(list, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"No profiles"));
-            SendMessageW(list, CB_SETCURSEL, 0, 0);
-            EnableWindow(list, FALSE);
-        }
-        button(L"&New", NewProfile, ContentLeft, 65, 63);
-        EnableWindow(button(L"&Copy", CopyProfile, 205, 65, 63), !selectedProfile.empty());
-        button(L"&Delete", DeleteProfile, 275, 65, 63);
-        button(L"Locate Git Bash…", BrowseBash, 344, 65, 93);
+        button(L"&New", NewProfile, 337, 39, 48);
+        EnableWindow(button(L"&Copy", CopyProfile, 389, 39, 48), !selectedProfile.empty());
+        button(L"Set as &default", SetDefault, 337, 61, 100);
+        button(L"Locate Git Bash…", BrowseBash, 337, 83, 100);
         profileBody = pageControls.size();
         buildProfileBody(customProfile());
     }
@@ -786,13 +893,27 @@ private:
     }
 
     void buildProfileBody(bool custom) {
-        EnableWindow(GetDlgItem(window, DeleteProfile), custom);
+        EnableWindow(GetDlgItem(window, SetDefault), !selectedProfile.empty() &&
+                     !same(defaultLaunch(), profileKey(selectedProfile)));
         if (custom) {
             specs = profileFields;
-            buildFields(88);
+            buildFields(109, 0, 0, 4);
+            if (permissions) buildFields(193, 0, 4, ProfileEnvironment);
+            else buildFields(193, 0, ProfileEnvironment);
+            button(permissions ? L"&Environment" : L"Clipboard &permissions", Advanced, ContentLeft, 242, 128);
+            button(L"&Delete", DeleteProfile, 355, 242, 82);
         } else if (!selectedProfile.empty()) {
-            control(L"Static", L"Detected on this computer. Copy this profile to customize it.",
-                    -1, 0, ContentLeft, 92, 300, 25);
+            const auto found = std::ranges::find_if(detectedProfiles, [&](const auto& item) {
+                return same(item.name, selectedProfile);
+            });
+            if (found != detectedProfiles.end()) {
+                const auto executable = found->shell ? shellPath(*found->shell, theme) : found->executable;
+                control(L"Static", L"Executable", -1, 0, ContentLeft, 117, 300, 13);
+                control(L"Edit", executable.c_str(), -1, WS_TABSTOP | ES_READONLY | ES_AUTOHSCROLL,
+                        ContentLeft, 133, 302, FieldHeight);
+            }
+            control(L"Static", L"Copy this read-only profile to customize it.",
+                    -1, 0, ContentLeft, 163, 300, 25);
         }
     }
 
@@ -859,24 +980,13 @@ private:
             if (index == 3) return L"Inherit the terminal’s starting folder";
         }
         if (page == Page::Shortcuts && index == 1) {
-            const auto preset = fields.empty() ? fieldValue(0) : readField(0);
+            const auto preset = fields.empty() || !fields[0] ? fieldValue(0) : readField(0);
             const auto* style = theme.keymaps->find(preset);
             if (!style) return {};
-            auto bindings = readBindings(theme.shortcuts);
-            std::erase_if(bindings, [&](const auto& binding) {
-                return binding.action == static_cast<ShortcutAction>(action) ||
-                       findEdit(L"shortcuts", Text(shortcutName(static_cast<size_t>(binding.action))));
-            });
-            for (const auto& edit : edits) {
-                if (!same(edit.section, L"shortcuts") || !edit.after ||
-                    same(edit.key, Text(shortcutName(action)))) continue;
-                if (const auto binding = readBinding(edit.key, *edit.after)) bindings.push_back(*binding);
-            }
-            const auto command = static_cast<ShortcutAction>(action);
-            if (auto it = style->chords.find(command); it != style->chords.end())
-                for (const auto& [key, mods] : it->second)
-                    if (shortcutFor(*style, bindings, key, mods) == command)
-                        return shortcutChord(key, mods) + L" (preset)";
+            auto overrides = draftSection(L"shortcuts");
+            std::erase_if(overrides, [&](const auto& item) { return same(item.first, Text(shortcutName(action))); });
+            const auto hint = actionHint(*style, readBindings(overrides), static_cast<ShortcutAction>(action));
+            if (!hint.empty()) return hint + L" (preset)";
             return L"No preset binding";
         }
         return {};
@@ -887,12 +997,14 @@ private:
         colorSpecs.back() = {colorKey.c_str(), L"Override (#RRGGBB)"};
     }
 
-    void buildFields(int y, int gap = 0, size_t first = 0) {
-        for (size_t index = first; index < specs.size(); ++index) {
+    void buildFields(int y, int gap = 0, size_t first = 0, size_t end = SIZE_MAX) {
+        fields.resize(specs.size());
+        initial.resize(specs.size());
+        for (size_t index = first; index < std::min(end, specs.size()); ++index) {
             const auto& spec = specs[index];
             if (index == 1) y += gap;
             const auto value = fieldValue(index);
-            initial.push_back(value);
+            initial[index] = value;
             const int id = FirstField + static_cast<int>(index);
             const bool reset = page != Page::Profiles || (index >= 2 && index < ProfileEnvironment);
             control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, reset ? 84 : LabelWidth, 13);
@@ -909,12 +1021,8 @@ private:
                 };
                 for (const auto& item : detectedProfiles)
                     if (item.shell) add(shellKey(*item.shell), item.name);
-                for (const auto& name : availableProfiles()) {
-                    const auto builtin = std::ranges::any_of(detectedProfiles, [&](const auto& item) {
-                        return item.shell && same(name, item.name);
-                    });
-                    if (!builtin) add(name, name);
-                }
+                for (const auto& name : availableProfiles())
+                    if (profileKey(name) == name) add(name, name);
                 if (SendMessageW(entry, CB_GETCURSEL, 0, 0) == CB_ERR) add(value, value + L" (unavailable)");
             } else if (spec.options == toggle) {
                 entry = control(L"Button", L"", id, WS_TABSTOP | BS_AUTOCHECKBOX | BS_NOTIFY,
@@ -937,12 +1045,12 @@ private:
             } else {
                 entry = control(L"Edit", value.c_str(), id, WS_TABSTOP | WS_BORDER |
                     (multiline ? ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN : ES_AUTOHSCROLL),
-                    FieldLeft, y, browse ? 129 : same(spec.key, L"font") ? 171 : settingRange(spec.key) ? 156 : FieldWidth, multiline ? 44 : FieldHeight);
+                    FieldLeft, y, browse ? 129 : same(spec.key, L"font") ? 171 : settingRange(spec.key) ? 156 : FieldWidth, multiline ? 42 : FieldHeight);
                 SendMessageW(entry, EM_SETLIMITTEXT, multiline ? 32768 : 8192, 0);
                 const auto cue = fieldCue(index);
                 if (!cue.empty()) SendMessageW(entry, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
-            fields.push_back(entry);
+            fields[index] = entry;
             if (settingRange(spec.key)) {
                 const int step = StepBase + 2 * static_cast<int>(index);
                 button(L"−", step, FieldLeft + 160, y, 17);
@@ -954,6 +1062,7 @@ private:
     }
 
     Text readField(size_t index) const {
+        if (!fields[index]) return fieldValue(index);
         if (page == Page::General && index == 0) {
             const auto row = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
             return row < launchValues.size() ? launchValues[row] : initial[index];
@@ -978,11 +1087,12 @@ private:
     void updateActions() const {
         bool dirty = !edits.empty();
         for (size_t index = 0; !dirty && index < fields.size(); ++index)
-            dirty = readField(index) != initial[index];
+            dirty = fields[index] && readField(index) != initial[index];
         EnableWindow(GetDlgItem(window, Apply), dirty);
     }
 
     void captureField(size_t index) {
+        if (!fields[index]) return;
         const auto value = readField(index);
         if (value == initial[index]) return;
         const auto* key = specs[index].key;
@@ -1006,7 +1116,7 @@ private:
             }
             const auto environment = readField(ProfileEnvironment);
             Settings variables;
-            if (environment != initial[ProfileEnvironment]) {
+            if (fields[ProfileEnvironment] && environment != initial[ProfileEnvironment]) {
                 for (size_t offset = 0; offset < environment.size();) {
                     const auto end = environment.find(L'\n', offset);
                     auto line = environment.substr(offset, end == Text::npos ? Text::npos : end - offset);
@@ -1037,10 +1147,11 @@ private:
                 selectedProfile = name;
             }
             for (size_t index = 1; index < ProfileEnvironment; ++index) {
+                if (!fields[index]) continue;
                 auto value = readField(index);
                 if (value != initial[index]) editValue(L"profile:" + selectedProfile, specs[index].key, std::move(value));
             }
-            if (environment != initial[ProfileEnvironment]) {
+            if (fields[ProfileEnvironment] && environment != initial[ProfileEnvironment]) {
                 const auto environmentSection = L"environment:" + selectedProfile;
                 const auto previous = effectiveEnvironment();
                 for (const auto& [key, value] : previous)
@@ -1094,6 +1205,7 @@ private:
             }
         }
         selectedProfile = name;
+        permissions = false;
         rebuild();
         SetFocus(fields.front());
         SendMessageW(fields.front(), EM_SETSEL, 0, -1);
@@ -1102,6 +1214,11 @@ private:
     void removeProfile() {
         if (selectedProfile.empty() || !capture()) return;
         const auto removed = selectedProfile;
+        if (same(defaultLaunch(), removed)) {
+            const auto fallback = draftValue(Text(TerminalSection), L"shell").value_or(shellKey(defaults.shell));
+            const Text message = Text(L"New tabs will use ") + choiceLabel(fallback) + L".";
+            if (!showNotice(window, L"Delete the default profile?", message.c_str(), L"&Delete") || !IsWindow(window)) return;
+        }
         transferProfile(removed, {}, true);
         if (const auto name = draftValue(Text(TerminalSection), L"default-profile"); name && same(*name, removed))
             editValue(Text(TerminalSection), L"default-profile", std::nullopt);
@@ -1110,7 +1227,7 @@ private:
     }
 
     void resetField() {
-        if (lastField < 0 || static_cast<size_t>(lastField) >= fields.size() || !capture()) {
+        if (lastField < 0 || static_cast<size_t>(lastField) >= fields.size() || !fields[lastField] || !capture()) {
             setStatus(L"Focus a field first, then choose Reset field.");
             return;
         }
@@ -1120,6 +1237,10 @@ private:
             editValue(L"profile:" + selectedProfile, specs[index].key, std::nullopt);
         } else if (page == Page::Shortcuts && index == 1) {
             editValue(L"shortcuts", Text(shortcutName(action)), std::nullopt);
+            loadAction(action);
+            checkBinding();
+            filterActions();
+            return;
         } else {
             if (page == Page::General && index == 0) editValue(Text(TerminalSection), L"shell", std::nullopt);
             editValue(Text(TerminalSection), specs[index].key, std::nullopt);
@@ -1212,7 +1333,14 @@ private:
                 return;
             }
             if (event == EN_CHANGE || event == CBN_SELCHANGE) updateActions();
+            if (page == Page::Shortcuts && id == FirstField + 1 && event == EN_KILLFOCUS)
+                filterActions();
+            if (page == Page::Shortcuts && id == FirstField + 1 && event == EN_CHANGE) {
+                checkBinding();
+                if (getText(GetDlgItem(window, Filter)).empty()) filterActions();
+            }
             if (page == Page::Shortcuts && id == FirstField && event == CBN_SELCHANGE) {
+                filterActions();
                 const auto cue = fieldCue(1);
                 SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
@@ -1235,7 +1363,14 @@ private:
             }
             return;
         }
-        if (id == Navigation && event == LBN_SELCHANGE) {
+        if (id == Filter && event == EN_CHANGE) {
+            recording = false;
+            filterActions();
+        } else if (id == DisableBinding) {
+            recording = false;
+            SetWindowTextW(fields[1], L"none");
+            filterActions();
+        } else if (id == Navigation && event == LBN_SELCHANGE) {
             const auto index = SendMessageW(navigation, LB_GETCURSEL, 0, 0);
             if (index == LB_ERR || static_cast<Page>(index) == page) return;
             if (!capture()) {
@@ -1320,14 +1455,14 @@ private:
             for (size_t index = 0; index < ThemeColorCount; ++index)
                 editValue(Text(TerminalSection), themeColorKey(index), std::nullopt);
             rebuild();
-        } else if (id == ProfileList && event == CBN_SELCHANGE) {
-            const auto index = SendDlgItemMessageW(window, ProfileList, CB_GETCURSEL, 0, 0);
+        } else if (id == ProfileList && event == LBN_SELCHANGE) {
+            const auto index = SendDlgItemMessageW(window, ProfileList, LB_GETCURSEL, 0, 0);
             const auto names = availableProfiles();
             if (index < 0 || static_cast<size_t>(index) >= names.size() || same(names[index], selectedProfile)) return;
             const auto previous = selectedProfile;
             if (!capture()) {
                 const auto old = std::ranges::find_if(names, [&](const auto& name) { return same(name, previous); });
-                SendDlgItemMessageW(window, ProfileList, CB_SETCURSEL, old - names.begin(), 0);
+                SendDlgItemMessageW(window, ProfileList, LB_SETCURSEL, old - names.begin(), 0);
                 return;
             }
             const bool renamed = !same(previous, selectedProfile);
@@ -1335,7 +1470,10 @@ private:
             lastField = -1;
             const bool custom = customProfile();
             if (renamed) rebuild();
-            else if (custom == !fields.empty()) refreshFields();
+            else if (custom && !fields.empty()) {
+                EnableWindow(GetDlgItem(window, SetDefault), !same(defaultLaunch(), selectedProfile));
+                refreshFields();
+            }
             else {
                 // Only the body changes between detected and editable profiles.
                 loading = dynamic = true;
@@ -1349,20 +1487,15 @@ private:
                 buildProfileBody(custom);
                 showPageControls(profileBody);
             }
-        } else if (id == ShortcutList && event == CBN_SELCHANGE) {
-            const auto index = SendDlgItemMessageW(window, ShortcutList, CB_GETCURSEL, 0, 0);
-            if (index < 0 || static_cast<size_t>(index) == action) return;
-            // Keep the open list, keyboard focus and preset intact while browsing actions.
+        } else if (id == ShortcutList && event == LBN_SELCHANGE) {
+            const auto row = SendDlgItemMessageW(window, ShortcutList, LB_GETCURSEL, 0, 0);
+            if (row == LB_ERR) return;
+            const auto next = SendDlgItemMessageW(window, ShortcutList, LB_GETITEMDATA, row, 0);
+            if (next == LB_ERR || static_cast<size_t>(next) == action) return;
             captureField(1);
-            action = static_cast<size_t>(index);
-            recording = false;
-            initial[1] = fieldValue(1);
-            const auto cue = fieldCue(1);
-            loading = true;
-            SetWindowTextW(fields[1], initial[1].c_str());
-            SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
-            loading = false;
-            updateActions();
+            loadAction(static_cast<size_t>(next));
+            checkBinding();
+            filterActions();
         } else if (id == Browse) {
             const auto path = chooseFolder(window);
             if (!path.empty() && IsWindow(window) && page == Page::General) SetWindowTextW(fields[1], path.c_str());
@@ -1380,6 +1513,16 @@ private:
                 editValue(Text(TerminalSection), L"bash", path);
                 updateActions();
                 setStatus(L"Git Bash path selected. Apply to use it.");
+            }
+        } else if (id == Advanced) {
+            if (!capture()) return;
+            permissions = !permissions;
+            rebuild();
+        } else if (id == SetDefault) {
+            if (capture() && !selectedProfile.empty()) {
+                setLaunch(profileKey(selectedProfile));
+                rebuild();
+                SetFocus(GetDlgItem(window, ProfileList));
             }
         } else if (id == NewProfile) createProfile(false);
         else if (id == CopyProfile) createProfile(true);
@@ -1576,6 +1719,7 @@ private:
     std::vector<Text> initial;
     std::span<const Field> specs;
     Text selectedProfile;
+    bool permissions = false;
     Page page = Page::General;
     std::vector<Text> launchValues;
     size_t action = 0, profileBody = 0;
