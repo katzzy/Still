@@ -245,6 +245,20 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
         }, "PowerShell history search places the cursor after the recalled command");
         for (int i = 0; i < 4; ++i) key(term, GHOSTTY_KEY_BACKSPACE);
         waitUntil([&] { return term.frame().cursor.viewport_x == column; }, "Clear recalled command");
+        term.key(GHOSTTY_KEY_BRACKET_LEFT, 0, GHOSTTY_KEY_ACTION_PRESS, "[", '[');
+        waitUntil([&] {
+            return term.frame().cursor.viewport_x == column + 1 && screen(term).find(L"[]") != std::wstring::npos;
+        }, "Still pairs brackets and places the cursor inside");
+        key(term, GHOSTTY_KEY_BACKSPACE);
+        waitUntil([&] { return term.frame().cursor.viewport_x == column; }, "Backspace removes an empty pair");
+        term.key(GHOSTTY_KEY_C, 0, GHOSTTY_KEY_ACTION_PRESS, "c", 'c');
+        key(term, GHOSTTY_KEY_F7);
+        waitUntil([&] { return screen(term).find(L"History  c") != std::wstring::npos; }, "Filter F7 history");
+        key(term, GHOSTTY_KEY_ENTER);
+        waitUntil([&] { return atPrompt() && term.frame().cursor.viewport_x == column + 4; },
+                  "F7 inserts the selected command without running it");
+        key(term, GHOSTTY_KEY_ESCAPE);
+        waitUntil([&] { return term.frame().cursor.viewport_x == column; }, "Escape clears a recalled draft");
     }
     command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
             L"Set-Location -LiteralPath '" + dir.wstring() + L"'");

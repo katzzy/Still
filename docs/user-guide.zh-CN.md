@@ -58,6 +58,8 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 在 `[terminal]` 中设置 `shell-integration=off` 可以关闭自动加载。设置 `shell-integration-cursor=off` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
 
+在 PowerShell 7 中使用 PSReadLine 2.2 或更高版本时，按 **F7** 搜索历史命令。输入文字筛选，按 **↑/↓** 选择，按 **Enter** 填入并继续编辑，按 **Esc** 取消。在行尾按 **→** 接受整条内联预测，按 **Ctrl+→** 接受一个词。括号和引号会自动配对，退格可删除空配对，Esc 可清空输入。这些编辑增强跳过 Vi 模式并保留自定义按键。
+
 ### 关闭会话
 
 默认情况下，如果要关闭的活跃会话未处于可识别的 Shell 提示符，或没有提示符标记，Still 会先弹出确认。可通过 [`confirm-close-surface`](#终端设置) 调整此行为。

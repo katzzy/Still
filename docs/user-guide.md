@@ -58,6 +58,8 @@ Still enables shell integration for built-in Git Bash, Windows PowerShell, and P
 
 Set `shell-integration=off` under `[terminal]` to disable automatic startup, or `shell-integration-cursor=off` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
 
+In PowerShell 7 with PSReadLine 2.2 or newer, press **F7** to search recent commands. Type to filter, use **↑/↓** to choose, **Enter** to edit the command, or **Esc** to cancel. At the end of a draft, **→** accepts an inline prediction and **Ctrl+→** accepts one word. Brackets and quotes pair automatically. Backspace removes an empty pair and Esc clears the draft. These editing shortcuts skip Vi mode and respect custom handlers.
+
 ### Close a session
 
 By default, Still asks for confirmation when closing an active session that is away from a recognized shell prompt or has no prompt markers. Change this behavior with [`confirm-close-surface`](#terminal-settings).
