@@ -55,7 +55,7 @@ The script refreshes `origin/main`, checks the version and remote tags, signs `v
 
 ### Verify and recover
 
-A `v*` tag push starts signature, name, version, release order and `main` ancestry checks. Windows 2022 and 2025 test x64, and Windows 11 tests ARM64. After all three pass, CI checks the same signed tag object again and publishes the verified Windows 2025 and ARM64 packages. Keep PR titles and descriptions in English for generated release notes.
+A `v*` tag push starts signature, name, version, release order and `main` ancestry checks. Windows Server 2025 tests x64 and Windows 11 tests ARM64. After both jobs pass, CI checks the same signed tag object again and publishes the verified x64 and ARM64 packages. Keep PR titles and descriptions in English for generated release notes.
 
 Wait for publication before pushing a newer version. Use **Re-run failed jobs** on the original run to resume an incomplete draft. A changed tag or conflicting attachment stops publication. Use a higher version for source fixes and preserve public tags and attachments.
 
