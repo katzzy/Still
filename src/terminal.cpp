@@ -951,6 +951,12 @@ void Terminal::selectAll() {
     core_.selection().selectAll(core_.vt());
 }
 
+bool Terminal::keyboardSelection(POINT cell, CopyShape shape, bool start) {
+    if (!ready_) return false;
+    std::lock_guard lock(core_.mutex());
+    return core_.selection().keyboard(core_.vt(), core_.size(), cell, shape, start);
+}
+
 bool Terminal::lastOutput(bool select) {
     if (!ready_) return false;
     std::lock_guard lock(core_.mutex());

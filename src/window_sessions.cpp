@@ -25,6 +25,7 @@ std::unique_ptr<Pane> Window::pane(StartingDirectory directory, Shell shell, con
 }
 
 void Window::beginSessionSwitch() {
+    leaveCopyMode();
     cancelPaste();
     cancelDrag();
     resetSearch();

@@ -191,6 +191,11 @@ private:
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
                  uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32);
     void releaseKeys();
+    bool copying_ = false;
+    POINT copyCell_{};
+    CopyShape copyShape_ = CopyShape::None;
+    void leaveCopyMode();
+    void copyKey(WPARAM key, GhosttyMods mods);
     void copy(bool commandOutput = false);
     void saveTerminalOutput(OutputRange range);
     void saveTerminalSnapshot();

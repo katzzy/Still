@@ -713,7 +713,7 @@ void Window::updateAfterKeyboardInput(const Terminal& terminal, PasteResult resu
 
 void Window::insertText(std::wstring_view text, unsigned repeat) {
     auto* current = terminal();
-    if (!current || text.empty()) return;
+    if (copying_ || !current || text.empty()) return;
     const auto unit = narrow(text);
     PasteResult result;
     if (repeat == 1) {
@@ -753,6 +753,85 @@ void Window::releaseKeys() {
     input_.releaseKeys(current);
 }
 
+void Window::leaveCopyMode() {
+    if (!std::exchange(copying_, false)) return;
+    copyShape_ = CopyShape::None;
+    if (terminal()) terminal()->keyboardSelection({}, CopyShape::None);
+    if (searching()) toggleSearch(false);
+    redraw();
+}
+
+void Window::copyKey(WPARAM key, GhosttyMods mods) {
+    auto* term = terminal();
+    if (!term) return;
+    const bool shift = mods & GHOSTTY_MODS_SHIFT;
+    const auto& rows = term->publishedFrame().rows;
+    if (rows.empty() || rows.front().empty()) { leaveCopyMode(); return; }
+    auto& [x, y] = copyCell_;
+    const LONG bottom = static_cast<LONG>(rows.size()) - 1;
+    y = std::clamp(y, 0L, bottom);
+    const LONG right = static_cast<LONG>(rows[y].size()) - 1;
+    if (right < 0) return;
+    x = std::clamp(x, 0L, right);
+    const auto select = [&](CopyShape shape, bool start = false) {
+        copyShape_ = term->keyboardSelection(copyCell_, shape, start) ? shape : CopyShape::None;
+        redrawPane(*focus());
+    };
+    if (shift && key >= VK_LEFT && key <= VK_DOWN && copyShape_ == CopyShape::None)
+        select(CopyShape::Character, true);
+    const auto space = [&](LONG i) {
+        auto& cell = rows[y][i];
+        return cell.width && (cell.text.empty() || iswspace(cell.text.front()));
+    };
+    switch (key) {
+    case VK_ESCAPE:
+        if (copyShape_ != CopyShape::None) select(CopyShape::None);
+        else leaveCopyMode();
+        return;
+    case 'Y': case VK_RETURN:
+        if (copyShape_ == CopyShape::None && !term->hasSelection()) select(CopyShape::Character, true);
+        copy();
+        leaveCopyMode();
+        return;
+    case 'V':
+        select((mods & GHOSTTY_MODS_CTRL) ? CopyShape::Rectangle : shift ? CopyShape::Line : CopyShape::Character, true);
+        return;
+    case VK_OEM_2:
+        select(CopyShape::None);
+        toggleSearch(true);
+        return;
+    case 'N':
+        if (searching()) search(shift);
+        return;
+    case VK_LEFT: case 'H': if (x > 0) --x; break;
+    case VK_RIGHT: case 'L':
+        if (x < right) x = std::min(right, x + std::max(1, int(rows[y][x].width)));
+        break;
+    case VK_UP: case 'K': if (y) --y; else term->scroll(-1); break;
+    case VK_DOWN: case 'J': if (y < bottom) ++y; else term->scroll(1); break;
+    case 'W':
+        while (x < right && !space(x)) ++x;
+        while (x < right && space(x)) ++x;
+        break;
+    case 'B':
+        while (x && space(x - 1)) --x;
+        while (x && !space(x - 1)) --x;
+        break;
+    case VK_HOME: case '0': x = 0; break;
+    case '4': if (!shift) return; [[fallthrough]];
+    case VK_END:
+        x = right;
+        while (x && space(x)) --x;
+        break;
+    case 'G': term->scrollTo(shift ? 1. : 0.); y = shift ? bottom : 0; break;
+    case VK_PRIOR: case VK_NEXT: term->scrollPage(key == VK_PRIOR ? -1 : 1); break;
+    default: return;
+    }
+    if (x && static_cast<size_t>(x) < rows[y].size() && !rows[y][x].width) --x;
+    if (copyShape_ != CopyShape::None) select(copyShape_);
+    else redrawPane(*focus());
+}
+
 bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     const auto action = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
     if (!action) return false;
@@ -765,6 +844,17 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
 bool Window::execute(ShortcutAction command, HWND source) {
     const auto action = &command;
     switch (*action) {
+    case ShortcutAction::CopyMode:
+        if (terminal()) {
+            cancelDrag();
+            releaseKeys();
+            SetFocus(window_);
+            const auto& cursor = terminal()->publishedFrame().cursor;
+            copyCell_ = cursor.viewport_has_value ? POINT{cursor.viewport_x, cursor.viewport_y} : POINT{};
+            copying_ = true;
+            redraw();
+        }
+        break;
     case ShortcutAction::Palette:
     case ShortcutAction::Sessions:
     case ShortcutAction::RenameTab:
@@ -907,6 +997,11 @@ bool Window::pretranslate(const MSG& message) try {
     // A focus change can send the release to a different window. A fresh press clears the old record.
     const bool repeat = (message.lParam & (1 << 30)) != 0;
     if (!repeat) input_.trackShortcut(key, false);
+    if (message.hwnd == window_ && copying_) {
+        if (!repeat || input_.shortcutHeld(key)) copyKey(key, mods);
+        input_.trackShortcut(key, true);
+        return true;
+    }
     if (key == VK_OEM_COMMA && input_.shortcutHeld(key)) return true;
     if ((!repeat || (input_.shortcutHeld(key))) &&
         (message.hwnd == window_ || config_.shortcutStyle.childShortcuts || key == VK_OEM_COMMA) &&
@@ -927,7 +1022,21 @@ bool Window::pretranslate(const MSG& message) try {
             return true;
         }
         if (key == VK_RETURN && message.hwnd == searchBar_.closeButton()) { toggleSearch(false); return true; }
-        if (key == VK_RETURN) { search((mods & GHOSTTY_MODS_SHIFT) != 0); return true; }
+        if (key == VK_RETURN && (mods & GHOSTTY_MODS_CTRL) && terminal() && terminal()->hasSelection()) {
+            copy();
+            if (copying_) leaveCopyMode();
+            else toggleSearch(false);
+            input_.trackShortcut(key, true);
+            return true;
+        }
+        if (key == VK_RETURN) {
+            search((mods & GHOSTTY_MODS_SHIFT) != 0);
+            if (copying_) {
+                SetFocus(window_);
+                input_.trackShortcut(key, true);
+            }
+            return true;
+        }
         return false;
     }
     if (input_.prepareKey(message, mods, repeat, terminal())) return false;
@@ -972,6 +1081,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         return 0;
     }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        leaveCopyMode();
         click({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, message == WM_RBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_RIGHT :
               message == WM_MBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_MIDDLE : GHOSTTY_MOUSE_BUTTON_LEFT,
               message == WM_LBUTTONDBLCLK);
@@ -1017,6 +1127,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         break;
     }
     case WM_CHAR: case WM_SYSCHAR: {
+        if (copying_) return 0;
         auto character = static_cast<wchar_t>(wparam);
         if (character < L' ' || character == 0x7f) return 0;
         const auto scan = keyScan(lparam);

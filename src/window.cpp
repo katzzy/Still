@@ -1369,7 +1369,19 @@ void Window::resetSearch() {
 }
 
 void Window::showSearchResult(std::optional<std::wstring> result) {
-    if (result) KillTimer(window_, SearchTimer);
+    if (result) {
+        KillTimer(window_, SearchTimer);
+        if (copying_ && terminal()) {
+            const auto& rows = terminal()->frame().rows;
+            for (size_t y = 0; y < rows.size(); ++y) {
+                const auto& row = rows[y];
+                const auto hit = std::ranges::find(row, true, &Cell::selected);
+                if (hit == row.end()) continue;
+                copyCell_ = {static_cast<LONG>(hit - row.begin()), static_cast<LONG>(y)};
+                break;
+            }
+        }
+    }
     searchBar_.showResult(std::move(result));
     redraw();
 }

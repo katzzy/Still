@@ -124,6 +124,7 @@ public:
     void select(int x, int y, bool begin, bool word = false, int scrollDirection = 0,
                 bool line = false, bool rectangle = false);
     void selectAll();
+    bool keyboardSelection(POINT cell, CopyShape shape, bool start = false);
     bool lastOutput(bool select);
     bool trackCommandOutput(POINT cell);
     std::wstring commandInput();

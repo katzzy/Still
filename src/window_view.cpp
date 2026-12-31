@@ -51,9 +51,27 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
-                           activated_ && GetFocus() == window_, blink_, textBlink_,
+                           !copying_ && activated_ && GetFocus() == window_, blink_, textBlink_,
                            palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
+        if (copying_ && &pane == focus() && GetFocus() == window_) {
+            const auto x = content.left + padding() + copyCell_.x * graphics_.cellWidth();
+            const auto y = content.top + padding() + copyCell_.y * graphics_.cellHeight();
+            const auto ink = palette_.highContrast ? palette_.ink : palette_.focus;
+            if (x < content.right && y < content.bottom)
+                graphics_.roundOutline(bounds({x, y, x + graphics_.cellWidth(), y + graphics_.cellHeight()}), 0.f, ink);
+            const auto text = copyShape_ == CopyShape::Rectangle ? L"RECTANGLE" : copyShape_ == CopyShape::Line ?
+                L"LINE" : copyShape_ == CopyShape::Character ? L"SELECT" : L"COPY";
+            auto badge = bounds(content);
+            badge.left = std::max(badge.left, badge.right - scale(94));
+            badge.bottom = std::min(badge.bottom, badge.top + scale(24));
+            if (y < badge.bottom) {
+                badge.top = static_cast<float>(content.bottom - scale(24));
+                badge.bottom = static_cast<float>(content.bottom);
+            }
+            graphics_.round(badge, static_cast<float>(scale(4)), palette_.selected);
+            graphics_.label(text, badge, palette_.selectedInk, true);
+        }
         if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.visibleRoot() != &pane) {
             const auto marker = paneIndicator(pane.area, content, dpi_, padding());
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);

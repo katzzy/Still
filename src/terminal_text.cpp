@@ -25,6 +25,7 @@ bool TerminalSelection::initialize() {
 }
 
 void TerminalSelection::release(GhosttyTerminal vt) {
+    if (keyboardAnchor_) ghostty_tracked_grid_ref_free(std::exchange(keyboardAnchor_, nullptr));
     ghostty_selection_gesture_event_free(selectionScroll_);
     ghostty_selection_gesture_event_free(selectionDrag_);
     ghostty_selection_gesture_event_free(selectionPress_);
@@ -33,6 +34,7 @@ void TerminalSelection::release(GhosttyTerminal vt) {
 }
 
 void TerminalSelection::detach(GhosttyTerminal vt) {
+    if (keyboardAnchor_) ghostty_tracked_grid_ref_free(std::exchange(keyboardAnchor_, nullptr));
     if (commandCell_) ghostty_tracked_grid_ref_free(std::exchange(commandCell_, nullptr));
     end(vt);
     searchSelection_ = false;
@@ -43,6 +45,7 @@ void TerminalSelection::end(GhosttyTerminal vt) {
 }
 
 void TerminalSelection::clear(GhosttyTerminal vt) {
+    if (keyboardAnchor_) ghostty_tracked_grid_ref_free(std::exchange(keyboardAnchor_, nullptr));
     end(vt);
     ghostty_terminal_set(vt, GHOSTTY_TERMINAL_OPT_SELECTION, nullptr);
     searchSelection_ = false;
@@ -123,6 +126,36 @@ void TerminalSelection::selectAll(GhosttyTerminal vt) {
     if (ghostty_terminal_select_all(vt, &selection) == GHOSTTY_SUCCESS &&
         ghostty_terminal_set(vt, GHOSTTY_TERMINAL_OPT_SELECTION, &selection) == GHOSTTY_SUCCESS)
         searchSelection_ = false;
+}
+
+bool TerminalSelection::keyboard(GhosttyTerminal vt, TerminalSize size, POINT cell, CopyShape shape, bool start) {
+    if (start || shape == CopyShape::None) clear(vt);
+    if (shape == CopyShape::None) return true;
+    if (cell.x < 0 || cell.y < 0 || cell.x >= size.columns || cell.y >= size.rows) return false;
+    const auto point = viewportPoint(cell.x, cell.y);
+    if (start && ghostty_terminal_grid_ref_track(vt, point, &keyboardAnchor_) != GHOSTTY_SUCCESS) return false;
+    GhosttySelection range{};
+    GhosttyPoint a{GHOSTTY_POINT_TAG_SCREEN, {}}, b = a;
+    if (!keyboardAnchor_ || ghostty_tracked_grid_ref_snapshot(keyboardAnchor_, &range.start) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_grid_ref(vt, point, &range.end) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_point_from_grid_ref(vt, &range.start, a.tag, &a.value.coordinate) != GHOSTTY_SUCCESS ||
+        ghostty_terminal_point_from_grid_ref(vt, &range.end, b.tag, &b.value.coordinate) != GHOSTTY_SUCCESS) {
+        clear(vt);
+        return false;
+    }
+    auto& first = a.value.coordinate;
+    auto& last = b.value.coordinate;
+    if (first.y > last.y || (first.y == last.y && first.x > last.x)) std::swap(first, last);
+    if (shape == CopyShape::Line) {
+        first.x = 0;
+        last.x = size.columns - 1;
+    } else if (shape == CopyShape::Rectangle) {
+        range.rectangle = true;
+        if (first.x > last.x) std::swap(first.x, last.x);
+    }
+    return ghostty_terminal_grid_ref(vt, a, &range.start) == GHOSTTY_SUCCESS &&
+           ghostty_terminal_grid_ref(vt, b, &range.end) == GHOSTTY_SUCCESS &&
+           ghostty_terminal_set(vt, GHOSTTY_TERMINAL_OPT_SELECTION, &range) == GHOSTTY_SUCCESS;
 }
 
 bool TerminalSelection::lastOutput(GhosttyTerminal vt, bool select) {
