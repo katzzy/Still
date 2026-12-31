@@ -1127,10 +1127,11 @@ static bool peerWindow(HWND handle) {
         !GetWindowThreadProcessId(handle, &pid) || pid == GetCurrentProcessId()) return false;
     const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
     if (!process) return false;
-    wchar_t peer[4096]{}, self[4096]{};
-    DWORD length = static_cast<DWORD>(std::size(peer));
-    const bool same = QueryFullProcessImageNameW(process, 0, peer, &length) &&
-        GetModuleFileNameW(nullptr, self, static_cast<DWORD>(std::size(self))) == length && !_wcsicmp(self, peer);
+    std::wstring peer(4096, L'\0'), self(4096, L'\0');
+    DWORD length = static_cast<DWORD>(peer.size());
+    const bool same = QueryFullProcessImageNameW(process, 0, peer.data(), &length) &&
+        GetModuleFileNameW(nullptr, self.data(), static_cast<DWORD>(self.size())) == length &&
+        !_wcsicmp(self.c_str(), peer.c_str());
     CloseHandle(process);
     return same;
 }
