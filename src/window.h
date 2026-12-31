@@ -272,6 +272,8 @@ private:
     AccessibleWindow accessibility_ = std::make_shared<AccessibleState>();
     TaskbarController taskbar_;
     bool blink_ = true, activated_ = false, graphicsReady_ = false;
+    void updateRefreshRate(bool force);
+    HMONITOR monitor_{};
     FrameScheduler scheduler_;
     bool textBlink_ = true, hasBlinkingText_ = false;
     ChromePalette palette_;

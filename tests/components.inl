@@ -112,6 +112,22 @@ void testFrameScheduler() {
             "An idle gap ends output coalescing");
     require(!timing.arm(1500, start, true, false, true) && timing.pending(),
             "Small software frames use the fallback timer");
+    for (const unsigned hz : {60u, 90u, 120u, 144u, 165u, 240u, 360u, 540u}) {
+        timing.setRefreshRate(hz);
+        require(timing.interval() == std::chrono::nanoseconds(1'000'000'000 / hz) &&
+                timing.arm(2000, start, true, true, false) &&
+                timing.target(start + std::chrono::seconds(1)) == start + timing.interval() * 3 / 4,
+                "Continuous output leaves drawing time inside the monitor refresh period");
+        timing.finish();
+    }
+    timing.setRefreshRate(144);
+    require(timing.output(3000, false) == Action::Redraw &&
+            timing.output(3001, true) == Action::Redraw &&
+            timing.output(3006, true) == Action::ArmTimer &&
+            timing.output(3008, true) == Action::Redraw,
+            "Interactive batches can echo again after one 144 Hz frame");
+    timing.setRefreshRate(1);
+    require(timing.interval() == std::chrono::nanoseconds(16'666'666), "Unknown monitor rates fall back to 60 Hz");
     timing.request(33);
     timing.request(12);
     timing.request(16);

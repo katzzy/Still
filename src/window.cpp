@@ -1513,6 +1513,19 @@ void openConfigFile(HWND owner) {
     showNotice(owner, L"Still Terminal", message.c_str());
 }
 
+void Window::updateRefreshRate(bool force) {
+    const auto monitor = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+    if (!force && monitor == monitor_) return;
+    monitor_ = monitor;
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    const bool found = GetMonitorInfoW(monitor, &info) &&
+        EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+    scheduler_.setRefreshRate(found ? mode.dmDisplayFrequency : 0);
+}
+
 void Window::updateCaption() {
     if (tabTip_) {
         SetWindowTheme(tabTip_, L"", L"");
@@ -1938,6 +1951,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CREATE: {
+        updateRefreshRate(true);
         taskbar_.listen();
         tabTip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX,
                                   CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -2027,6 +2041,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_DPICHANGED: {
+        updateRefreshRate(false);
         dpi_ = HIWORD(wparam);
         if (tabTip_) SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, scale(420));
         if (searchBar_.input()) searchBar_.setFont(scale(13));
@@ -2048,6 +2063,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         redraw();
         return 0;
     case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED) updateRefreshRate(false);
         if (wparam == SIZE_MINIMIZED) {
             if (input_.gesture().scrollbarPane) cancelDrag();
             layout();
@@ -2061,7 +2077,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             redraw(sizingWindow_ ? Refresh::ChangedPanes : Refresh::All);
         }
         return 0;
-    case WM_MOVE: queueAccessibility(); break;
+    case WM_DISPLAYCHANGE:
+        updateRefreshRate(true);
+        redraw(Refresh::Visual);
+        break;
+    case WM_MOVE:
+        updateRefreshRate(false);
+        queueAccessibility();
+        break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT paintInfo{};
@@ -2074,7 +2097,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (!IsIconic(window_)) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
-            if (scheduler_.pending() && scheduler_.typingIdle(GetTickCount64())) finishOutputFrame();
+            if (scheduler_.pending() && scheduler_.typingIdle(FrameScheduler::nowMs())) finishOutputFrame();
             flushDividerDrag();
             paint(dc);
         }
@@ -2133,7 +2156,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
             if (i == workspace_.active() && !IsIconic(window_)) {
-                const auto now = GetTickCount64();
+                const auto now = FrameScheduler::nowMs();
                 const auto action = scheduler_.output(now, interactiveOutput && foreground && GetFocus() == window_);
                 if (action == FrameScheduler::Action::Redraw) {
                     redraw(Refresh::ChangedPanes);
@@ -2141,7 +2164,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     if (SetTimer(window_, FrameTimer, 10, nullptr)) {
                         if (scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
                                            updated->bulkOutput(), graphics_.software()))
-                            scheduleFrameWake(window_);
+                            scheduleFrameWake(window_, std::min<FrameScheduler::Clock::duration>(
+                                FrameScheduler::QuietTime, scheduler_.interval() * 3 / 4));
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw(Refresh::ChangedPanes);

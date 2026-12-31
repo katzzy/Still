@@ -36,13 +36,25 @@ public:
     enum class Action { Redraw, ArmTimer, Defer };
     static constexpr auto QuietTime = std::chrono::milliseconds(2);
 
+    void setRefreshRate(unsigned hz) {
+        // EnumDisplaySettings reports 0 or 1 for the default display rate.
+        if (hz < 24 || hz > 1000) hz = 60;
+        interval_ = std::chrono::nanoseconds(1'000'000'000 / hz);
+    }
+    Clock::duration interval() const { return interval_; }
+    static uint64_t nowMs() {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+    }
+
     Action output(uint64_t now, bool interactive) {
-        constexpr uint64_t outputIdleMs = 32, burstIdleMs = 100, interactiveIntervalMs = 32;
+        constexpr uint64_t outputIdleMs = 32, burstIdleMs = 100;
         const auto gap = now - lastOutput_;
         if (!lastOutput_ || gap >= burstIdleMs) coalesce_ = false;
         else if (gap < outputIdleMs) coalesce_ = true;
         lastOutput_ = now;
         // Redrawing an interactive batch must preserve an earlier echo deadline.
+        const auto interactiveIntervalMs = static_cast<uint64_t>(
+            std::chrono::ceil<std::chrono::milliseconds>(interval_).count());
         if (interactive && coalesce_ && now - lastInteractive_ >= interactiveIntervalMs) {
             lastInteractive_ = now;
             return Action::Redraw;
@@ -54,8 +66,11 @@ public:
     bool typingIdle(uint64_t now) const { return now - lastInteractive_ >= 250; }
     bool arm(uint64_t now, Clock::time_point start, bool active, bool bulk, bool software) {
         pending_ = true;
-        if (!active || !typingIdle(now) || (!bulk && software)) return false;
-        limit_ = start + std::chrono::milliseconds(bulk ? 16 : 7);
+        if (!active || (!bulk && software)) return false;
+        // Reserve part of the refresh period for the snapshot, drawing and Present.
+        const Clock::duration budget = std::chrono::milliseconds(bulk ? 16 : 7);
+        const auto wait = std::min(budget, interval_ * 3 / 4);
+        limit_ = start + (typingIdle(now) ? wait : std::min<Clock::duration>(QuietTime, wait));
         return true;
     }
     Clock::time_point target(Clock::time_point last) const { return std::min(last + QuietTime, limit_); }
@@ -77,6 +92,7 @@ public:
 private:
     bool pending_ = false, coalesce_ = false;
     uint64_t lastOutput_ = 0, lastInteractive_ = 0, fallback_ = 0;
+    Clock::duration interval_ = std::chrono::nanoseconds(16'666'666);
     Clock::time_point limit_{};
     unsigned delay_ = 0;
 };
