@@ -884,7 +884,18 @@ bool testPasteEditor(HWND owner, const Config& config) {
         const auto length = GetWindowTextLengthW(editor);
         SendMessageW(editor, EM_SETSEL, static_cast<WPARAM>(length), length);
         SendMessageW(editor, EM_REPLACESEL, TRUE, reinterpret_cast<LPARAM>(L"\r\nthird line"));
-        SendMessageW(dialog, WM_COMMAND, IDC_REVIEW_ACCEPT, 0);
+        BYTE keys[256]{};
+        GetKeyboardState(keys);
+        const auto previous = keys[VK_CONTROL];
+        keys[VK_CONTROL] = 0x80;
+        SetKeyboardState(keys);
+        SendMessageW(editor, WM_KEYDOWN, VK_RETURN, 0);
+        keys[VK_CONTROL] = previous;
+        SetKeyboardState(keys);
+        if (IsWindowVisible(dialog)) {
+            inspected = false;
+            SendMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
+        }
     });
     std::wstring text = L"first line\nsecond line";
     const bool accepted = timer && reviewPaste(owner, text, config, config.points);
@@ -1697,6 +1708,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             state.config_.confirmCloseSurface = ConfirmCloseSurface::Always;
             state.split(false);
             const auto pane = state.terminal()->id();
+            auto& workspace = state.workspace_;
+            auto* root = workspace.visibleRoot();
+            if (!require(workspace.neighbor(-1, 0) == root->first.get() && !workspace.neighbor(1, 0),
+                         "Directional navigation finds the adjacent pane and stops at edges")) return false;
+            workspace.resizeDivider(false, 24);
+            const auto ratio = root->ratio;
+            workspace.maximize();
+            state.layout();
+            if (!require(workspace.visibleRoot() == state.focus() && ratio > 0.5, "Maximize shows the resized active pane")) return false;
+            workspace.maximize();
+            state.layout();
+            if (!require(workspace.visibleRoot() == root && root->ratio == ratio, "Restore retains divider position")) return false;
+            workspace.equalize();
+            state.layout();
             const bool split = state.workspace_.tabs().front().root->first &&
                 testCloseReview(owner, L"Close this split?", false, [&] { state.closePane(); }) &&
                 state.terminal()->id() == pane &&
@@ -1808,6 +1833,40 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
+        {
+            PopupMenu picker(96, window.config_, PickerChosen);
+            picker.options = {{L"Split Right", 1, false, L"Unavailable"}, {L"Split Down", 2}, {L"Paste", 3}};
+            picker.query = L"sPl";
+            picker.filterHistory();
+            if (!require(picker.items.size() == 3 && picker.firstEnabled() == 2 &&
+                         picker.items[2].command == 2, "Command filtering retains actions and skips disabled rows"))
+                return false;
+        }
+        window.cycleFocus(false);
+        if (!require(window.headerFocus_ == Window::HeaderFocus::Tabs, "Keyboard focus enters the tab strip")) return false;
+        window.headerKey(VK_TAB, 0);
+        if (!require(window.headerFocus_ == Window::HeaderFocus::NewTab, "Tab reaches the new tab button")) return false;
+        const auto testKeyboardFocus = [&] {
+            const auto saved = window.palette_;
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            bool rendered = true;
+            for (const bool contrast : {false, true}) {
+                window.palette_ = ChromePalette(window.config_, contrast);
+                if (!window.graphics_.begin(client.right, client.bottom, window.config_.background)) {
+                    rendered = false;
+                    break;
+                }
+                window.paintHeader(client.right);
+                const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
+                rendered &= pixels.size() == static_cast<size_t>(client.right) * client.bottom;
+            }
+            window.palette_ = saved;
+            return rendered;
+        };
+        if (!require(testKeyboardFocus(), "Tab focus renders in normal and high contrast palettes")) return false;
+        window.headerKey(VK_ESCAPE, 0);
+        if (!require(window.headerFocus_ == Window::HeaderFocus::None, "Escape returns to terminal input")) return false;
         const auto compactHeader = [&] {
             const auto& tab = window.chrome_.tabs[0];
             const auto clientHit = [&](RECT area) {
@@ -2604,6 +2663,21 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.terminal()->id() == original, "Accessible tab activation selects its session")) return false;
         SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Tab, accessibility.items[2].id);
 
+        if (!require(window.shortcut('1', shortcut) && window.terminal()->id() == original &&
+                     window.shortcut('Q', shortcut) && window.terminal()->id() == second,
+                     "Number keys select tabs and last-tab returns to the previous session")) return false;
+        window.execute(ShortcutAction::Leader);
+        if (!require(window.leader_, "Leader starts a timed chord")) return false;
+        SendMessageW(hwnd, WM_TIMER, LeaderTimer, 0);
+        if (!require(!window.leader_, "Leader timeout restores normal keyboard routing")) return false;
+        window.execute(ShortcutAction::CopyMode);
+        const auto modeKey = [&](WPARAM key) {
+            return window.pretranslate(MSG{hwnd, WM_KEYDOWN, key, 1}) &&
+                   window.pretranslate(MSG{hwnd, WM_KEYUP, key, 1});
+        };
+        if (!require(modeKey('V') && window.copyShape_ == CopyShape::Character && modeKey(VK_ESCAPE) &&
+                     window.copying_ && window.copyShape_ == CopyShape::None && modeKey(VK_ESCAPE) &&
+                     !window.copying_, "Escape cancels the keyboard selection before leaving copy mode")) return false;
         window.shortcut(VK_OEM_4, shifted);
         if (!require(window.terminal()->id() == original, "Alt+Shift+[ selects the previous tab")) return false;
         window.shortcut(VK_OEM_6, shifted);

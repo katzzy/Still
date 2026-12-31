@@ -423,6 +423,9 @@ void testUnicodeSelection(HWND window, const Config& config) {
     std::string html;
     const auto plain = term.copy(&html);
     require(plain == sample, "Plain copy preserves whole Unicode graphemes");
+    require(term.keyboardSelection({0, 0}, CopyShape::Character, true) &&
+            term.keyboardSelection({8, 0}, CopyShape::Character) && term.copy() == sample.substr(0, 11),
+            "Keyboard copy preserves wide text and the full emoji at the endpoint");
     char ansiRed[16]{};
     std::snprintf(ansiRed, sizeof(ansiRed), "color: #%06x", config.ansi[1]);
     require(html.find("&lt;&amp;&gt;") != html.npos && html.find("&#128105;&#8205;&#128187;") != html.npos &&
@@ -461,6 +464,14 @@ void testUnicodeSelection(HWND window, const Config& config) {
     TerminalTestAccess::output(command, "\x1b]133;P;k=i\x07prompt> \x1b]133;B\x07test-command\r\n"
         "\x1b]133;C\x07" "first output\r\nsecond output\r\n"
         "\x1b]133;D;0\x07\x1b]133;P;k=i\x07prompt> \x1b]133;B\x07");
+    require(command.keyboardSelection({4, 1}, CopyShape::Character, true) &&
+            command.keyboardSelection({0, 1}, CopyShape::Character) && command.copy() == L"first",
+            "Keyboard selection includes both endpoints when moving backwards");
+    require(command.keyboardSelection({0, 1}, CopyShape::Rectangle, true) &&
+            command.keyboardSelection({2, 2}, CopyShape::Rectangle) && command.copy() == L"fir\nsec",
+            "Keyboard rectangle covers matching columns across rows");
+    require(command.lastOutput(true) && command.commandInput() == L"test-command" &&
+            command.copy() == L"first output\nsecond output", "Keyboard selection uses the previous completed output");
     require(command.trackCommandOutput({1, 1}), "The clicked cell resolves to a command's output");
     require(command.commandInput() == L"test-command", "Command input omits the shell prompt and output");
     const auto output = narrow(command.copy(nullptr, true));
@@ -2281,6 +2292,9 @@ void testTerminalLinks(HWND window, const Config& config) {
     require(links.linkAt(2, 3) == L"https://example.test/target" &&
             links.linkAt(3, 4).empty() && links.linkAt(24, 0).empty(),
             "OSC 8 links resolve to their web target and hit testing stays inside the viewport");
+    const auto hints = links.visibleHints();
+    require(hints.size() == 2 && hints[0].target == L"https://example.test/path" &&
+            hints[1].target == L"https://example.test/target", "Hints deduplicate wrapped links and respect OSC 8");
     require(links.linkAt(6, 3).empty(), "Unsupported OSC 8 targets override printed web URLs");
     require(links.frame(POINT{2, 3}).hoveredLink == LinkRange{72, 76} &&
             !links.frame(POINT{6, 3}).hoveredLink,

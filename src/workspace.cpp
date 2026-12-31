@@ -17,10 +17,10 @@ Terminal* findSession(Pane& pane, UINT_PTR id) {
 }
 
 const std::wstring& Tab::label() const {
-    if (!labelDirty_) return label_;
+    if (!labelDirty_) return customTitle.empty() ? label_ : customTitle;
     bool encoding = false;
     visitLeaves(*root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
-    if (encoding) return label_;
+    if (encoding) return customTitle.empty() ? label_ : customTitle;
     auto* source = focus->terminal.get();
     auto summary = source->programSummary();
     visitLeaves(*root, [&](Pane& pane) {
@@ -35,7 +35,7 @@ const std::wstring& Tab::label() const {
     commandState_ = summary.command;
     label_ = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
     labelDirty_ = false;
-    return label_;
+    return customTitle.empty() ? label_ : customTitle;
 }
 
 bool Workspace::refreshProgress(size_t index) {
@@ -76,12 +76,76 @@ SessionReaper::SessionReaper() { retired_.reserve(SessionLimit); }
 
 void Workspace::add(std::unique_ptr<Pane> root) {
     const auto id = root->terminal->id();
+    if (!tabs_.empty()) previous_ = tabs_[active_].id;
     tabs_.emplace_back(std::move(root), id);
     active_ = tabs_.size() - 1;
 }
 
 void Workspace::select(size_t index) {
-    if (index < tabs_.size()) active_ = index;
+    if (index >= tabs_.size() || index == active_) return;
+    previous_ = tabs_[active_].id;
+    active_ = index;
+}
+
+size_t Workspace::lastTab() const {
+    for (size_t i = 0; i < tabs_.size(); ++i)
+        if (tabs_[i].id == previous_) return i;
+    return active_;
+}
+
+Pane* Workspace::neighbor(int dx, int dy) const {
+    if (!focus() || tabs_[active_].maximized) return nullptr;
+    const RECT a = focus()->area;
+    Pane* best = nullptr;
+    long long score = LLONG_MAX;
+    visitLeaves(*visibleRoot(), [&](Pane& pane) {
+        const RECT b = pane.area;
+        const auto gap = dx ? (dx < 0 ? a.left - b.right : b.left - a.right)
+                            : (dy < 0 ? a.top - b.bottom : b.top - a.bottom);
+        const auto overlap = dx ? std::min(a.bottom, b.bottom) - std::max(a.top, b.top)
+                                : std::min(a.right, b.right) - std::max(a.left, b.left);
+        if (gap < 0 || overlap <= 0 || &pane == focus()) return;
+        const auto distance = dx ? std::abs(a.top + a.bottom - b.top - b.bottom)
+                                 : std::abs(a.left + a.right - b.left - b.right);
+        const auto rank = gap * 1000000LL + distance;
+        if (rank < score) {
+            score = rank;
+            best = &pane;
+        }
+    });
+    return best;
+}
+
+void Workspace::resizeDivider(bool stacked, int delta) {
+    Pane* divider = nullptr;
+    auto find = [&](auto&& self, Pane& pane) -> bool {
+        if (pane.terminal) return &pane == focus();
+        if (!self(self, *pane.first) && !self(self, *pane.second)) return false;
+        if (!divider && pane.stacked == stacked) divider = &pane;
+        return true;
+    };
+    find(find, *visibleRoot());
+    if (!divider) return;
+    const auto& area = divider->area;
+    const auto extent = stacked ? area.bottom - area.top : area.right - area.left;
+    if (extent > 0) divider->ratio = std::clamp(divider->ratio + double(delta) / extent, 0.1, 0.9);
+}
+
+void Workspace::equalize() {
+    tabs_[active_].maximized = false;
+    auto reset = [](auto&& self, Pane& pane) -> int {
+        if (pane.terminal) return 1;
+        const int left = self(self, *pane.first);
+        const int total = left + self(self, *pane.second);
+        pane.ratio = double(left) / total;
+        return total;
+    };
+    reset(reset, *visibleRoot());
+}
+
+void Workspace::maximize() {
+    auto& tab = tabs_[active_];
+    tab.maximized = !tab.root->terminal && !tab.maximized;
 }
 
 void Workspace::moveTab(size_t from, size_t to) {
@@ -116,8 +180,10 @@ void Workspace::focusPane(Pane* pane) {
 void Workspace::split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked) {
     auto* leaf = focus();
     if (!leaf) return;
+    tabs_[active_].maximized = false;
     leaf->first = std::move(first);
     leaf->first->terminal = std::move(leaf->terminal);
+    leaf->first->lastFocused = leaf->lastFocused;
     leaf->first->notificationPending = std::exchange(leaf->notificationPending, false);
     leaf->second = std::move(second);
     leaf->stacked = stacked;
@@ -130,6 +196,7 @@ std::unique_ptr<Pane> Workspace::removeFocusedPane() {
     auto* leaf = focus();
     if (!leaf) return {};
     auto& tab = tabs_[active_];
+    tab.maximized = false;
     std::unique_ptr<Pane> removed;
     auto remove = [&](auto&& visit, std::unique_ptr<Pane>& node) -> bool {
         if (node->terminal) return false;

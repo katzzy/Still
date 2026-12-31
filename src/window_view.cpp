@@ -51,10 +51,57 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
-                           activated_ && GetFocus() == window_, blink_, textBlink_,
+                           !copying_ && headerFocus_ == HeaderFocus::None && activated_ && GetFocus() == window_, blink_, textBlink_,
                            palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
-        if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.tabs()[workspace_.active()].root.get() != &pane) {
+        if (&pane == focus() && leader_) {
+            auto badge = bounds(content);
+            badge.right = std::min(badge.right, badge.left + scale(192));
+            badge.bottom = std::max(badge.top, badge.bottom - scale(12));
+            badge.top = std::max(badge.top, badge.bottom - scale(26));
+            graphics_.round(badge, static_cast<float>(scale(4)), palette_.selected);
+            graphics_.label(L"Leader   ·   ? for shortcuts", badge, palette_.selectedInk, true);
+        }
+        if (&pane == focus() && !hints_.empty()) {
+            for (size_t i = 0; i < hints_.size(); ++i) {
+                auto cell = hints_[i].cell;
+                auto x = content.left + padding() + cell.x * graphics_.cellWidth();
+                if (cell.x >= 2 && static_cast<size_t>(cell.y) < frame.rows.size()) {
+                    const auto& row = frame.rows[cell.y];
+                    const auto blank = [&](int i) {
+                        return static_cast<size_t>(i) < row.size() && (row[i].text.empty() || row[i].text == L" ");
+                    };
+                    if (blank(cell.x - 1) && blank(cell.x - 2)) x -= 2 * graphics_.cellWidth();
+                }
+                const auto y = content.top + padding() + cell.y * graphics_.cellHeight();
+                const auto width = scale(18);
+                if (x + width > content.right || y + graphics_.cellHeight() > content.bottom) continue;
+                auto badge = bounds({x, y, x + width, y + graphics_.cellHeight()});
+                graphics_.round(badge, static_cast<float>(scale(3)), palette_.highContrast ? palette_.selected : palette_.focus);
+                graphics_.label(hintKeys.substr(i, 1), badge, palette_.highContrast ? palette_.selectedInk : palette_.window, true);
+            }
+        }
+        if (copying_ && &pane == focus() && GetFocus() == window_) {
+            const auto x = content.left + padding() + copyCell_.x * graphics_.cellWidth();
+            const auto y = content.top + padding() + copyCell_.y * graphics_.cellHeight();
+            const auto ink = palette_.highContrast ? palette_.ink : palette_.focus;
+            if (x < content.right && y < content.bottom)
+                graphics_.roundOutline(bounds({x, y, x + graphics_.cellWidth(), y + graphics_.cellHeight()}), 0.f, ink);
+            const auto text = copyShape_ == CopyShape::Rectangle ? L"RECTANGLE" : copyShape_ == CopyShape::Line ?
+                L"LINE" : copyShape_ == CopyShape::Character ? L"SELECT" : L"COPY";
+            auto badge = bounds(content);
+            badge.left = std::max(badge.left, badge.right - scale(94));
+            badge.bottom = std::min(badge.bottom, badge.top + scale(24));
+            if (y < badge.bottom) {
+                badge.bottom = static_cast<float>(content.bottom - scale(10));
+                badge.top = badge.bottom - scale(24);
+            }
+            graphics_.round(badge, static_cast<float>(scale(4)), palette_.selected);
+            graphics_.label(text, badge, palette_.selectedInk, true);
+        }
+        if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.visibleRoot() != &pane) {
+            if (animateProgress_ && GetTickCount64() - pane.lastFocused < 320)
+                graphics_.roundOutline(bounds(pane.area), 0.f, palette_.activePane);
             const auto marker = paneIndicator(pane.area, content, dpi_, padding());
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
         }
@@ -256,6 +303,16 @@ void Window::paintHeader(int width) {
                             static_cast<float>(scale(3)), palette_.highContrast ? tabText : palette.ink);
             rect.left += scale(10);
         }
+        if (selected && headerFocus_ == HeaderFocus::Tabs)
+            graphics_.roundOutline(bounds(geometry.hit), corner, palette.highContrast ? tabText : palette.focus);
+        if (tabHints_ && i < 9 && shortcutFor(config_.shortcutStyle, bindings_, '1' + i, GHOSTTY_MODS_ALT) ==
+            static_cast<ShortcutAction>(static_cast<size_t>(ShortcutAction::Tab1) + i)) {
+            auto number = rect;
+            number.right = number.left + scale(18);
+            graphics_.round(number, static_cast<float>(scale(4)), palette.selected);
+            graphics_.label(std::to_wstring(i + 1), number, palette.selectedInk, true);
+            rect.left = number.right + scale(4);
+        }
         graphics_.label(title, rect, tabText);
         // An encoding session can temporarily supply its previous label.
         if (tab.labelDirty()) headerDirty_ = true;
@@ -287,6 +344,9 @@ void Window::paintHeader(int width) {
     }
     const auto controls = bounds({chrome_.plus.left, chrome_.plus.top, chrome_.shellMenu.right, chrome_.shellMenu.bottom});
     graphics_.roundOutline(controls, corner, chromeEdge);
+    if (headerFocus_ == HeaderFocus::NewTab || headerFocus_ == HeaderFocus::Profiles)
+        graphics_.roundOutline(bounds(headerFocus_ == HeaderFocus::NewTab ? chrome_.plus : chrome_.shellMenu),
+                               corner, palette.highContrast ? palette.ink : palette.focus);
     const float divider = static_cast<float>(chrome_.shellMenu.left) + 0.5f;
     graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
     float px = (chrome_.plus.left + chrome_.plus.right) / 2.f, py = (chrome_.plus.top + chrome_.plus.bottom) / 2.f;
@@ -349,7 +409,7 @@ void Window::paint(HDC dc) {
         graphicsReady_ = graphics_.initialize(window_, config_) && graphics_.setFont(points_, dpi_);
         if (graphicsReady_) layout();
     }
-    Pane* backgroundPane = workspace_.tabs().empty() ? nullptr : workspace_.tabs()[workspace_.active()].root.get();
+    Pane* backgroundPane = workspace_.tabs().empty() ? nullptr : workspace_.visibleRoot();
     while (backgroundPane && !backgroundPane->terminal) backgroundPane = backgroundPane->first.get();
     const bool benchmarking = benchmarkEnabled();
     const bool trace = benchmarking && benchmarkStagesEnabled();
@@ -378,7 +438,7 @@ void Window::paint(HDC dc) {
     }
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
     if (!workspace_.tabs().empty())
-        paintPane(*workspace_.tabs()[workspace_.active()].root, backgroundPane, backgroundFrame);
+        paintPane(*workspace_.visibleRoot(), backgroundPane, backgroundFrame);
     if (reaper_.delayed()) {
         const auto banner = bounds(sizeRect(0, client.bottom - scale(ChromeMetrics::compactHeight), client.right, scale(ChromeMetrics::compactHeight)));
         graphics_.fill(banner, palette_.panel);
@@ -417,7 +477,7 @@ void Window::redraw(Refresh refresh) {
 #endif
     if (refresh == Refresh::All) headerDirty_ = true;
     if (refresh == Refresh::All && !workspace_.tabs().empty())
-        visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) { pane.needsSnapshot = true; });
+        visitLeaves(*workspace_.visibleRoot(), [](Pane& pane) { pane.needsSnapshot = true; });
     InvalidateRect(window_, nullptr, FALSE);
     if (refresh != Refresh::Visual) queueAccessibility();
 }
@@ -461,7 +521,7 @@ void Window::readAccessibility(AccessibilitySnapshot& snapshot) {
     }
     if (workspace_.tabs().empty()) return;
     size_t number = 0;
-    visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
+    visitLeaves(*workspace_.visibleRoot(), [&](Pane& pane) {
         auto& item = snapshot.items.emplace_back();
         item.kind = AccessibleItem::Pane;
         item.id = pane.terminal->id();

@@ -85,6 +85,17 @@ void centerReviewDialog(HWND dialog) {
     SetWindowPos(dialog, nullptr, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
+LRESULT CALLBACK pasteEditorProcedure(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
+                                      UINT_PTR id, DWORD_PTR) {
+    if (message == WM_KEYDOWN && wparam == VK_RETURN && GetKeyState(VK_CONTROL) < 0 &&
+        GetKeyState(VK_MENU) >= 0 && GetKeyState(VK_SHIFT) >= 0) {
+        SendMessageW(GetParent(edit), WM_COMMAND, IDC_REVIEW_ACCEPT, 0);
+        return 0;
+    }
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(edit, pasteEditorProcedure, id);
+    return DefSubclassProc(edit, message, wparam, lparam);
+}
+
 LRESULT CALLBACK closeReviewButtonProcedure(HWND button, UINT message, WPARAM wparam, LPARAM lparam,
                                           UINT_PTR id, DWORD_PTR) {
     if (message == WM_GETDLGCODE && lparam) {
@@ -158,6 +169,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
             return FALSE;
         }
         if (review.action != ReviewAction::Paste) SendMessageW(edit, EM_SETREADONLY, TRUE, 0);
+        else SetWindowSubclass(edit, pasteEditorProcedure, 1, 0);
         styleChromeEdit(edit, review.palette);
         styleChromeScroll(edit, review.palette);
         SendMessageW(edit, EM_SETLIMITTEXT, std::max(ClipboardTextLimit, review.text.size()), 0);

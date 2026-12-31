@@ -24,7 +24,8 @@ inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTime
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
 inline constexpr UINT_PTR FileTimer = 11;
-inline constexpr UINT_PTR DesktopNotificationTimer = 12;
+inline constexpr UINT_PTR DesktopNotificationTimer = 12, TabHintTimer = 13, LeaderTimer = 14;
+inline constexpr UINT_PTR PaneFocusTimer = 15;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -120,6 +121,11 @@ private:
     void split(bool stacked);
     void closePane();
     void retire(std::unique_ptr<Pane> pane);
+    bool execute(ShortcutAction command, HWND source = nullptr);
+    void openPicker(ShortcutAction mode);
+    void collectSessions(PopupMenu& menu, bool local);
+    void activateSession(UINT_PTR id);
+    std::vector<ShortcutAction> recentCommands_;
     void cyclePane(int direction);
     void focusPane(Pane* pane);
     void layout();
@@ -163,6 +169,12 @@ private:
     void closeWindowSessions(bool waitForSave = true);
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    enum class HeaderFocus { None, Tabs, NewTab, Profiles };
+    HeaderFocus headerFocus_ = HeaderFocus::None;
+    bool tabHints_ = false, leader_ = false;
+    void cycleFocus(bool reverse);
+    void headerKey(WPARAM key, GhosttyMods mods);
+    void leaderKey(WPARAM key, GhosttyMods mods);
     bool headerDirty_ = true, headerUpdate_ = false;
     void compositeHeader(int width);
     void paintHeader(int width);
@@ -188,6 +200,14 @@ private:
     void sendKey(size_t slot, GhosttyKey key, GhosttyMods mods, GhosttyKeyAction action,
                  uint32_t codepoint, std::string_view text, unsigned repeat, GhosttyKeyEventWin32 win32);
     void releaseKeys();
+    static constexpr std::wstring_view hintKeys = L"ASDFGHJKLQWERTYUIOPZXCVBNM";
+    std::vector<Terminal::Hint> hints_;
+    void hintKey(WPARAM key, GhosttyMods mods);
+    bool copying_ = false;
+    POINT copyCell_{};
+    CopyShape copyShape_ = CopyShape::None;
+    void leaveCopyMode();
+    void copyKey(WPARAM key, GhosttyMods mods);
     void copy(bool commandOutput = false);
     void saveTerminalOutput(OutputRange range);
     void saveTerminalSnapshot();

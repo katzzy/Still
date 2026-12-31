@@ -6,6 +6,8 @@
 #include <string>
 
 // These handles are bound to the live VT. Detach pins before replacing it.
+enum class CopyShape { None, Character, Line, Rectangle };
+
 class TerminalSelection {
 public:
     bool initialize();
@@ -14,6 +16,8 @@ public:
     void select(GhosttyTerminal vt, TerminalSize size, int x, int y, bool begin, bool word,
                 int scrollDirection, bool line, bool rectangle);
     void selectAll(GhosttyTerminal vt);
+    bool keyboard(GhosttyTerminal vt, TerminalSize size, POINT cell, CopyShape shape, bool start);
+    bool lastOutput(GhosttyTerminal vt, bool select);
     bool track(GhosttyTerminal vt, TerminalSize size, POINT cell);
     bool command(GhosttyTerminal vt, GhosttySelection& selection);
     void end(GhosttyTerminal vt);
@@ -23,7 +27,7 @@ public:
 
 private:
     GhosttySelectionGesture selectionGesture_{};
-    GhosttyTrackedGridRef commandCell_{};
+    GhosttyTrackedGridRef commandCell_{}, keyboardAnchor_{};
     GhosttySelectionGestureEvent selectionPress_{}, selectionDrag_{}, selectionScroll_{};
     bool searchSelection_ = false;
 };

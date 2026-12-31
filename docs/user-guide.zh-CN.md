@@ -91,7 +91,7 @@ F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadL
 
 ### 检查粘贴内容
 
-粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
+粘贴多行文本时，Still 会打开编辑框。按 **Enter** 添加换行，按 **Ctrl+Enter** 或点击 **Paste into terminal** 发送，按 **Esc** 取消。单行文本会直接发给会话。
 
 ![多行粘贴审阅对话框显示两行可编辑的 PowerShell 命令，以及取消和粘贴到终端按钮](paste-review.jpg)
 
@@ -286,11 +286,28 @@ EDITOR=notepad.exe
 | 关闭当前分屏或标签页 `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
 | 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
 | 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
-| 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 鼠标滚轮 |
-| 跳到历史开头或实时输出 `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | 拖动滚动条 |
+| 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 复制模式或滚轮 |
+| 跳到历史开头或实时输出 `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | 复制模式或滚动条 |
 | 上一处或下一处提示符 `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
 | 打开设置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
 | 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| 命令面板 `command-palette` | Alt+P | Ctrl+Shift+P | Ctrl+Shift+P |
+| 切换会话 `session-switcher` | Alt+S | Ctrl+Shift+S | Ctrl+Shift+S |
+| 重命名标签页 `rename-tab` | Alt+R | Ctrl+Shift+R | Ctrl+Shift+R |
+| 直达标签页 `tab-1` … `tab-9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
+| 上次访问的标签页 `last-tab` | Alt+Q | Ctrl+Shift+Q | — |
+| 移动标签页 `move-tab-left` / `move-tab-right` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
+| 向左、下、上、右切换分屏 `focus-left` / `focus-down` / `focus-up` / `focus-right` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
+| 移动分隔线 `resize-left` / `resize-down` / `resize-up` / `resize-right` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
+| 最大化或恢复分屏 `maximize-pane` | Alt+Enter | Ctrl+Shift+Enter | — |
+| 均分布局 `equalize-panes` | Alt+Shift+B | Ctrl+Shift+B | — |
+| 复制模式 `copy-mode` | Alt+M | Ctrl+Shift+M | Ctrl+Shift+M |
+| 快速提示 `quick-hints` | Alt+O | Ctrl+Shift+O | Ctrl+Shift+O |
+| 复制上一条命令的输出 `copy-last-output` | Alt+Shift+C | — | — |
+| 复制上一条命令 `copy-last-command` | Alt+Shift+Y | — | — |
+| 选中上一条命令的输出 `select-last-output` | Alt+U | — | — |
+| 循环切换焦点 `focus-next` / `focus-previous` | F6 / Shift+F6 | F6 / Shift+F6 | — |
+| 上下文菜单 `context-menu` | Shift+F10 | Shift+F10 | — |
 
 在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。显式绑定优先于预设。不同操作的显式绑定须使用不同组合键。
 
@@ -299,6 +316,25 @@ EDITOR=notepad.exe
 search=Ctrl+Shift+F
 paste=none
 ```
+
+### 只用键盘操作
+
+- **找命令。** 按左 **Alt+P** 打开命令面板。输入英文名称中的几个字母，用 ↑/↓ 选择，Enter 执行，Esc 返回。右侧显示当前键位或不可用的原因。表中的 — 表示未预设快捷键，可从面板执行或自行绑定。
+- **切换工作区。** 按左 **Alt+S**，按标题、Shell 或目录搜索标签页和分屏。Still 会向从同一可执行文件启动的其他可见窗口查询会话名称、目录、编号、最近聚焦时间和提醒状态。收到的结果会加入本次列表。按左 **Alt+R** 输入标签名，直接按 Enter 恢复自动标题。按住左 Alt 可临时查看已绑定的标签编号。
+- **管理分屏。** H、J、K、L 分别对应左、下、上、右。按表中组合键聚焦相邻分屏，或连续移动最近的同方向分隔线。再次按最大化快捷键恢复原布局。均分按各子树的分屏数量分配空间。
+- **导航控件。** 用 F6 或 Shift+F6 在终端、标签栏和已打开的搜索栏间循环。标签栏中用 ←/→ 切换标签页，Home/End 直达首尾，Tab 和 Shift+Tab 切换到新建和启动菜单按钮，Enter 激活，Esc 返回终端。菜单键打开上下文菜单。在搜索框按 Ctrl+Enter 可复制当前选区并关闭搜索。
+- **复制命令。** Shell 提供命令标记时，左 Alt+Shift+C 复制上一条命令的输出，左 Alt+Shift+Y 复制命令本身，左 Alt+U 选中输出。没有可识别的标记时可用复制模式。
+- **快速提示。** 左 Alt+O 标记可见区域中的前 26 个目标。按提示字母查看并确认打开网页、OSC 8 链接或本地路径。文件沿用 Still 的编辑器或图片查看器，目录在资源管理器打开。IPv4 地址和类似 Git 短哈希的字符串直接复制。Shift+字母复制任意目标，Esc 取消。
+
+### 复制模式
+
+按左 **Alt+M** 进入。终端程序继续运行。方向键或 H/J/K/L 移动光标，W/B 按空白分隔的词移动，0 和 $ 到行首和行末，PageUp/PageDown 翻页，G 和 Shift+G 到历史顶部和底部。
+
+按 V 开始字符选择，Shift+V 选整行，Ctrl+V 选矩形，也可以按住 Shift 用方向键扩选。按 / 打开搜索，输入关键词后按 Enter 返回浏览，用 N 或 Shift+N 查找下一个或上一个匹配。Y 或 Enter 复制并退出。Esc 先取消选区，再退出模式。
+
+### 可选前缀键
+
+默认关闭。在 `[shortcuts]` 下设置 `leader=F12` 或其他空闲组合键。按下前缀后，在 2.5 秒内按 D 或 Shift+D 分屏，H/J/K/L 切换分屏，Z 最大化或恢复，[ 进入复制模式，P 打开命令面板，? 查看帮助。Esc 取消，重复前缀键将该键交给终端应用。
 
 ## 更新
 

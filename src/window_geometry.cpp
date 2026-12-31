@@ -81,7 +81,7 @@ Pane* paneAt(Pane& pane, POINT point) {
 void Window::applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request) {
     if (IsZoomed(window_) || IsIconic(window_) || sizingWindow_ || !graphicsReady_ ||
         workspace_.tabs().empty() || !workspace_.tabs()[workspace_.active()].root->terminal) return;
-    const auto& pane = *workspace_.tabs()[workspace_.active()].root;
+    const auto& pane = *workspace_.visibleRoot();
     RECT window{};
     MONITORINFO monitor{sizeof(monitor)};
     if (!GetWindowRect(window_, &window) ||
@@ -178,11 +178,14 @@ void Window::layout() {
     }
     layoutChrome(client.right);
     for (size_t i = 0; i < workspace_.tabs().size(); ++i) {
-        visitLeaves(*workspace_.tabs()[i].root, [&](Pane& pane) { pane.terminal->setVisible(i == workspace_.active()); });
+        const auto& tab = workspace_.tabs()[i];
+        visitLeaves(*tab.root, [&](Pane& pane) {
+            pane.terminal->setVisible(i == workspace_.active() && (!tab.maximized || &pane == focus()));
+        });
     }
     int top = header();
     if (searching()) top = searchBar_.layout(client, top, dpi_);
-    if (!workspace_.tabs().empty()) layoutPane(*workspace_.tabs()[workspace_.active()].root, sizeRect(0, top, client.right, client.bottom - top));
+    if (!workspace_.tabs().empty()) layoutPane(*workspace_.visibleRoot(), sizeRect(0, top, client.right, client.bottom - top));
 }
 
 int SearchBar::layout(RECT client, int top, UINT dpi) {

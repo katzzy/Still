@@ -15,6 +15,7 @@ struct Pane {
     RECT area{}, divider{};
     bool stacked = false;
     double ratio = 0.5;
+    ULONGLONG lastFocused = 0;
     bool notificationPending = false;
     struct Grid {
         int columns, rows, cellWidth, cellHeight;
@@ -36,6 +37,9 @@ struct Tab {
     Pane* focus = nullptr;
     UINT_PTR id = 0;
     TerminalProgress progress;
+    std::wstring customTitle;
+    bool maximized = false;
+    Pane* visibleRoot() const { return maximized ? focus : root.get(); }
 
 private:
     mutable std::wstring label_;
@@ -69,6 +73,13 @@ public:
     Pane* focus() const { return tabs_.empty() ? nullptr : tabs_[active_].focus; }
     void add(std::unique_ptr<Pane> root);
     void select(size_t index);
+    Pane* visibleRoot() const { return tabs_[active_].visibleRoot(); }
+    size_t lastTab() const;
+    Pane* neighbor(int dx, int dy) const;
+    void resizeDivider(bool stacked, int delta);
+    void equalize();
+    void maximize();
+    void rename(std::wstring title) { tabs_[active_].customTitle = std::move(title); }
     void moveTab(size_t from, size_t to);
     std::unique_ptr<Pane> removeTab(size_t index);
     void split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked);
@@ -79,6 +90,7 @@ public:
 
 private:
     std::vector<Tab> tabs_;
+    UINT_PTR previous_ = 0;
     size_t active_ = 0;
 };
 
