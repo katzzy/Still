@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -13,6 +14,13 @@
 
 using still::rgb;
 using still::view;
+
+// Image timestamps need sub-tick precision. Retry, warning and synchronized
+// output deadlines still use the same GetTickCount64 clock as their producers.
+static uint64_t animationTimeMs() {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
 
 bool TerminalFrameBuilder::initialize() {
     return
@@ -409,7 +417,7 @@ TerminalFrameBuilder::ImageSource TerminalFrameBuilder::advance(GhosttyTerminal 
         ghostty_terminal_get(vt, GHOSTTY_TERMINAL_DATA_KITTY_GRAPHICS, &graphics) == GHOSTTY_SUCCESS) {
         uint64_t next = 0;
         imageDeadline_ = ghostty_kitty_graphics_animation_tick(graphics, now, &next) == GHOSTTY_SUCCESS
-            ? std::max<uint64_t>(next, now + 8) : 0;
+            ? std::max<uint64_t>(next, now + 1) : 0;
         ghostty_kitty_graphics_get(graphics, GHOSTTY_KITTY_GRAPHICS_DATA_GENERATION, &storageGeneration);
     }
     {
@@ -447,7 +455,7 @@ const Frame& Terminal::frame(std::optional<POINT> hoverCell) {
         const auto cursorText = terminalColors_.cursorText;
         TerminalFrameBuilder::ImageSource source;
         if (update) {
-            source = frames_.advance(core_.vt(), core_.graphics(), now);
+            source = frames_.advance(core_.vt(), core_.graphics(), animationTimeMs());
             const auto result = frames_.update(core_.vt(), themeRedraw_);
             if (result != GHOSTTY_SUCCESS) return retry(result);
         }
@@ -494,7 +502,11 @@ UINT TerminalFrameBuilder::delay(ULONGLONG warning) const {
     const auto retry = frameRetry_.load();
     auto hold = holdDeadline_.load();
     if (hold && hold <= now && retry > now) hold = retry;
-    auto animation = hold ? 0 : imageDeadline_;
+    ULONGLONG animation = 0;
+    if (!hold && imageDeadline_) {
+        const auto tick = animationTimeMs();
+        animation = now + (imageDeadline_ > tick ? imageDeadline_ - tick : 0);
+    }
     if (animation && animation <= now && retry > now) animation = retry;
     for (auto deadline : {hold, retry, animation, warning > now ? warning : 0}) {
         if (!deadline) continue;

@@ -2247,6 +2247,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                            "An intervening paint consumes the pending batch and restores notifications");
         };
         if (!testOutputWake()) return false;
+        animationWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
+        const bool wasActive = std::exchange(window.activated_, true);
+        window.scheduleFrameDeadline(std::chrono::milliseconds(4));
+        ValidateRect(hwnd, nullptr);
+        if (!require(animationOwner == hwnd && WaitForSingleObject(animationWake.get(), 1000) == WAIT_OBJECT_0,
+                     "Animation deadlines have their own precise wake")) return false;
+        dispatchAnimationWake();
+        if (!require(!animationOwner && GetUpdateRect(hwnd, nullptr, FALSE),
+                     "An animation wake requests a fresh frame")) return false;
+        window.scheduleFrameDeadline(std::chrono::seconds(1));
+        window.scheduleFrameDeadline({});
+        if (!require(!animationOwner, "Stopping animation releases its wake")) return false;
+        window.activated_ = wasActive;
+        animationWake.close();
         frameWake.close();
         ValidateRect(hwnd, nullptr);
         window.blink_ = true;
@@ -2605,7 +2619,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintScrollbar(*window.focus(), colors);
                     window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
-                                                               : TerminalProgress{}, 0);
+                                                               : TerminalProgress{});
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };

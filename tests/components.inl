@@ -128,6 +128,22 @@ void testFrameScheduler() {
             "Interactive batches can echo again after one 144 Hz frame");
     timing.setRefreshRate(1);
     require(timing.interval() == std::chrono::nanoseconds(16'666'666), "Unknown monitor rates fall back to 60 Hz");
+    timing.setRefreshRate(144);
+    const auto period = timing.interval();
+    timing.beginPaint(start);
+    timing.animate();
+    require(timing.remaining(start + std::chrono::milliseconds(2)) == period - std::chrono::milliseconds(2),
+            "Animation pacing accounts for rendering time");
+    timing.beginPaint(start + period + std::chrono::milliseconds(1));
+    timing.animate();
+    require(timing.remaining(start + period + std::chrono::milliseconds(2)) == period - std::chrono::milliseconds(2),
+            "A late wake does not accumulate drift");
+    timing.beginPaint(start + period * 10);
+    timing.animate();
+    require(timing.remaining(start + period * 10) == period, "Missed animations do not queue catch-up frames");
+    timing.beginPaint(start + period * 11);
+    require(timing.remaining(start + period * 11) == FrameScheduler::Clock::duration::zero(),
+            "A stationary header stops scheduling animation");
     timing.request(33);
     timing.request(12);
     timing.request(16);

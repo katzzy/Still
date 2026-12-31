@@ -165,7 +165,7 @@ void Window::paintScrollbar(const Pane& pane, const Frame& frame) {
     graphics_.round(bounds(thumb), static_cast<float>(inset), ink);
 }
 
-void Window::paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now) {
+void Window::paintTabProgress(RECT tab, TerminalProgress progress) {
     if (progress.state == TerminalProgress::None) return;
     auto bar = bounds(tab);
     if (palette_.highContrast) {
@@ -188,9 +188,9 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now
     if (progress.state == TerminalProgress::Indeterminate) {
         float position = .5f;
         if (animateProgress_) {
-            const float phase = static_cast<float>(now % 1600) / 800.f;
+            const float phase = static_cast<float>(FrameScheduler::nowMs() % 1600) / 800.f;
             position = 1.f - std::abs(phase - 1.f);
-            scheduler_.request(33u);
+            scheduler_.animate();
         }
         bar.left += width * .7f * position;
         bar.right = bar.left + width * .3f;
@@ -202,20 +202,11 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now
     graphics_.fill(bar, color);
 }
 
-void Window::scheduleFrameDeadline(UINT delay) {
-    KillTimer(window_, FrameDeadlineTimer);
-    scheduler_.setFallback(0);
-    if (delay && !SetTimer(window_, FrameDeadlineTimer, delay, nullptr)) {
-        scheduler_.setFallback(GetTickCount64() + delay);
-        timerFallback = true;
-    }
-}
-
 void Window::graphicsFailure() {
     graphics_.resetDevice();
     const auto delay = recovery_.failed(GetTickCount64());
     if (recovery_.preferSoftware()) graphics_.preferSoftware();
-    scheduleFrameDeadline(delay);
+    scheduleFrameDeadline(std::chrono::milliseconds(delay));
 }
 
 void Window::compositeHeader(int width) {
@@ -323,7 +314,7 @@ void Window::paintHeader(int width) {
         graphics_.label(title, rect, tabText);
         // An encoding session can temporarily supply its previous label.
         if (tab.labelDirty()) headerDirty_ = true;
-        paintTabProgress(geometry.hit, tab.progress, now);
+        paintTabProgress(geometry.hit, tab.progress);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             const bool closeHovered = PtInRect(&geometry.close, input_.hover()) != FALSE;
             auto ink = palette_.highContrast ? tabText : muted;
@@ -469,7 +460,7 @@ void Window::paint(HDC dc) {
     }
     recovery_.presented();
     if (const auto retry = graphics_.imageRetryDelay()) scheduler_.request(retry);
-    scheduleFrameDeadline(scheduler_.delay());
+    scheduleFrameDeadline(scheduler_.remaining(FrameScheduler::Clock::now()));
     if (benchmarking) recordBenchmarkFrame(backgroundPane, backgroundFrame, timing);
 }
 

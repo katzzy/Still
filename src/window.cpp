@@ -179,12 +179,30 @@ static HWND frameOwner = nullptr;
 
 static constexpr UINT FrameProbe = WM_APP + 12;
 
-static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = FrameScheduler::QuietTime) {
-    if (!frameWake) return;
+static Win32Handle animationWake;
+static HWND animationOwner = nullptr;
+
+static bool armWake(HANDLE timer, FrameScheduler::Clock::duration delay) {
+    if (!timer) return false;
     using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
     LARGE_INTEGER due{};
     due.QuadPart = -std::chrono::ceil<TimerTicks>(delay).count();
-    if (SetWaitableTimer(frameWake.get(), &due, 0, nullptr, nullptr, FALSE)) frameOwner = window;
+    return SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != FALSE;
+}
+
+static void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay = FrameScheduler::QuietTime) {
+    if (armWake(frameWake.get(), delay)) frameOwner = window;
+}
+
+static void cancelAnimationWake(HWND window) {
+    if (animationOwner != window) return;
+    animationOwner = nullptr;
+    CancelWaitableTimer(animationWake.get());
+}
+
+static void dispatchAnimationWake() {
+    if (auto owner = std::exchange(animationOwner, nullptr))
+        SendMessageW(owner, WM_TIMER, FrameDeadlineTimer, 0);
 }
 
 static void cancelFrameWake(HWND window) {
@@ -1686,6 +1704,20 @@ void Window::zoomFont(int delta) {
     redraw();
 }
 
+void Window::scheduleFrameDeadline(FrameScheduler::Clock::duration delay) {
+    KillTimer(window_, FrameDeadlineTimer);
+    scheduler_.setFallback(0);
+    cancelAnimationWake(window_);
+    if (delay <= FrameScheduler::Clock::duration::zero()) return;
+    // The modal-loop fallback stays armed independently of the foreground wake.
+    if (activated_ && armWake(animationWake.get(), delay)) animationOwner = window_;
+    const auto ms = static_cast<UINT>(std::chrono::ceil<std::chrono::milliseconds>(delay).count());
+    if (!SetTimer(window_, FrameDeadlineTimer, ms, nullptr)) {
+        scheduler_.setFallback(GetTickCount64() + ms);
+        timerFallback = true;
+    }
+}
+
 void Window::finishOutputFrame() {
     if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
     KillTimer(window_, FrameTimer);
@@ -2070,6 +2102,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             queueAccessibility();
             KillTimer(window_, FrameTimer);
             cancelFrameWake(window_);
+            scheduleFrameDeadline({});
             scheduler_.reset();
             for (auto& tab : workspace_.tabs()) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
@@ -2226,7 +2259,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == ClipboardTimer) {
             completePaste();
         } else if (wparam == FrameDeadlineTimer) {
-            KillTimer(window_, wparam);
+            scheduleFrameDeadline({});
             if (!IsIconic(window_)) redraw(Refresh::ChangedPanes);
         } else if (wparam == FrameTimer) {
             if (!scheduler_.pending()) return 0;
@@ -2338,6 +2371,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_DESTROY:
         cancelFrameWake(window_);
+        cancelAnimationWake(window_);
         clearDesktopNotification(window_);
         if (destroyed_) --closingWindows;
         if (counted_ && --windows == 0) {
@@ -2525,10 +2559,13 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
     const auto sessionUpdates = Terminal::updateFallbackEvent();
     frameWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                            TIMER_MODIFY_STATE | SYNCHRONIZE));
-    HANDLE events[2]{};
+    animationWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                               TIMER_MODIFY_STATE | SYNCHRONIZE));
+    HANDLE events[3]{};
     DWORD handles = 0;
     if (sessionUpdates) events[handles++] = sessionUpdates;
     if (frameWake) events[handles++] = frameWake.get();
+    if (animationWake) events[handles++] = animationWake.get();
     constexpr unsigned messagesBetweenEventChecks = 32;
     MSG message{};
     int exitCode = 0;
@@ -2561,7 +2598,10 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
                 break;
             }
             if (sessionUpdates && result == WAIT_OBJECT_0) Window::dispatchPendingSessionUpdates();
-            else if (result < WAIT_OBJECT_0 + handles) dispatchFrameWake();
+            else if (result < WAIT_OBJECT_0 + handles) {
+                if (events[result - WAIT_OBJECT_0] == animationWake.get()) dispatchAnimationWake();
+                else dispatchFrameWake();
+            }
             continue;
         }
         ++dispatched;

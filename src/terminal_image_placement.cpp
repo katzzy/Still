@@ -326,7 +326,12 @@ uint64_t TerminalGraphics::advance(GhosttyTerminal terminal, uint64_t now) {
             }
             placement.pixels = placement.frames[placement.current].pixels;
         }
-        if (placement.deadline <= now) placement.deadline = now + placement.frames[placement.current].delay;
+        if (placement.deadline <= now) {
+            const auto delay = placement.frames[placement.current].delay;
+            // Preserve the media timeline across small scheduling delays.
+            placement.deadline += delay;
+            if (placement.deadline <= now) placement.deadline = now + delay;
+        }
         if (!deadline || placement.deadline < deadline) deadline = placement.deadline;
     }
     return deadline;

@@ -157,7 +157,7 @@ private:
     void updateAfterKeyboardInput(const Terminal& terminal, PasteResult result);
     void paint(HDC dc);
     void graphicsFailure();
-    void scheduleFrameDeadline(UINT delay);
+    void scheduleFrameDeadline(FrameScheduler::Clock::duration delay);
     struct BenchmarkPaint {
         LONGLONG snapshotStart = 0;
         LONGLONG drawStart = 0;
@@ -180,7 +180,7 @@ private:
     void compositeHeader(int width);
     void paintHeader(int width);
     void paintScrollbar(const Pane& pane, const Frame& frame);
-    void paintTabProgress(RECT tab, TerminalProgress progress, ULONGLONG now);
+    void paintTabProgress(RECT tab, TerminalProgress progress);
     RECT recoveryButtonRect(const Pane& pane) const;
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
