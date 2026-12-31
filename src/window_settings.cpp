@@ -164,7 +164,7 @@ public:
             COMBOBOXINFO info{sizeof(info)};
             RECT fieldRect{}, listRect{};
             if (picker && SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0) && GetComboBoxInfo(picker, &info) &&
-                GetWindowRect(fields.front(), &fieldRect) && GetWindowRect(info.hwndList, &listRect))
+                info.hwndList && GetWindowRect(fields.front(), &fieldRect) && GetWindowRect(info.hwndList, &listRect))
                 SetWindowPos(info.hwndList, nullptr, fieldRect.left, listRect.top, 0, 0,
                              SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
             return TRUE;
