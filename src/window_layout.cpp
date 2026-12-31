@@ -23,22 +23,24 @@ HeaderLayout layoutHeader(int width, UINT dpi, size_t count, size_t active, size
         result.caption[i] = sizeRect(width - reserve + i * captionWidth, 0, captionWidth, scale(ChromeMetrics::captionHeight));
     const bool multiple = count > 1;
     const int end = std::max(scale(54), width - reserve - scale(multiple ? 72 : 24));
-    int tabWidth = scale(140), x = scale(ChromeMetrics::tabInset);
+    int tabWidth = std::clamp(labelWidth + scale(68), scale(120), scale(200)), x = scale(ChromeMetrics::tabInset);
     const int button = scale(52);
-    const bool overflow = multiple && static_cast<int>(count) * tabWidth > end - x - button;
+    const bool overflow = multiple && static_cast<int>(count) * scale(108) > end - x - button;
     size_t capacity = count;
     if (overflow) {
         result.previous = sizeRect(x, scale(4), scale(20), scale(ChromeMetrics::tabHeight));
         x += scale(24);
         result.next = sizeRect(end - button - scale(22), scale(4), scale(20), scale(ChromeMetrics::tabHeight));
         const int available = end - button - scale(22) - x;
-        capacity = std::min(count, static_cast<size_t>(std::max(1, available / scale(70))));
+        capacity = std::min(count, static_cast<size_t>(std::max(1, available / scale(108))));
         if (active < offset) offset = active;
         if (active >= offset + capacity) offset = active - capacity + 1;
         result.offset = std::min(offset, count - capacity);
         tabWidth = std::clamp(available / static_cast<int>(capacity), scale(45), tabWidth);
+    } else if (multiple) {
+        tabWidth = std::min(tabWidth, (end - x - button) / static_cast<int>(count));
     } else if (count == 1) {
-        const int preferred = std::clamp(labelWidth + scale(40), scale(104), scale(200));
+        const int preferred = std::clamp(labelWidth + scale(40), scale(104), scale(240));
         tabWidth = std::clamp(end - x - button, scale(45), preferred);
     }
     for (size_t i = result.offset; i < result.offset + capacity; ++i) {

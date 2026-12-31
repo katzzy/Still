@@ -3,13 +3,13 @@
 #include "config.h"
 
 namespace still::settings_schema {
-enum class Page { Appearance, Startup, Profiles, Shortcuts, Terminal, File };
-inline constexpr const wchar_t* pages[] = {L"Appearance", L"Startup", L"Profiles", L"Shortcuts", L"Terminal", L"Config file"};
+enum class Page { General, Appearance, Profiles, Terminal, Interaction, Shortcuts, Updates, File };
+inline constexpr const wchar_t* pages[] = {L"General", L"Appearance", L"Profiles", L"Terminal",
+                                         L"Interaction", L"Shortcuts", L"Updates", L"Config file"};
+inline constexpr const wchar_t* titles[] = {L"auto", L"directory", L"profile", L"application", nullptr};
 inline constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
 inline constexpr const wchar_t* updateChannels[] = {updateChannelKey(UpdateChannel::Automatic),
     updateChannelKey(UpdateChannel::Stable), updateChannelKey(UpdateChannel::Prerelease), nullptr};
-inline const wchar_t* const shells[] = {shellKey(Shell::PowerShell), shellKey(Shell::PowerShell7),
-                                 shellKey(Shell::Cmd), shellKey(Shell::Bash), nullptr};
 inline constexpr const wchar_t* clipboardPolicies[] = {L"ask", L"allow", L"deny", nullptr};
 inline constexpr const wchar_t* confirmCloseModes[] = {L"true", L"false", L"always", nullptr};
 inline constexpr const wchar_t* profileClipboardPolicies[] = {L"", L"ask", L"allow", L"deny", nullptr};
@@ -31,21 +31,26 @@ inline constexpr Field appearance[] = {
     {L"font-ligatures", L"&Ligatures", L"on", toggle}, {L"padding", L"&Padding (DIP)", L"12"},
     {L"theme", L"&Theme", L"still-dark", nullptr, Choices::Themes},
 };
-inline constexpr Field startup[] = {
-    {L"shell", L"Default &shell", L"powershell", shells}, {L"default-profile", L"Default &profile"},
-    {L"directory", L"Starting &folder", L"%USERPROFILE%"}, {L"bash", L"Git &Bash executable"},
-    {L"check-for-updates", L"Check for &updates", L"on", toggle},
+inline constexpr Field general[] = {
+    {L"default-profile", L"Default &profile"}, {L"directory", L"Starting &folder", L"%USERPROFILE%"},
+    {L"tab-title", L"Tab &title", L"auto", titles},
+    {L"confirm-close-surface", L"Confirm &close", L"true", confirmCloseModes},
+};
+inline constexpr Field updates[] = {
+    {L"check-for-updates", L"Automatic &checks", L"on", toggle},
     {L"update-channel", L"Update &channel", updateChannels[0], updateChannels},
 };
 inline constexpr Field terminal[] = {
-    {L"bell", L"&Bell", L"on", toggle},
-    {L"scroll-on-input", L"&Scroll on input", L"on", toggle}, {L"scrollback-mib", L"Scroll&back (MiB)", L"16"},
+    {L"scrollback-mib", L"Scroll&back (MiB)", L"16"},
     {L"shell-integration", L"Shell inte&gration", L"on", toggle},
     {L"shell-integration-cursor", L"Integration &cursor", L"on", toggle},
-    {L"kitty-image-previews", L"&Kitty image previews", L"on", toggle},
+    {L"kitty-image-previews", L"&Image previews", L"on", toggle},
+    {L"bell", L"&Bell", L"on", toggle},
+};
+inline constexpr Field interaction[] = {
+    {L"scroll-on-input", L"&Scroll on input", L"on", toggle},
     {L"clipboard-read", L"Clipboard &read", L"ask", clipboardPolicies},
     {L"clipboard-write", L"Clipboard &write", L"ask", clipboardPolicies},
-    {L"confirm-close-surface", L"Confirm c&lose", L"true", confirmCloseModes},
 };
 inline constexpr Field profileFields[] = {
     {L"", L"&Name"}, {L"executable", L"&Executable"}, {L"arguments", L"&Arguments"}, {L"directory", L"&Folder"},
@@ -63,6 +68,7 @@ inline std::wstring terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"font-ligatures") return toggleValue(config.fontLigatures);
     if (key == L"padding") return std::to_wstring(config.padding);
     if (key == L"theme") return config.preset().key;
+    if (key == L"tab-title") return config.tabTitle;
     if (key == L"shell") return shellKey(config.shell);
     if (key == L"default-profile") return config.defaultProfile;
     if (key == L"directory") return config.directory;

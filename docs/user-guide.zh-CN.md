@@ -62,7 +62,7 @@ Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启�
 
 F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadLine 会话，Still 不另存历史文件。原生菜单不可用时，会切换到终端内的键盘列表。
 
-右击带有命令标记的输出，可选择 **Copy Command** 复制命令，或在 Shell 提示符下选择 **Insert Command** 填入命令。多行输入会先进入粘贴审阅。**Open Current Directory** 在资源管理器打开当前目录。**Recent Directories** 在新标签页打开所选目录，每个窗口只在内存中保留最近 12 个目录。耗时至少两秒的命令结束后，标签页会显示运行秒数。
+右击带有命令标记的输出，可选择 **Copy Command** 复制命令，或在 Shell 提示符下选择 **Insert Command** 填入命令。多行输入会先进入粘贴审阅。**Open Current Directory** 在资源管理器打开当前目录。**Recent Directories** 在新标签页打开所选目录，每个窗口只在内存中保留最近 12 个目录。耗时至少两秒的命令结束后，悬停在标签页上可查看运行秒数。
 
 在已启用集成的 PowerShell 7 中，直接输入 `src` 等子目录名即可进入，同名命令优先。输入 `..` 返回上一级，`...` 返回上两级。路径包含空格时请用 `cd`。安装 zoxide 后，可开启 `pwsh-zoxide` 并新建会话，用 `z 项目名` 跳转到访问过的目录。已有的 `z` 命令优先。
 
@@ -78,7 +78,7 @@ F7 会打开支持鼠标操作的原生搜索菜单。历史来自当前 PSReadL
 
 程序可以发送 `OSC 9;4`，在所属标签页下沿显示进度。Windows 任务栏同步当前标签页的进度。多个分屏同时上报时，按错误、暂停、确定进度、不确定进度的顺序显示，同级优先显示焦点分屏。收到 `OSC 9;4;0` 或终端会话退出时清除进度。
 
-标签页标题也可以显示 Shell 集成报告的命令活动和失败，以及 OSC 7501 程序状态。多个分屏同时报告时优先显示错误和等待输入的请求，同级优先显示焦点分屏。
+自动标题跟随焦点分屏。悬停可查看目录、启动配置和状态。图标显示 Shell 集成报告的命令活动和失败，以及 OSC 7501 程序状态。多个分屏同时报告时优先显示错误和等待输入的请求，同级优先显示焦点分屏。
 
 ## 搜索、复制和粘贴
 
@@ -153,11 +153,11 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 ### 打开并编辑配置
 
-要更改默认 Shell，请在 **Settings** 中选择 Shell，应用后新建标签页。如果启动的是其他命令，检查 `[terminal]` 下的 `default-profile`。指定的启动配置优先于 `shell`。
+要更改默认 Shell，请在 **Settings → General → Default profile** 中选择 Shell 或启动配置，应用后新建标签页。如果启动的是其他命令，检查 `[terminal]` 下的 `default-profile`。指定的启动配置优先于 `shell`。
 
 [在 GitHub 查看外观设置截图](https://github.com/katzzy/Still/blob/main/docs/settings-appearance.png)
 
-默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**Reset field** 会在保存时移除所选字段的覆盖值。
+默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**↺** 会在保存时移除所选字段的覆盖值。
 
 在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。启动时若无法读取配置或配置校验失败，Still 会使用默认设置，并在设置窗口显示原因。重载失败时，当前生效的设置会保留。编辑中文路径或字体名时，使用 UTF-16 LE 或带 BOM 的 UTF-8 编码。
 
@@ -215,6 +215,8 @@ fallback=JetBrains Mono, Courier New
 
 ### 启动配置
 
+从 **+** 旁的菜单选择 **Manage profiles…**。复制内置或自动检测的配置后即可编辑。用 **Set as default** 更改 **+** 的启动项。**Clipboard permissions** 可切换到剪贴板权限设置，**Environment** 返回环境变量。用 **Apply** 或 **OK** 保存。
+
 在 **Profiles** 页可以复制本机可用的内置 Shell。设置 `executable=shell:pwsh` 可复用 PowerShell 7 的路径发现机制，也支持 `shell:cmd`、`shell:powershell` 和 `shell:bash`。保留默认启动参数时使用原有 Shell 集成。自定义启动参数会关闭自动集成。
 
 在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
@@ -266,12 +268,15 @@ EDITOR=notepad.exe
 | `long-command-notifications` | `on` | 后台 Shell 命令运行至少十秒并结束后发送通知。 |
 | `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
+| `tab-title` | `auto` | 可选 `auto`、`directory`、`profile` 或 `application`。手动命名优先。 |
 | `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |
 | `allow-window-resize` | `off` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
 | `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [后台更新检查与发布渠道](#更新) |
 
 ## 快捷键
+
+在 **Settings → Shortcuts** 中按操作名称或按键组合搜索。选中操作后，用 **Record** 录制或用 **Disable** 禁用。点击绑定旁的 **↺** 可恢复预设。
 
 在 `[terminal]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt，并把 Ctrl+C 等组合键交给 Shell。`windows` 使用 Windows 风格的快捷键。`tui` 会把常用组合键留给[终端应用](#终端应用)。
 
@@ -346,13 +351,13 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 
 ### 选择更新渠道
 
-在 **Settings → Startup** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
+在 **Settings → Updates** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
 
 - **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel=auto`）。
 - **Stable only** 只检查正式发布（`update-channel=stable`）。
 - **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
 
-要关闭后台检查，在 **Settings → Startup** 中将 **Check for updates** 设为 **Off**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
+要关闭后台检查，在 **Settings → Updates** 中取消勾选 **Automatic checks**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
 
 ## 终端兼容性
 
@@ -374,7 +379,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 
 | 遇到的问题 | 可以检查什么 |
 | --- | --- |
-| 菜单中没有 Git Bash | 用 **Add Git Bash…** 选择 Git for Windows 的 `bin\bash.exe`，或在 `[terminal]` 中设置 `bash`。 |
+| 菜单中没有 Git Bash | 用 **Manage profiles… → Locate Git Bash…** 选择 Git for Windows 的 `bin\bash.exe`，或在 `[terminal]` 中设置 `bash`。 |
 | 启动时提示缺少依赖 | 重新安装或完整解压软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。 |
 | 会话在其他文件夹启动 | 检查启动配置的 `directory`、可能切换目录的 Shell 启动脚本，以及上一会话是否通过 OSC 7 报告过当前目录。 |
 | 应用快捷键触发了 Still 的操作 | 切换到 `tui` 预设，或在 `[shortcuts]` 中修改冲突的绑定。 |

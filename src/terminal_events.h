@@ -20,7 +20,7 @@ struct TerminalProgress {
 // only when the UI needs a new wakeup.
 class ProgramStatus {
 public:
-    enum class CommandState { None, Running, Succeeded, Failed };
+    enum class CommandState { None, Running, Succeeded, Failed, Waiting, Snapshot, Exited };
     struct ProgramSummary {
         unsigned priority = 0;
         std::wstring label;

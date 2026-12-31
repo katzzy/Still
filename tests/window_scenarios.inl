@@ -645,6 +645,10 @@ bool testShellMenuAppearance(HWND owner) {
     popup.append(L"Windows PowerShell", 2);
     if (!popup.show(owner, anchor, L"Choose Shell")) return false;
     SendMessageW(popup.list, LB_SETCURSEL, 1, 0);
+    if (const auto previews = environment(L"STILL_TEST_HEADER_SCREENSHOTS"); !previews.empty()) {
+        RedrawWindow(popup.window, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+        if (!captureDialog(popup.window, std::filesystem::path(previews) / L"shell-menu.bmp")) return false;
+    }
     SendMessageW(popup.list, WM_KEYDOWN, VK_RETURN, 0);
     MSG choice{};
     if (popup.window || !PeekMessageW(&choice, owner, ShellChosen, ShellChosen, PM_REMOVE) || choice.wParam != 2)
@@ -663,15 +667,25 @@ bool testShellMenuAppearance(HWND owner) {
         popup.paintFrame(dc, area);
         const bool frameMatches = GetPixel(dc, 0, 0) == popup.edge && GetPixel(dc, 5, 14) == popup.surface;
         DRAWITEMSTRUCT draw{ODT_LISTBOX, 0, 0, ODA_DRAWENTIRE, 0, nullptr, dc, area, 0};
-        popup.draw(draw);
-        const auto background = GetPixel(dc, 5, 14), leading = GetPixel(dc, 12, 14);
+        // The check mark's exact pixels depend on font rasterization.
+        const auto hasMark = [&](UINT item) {
+            draw.itemID = item;
+            popup.draw(draw);
+            for (int y = 1; y < height - 1; ++y)
+                for (int x = popup.scale(8); x < popup.scale(26); ++x)
+                    if (GetPixel(dc, x, y) != popup.surface) return true;
+            return false;
+        };
+        const bool ordinaryMarked = hasMark(1);
+        const bool defaultMarked = hasMark(0);
+        const auto background = GetPixel(dc, 5, 14);
         draw.itemState = ODS_SELECTED;
         popup.draw(draw);
         const auto hover = GetPixel(dc, 5, 14), margin = GetPixel(dc, 0, 0);
-        matched = frameMatches && background == popup.surface && leading == popup.surface &&
+        matched = frameMatches && background == popup.surface && defaultMarked && !ordinaryMarked &&
                   hover == popup.highlight && margin == popup.surface;
-        if (!matched) std::fprintf(stderr, "Menu pixels %08lX %08lX %08lX %08lX, surface %08lX, hover %08lX.\n",
-                                   background, leading, hover, margin, popup.surface, popup.highlight);
+        if (!matched) std::fprintf(stderr, "Menu marks default=%d ordinary=%d, background=%08lX hover=%08lX margin=%08lX.\n",
+                                   defaultMarked, ordinaryMarked, background, hover, margin);
         SelectObject(dc, previous);
     }
     if (bitmap) DeleteObject(bitmap);
@@ -1203,12 +1217,12 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
     if (dc && bitmap && pixels) {
         const auto previous = SelectObject(dc, bitmap);
         const auto combo = GetDlgItem(dialog, Ligatures);
-        const auto original = static_cast<int>(SendMessageW(combo, CB_GETCURSEL, 0, 0));
+        const auto original = static_cast<int>(SendMessageW(combo, BM_GETCHECK, 0, 0));
         const DRAWITEMSTRUCT item{ODT_STATIC, PreviewControl, 0, ODA_DRAWENTIRE, 0,
                                   GetDlgItem(dialog, PreviewControl), dc, {0, 0, Width, Height}, 0};
         const auto draw = [&](int enabled) {
-            SendMessageW(combo, CB_SETCURSEL, enabled, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(Ligatures, CBN_SELCHANGE), reinterpret_cast<LPARAM>(combo));
+            SendMessageW(combo, BM_SETCHECK, enabled, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(Ligatures, BN_CLICKED), reinterpret_cast<LPARAM>(combo));
             SendMessageW(dialog, WM_DRAWITEM, PreviewControl, reinterpret_cast<LPARAM>(&item));
             GdiFlush();
         };
@@ -1294,14 +1308,20 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         !saveConfigEdits({{L"terminal", L"padding", {}, L"9"}}, writeError) && !writeError.empty();
     bool effectiveSettings = false;
     if (const auto dialog = openSettings(window, *activeConfig())) {
+        const auto navigation = GetDlgItem(dialog, 100);
+        const bool general = SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 8 &&
+            SendDlgItemMessageW(dialog, 200, CB_GETCOUNT, 0, 0) >= 2 &&
+            SendDlgItemMessageW(dialog, 202, CB_GETCOUNT, 0, 0) == 4;
+        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         wchar_t font[64]{}, points[8]{};
         GetDlgItemTextW(dialog, 200, font, static_cast<int>(std::size(font)));
         GetDlgItemTextW(dialog, 201, points, static_cast<int>(std::size(points)));
-        const auto selector = GetDlgItem(dialog, 202);
+        const auto selector = GetDlgItem(dialog, 204);
         const bool editFrame = testSettingsEdit(GetDlgItem(dialog, 201)) &&
                                testSettingsEdit(GetDlgItem(dialog, 203));
         if (!editFrame) std::fputs("Settings text fields should reserve space for a single centered custom frame.\n", stderr);
-        effectiveSettings = std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
+        effectiveSettings = general && std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
                             editFrame && testSettingsSelector(selector, *activeConfig()) &&
                             testSettingsPreview(dialog, *activeConfig());
@@ -1361,21 +1381,20 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
         effectiveSettings &= GetDlgItem(dialog, 205) == overrideEdit && GetDlgItem(dialog, 117) == role &&
                              GetWindowTextLengthW(overrideEdit) == 0;
-        const auto navigation = GetDlgItem(dialog, 100);
-        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(navigation, LB_SETCURSEL, 6, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
-        const auto channel = GetDlgItem(dialog, 205);
+        const auto channel = GetDlgItem(dialog, 201);
         const bool channelShown = channel && (GetWindowLongPtrW(channel, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&
             SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
-        if (!channelShown) std::fputs("Startup settings should show the selected update channel.\n", stderr);
+        if (!channelShown) std::fputs("Updates should show the selected update channel.\n", stderr);
         effectiveSettings &= channelShown;
-        SendMessageW(navigation, LB_SETCURSEL, 3, 0);
+        SendMessageW(navigation, LB_SETCURSEL, 5, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
         SetFocus(actions);
         const auto selectAction = [&](int index) {
-            SendMessageW(actions, CB_SETCURSEL, index, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(111, CBN_SELCHANGE), reinterpret_cast<LPARAM>(actions));
+            SendMessageW(actions, LB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(111, LBN_SELCHANGE), reinterpret_cast<LPARAM>(actions));
         };
         SetWindowTextW(binding, L"Alt+V");
         selectAction(1);
@@ -1388,25 +1407,59 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             std::fputs("Changing shortcut actions must keep the selector, focus and pending binding.\n", stderr);
             effectiveSettings = false;
         }
+        const auto previews = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS");
+        const auto captureSettings = [&](const wchar_t* file) {
+            if (previews.empty()) return true;
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            return captureDialog(dialog, std::filesystem::path(previews) / file);
+        };
+        effectiveSettings &= captureSettings(L"bindings.bmp");
+        const auto filter = GetDlgItem(dialog, 124);
+        SetWindowTextW(filter, L"Open Config");
+        if (!filter || SendMessageW(actions, LB_GETCOUNT, 0, 0) != 1) {
+            std::fputs("Filtering shortcuts should select the matching command.\n", stderr);
+            effectiveSettings = false;
+        }
+        SendDlgItemMessageW(dialog, 125, BM_CLICK, 0, 0);
+        GetWindowTextW(binding, restored, static_cast<int>(std::size(restored)));
+        effectiveSettings &= std::wstring_view(restored) == L"none";
+        SendDlgItemMessageW(dialog, 301, BM_CLICK, 0, 0);
+        effectiveSettings &= GetWindowTextLengthW(binding) == 0;
         SendMessageW(navigation, LB_SETCURSEL, 2, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         for (int i = 0; i < 2; ++i) SendMessageW(GetDlgItem(dialog, 108), BM_CLICK, 0, 0);
+        SendDlgItemMessageW(dialog, 127, BM_CLICK, 0, 0);
+        effectiveSettings &= GetDlgItem(dialog, 204) && !GetDlgItem(dialog, 206);
+        SendDlgItemMessageW(dialog, 127, BM_CLICK, 0, 0);
+        effectiveSettings &= !GetDlgItem(dialog, 204) && GetDlgItem(dialog, 206);
         const auto profiles = GetDlgItem(dialog, 107), name = GetDlgItem(dialog, 200);
         const auto chooseProfile = [&](int index) {
-            SendMessageW(profiles, CB_SETCURSEL, index, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, CBN_SELCHANGE), reinterpret_cast<LPARAM>(profiles));
+            SendMessageW(profiles, LB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(107, LBN_SELCHANGE), reinterpret_cast<LPARAM>(profiles));
         };
         wchar_t originalName[64]{};
         GetWindowTextW(name, originalName, static_cast<int>(std::size(originalName)));
         SetWindowTextW(name, L"Invalid[");
         chooseProfile(0);
-        const bool rejectedProfile = SendMessageW(profiles, CB_GETCURSEL, 0, 0) == 1 &&
+        const bool rejectedProfile = SendMessageW(profiles, LB_GETCURSEL, 0, 0) == 1 &&
                                      GetWindowTextLengthW(GetDlgItem(dialog, 103)) > 0;
         SetWindowTextW(name, originalName);
         chooseProfile(0);
         if (!rejectedProfile || GetDlgItem(dialog, 107) != profiles || GetDlgItem(dialog, 200) != name ||
-            SendMessageW(profiles, CB_GETCURSEL, 0, 0) != 0 || GetWindowTextLengthW(GetDlgItem(dialog, 103))) {
+            SendMessageW(profiles, LB_GETCURSEL, 0, 0) != 0 || GetWindowTextLengthW(GetDlgItem(dialog, 103))) {
             std::fputs("Profile switching must restore invalid selections and clear resolved errors.\n", stderr);
+            effectiveSettings = false;
+        }
+        SetWindowTextW(name, L"Development");
+        SetDlgItemTextW(dialog, 201, L"cmd.exe");
+        SendDlgItemMessageW(dialog, 126, BM_CLICK, 0, 0);
+        effectiveSettings &= captureSettings(L"profiles.bmp");
+        SendMessageW(navigation, LB_SETCURSEL, 0, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        wchar_t launchName[64]{};
+        GetDlgItemTextW(dialog, 200, launchName, static_cast<int>(std::size(launchName)));
+        if (std::wstring_view(launchName) != L"Development") {
+            std::fputs("Setting a renamed profile as default must update General before saving.\n", stderr);
             effectiveSettings = false;
         }
         DestroyWindow(dialog);
@@ -1881,9 +1934,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
-            const auto shellLabel = shellName(window.workspace_.tabs()[0].focus->terminal->shell());
+            const auto& tabLabel = window.workspace_.tabs()[0].displayTitle;
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
-                   tab.hit.right - tab.hit.left - window.scale(37) >= window.graphics_.labelWidth(shellLabel) &&
+                   tab.hit.right - tab.hit.left - window.scale(37) >= std::min(window.scale(200), window.graphics_.labelWidth(tabLabel)) &&
                    window.chrome_.plus.right == window.chrome_.shellMenu.left && window.chrome_.shellMenu.right < window.chrome_.caption[0].left &&
                    clientHit(tab.hit) && clientHit(window.chrome_.plus) && clientHit(window.chrome_.shellMenu);
         };
@@ -2059,9 +2112,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             PopupMenu customized(96, window.config_, ShellChosen);
             window.populateShellMenu(customized, true, true, true, true);
             window.config_ = std::move(saved);
-            if (!require(missing.items.size() == 4 && missing.items[0].command == 1 &&
+            if (!require(missing.items.size() == 3 && missing.items[0].command == 1 &&
                          missing.items[1].command == 2 && missing.defaultIndex == 1 &&
-                         missing.items[2].command == 4 && missing.items.back().command == AddGitBash &&
+                         missing.items[2].command == 4 &&
                          installed.items.size() == 5 && installed.items[0].label == L"Git Bash" &&
                          installed.items[0].command == 0 && installed.items[3].label == L"PowerShell 7" &&
                          installed.items[3].command == 3 && installed.items[4].command == 4 && installed.defaultIndex == 0,

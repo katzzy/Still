@@ -62,7 +62,7 @@ In PowerShell 7 with PSReadLine 2.2 or newer, press **F7** to search recent comm
 
 F7 uses Still’s searchable menu with mouse support. It takes history from the active PSReadLine session and falls back to a keyboard list when the native menu is unavailable. Still keeps no separate history file.
 
-Right-click marked output to **Copy Command** or **Insert Command** at a shell prompt. Multiline input goes through paste review. **Open Current Directory** opens Explorer. **Recent Directories** opens a folder in a new tab and keeps up to 12 locations in memory per window. The tab shows elapsed seconds for completed commands lasting at least two seconds.
+Right-click marked output to **Copy Command** or **Insert Command** at a shell prompt. Multiline input goes through paste review. **Open Current Directory** opens Explorer. **Recent Directories** opens a folder in a new tab and keeps up to 12 locations in memory per window. The tab tooltip shows elapsed seconds for completed commands lasting at least two seconds.
 
 In PowerShell 7, type a child folder name such as `src` to enter it. Commands take precedence. Use `..` to go up one level and `...` to go up two. Use `cd` for paths containing spaces. With zoxide installed, enable `pwsh-zoxide` and open a new session to jump to a visited folder with `z project`. Existing `z` commands take precedence.
 
@@ -78,7 +78,7 @@ Closing a pane, tab, or window stops its shell and the processes it started in t
 
 Programs can send `OSC 9;4` to display progress along the bottom of their tab. The Windows taskbar mirrors the current tab. For a split tab, errors and pauses take priority, followed by determinate and indeterminate progress. The focused pane wins ties. Progress clears when the program sends `OSC 9;4;0` or the terminal session exits.
 
-The tab label can also show command activity and failures from shell integration, or program status from OSC 7501. If several panes report status, errors and requests for input take priority. The focused pane wins ties.
+Automatic titles follow the focused pane. Hover over a tab to see its folder, profile and status. Icons show command activity and failures from shell integration or program status from OSC 7501. If several panes report status, errors and requests for input take priority. The focused pane wins ties.
 
 ## Search, copy, and paste
 
@@ -154,11 +154,11 @@ The Paste shortcut continues to offer multiline confirmation. Native Windows app
 
 ### Edit settings
 
-To change your default shell, choose it in **Settings**, apply the change and open a new tab. If a different command starts, check `default-profile` in `[terminal]`. A named profile takes priority over `shell`.
+Choose a shell or launch profile under **Settings → General → Default profile**, apply the change and open a new tab. If a different command starts, check `default-profile` in `[terminal]`. A named profile takes priority over `shell`.
 
 [Appearance settings screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/settings-appearance.png)
 
-Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **Reset field** removes the selected override when you save.
+Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **↺** removes the selected override when you save.
 
 The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
 
@@ -216,6 +216,8 @@ Select these IDs with `theme=ocean`, `shortcut-style=personal` and `font-profile
 
 ### Launch profiles
 
+Choose **Manage profiles…** beside **+**. Copy a built-in or detected entry to customize it. Select **Set as default** to change what **+** launches. **Clipboard permissions** switches between environment variables and permission overrides. Save with **Apply** or **OK**.
+
 Copy any available built-in shell from **Profiles**. Set `executable=shell:pwsh` to reuse PowerShell 7 discovery. The other targets are `shell:cmd`, `shell:powershell` and `shell:bash`. Keeping the default arguments preserves shell integration. Custom arguments disable automatic integration.
 
 Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
@@ -267,12 +269,15 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 | `long-command-notifications` | `on` | Notify on completion of background shell commands lasting at least ten seconds. |
 | `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
 | `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
+| `tab-title` | `auto` | Choose `auto`, `directory`, `profile` or `application`. Manual names take priority. |
 | `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
 | `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
 | `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
 | `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
 
 ## Keyboard shortcuts
+
+In **Settings → Shortcuts**, search by action or key combination. Select an action and choose **Record** or **Disable**. Use **↺** next to the binding to restore the preset.
 
 Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left Alt key and passes chords such as Ctrl+C to the shell. The `windows` preset uses Windows-style shortcuts. The `tui` preset reserves common app keys described in [Terminal apps](#terminal-apps).
 
@@ -347,13 +352,13 @@ Still checks GitHub in the background while the terminal is open. A dot beside *
 
 ### Choose an update channel
 
-In **Settings → Startup**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
+In **Settings → Updates**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
 
 - **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel=auto`).
 - **Stable only** checks for stable releases (`update-channel=stable`).
 - **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
 
-To turn off background checks, set **Check for updates** to **Off** in **Settings → Startup**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
+To turn off background checks, clear **Automatic checks** in **Settings → Updates**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
 
 ## Terminal compatibility
 
@@ -375,7 +380,7 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 
 | Symptom | What to check |
 | --- | --- |
-| Git Bash is missing | Use **Add Git Bash…** to select the Git for Windows `bin\bash.exe`, or set `bash` under `[terminal]`. |
+| Git Bash is missing | Use **Manage profiles… → Locate Git Bash…** to select the Git for Windows `bin\bash.exe`, or set `bash` under `[terminal]`. |
 | Still reports a missing dependency | Reinstall or extract the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` from the same release next to `Still.exe`. |
 | A session starts in another folder | Check the profile's `directory`, startup scripts that may change folders, and whether the preceding shell reported its current folder via OSC 7. |
 | Terminal app keys trigger Still shortcuts | Try the `tui` preset or remap the conflicting action in `[shortcuts]`. |

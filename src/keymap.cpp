@@ -26,6 +26,15 @@ std::wstring_view shortcutName(size_t index) {
     return index < std::size(shortcutNames) ? shortcutNames[index] : L"";
 }
 
+std::wstring actionHint(const Keymap& style, const std::vector<ShortcutBinding>& bindings, ShortcutAction action) {
+    for (const auto& binding : bindings)
+        if (binding.action == action && binding.key) return shortcutChord(binding.key, binding.mods);
+    if (auto it = style.chords.find(action); it != style.chords.end())
+        for (auto [key, mods] : it->second)
+            if (shortcutFor(style, bindings, key, mods) == action) return shortcutChord(key, mods);
+    return {};
+}
+
 std::wstring shortcutChord(WPARAM key, GhosttyMods mods) {
     if (mods & GHOSTTY_MODS_ALT_SIDE) return {};
     std::wstring chord;

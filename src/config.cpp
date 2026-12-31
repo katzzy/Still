@@ -217,6 +217,8 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             else if (same(key, L"shell")) valid = parseShell(value).has_value();
             else if (same(key, L"shortcut-style")) valid = config.keymaps->find(value) != nullptr;
             else if (same(key, L"confirm-close-surface")) valid = confirmClose(value).has_value();
+            else if (same(key, L"tab-title"))
+                valid = value == L"auto" || value == L"directory" || value == L"profile" || value == L"application";
             else if (same(key, L"update-channel")) valid = updateChannel(value).has_value();
             else if (same(key, L"answerback")) valid = validAnswerback(value);
             else if (same(key, L"clipboard-read") || same(key, L"clipboard-write"))
@@ -256,6 +258,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.automaticUpdateChecks = !same(setting(L"check-for-updates"), L"off");
     config.updateChannel = updateChannel(setting(L"update-channel")).value_or(config.updateChannel);
     config.confirmCloseSurface = confirmClose(setting(L"confirm-close-surface")).value_or(config.confirmCloseSurface);
+    config.tabTitle = setting(L"tab-title", L"auto");
     config.scrollOnInput = !same(setting(L"scroll-on-input"), L"off");
     config.kittyImagePreviews = _wcsicmp(setting(L"kitty-image-previews").c_str(), L"off") != 0;
     config.shellIntegration = _wcsicmp(setting(L"shell-integration").c_str(), L"off") != 0;

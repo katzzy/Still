@@ -28,7 +28,10 @@ struct Pane {
 struct Tab {
     Tab(std::unique_ptr<Pane> pane, UINT_PTR session)
         : root(std::move(pane)), focus(root.get()), id(session) {}
-    const std::wstring& label() const;
+    const std::wstring& label(std::wstring_view mode = L"auto") const;
+    mutable std::wstring displayTitle, details, folder;
+    mutable ULONGLONG successUntil = 0;
+    mutable bool directoryLabel = false;
     ProgramStatus::CommandState commandState() const { return commandState_; }
     bool labelDirty() const { return labelDirty_; }
     void invalidateLabel() const { labelDirty_ = true; }
@@ -42,7 +45,7 @@ struct Tab {
     Pane* visibleRoot() const { return maximized ? focus : root.get(); }
 
 private:
-    mutable std::wstring label_;
+    mutable std::wstring label_, mode_;
     mutable ProgramStatus::CommandState commandState_ = ProgramStatus::CommandState::None;
     mutable bool labelDirty_ = true;
 };
@@ -79,7 +82,10 @@ public:
     void resizeDivider(bool stacked, int delta);
     void equalize();
     void maximize();
-    void rename(std::wstring title) { tabs_[active_].customTitle = std::move(title); }
+    void rename(std::wstring title) {
+        tabs_[active_].customTitle = std::move(title);
+        tabs_[active_].invalidateLabel();
+    }
     void moveTab(size_t from, size_t to);
     std::unique_ptr<Pane> removeTab(size_t index);
     void split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked);

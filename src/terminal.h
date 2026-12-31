@@ -101,6 +101,7 @@ public:
     bool bulkOutput() const { return frames_.bulkOutput(); }
     UINT frameDelay() const;
     std::wstring title();
+    std::wstring tabDirectory();
     bool takeTitleChange() { return notices_.takeTitleChange(); }
     std::wstring directory();
     StartingDirectory inheritedDirectory(bool retry = false);

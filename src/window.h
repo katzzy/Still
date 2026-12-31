@@ -25,7 +25,7 @@ inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
 inline constexpr UINT_PTR FileTimer = 11;
 inline constexpr UINT_PTR DesktopNotificationTimer = 12, TabHintTimer = 13, LeaderTimer = 14;
-inline constexpr UINT_PTR PaneFocusTimer = 15;
+inline constexpr UINT_PTR PaneFocusTimer = 15, SuccessTimer = 16;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -51,7 +51,8 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
 INT_PTR reviewSettingsConflict(HWND owner, const wchar_t* description);
 bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action = nullptr);
 std::wstring chooseFolder(HWND owner);
-HWND openSettings(HWND owner, const Config& config);
+enum class SettingsTarget { Default, Profiles, File };
+HWND openSettings(HWND owner, const Config& config, SettingsTarget target = SettingsTarget::Default);
 bool translateSettings(MSG& message);
 void refreshSettings(const std::wstring& status);
 Config readStartupConfig(std::wstring& error);
@@ -251,7 +252,9 @@ private:
     void zoomFont(int delta);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
-    HWND window_{};
+    HWND window_{}, tabTip_{};
+    std::wstring tipText_;
+    void updateTabTips();
     SearchBar searchBar_;
     Config config_;
     std::vector<ShortcutBinding> bindings_;

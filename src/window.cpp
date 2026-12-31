@@ -157,7 +157,7 @@ enum class TerminalMenuAction : WPARAM {
     Paste, Copy, SelectAll, CopyCommand, SaveScreen, SaveSelection, SaveHistory, ClearScreen, SaveSnapshot, OpenSnapshot,
     ViewImage, CopyInput, InsertInput, OpenDirectory, RecentDirectories, DirectoryBase,
 };
-constexpr WPARAM AddGitBash = static_cast<WPARAM>(-1);
+constexpr WPARAM ManageProfiles = static_cast<WPARAM>(-1);
 constexpr WPARAM LaunchCodex = static_cast<WPARAM>(-2);
 constexpr WPARAM LaunchClaude = static_cast<WPARAM>(-3);
 constexpr WPARAM ShowSettings = static_cast<WPARAM>(-4);
@@ -296,7 +296,7 @@ struct PopupMenu {
             SelectObject(dc, previous);
             ReleaseDC(parent, dc);
         }
-        return std::clamp(static_cast<int>(content) + scale(32), scale(166), scale(340));
+        return std::clamp(static_cast<int>(content) + scale(commandMessage == ShellChosen ? 48 : 32), scale(166), scale(340));
     }
 
     void paintFrame(HDC dc, RECT area) const {
@@ -319,7 +319,7 @@ struct PopupMenu {
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(NULL_PEN));
         const auto colorBrush = reinterpret_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-        if (draw.itemID == dividerIndex) {
+        if (draw.itemID == dividerIndex || std::ranges::find(dividers, draw.itemID) != dividers.end()) {
             const RECT divider{row.left + scale(ChromeMetrics::gap), row.top, row.right - scale(ChromeMetrics::gap), row.top + 1};
             SetDCBrushColor(dc, edge);
             FillRect(dc, &divider, colorBrush);
@@ -330,9 +330,16 @@ struct PopupMenu {
             RoundRect(dc, row.left + scale(3), row.top + scale(1), row.right - scale(3), row.bottom - scale(1),
                       radius, radius);
         }
-        row.left += scale(14);
-        row.right -= scale(10);
         SelectObject(dc, regular);
+        if (commandMessage == ShellChosen && static_cast<int>(draw.itemID) == defaultIndex) {
+            SetBkMode(dc, TRANSPARENT);
+            SetTextColor(dc, selected ? highlightedText : text);
+            auto mark = row;
+            mark.left += scale(8);
+            DrawTextW(dc, L"✓", -1, &mark, DT_SINGLELINE | DT_VCENTER);
+        }
+        row.left += scale(commandMessage == ShellChosen ? 26 : 14);
+        row.right -= scale(10);
         SetTextColor(dc, item.enabled ? (selected ? highlightedText : text) : disabledText);
         SetBkMode(dc, TRANSPARENT);
         auto labelRow = row;
@@ -366,6 +373,7 @@ struct PopupMenu {
     HBRUSH brush{};
     HFONT regular{};
     int defaultIndex = -1;
+    std::vector<size_t> dividers;
     size_t dividerIndex = SIZE_MAX;
     std::vector<Item> items;
     bool history = false, userSelected = false;
@@ -1201,15 +1209,7 @@ void Window::openPicker(ShortcutAction mode) {
                 if (upper) c = static_cast<wchar_t>(towupper(c));
                 upper = c == L' ';
             }
-            std::wstring hint;
-            const auto& style = config_.shortcutStyle;
-            for (auto& binding : bindings_)
-                if (binding.action == action && binding.key) { hint = shortcutChord(binding.key, binding.mods); break; }
-            if (hint.empty()) {
-                if (auto it = style.chords.find(action); it != style.chords.end())
-                    for (auto [key, mods] : it->second)
-                        if (shortcutFor(style, bindings_, key, mods) == action) { hint = shortcutChord(key, mods); break; }
-            }
+            auto hint = actionHint(config_.shortcutStyle, bindings_, action);
             bool enabled = true;
             if (action == ShortcutAction::Leader && hint.empty()) {
                 enabled = false;
@@ -1279,11 +1279,14 @@ void Window::openShellMenu() {
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), powerShell7,
                       detectLaunchProfile(CodexProfileName).has_value(), detectLaunchProfile(ClaudeProfileName).has_value(),
                       !powerShell7 && !powerShell7Alias().empty());
-    popup->append(L"Settings…", ShowSettings);
-    if (!configWarning.empty()) popup->append(L"Config.ini needs attention", ShowSettings - 1, false, false);
+    popup->dividers.push_back(popup->items.size());
+    popup->append(L"Manage profiles…", ManageProfiles);
+    popup->append(configWarning.empty() ? L"Settings…" : L"Settings…  ·  Config error", ShowSettings,
+                  false, true, actionHint(config_.shortcutStyle, bindings_, ShortcutAction::OpenConfig));
+    popup->dividers.push_back(popup->items.size());
     if (const auto version = availableUpdate(); !version.empty())
         popup->append(L"Update available · " + std::wstring(version), OpenUpdate);
-    if (updateCheckInProgress()) popup->append(L"Checking for updates…", CheckUpdates, false, false);
+    else if (updateCheckInProgress()) popup->append(L"Checking for updates…", CheckUpdates, false, false);
     else popup->append(L"Check for updates…", CheckUpdates);
     popup->append(L"About Still Terminal…", ShowAbout);
     POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
@@ -1317,7 +1320,6 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
         const auto& profile = config_.profiles[i];
         popup.append(profile.name, i + std::size(BuiltinShells), &profile == defaultProfile);
     }
-    if (!hasBash) popup.append(L"Add Git Bash…", AddGitBash);
 }
 
 void Window::openTerminalMenu(POINT screenPoint) {
@@ -1515,7 +1517,8 @@ void Window::updateCaption() {
 }
 
 void Window::openConfig() {
-    openSettings(window_, settingsConfig(window_).value_or(config_));
+    openSettings(window_, settingsConfig(window_).value_or(config_),
+                 configWarning.empty() ? SettingsTarget::Default : SettingsTarget::File);
 }
 
 std::optional<Config> Window::settingsConfig(HWND owner) {
@@ -1593,7 +1596,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         Update update{window, config, candidateBindings, std::move(font), points,
                       changes.colors, changes.layout, changes.keys,
                       window->window_};
-        update.layoutChanged |= static_cast<bool>(update.font);
+        update.layoutChanged |= static_cast<bool>(update.font) || previous.tabTitle != config.tabTitle;
         updates.push_back(std::move(update));
     }
     if (validateOnly) return true;
@@ -1676,6 +1679,25 @@ void Window::finishOutputFrame() {
     }
 }
 
+void Window::updateTabTips() {
+    if (!tabTip_) return;
+    TOOLINFOW tool{sizeof(tool)};
+    tool.hwnd = window_;
+    tool.uFlags = TTF_SUBCLASS;
+    tool.lpszText = LPSTR_TEXTCALLBACKW;
+    const auto count = static_cast<size_t>(SendMessageW(tabTip_, TTM_GETTOOLCOUNT, 0, 0));
+    for (size_t i = count; i > chrome_.tabs.size(); --i) {
+        tool.uId = i;
+        SendMessageW(tabTip_, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+    for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
+        tool.uId = i + 1;
+        tool.rect = chrome_.tabs[i].hit;
+        if (!IsRectEmpty(&chrome_.tabs[i].close)) tool.rect.right = chrome_.tabs[i].close.left;
+        SendMessageW(tabTip_, i < count ? TTM_NEWTOOLRECTW : TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&tool));
+    }
+}
+
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     if (taskbar_.created(message)) {
         if (!destroyed_ && taskbar_.connect()) updateTaskbarProgress();
@@ -1683,15 +1705,25 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     if (const auto input = inputMessage(message, wparam, lparam)) return *input;
     switch (message) {
+    case WM_NOTIFY: {
+        auto* info = reinterpret_cast<NMTTDISPINFOW*>(lparam);
+        if (tabTip_ && info && info->hdr.hwndFrom == tabTip_ && info->hdr.code == TTN_GETDISPINFOW &&
+            info->hdr.idFrom && info->hdr.idFrom <= workspace_.tabs().size()) {
+            const auto& tab = workspace_.tabs()[info->hdr.idFrom - 1];
+            tipText_ = tab.displayTitle + L"\n" + tab.details;
+            info->lpszText = tipText_.data();
+            return 0;
+        }
+        break;
+    }
     case ShellChosen: {
         if (destroyed_ || closeReviewActive_ || lparam != configGeneration) return 0;
         if (wparam == ShowSettings) openConfig();
         else if (wparam == CheckUpdates && !updateCheckInProgress()) checkForUpdates(window_);
         else if (wparam == OpenUpdate) openUpdateRelease(window_);
         else if (wparam == ShowAbout) showNotice(window_, L"About Still Terminal", L"Version " STILL_VERSION);
-        else if (wparam == AddGitBash) {
-            if (locateBash()) newTab({}, Shell::Bash);
-        } else if (wparam == LaunchCodex || wparam == LaunchClaude) {
+        else if (wparam == ManageProfiles) openSettings(window_, settingsConfig(window_).value_or(config_), SettingsTarget::Profiles);
+        else if (wparam == LaunchCodex || wparam == LaunchClaude) {
             const auto* name = wparam == LaunchCodex ? CodexProfileName : ClaudeProfileName;
             if (const auto profile = resolveLaunchProfile(config_, name)) newTab({}, std::nullopt, &*profile);
             else showNotice(window_, L"Still Terminal", (std::wstring(name) + L" is no longer available.").c_str());
@@ -1901,6 +1933,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_CREATE: {
         taskbar_.listen();
+        tabTip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX,
+                                  CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
+                                  window_, nullptr, instance, nullptr);
+        if (tabTip_) {
+            SendMessageW(tabTip_, TTM_SETDELAYTIME, TTDT_INITIAL, 400);
+            SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, MulDiv(420, GetDpiForWindow(window_), 96));
+        }
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
         BOOL animations = TRUE;
@@ -2072,9 +2111,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 workspace_.tabs()[i].invalidateLabel();
                 headerDirty_ = true;
                 RECT client{};
-                if (workspace_.tabs().size() == 1 && !IsIconic(window_) &&
+                if (!IsIconic(window_) &&
                     GetClientRect(window_, &client) && !IsRectEmpty(&client)) {
                     layoutChrome(client.right);
+                    if (workspace_.tabs()[i].successUntil > GetTickCount64())
+                        SetTimer(window_, SuccessTimer, 250, nullptr);
                     client.bottom = header();
                     InvalidateRect(window_, &client, FALSE);
                 } else if (i < chrome_.tabs.size()) {
@@ -2132,7 +2173,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == PaneFocusTimer) {
+        if (wparam == SuccessTimer) {
+            const auto now = GetTickCount64();
+            if (std::ranges::none_of(workspace_.tabs(), [now](const Tab& tab) { return tab.successUntil > now; }))
+                KillTimer(window_, SuccessTimer);
+            redraw();
+        } else if (wparam == PaneFocusTimer) {
             KillTimer(window_, PaneFocusTimer);
             redraw(Refresh::Visual);
         } else if (wparam == TabHintTimer || wparam == LeaderTimer) {

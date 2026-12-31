@@ -37,6 +37,8 @@ kitty-image-previews=on
 clipboard-read=ask
 clipboard-write=ask
 title-report=off
+; Automatic, directory, profile or application title
+tab-title=auto
 shell-integration=on
 shell-integration-cursor=on
 pwsh-auto-cd=on

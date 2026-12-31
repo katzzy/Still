@@ -131,7 +131,10 @@ ProgramStatus::ProgramSummary ProgramStatus::summary(bool finished) const {
     if (best->progress >= 0) label += L" " + std::to_wstring(best->progress) + L"%";
     if (!best->title.empty()) label += L" · " + best->title;
     if (!best->message.empty()) label += L" · " + best->message;
-    return {priority, std::move(label)};
+    const auto state = best->state == GHOSTTY_PROGRAM_STATUS_STATE_ERROR ? CommandState::Failed :
+        best->state == GHOSTTY_PROGRAM_STATUS_STATE_BLOCKED ? CommandState::Waiting :
+        best->state == GHOSTTY_PROGRAM_STATUS_STATE_WORKING ? CommandState::Running : CommandState::Succeeded;
+    return {priority, std::move(label), state};
 }
 
 bool ProgramStatus::updateProgress(const GhosttyTerminalProgressReport& report) noexcept {

@@ -16,24 +16,62 @@ Terminal* findSession(Pane& pane, UINT_PTR id) {
     return found ? found->terminal.get() : nullptr;
 }
 
-const std::wstring& Tab::label() const {
-    if (!labelDirty_) return customTitle.empty() ? label_ : customTitle;
+const std::wstring& Tab::label(std::wstring_view mode) const {
+    if (!labelDirty_ && mode == mode_) return customTitle.empty() ? label_ : customTitle;
     bool encoding = false;
     visitLeaves(*root, [&](const Pane& pane) { encoding |= pane.terminal->encodingSnapshot(); });
     if (encoding) return customTitle.empty() ? label_ : customTitle;
-    auto* source = focus->terminal.get();
-    auto summary = source->programSummary();
+
+    auto& active = *focus->terminal;
+    const auto title = active.title();
+    const std::wstring profile = active.profile() ? active.profile()->name : shellName(active.shell());
+    folder = active.readOnly() ? L"" : active.tabDirectory();
+    const auto leaf = folder.find_last_of(L"/\\");
+    const auto name = leaf == folder.npos || leaf + 1 == folder.size() ? folder : folder.substr(leaf + 1);
+    directoryLabel = false;
+    if (active.readOnly() || mode == L"application") label_ = title;
+    else if (mode == L"profile") label_ = profile;
+    else if (mode == L"auto" && !title.empty() && title != profile && title != folder &&
+             title != name && !title.starts_with(L"Windows PowerShell : ") && !title.starts_with(L"PowerShell 7 : "))
+        label_ = title;
+    else if (name.empty() || (mode == L"auto" && active.profile())) label_ = profile;
+    else {
+        directoryLabel = true;
+        label_ = name;
+    }
+
+    auto summary = active.programSummary();
+    size_t count = 0, source = 0, focused = 0;
     visitLeaves(*root, [&](Pane& pane) {
-        if (pane.terminal.get() == focus->terminal.get()) return;
+        ++count;
+        if (&pane == focus) {
+            focused = count;
+            return;
+        }
         auto candidate = pane.terminal->programSummary();
         if (candidate.priority > summary.priority) {
-            source = pane.terminal.get();
+            source = count;
             summary = std::move(candidate);
         }
     });
-    auto title = source->title();
+    using State = ProgramStatus::CommandState;
+    if (summary.command == State::Succeeded && commandState_ != State::Succeeded)
+        successUntil = GetTickCount64() + 2200;
     commandState_ = summary.command;
-    label_ = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
+    if (active.readOnly() && !source) {
+        commandState_ = State::Snapshot;
+        summary.label = L"Read-only snapshot";
+    } else if (active.finished() && !source) {
+        commandState_ = State::Exited;
+        summary.label = L"Session ended";
+    }
+    mode_ = mode;
+    details = folder;
+    if (!active.readOnly()) details += L"\n" + profile;
+    if (!title.empty() && title != profile && title != folder && (title != label_ || !customTitle.empty()))
+        details += L"\n" + title;
+    if (count > 1) details += L"\nPane " + std::to_wstring(source ? source : focused) + L" of " + std::to_wstring(count);
+    if (!summary.label.empty()) details += L"\n" + summary.label;
     labelDirty_ = false;
     return customTitle.empty() ? label_ : customTitle;
 }
