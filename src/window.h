@@ -24,7 +24,7 @@ inline constexpr UINT_PTR SearchTimer = 5, TextBlinkTimer = 6, FrameDeadlineTime
 inline constexpr UINT_PTR ClipboardTimer = 8, AccessibilityTimer = 9;
 inline constexpr UINT_PTR ScrollPageTimer = 10;
 inline constexpr UINT_PTR FileTimer = 11;
-inline constexpr UINT_PTR DesktopNotificationTimer = 12;
+inline constexpr UINT_PTR DesktopNotificationTimer = 12, TabHintTimer = 13, LeaderTimer = 14;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
 extern HINSTANCE instance;
 extern int windows, closingWindows;
@@ -166,6 +166,12 @@ private:
     void closeWindowSessions(bool waitForSave = true);
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
+    enum class HeaderFocus { None, Tabs, NewTab, Profiles };
+    HeaderFocus headerFocus_ = HeaderFocus::None;
+    bool tabHints_ = false, leader_ = false;
+    void cycleFocus(bool reverse);
+    void headerKey(WPARAM key, GhosttyMods mods);
+    void leaderKey(WPARAM key, GhosttyMods mods);
     bool headerDirty_ = true, headerUpdate_ = false;
     void compositeHeader(int width);
     void paintHeader(int width);

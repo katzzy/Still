@@ -717,7 +717,7 @@ void Window::updateAfterKeyboardInput(const Terminal& terminal, PasteResult resu
 
 void Window::insertText(std::wstring_view text, unsigned repeat) {
     auto* current = terminal();
-    if (!hints_.empty() || copying_ || !current || text.empty()) return;
+    if (headerFocus_ != HeaderFocus::None || !hints_.empty() || copying_ || !current || text.empty()) return;
     const auto unit = narrow(text);
     PasteResult result;
     if (repeat == 1) {
@@ -755,6 +755,57 @@ void Window::releaseKeys() {
     }
     auto* current = terminal();
     input_.releaseKeys(current);
+}
+
+void Window::cycleFocus(bool reverse) {
+    const bool inHeader = headerFocus_ != HeaderFocus::None;
+    const bool inSearch = GetFocus() != window_ && searching();
+    headerFocus_ = HeaderFocus::None;
+    if ((!reverse && !inHeader && !inSearch) || (reverse && (inSearch || (!inHeader && !searching())))) {
+        releaseKeys();
+        SetFocus(window_);
+        headerFocus_ = HeaderFocus::Tabs;
+    } else if (searching() && ((!reverse && inHeader) || (reverse && !inSearch && !inHeader))) {
+        SetFocus(searchBar_.input());
+    } else SetFocus(window_);
+    redraw();
+}
+
+void Window::headerKey(WPARAM key, GhosttyMods mods) {
+    if (key == VK_ESCAPE) headerFocus_ = HeaderFocus::None;
+    else if (key == VK_TAB) {
+        const auto next = (static_cast<int>(headerFocus_) - 1 + (mods & GHOSTTY_MODS_SHIFT ? 2 : 1)) % 3;
+        headerFocus_ = static_cast<HeaderFocus>(next + 1);
+    } else if (key == VK_RETURN || key == VK_SPACE || key == VK_DOWN) {
+        const auto item = std::exchange(headerFocus_, HeaderFocus::None);
+        if (item == HeaderFocus::Profiles || key == VK_DOWN) openShellMenu();
+        else if (item == HeaderFocus::NewTab) newTab();
+    } else if (headerFocus_ == HeaderFocus::Tabs) {
+        if (key == VK_LEFT || key == VK_RIGHT)
+            execute(key == VK_LEFT ? ShortcutAction::PreviousTab : ShortcutAction::NextTab);
+        if (key == VK_HOME) selectTab(0);
+        if (key == VK_END) selectTab(workspace_.tabs().size() - 1);
+    }
+    redraw();
+}
+
+void Window::leaderKey(WPARAM key, GhosttyMods mods) {
+    switch (key) {
+    case 'D': execute(mods & GHOSTTY_MODS_SHIFT ? ShortcutAction::SplitDown : ShortcutAction::SplitRight); break;
+    case 'H': execute(ShortcutAction::FocusLeft); break;
+    case 'J': execute(ShortcutAction::FocusDown); break;
+    case 'K': execute(ShortcutAction::FocusUp); break;
+    case 'L': execute(ShortcutAction::FocusRight); break;
+    case 'Z': execute(ShortcutAction::MaximizePane); break;
+    case VK_OEM_4: execute(ShortcutAction::CopyMode); break;
+    case 'P': execute(ShortcutAction::Palette); break;
+    case VK_OEM_2:
+        showNotice(window_, L"Leader shortcuts", L"D   Split right     Shift+D   Split down\r\n"
+                   L"H J K L   Focus pane     Z   Maximize or restore\r\n"
+                   L"[   Copy mode     P   Command palette\r\n"
+                   L"Esc   Cancel     Repeat leader to send it to the terminal");
+        break;
+    }
 }
 
 void Window::hintKey(WPARAM key, GhosttyMods mods) {
@@ -864,8 +915,19 @@ bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
 }
 
 bool Window::execute(ShortcutAction command, HWND source) {
-    const auto action = &command;
-    switch (*action) {
+    switch (command) {
+    case ShortcutAction::FocusNext:
+    case ShortcutAction::FocusPrevious:
+        cycleFocus(command == ShortcutAction::FocusPrevious);
+        break;
+    case ShortcutAction::ContextMenu: openTerminalMenu({-1, -1}); break;
+    case ShortcutAction::Leader:
+        if (!copying_) {
+            SetFocus(window_);
+            leader_ = SetTimer(window_, LeaderTimer, 2500, nullptr) != 0;
+            redraw();
+        }
+        break;
     case ShortcutAction::Hints:
         if (terminal()) {
             cancelDrag();
@@ -928,7 +990,7 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::PreviousTab:
     case ShortcutAction::NextTab:
         if (!workspace_.tabs().empty()) {
-            const auto step = *action == ShortcutAction::PreviousTab ? workspace_.tabs().size() - 1 : 1;
+            const auto step = command == ShortcutAction::PreviousTab ? workspace_.tabs().size() - 1 : 1;
             selectTab((workspace_.active() + step) % workspace_.tabs().size());
         }
         break;
@@ -941,7 +1003,7 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::Tab7:
     case ShortcutAction::Tab8:
     case ShortcutAction::Tab9:
-        selectTab(static_cast<size_t>(*action) - static_cast<size_t>(ShortcutAction::Tab1));
+        selectTab(static_cast<size_t>(command) - static_cast<size_t>(ShortcutAction::Tab1));
         break;
     case ShortcutAction::LastTab:
         if (focus()) selectTab(workspace_.lastTab());
@@ -949,7 +1011,7 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::MoveTabLeft:
     case ShortcutAction::MoveTabRight:
         cancelDrag();
-        workspace_.moveTab(workspace_.active(), workspace_.active() + (*action == ShortcutAction::MoveTabLeft ? -1 : 1));
+        workspace_.moveTab(workspace_.active(), workspace_.active() + (command == ShortcutAction::MoveTabLeft ? -1 : 1));
         layout();
         redraw();
         break;
@@ -957,8 +1019,8 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::FocusDown:
     case ShortcutAction::FocusUp:
     case ShortcutAction::FocusRight:
-        focusPane(workspace_.neighbor((*action == ShortcutAction::FocusRight) - (*action == ShortcutAction::FocusLeft),
-                                      (*action == ShortcutAction::FocusDown) - (*action == ShortcutAction::FocusUp)));
+        focusPane(workspace_.neighbor((command == ShortcutAction::FocusRight) - (command == ShortcutAction::FocusLeft),
+                                      (command == ShortcutAction::FocusDown) - (command == ShortcutAction::FocusUp)));
         break;
     case ShortcutAction::ResizeLeft:
     case ShortcutAction::ResizeDown:
@@ -968,11 +1030,11 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::EqualizePanes:
         if (focus()) {
             cancelDrag();
-            if (*action == ShortcutAction::MaximizePane) workspace_.maximize();
-            else if (*action == ShortcutAction::EqualizePanes) workspace_.equalize();
+            if (command == ShortcutAction::MaximizePane) workspace_.maximize();
+            else if (command == ShortcutAction::EqualizePanes) workspace_.equalize();
             else {
-                const bool vertical = *action == ShortcutAction::ResizeUp || *action == ShortcutAction::ResizeDown;
-                const int sign = *action == ShortcutAction::ResizeLeft || *action == ShortcutAction::ResizeUp ? -1 : 1;
+                const bool vertical = command == ShortcutAction::ResizeUp || command == ShortcutAction::ResizeDown;
+                const int sign = command == ShortcutAction::ResizeLeft || command == ShortcutAction::ResizeUp ? -1 : 1;
                 workspace_.resizeDivider(vertical, sign * (vertical ? graphics_.cellHeight() : 2 * graphics_.cellWidth()));
             }
             layout();
@@ -987,21 +1049,21 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::ScrollUp:
     case ShortcutAction::ScrollDown:
         if (auto* pane = focus()) {
-            pane->terminal->scrollPage(*action == ShortcutAction::ScrollUp ? -1 : 1);
+            pane->terminal->scrollPage(command == ShortcutAction::ScrollUp ? -1 : 1);
             redrawPane(*pane);
         }
         break;
     case ShortcutAction::ScrollTop:
     case ShortcutAction::ScrollBottom:
         if (auto* pane = focus()) {
-            pane->terminal->scrollTo(*action == ShortcutAction::ScrollBottom ? 1. : 0.);
+            pane->terminal->scrollTo(command == ShortcutAction::ScrollBottom ? 1. : 0.);
             redrawPane(*pane);
         }
         break;
     case ShortcutAction::PreviousPrompt:
     case ShortcutAction::NextPrompt:
         if (auto* pane = focus()) {
-            pane->terminal->scroll(*action == ShortcutAction::PreviousPrompt ? -1 : 1, true);
+            pane->terminal->scroll(command == ShortcutAction::PreviousPrompt ? -1 : 1, true);
             redrawPane(*pane);
         }
         break;
@@ -1010,7 +1072,21 @@ bool Window::execute(ShortcutAction command, HWND source) {
 }
 
 bool Window::pretranslate(const MSG& message) try {
-    const auto key = message.wParam;
+    auto key = message.wParam;
+    if (message.hwnd == window_ && key == VK_PROCESSKEY &&
+        (copying_ || leader_ || !hints_.empty() || headerFocus_ != HeaderFocus::None)) {
+        key = ImmGetVirtualKey(window_);
+        if (!key || key == VK_PROCESSKEY) key = MapVirtualKeyW((message.lParam >> 16) & 255, MAPVK_VSC_TO_VK);
+    }
+    if (message.hwnd == window_ && key == VK_MENU) {
+        if ((message.message == WM_SYSKEYDOWN || message.message == WM_KEYDOWN) &&
+            GetKeyState(VK_LMENU) < 0 && !(message.lParam & (1 << 30)))
+            SetTimer(window_, TabHintTimer, 280, nullptr);
+        if (message.message == WM_SYSKEYUP || message.message == WM_KEYUP) {
+            KillTimer(window_, TabHintTimer);
+            if (std::exchange(tabHints_, false)) redraw();
+        }
+    }
     if (message.hwnd == window_ && (key == VK_CONTROL || key == VK_SHIFT || key == VK_MENU) &&
         (message.message == WM_KEYDOWN || message.message == WM_SYSKEYDOWN ||
          message.message == WM_KEYUP || message.message == WM_SYSKEYUP)) redraw(Refresh::Visual);
@@ -1029,6 +1105,26 @@ bool Window::pretranslate(const MSG& message) try {
     // A focus change can send the release to a different window. A fresh press clears the old record.
     const bool repeat = (message.lParam & (1 << 30)) != 0;
     if (!repeat) input_.trackShortcut(key, false);
+    const auto binding = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
+    const bool cycle = binding == ShortcutAction::FocusNext || binding == ShortcutAction::FocusPrevious;
+    bool passLeader = false;
+    if (message.hwnd == window_ && leader_ && key != VK_SHIFT && key != VK_MENU && key != VK_CONTROL) {
+        if (repeat) return true;
+        KillTimer(window_, LeaderTimer);
+        leader_ = false;
+        redraw();
+        passLeader = binding == ShortcutAction::Leader;
+        if (!passLeader) {
+            input_.trackShortcut(key, true);
+            leaderKey(key, mods);
+            return true;
+        }
+    }
+    if (message.hwnd == window_ && headerFocus_ != HeaderFocus::None && !cycle) {
+        if (!repeat || key == VK_LEFT || key == VK_RIGHT) headerKey(key, mods);
+        input_.trackShortcut(key, true);
+        return true;
+    }
     if (message.hwnd == window_ && !hints_.empty()) {
         if (!repeat) hintKey(key, mods);
         input_.trackShortcut(key, true);
@@ -1039,9 +1135,14 @@ bool Window::pretranslate(const MSG& message) try {
         input_.trackShortcut(key, true);
         return true;
     }
+    if (message.hwnd == window_ && key == VK_APPS) {
+        if (!repeat) openTerminalMenu({-1, -1});
+        input_.trackShortcut(key, true);
+        return true;
+    }
     if (key == VK_OEM_COMMA && input_.shortcutHeld(key)) return true;
-    if ((!repeat || (input_.shortcutHeld(key))) &&
-        (message.hwnd == window_ || config_.shortcutStyle.childShortcuts || key == VK_OEM_COMMA) &&
+    if (!passLeader && (!repeat || input_.shortcutHeld(key)) &&
+        (message.hwnd == window_ || cycle || config_.shortcutStyle.childShortcuts || key == VK_OEM_COMMA) &&
         shortcut(key, mods, message.hwnd, repeat)) {
         input_.trackShortcut(key, true);
         return true;
@@ -1118,6 +1219,8 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         return 0;
     }
     case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_RBUTTONDOWN: case WM_MBUTTONDOWN:
+        headerFocus_ = HeaderFocus::None;
+        leader_ = false;
         hints_.clear();
         leaveCopyMode();
         click({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}, message == WM_RBUTTONDOWN ? GHOSTTY_MOUSE_BUTTON_RIGHT :
@@ -1165,7 +1268,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
         break;
     }
     case WM_CHAR: case WM_SYSCHAR: {
-        if (copying_ || !hints_.empty()) return 0;
+        if (headerFocus_ != HeaderFocus::None || copying_ || !hints_.empty()) return 0;
         auto character = static_cast<wchar_t>(wparam);
         if (character < L' ' || character == 0x7f) return 0;
         const auto scan = keyScan(lparam);

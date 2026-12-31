@@ -1842,6 +1842,31 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          picker.items[2].command == 2, "Command filtering retains actions and skips disabled rows"))
                 return false;
         }
+        window.cycleFocus(false);
+        if (!require(window.headerFocus_ == Window::HeaderFocus::Tabs, "Keyboard focus enters the tab strip")) return false;
+        window.headerKey(VK_TAB, 0);
+        if (!require(window.headerFocus_ == Window::HeaderFocus::NewTab, "Tab reaches the new tab button")) return false;
+        const auto testKeyboardFocus = [&] {
+            const auto saved = window.palette_;
+            RECT client{};
+            GetClientRect(hwnd, &client);
+            bool rendered = true;
+            for (const bool contrast : {false, true}) {
+                window.palette_ = ChromePalette(window.config_, contrast);
+                if (!window.graphics_.begin(client.right, client.bottom, window.config_.background)) {
+                    rendered = false;
+                    break;
+                }
+                window.paintHeader(client.right);
+                const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
+                rendered &= pixels.size() == static_cast<size_t>(client.right) * client.bottom;
+            }
+            window.palette_ = saved;
+            return rendered;
+        };
+        if (!require(testKeyboardFocus(), "Tab focus renders in normal and high contrast palettes")) return false;
+        window.headerKey(VK_ESCAPE, 0);
+        if (!require(window.headerFocus_ == Window::HeaderFocus::None, "Escape returns to terminal input")) return false;
         const auto compactHeader = [&] {
             const auto& tab = window.chrome_.tabs[0];
             const auto clientHit = [&](RECT area) {
@@ -2638,6 +2663,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.terminal()->id() == original, "Accessible tab activation selects its session")) return false;
         SendMessageW(hwnd, AccessibilityInvoke, AccessibleItem::Tab, accessibility.items[2].id);
 
+        if (!require(window.shortcut('1', shortcut) && window.terminal()->id() == original &&
+                     window.shortcut('Q', shortcut) && window.terminal()->id() == second,
+                     "Number keys select tabs and last-tab returns to the previous session")) return false;
+        window.execute(ShortcutAction::Leader);
+        if (!require(window.leader_, "Leader starts a timed chord")) return false;
+        SendMessageW(hwnd, WM_TIMER, LeaderTimer, 0);
+        if (!require(!window.leader_, "Leader timeout restores normal keyboard routing")) return false;
         window.shortcut(VK_OEM_4, shifted);
         if (!require(window.terminal()->id() == original, "Alt+Shift+[ selects the previous tab")) return false;
         window.shortcut(VK_OEM_6, shifted);

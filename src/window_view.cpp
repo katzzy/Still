@@ -51,9 +51,17 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
         hasBlinkingText_ |= frame.hasBlinkingText;
         const auto content = paneContent(pane);
         graphics_.terminal(pane.terminal->id(), frame, content, padding(), !pane.terminal->readOnly() && &pane == focus() &&
-                           !copying_ && activated_ && GetFocus() == window_, blink_, textBlink_,
+                           !copying_ && headerFocus_ == HeaderFocus::None && activated_ && GetFocus() == window_, blink_, textBlink_,
                            palette_.highContrast ? std::optional{palette_.link} : std::nullopt);
         paintScrollbar(pane, frame);
+        if (&pane == focus() && leader_) {
+            auto badge = bounds(content);
+            badge.right = std::min(badge.right, badge.left + scale(192));
+            badge.bottom = std::max(badge.top, badge.bottom - scale(12));
+            badge.top = std::max(badge.top, badge.bottom - scale(26));
+            graphics_.round(badge, static_cast<float>(scale(4)), palette_.selected);
+            graphics_.label(L"Leader   ·   ? for shortcuts", badge, palette_.selectedInk, true);
+        }
         if (&pane == focus() && !hints_.empty()) {
             for (size_t i = 0; i < hints_.size(); ++i) {
                 auto cell = hints_[i].cell;
@@ -293,6 +301,16 @@ void Window::paintHeader(int width) {
                             static_cast<float>(scale(3)), palette_.highContrast ? tabText : palette.ink);
             rect.left += scale(10);
         }
+        if (selected && headerFocus_ == HeaderFocus::Tabs)
+            graphics_.roundOutline(bounds(geometry.hit), corner, palette.highContrast ? tabText : palette.focus);
+        if (tabHints_ && i < 9 && shortcutFor(config_.shortcutStyle, bindings_, '1' + i, GHOSTTY_MODS_ALT) ==
+            static_cast<ShortcutAction>(static_cast<size_t>(ShortcutAction::Tab1) + i)) {
+            auto number = rect;
+            number.right = number.left + scale(18);
+            graphics_.round(number, static_cast<float>(scale(4)), palette.selected);
+            graphics_.label(std::to_wstring(i + 1), number, palette.selectedInk, true);
+            rect.left = number.right + scale(4);
+        }
         graphics_.label(title, rect, tabText);
         // An encoding session can temporarily supply its previous label.
         if (tab.labelDirty()) headerDirty_ = true;
@@ -324,6 +342,9 @@ void Window::paintHeader(int width) {
     }
     const auto controls = bounds({chrome_.plus.left, chrome_.plus.top, chrome_.shellMenu.right, chrome_.shellMenu.bottom});
     graphics_.roundOutline(controls, corner, chromeEdge);
+    if (headerFocus_ == HeaderFocus::NewTab || headerFocus_ == HeaderFocus::Profiles)
+        graphics_.roundOutline(bounds(headerFocus_ == HeaderFocus::NewTab ? chrome_.plus : chrome_.shellMenu),
+                               corner, palette.highContrast ? palette.ink : palette.focus);
     const float divider = static_cast<float>(chrome_.shellMenu.left) + 0.5f;
     graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
     float px = (chrome_.plus.left + chrome_.plus.right) / 2.f, py = (chrome_.plus.top + chrome_.plus.bottom) / 2.f;

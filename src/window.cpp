@@ -1145,6 +1145,10 @@ void Window::openPicker(ShortcutAction mode) {
                         if (shortcutFor(style, bindings_, key, mods) == action) { hint = shortcutChord(key, mods); break; }
             }
             bool enabled = true;
+            if (action == ShortcutAction::Leader && hint.empty()) {
+                enabled = false;
+                hint = L"Assign a shortcut first";
+            }
             if ((action >= ShortcutAction::FocusLeft && action <= ShortcutAction::EqualizePanes) ||
                 action == ShortcutAction::PreviousPane || action == ShortcutAction::NextPane) {
                 if (workspace_.tabs()[workspace_.active()].root->terminal) {
@@ -1995,7 +1999,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_TIMER:
-        if (wparam == DesktopNotificationTimer) {
+        if (wparam == TabHintTimer || wparam == LeaderTimer) {
+            KillTimer(window_, wparam);
+            if (wparam == LeaderTimer) leader_ = false;
+            else tabHints_ = GetKeyState(VK_LMENU) < 0 && GetFocus() == window_;
+            redraw();
+        } else if (wparam == DesktopNotificationTimer) {
             clearDesktopNotification(window_);
         } else if (wparam == ScrollPageTimer) {
             repeatScrollbarPage();
@@ -2057,6 +2066,10 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_SETFOCUS: case WM_KILLFOCUS:
         if (message == WM_KILLFOCUS) {
             hints_.clear();
+            headerFocus_ = HeaderFocus::None;
+            leader_ = tabHints_ = false;
+            KillTimer(window_, LeaderTimer);
+            KillTimer(window_, TabHintTimer);
             cancelPaste();
             releaseKeys();
         }
