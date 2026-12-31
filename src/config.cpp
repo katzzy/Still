@@ -1,5 +1,7 @@
 #include "config.h"
 #include "setting_limits.h"
+#include "resources.h"
+#include <stdexcept>
 
 #include <memory>
 
@@ -61,14 +63,46 @@ bool fileExists(const std::wstring& path) {
 
 }
 
-const wchar_t* shellKey(Shell shell) {
-    switch (shell) {
-    case Shell::Bash: return L"bash";
-    case Shell::Cmd: return L"cmd";
-    case Shell::PowerShell7: return L"pwsh";
-    default: return L"powershell";
-    }
+namespace {
+// Slots are the stable installer bit positions. Only trusted embedded files
+// can select integration behavior or supply a system executable name.
+struct ShellEntry {
+    std::wstring id, executable;
+    LaunchProfile profile;
+};
+
+const ShellEntry& shellEntry(Shell shell) {
+    static const auto entries = [] {
+        std::array<ShellEntry, std::size(BuiltinShells)> table{};
+        const auto sources = still::loadResources(L"shell", {});
+        for (const auto& item : sources.entries) {
+            const auto slot = item.get(L"shell", L"slot");
+            const auto path = item.get(L"shell", L"executable");
+            if (slot.size() != 1 || slot.front() < L'0' || slot.front() > L'9' ||
+                path.empty() || path.find_first_of(L":/\\") != path.npos)
+                throw std::logic_error("Invalid embedded shell profile");
+            const auto index = static_cast<size_t>(slot.front() - L'0');
+            auto& entry = table.at(index);
+            if (!entry.id.empty()) throw std::logic_error("Duplicate shell slot");
+            entry.id = item.id;
+            entry.executable = path;
+            entry.profile.name = item.name;
+            entry.profile.executable = L"shell:" + item.id;
+            entry.profile.shell = BuiltinShells[index];
+            entry.profile.arguments = item.get(L"shell", L"arguments");
+        }
+        for (const auto& entry : table)
+            if (entry.id.empty()) throw std::logic_error("Missing embedded shell profile");
+        return table;
+    }();
+    return entries.at(static_cast<size_t>(shell));
 }
+}
+
+const LaunchProfile& shellProfile(Shell shell) { return shellEntry(shell).profile; }
+const wchar_t* shellKey(Shell shell) { return shellEntry(shell).id.c_str(); }
+const wchar_t* shellName(Shell shell) { return shellProfile(shell).name.c_str(); }
+const wchar_t* shellExecutableName(Shell shell) { return shellEntry(shell).executable.c_str(); }
 
 std::wstring widen(std::string_view text) {
     if (text.empty()) return {};
@@ -255,6 +289,15 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             }
         }
         if (profile.executable.empty()) continue;
+        if (!_wcsnicmp(profile.executable.c_str(), L"shell:", 6)) {
+            profile.shell = parseShell(std::wstring_view(profile.executable).substr(6));
+            if (!profile.shell) {
+                if (!strict) continue;
+                error = L"Unknown shell in [" + section + L"] executable.";
+                return std::nullopt;
+            }
+            if (profile.arguments.empty()) profile.arguments = shellProfile(*profile.shell).arguments;
+        }
         profile.environment = std::move(sectionValues(L"environment:" + profile.name));
         config.profiles.push_back(std::move(profile));
     }
@@ -448,32 +491,14 @@ std::optional<Shell> parseShell(std::wstring_view value) {
     return std::nullopt;
 }
 
-const wchar_t* shellName(Shell shell) {
-    switch (shell) {
-    case Shell::Cmd: return L"Command Prompt";
-    case Shell::PowerShell: return L"Windows PowerShell";
-    case Shell::PowerShell7: return L"PowerShell 7";
-    default: return L"Git Bash";
-    }
-}
-
-const wchar_t* shellExecutableName(Shell shell) {
-    switch (shell) {
-    case Shell::Bash: return L"bash.exe";
-    case Shell::Cmd: return L"cmd.exe";
-    case Shell::PowerShell7: return L"pwsh.exe";
-    default: return L"powershell.exe";
-    }
-}
-
 std::wstring shellPath(Shell shell, const SessionConfig& config) {
     if (shell == Shell::Bash) return findBash(config);
     if (shell == Shell::PowerShell7) return findPowerShell7();
     wchar_t system[MAX_PATH]{};
     const auto length = GetSystemDirectoryW(system, static_cast<UINT>(std::size(system)));
     if (!length || length >= std::size(system)) return {};
-    return std::wstring(system, length) + (shell == Shell::Cmd ? L"\\cmd.exe"
-        : L"\\WindowsPowerShell\\v1.0\\powershell.exe");
+    const auto folder = shell == Shell::Cmd ? L"\\" : L"\\WindowsPowerShell\\v1.0\\";
+    return std::wstring(system, length) + folder + shellExecutableName(shell);
 }
 
 std::optional<std::wstring> availableShellPath(Shell shell, const SessionConfig& config, bool allowAlias) {
@@ -677,7 +702,13 @@ std::optional<LaunchProfile> detectLaunchProfile(const std::wstring& name) {
 
 std::optional<LaunchProfile> resolveLaunchProfile(const Config& config, const std::wstring& name) {
     if (const auto* profile = findLaunchProfile(config, name)) return *profile;
+    if (const auto shell = parseShell(name)) return shellProfile(*shell);
     return detectLaunchProfile(name);
+}
+
+std::wstring launchExecutable(const LaunchProfile& profile, const SessionConfig& config) {
+    if (profile.shell) return availableShellPath(*profile.shell, config, true).value_or(std::wstring{});
+    return profileExecutable(profile);
 }
 
 std::wstring profileExecutable(const LaunchProfile& profile) {
@@ -723,7 +754,8 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
     entries.erase(L"STILL_HISTORY_HOST");
     entries.erase(L"STILL_PWSH_AUTO_CD");
     entries.erase(L"STILL_PWSH_ZOXIDE");
-    if (!profile && shell == Shell::PowerShell7 && config.shellIntegration) {
+    const bool integrated = !profile || (profile->shell && profile->arguments == shellProfile(shell).arguments);
+    if (integrated && shell == Shell::PowerShell7 && config.shellIntegration) {
         if (!config.pwshAutoCd) entries[L"STILL_PWSH_AUTO_CD"] = L"off";
         if (config.pwshZoxide) entries[L"STILL_PWSH_ZOXIDE"] = L"on";
         std::wstring host(32768, L'\0');
@@ -738,11 +770,11 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
     // Codex checks for this variable to enable Kitty image previews on Windows.
     if (config.kittyImagePreviews) entries[L"KITTY_WINDOW_ID"] = L"0";
     else entries.erase(L"KITTY_WINDOW_ID");
-    if (!profile && shell == Shell::Bash) {
+    if (integrated && shell == Shell::Bash) {
         entries[L"CHERE_INVOKING"] = L"1";
         entries.erase(L"MSYSTEM");
     }
-    if (!profile && config.shellIntegration && !config.shellIntegrationCursor)
+    if (integrated && config.shellIntegration && !config.shellIntegrationCursor)
         entries[L"STILL_SHELL_INTEGRATION_CURSOR"] = L"off";
     if (!integrationScript.empty() && shell == Shell::Bash) {
         entries[L"STILL_SHELL_INTEGRATION"] = integrationScript;

@@ -714,6 +714,8 @@ private:
     void buildProfiles() {
         if (!profilesDetected) {
             profilesDetected = true;
+            for (const auto shell : BuiltinShells)
+                if (availableShellPath(shell, theme, true)) detectedProfiles.push_back(shellProfile(shell));
             for (const auto* name : {CodexProfileName, ClaudeProfileName})
                 if (auto detected = detectLaunchProfile(name)) detectedProfiles.push_back(std::move(*detected));
         }

@@ -199,7 +199,8 @@ Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, StartingDirec
                    std::optional<Shell> shell, const LaunchProfile* profile, std::optional<std::wstring> executable)
     : window_(window), id_(id), config_(config), executable_(std::move(executable)),
       initialDirectory_(std::move(directory)),
-      shell_(shell.value_or(config.shell)), profile_(profile ? std::optional(*profile) : std::nullopt),
+      shell_(profile && profile->shell ? *profile->shell : shell.value_or(config.shell)),
+      profile_(profile ? std::optional(*profile) : std::nullopt),
       runtime_(id, *this, inputQueue_, profile_ ? profile_->name : std::wstring(shellName(shell_))) {
     const bool initialized = core_.initialize(*this, id_, runtime_.stopping(), runtime_.abortOutput());
     ready_ = runtime_.valid() && initialized && frames_.initialize() && input_.initialize();

@@ -3,11 +3,14 @@
 shell=powershell
 bash=
 directory=%USERPROFILE%
+; A font profile supplies defaults. Remove explicit font, font-size and font-ligatures to inherit all three.
+; font-profile=default
 font=JetBrains Mono
 font-ligatures=on
 font-size=12
 padding=12
-; Choose still-dark or still-light. Uncomment individual colors to override the preset.
+; Use still-dark, still-light or the id of a themes/*.ini file beside config.ini.
+; Uncomment individual colors to override the preset.
 theme=still-dark
 ; foreground=#dfe7ec
 ; background=#141b23
@@ -25,6 +28,7 @@ theme=still-dark
 ; Use ansi-0 through ansi-15 to override individual ANSI colors.
 ; ansi-1=#e9918b
 scrollback-mib=16
+; Use mac, windows, tui or the id of a keymaps/*.ini file beside config.ini.
 shortcut-style=mac
 bell=on
 scroll-on-input=on

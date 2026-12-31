@@ -45,7 +45,10 @@ struct LaunchProfile {
     Settings environment;
     std::optional<ClipboardPolicy> clipboardWrite;
     std::optional<ClipboardPolicy> clipboardRead;
+    std::optional<Shell> shell;
 };
+
+const LaunchProfile& shellProfile(Shell shell);
 
 struct SessionConfig {
     std::wstring bash;
@@ -187,6 +190,7 @@ inline constexpr wchar_t ClaudeProfileName[] = L"Claude Code";
 std::optional<LaunchProfile> detectLaunchProfile(const std::wstring& name);
 std::optional<LaunchProfile> resolveLaunchProfile(const Config& config, const std::wstring& name);
 std::wstring profileExecutable(const LaunchProfile& profile);
+std::wstring launchExecutable(const LaunchProfile& profile, const SessionConfig& config);
 bool isBatchScript(const std::wstring& path);
 bool isProfileExecutable(const std::wstring& path);
 std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, const LaunchProfile* profile = nullptr,

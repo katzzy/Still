@@ -1062,7 +1062,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
     const bool defaultIsDetectedClaude = hasClaude && _wcsicmp(config_.defaultProfile.c_str(), ClaudeProfileName) == 0;
     const auto* defaultProfile = findLaunchProfile(config_, config_.defaultProfile);
     const bool hasDefaultProfile = defaultProfile || defaultIsDetectedCodex || defaultIsDetectedClaude;
-    auto defaultShell = config_.shell;
+    auto defaultShell = parseShell(config_.defaultProfile).value_or(config_.shell);
     if ((defaultShell == Shell::Bash && !hasBash) ||
         (defaultShell == Shell::PowerShell7 && !hasPowerShell7 && !hasPowerShell7Alias))
         defaultShell = Shell::PowerShell;

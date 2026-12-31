@@ -1257,6 +1257,22 @@ void testKittyExtensions(HWND window, const Config& config, const std::filesyste
 }
 
 void testCliProfiles(HWND window, const Config& config, const std::filesystem::path& scratch) {
+    ConfigDocument document;
+    document.text = L"[profile:Work]\nexecutable=shell:cmd\narguments=/d /c echo STILL-PROFILE-%MARKER%\n"
+                    L"[environment:Work]\nMARKER=OK\n";
+    std::wstring error;
+    const auto parsed = parseConfig(document, error);
+    require(parsed && parsed->profiles.size() == 1, "Shell-backed profiles parse like executable profiles");
+    const auto builtIn = resolveLaunchProfile(*parsed, L"cmd");
+    const auto work = resolveLaunchProfile(*parsed, L"Work");
+    require(builtIn && work && builtIn->shell == Shell::Cmd && work->shell == Shell::Cmd &&
+            launchExecutable(*work, *parsed) == shellPath(Shell::Cmd, config),
+            "A copied shell profile resolves the same trusted executable as the built-in");
+    Terminal session(window, 32, *parsed, scratch.wstring(), std::nullopt, &*work);
+    session.start();
+    waitUntil([&] { return session.finished(); }, "Run a configured shell profile inside ConPTY");
+    require(screen(session).find(L"STILL-PROFILE-OK") != std::wstring::npos,
+            "A shell-backed profile preserves its arguments and environment");
     const auto bin = scratch / L"CLI (%TEMP%) & !";
     std::filesystem::create_directory(bin);
     const auto codexExe = bin / L"codex.exe";
