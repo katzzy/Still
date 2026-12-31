@@ -202,6 +202,9 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.shortcuts = std::move(sectionValues(L"shortcuts"));
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");
+    config.longCommandNotifications = !same(setting(L"long-command-notifications"), L"off");
+    config.pwshAutoCd = !same(setting(L"pwsh-auto-cd"), L"off");
+    config.pwshZoxide = same(setting(L"pwsh-zoxide"), L"on");
     config.automaticUpdateChecks = !same(setting(L"check-for-updates"), L"off");
     config.updateChannel = updateChannel(setting(L"update-channel")).value_or(config.updateChannel);
     config.confirmCloseSurface = confirmClose(setting(L"confirm-close-surface")).value_or(config.confirmCloseSurface);
@@ -704,7 +707,11 @@ std::vector<wchar_t> shellEnvironment(Shell shell, const SessionConfig& config, 
     entries[L"TERM_PROGRAM"] = L"Still";
     entries[L"TERM_PROGRAM_VERSION"] = STILL_VERSION;
     entries.erase(L"STILL_HISTORY_HOST");
+    entries.erase(L"STILL_PWSH_AUTO_CD");
+    entries.erase(L"STILL_PWSH_ZOXIDE");
     if (!profile && shell == Shell::PowerShell7 && config.shellIntegration) {
+        if (!config.pwshAutoCd) entries[L"STILL_PWSH_AUTO_CD"] = L"off";
+        if (config.pwshZoxide) entries[L"STILL_PWSH_ZOXIDE"] = L"on";
         std::wstring host(32768, L'\0');
         const auto length = GetModuleFileNameW(nullptr, host.data(), static_cast<DWORD>(host.size()));
         if (length && length < host.size()) {

@@ -56,6 +56,8 @@ struct SessionConfig {
     bool kittyImagePreviews = true;
     bool shellIntegration = true;
     bool shellIntegrationCursor = true;
+    bool pwshAutoCd = true;
+    bool pwshZoxide = false;
     ClipboardPolicy clipboardRead = ClipboardPolicy::Ask;
     ClipboardPolicy clipboardWrite = ClipboardPolicy::Ask;
     bool titleReport = false;
@@ -75,6 +77,7 @@ struct Config : SessionConfig, ThemeSettings {
     std::vector<LaunchProfile> profiles;
     std::wstring defaultProfile;
     bool bell = true;
+    bool longCommandNotifications = true;
     bool automaticUpdateChecks = true;
     UpdateChannel updateChannel = UpdateChannel::Automatic;
 };

@@ -37,6 +37,7 @@ bool ProgramStatus::reset() {
     programRecords_.clear();
     commandStage_ = GHOSTTY_SEMANTIC_PROMPT_INVALID;
     commandStart_.reset();
+    longCommand_ = CommandState::None;
     duration_ = {};
     commandExitCode_.reset();
     return changed();
@@ -82,6 +83,8 @@ bool ProgramStatus::updateCommand(const GhosttyTerminalSemanticPrompt& event, Cl
         duration_ = std::chrono::duration_cast<std::chrono::seconds>(now - commandStart_.value_or(now));
         commandStart_.reset();
         commandExitCode_ = event.has_exit_code ? std::optional<int32_t>(event.exit_code) : std::nullopt;
+        if (commandExitCode_ && duration_.count() >= 10)
+            longCommand_ = *commandExitCode_ ? CommandState::Failed : CommandState::Succeeded;
     }
     if (commandStage_ != event.kind || event.kind == GHOSTTY_SEMANTIC_PROMPT_COMMAND_END) {
         commandStage_ = event.kind;
@@ -93,11 +96,11 @@ bool ProgramStatus::updateCommand(const GhosttyTerminalSemanticPrompt& event, Cl
 ProgramStatus::ProgramSummary ProgramStatus::summary(bool finished) const {
     ProgramSummary summary;
     if (commandExitCode_ && *commandExitCode_ != 0)
-        summary = {4, L"Command exited " + std::to_wstring(*commandExitCode_)};
+        summary = {4, L"Command exited " + std::to_wstring(*commandExitCode_), CommandState::Failed};
     else if (commandExitCode_)
-        summary = {1, L"Command completed"};
+        summary = {1, L"Command completed", CommandState::Succeeded};
     else if (!finished && commandStage_ == GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START)
-        summary = {1, L"Command running"};
+        summary = {1, L"Command running", CommandState::Running};
     if (commandExitCode_ && duration_.count() >= 2)
         summary.label = std::to_wstring(duration_.count()) + L"s · " + summary.label;
     const ProgramRecord* best = nullptr;

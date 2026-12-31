@@ -203,6 +203,7 @@ void Window::paintHeader(int width) {
         const auto& tab = workspace_.tabs()[i];
         const auto& geometry = chrome_.tabs[i];
         if (IsRectEmpty(&geometry.hit)) continue;
+        const auto& title = tab.label();
         const bool hovered = PtInRect(&geometry.hit, input_.hover()) != FALSE;
         const bool selected = i == workspace_.active();
         const auto colors = palette.tab(selected, hovered);
@@ -220,12 +221,26 @@ void Window::paintHeader(int width) {
             const auto ink = selected ? palette.tabGlyph : tabText;
             const bool paused = tab.progress.state == TerminalProgress::Paused;
             const bool error = tab.progress.state == TerminalProgress::Error;
+            using Command = ProgramStatus::CommandState;
+            const auto command = tab.progress.state == TerminalProgress::None ? tab.commandState() : Command::None;
             if (paused) {
                 graphics_.fill({x + scale(3), y - scale(4), x + scale(5), y + scale(4)}, ink);
                 graphics_.fill({x + scale(7), y - scale(4), x + scale(ChromeMetrics::tabInset), y + scale(4)}, ink);
             } else if (error) {
                 graphics_.fill({x + scale(5), y - scale(5), x + scale(7), y + scale(1)}, ink);
                 graphics_.fill({x + scale(5), y + scale(3), x + scale(7), y + scale(5)}, ink);
+            } else if (command == Command::Succeeded) {
+                const auto color = palette.highContrast ? tabText : palette.semantic.success;
+                graphics_.line(x + scale(1), y, x + scale(5), y + scale(4), color);
+                graphics_.line(x + scale(5), y + scale(4), x + scale(12), y - scale(4), color);
+            } else if (command == Command::Failed) {
+                const auto color = palette.highContrast ? tabText : palette.semantic.error;
+                graphics_.line(x + scale(2), y - scale(4), x + scale(10), y + scale(4), color);
+                graphics_.line(x + scale(2), y + scale(4), x + scale(10), y - scale(4), color);
+            } else if (command == Command::Running) {
+                graphics_.line(x + scale(3), y - scale(5), x + scale(11), y, ink);
+                graphics_.line(x + scale(11), y, x + scale(3), y + scale(5), ink);
+                graphics_.line(x + scale(3), y + scale(5), x + scale(3), y - scale(5), ink);
             } else {
                 graphics_.roundOutline({x, y - scale(5), x + scale(12), y + scale(5)},
                                        static_cast<float>(scale(2)), ink);
@@ -241,7 +256,7 @@ void Window::paintHeader(int width) {
                             static_cast<float>(scale(3)), palette_.highContrast ? tabText : palette.ink);
             rect.left += scale(10);
         }
-        graphics_.label(tab.label(), rect, tabText);
+        graphics_.label(title, rect, tabText);
         // An encoding session can temporarily supply its previous label.
         if (tab.labelDirty()) headerDirty_ = true;
         paintTabProgress(geometry.hit, tab.progress, now);

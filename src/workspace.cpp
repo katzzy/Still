@@ -32,6 +32,7 @@ const std::wstring& Tab::label() const {
         }
     });
     auto title = source->title();
+    commandState_ = summary.command;
     label_ = summary.label.empty() ? std::move(title) : summary.label + L" · " + title;
     labelDirty_ = false;
     return label_;

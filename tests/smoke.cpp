@@ -188,6 +188,7 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
                           std::optional<std::wstring> executable = std::nullopt) {
     std::cerr << "Shell: " << narrow(shellName(shell)) << (promptCursor ? "\n" : " (prompt cursor off)\n");
     config.shellIntegrationCursor = promptCursor;
+    config.pwshZoxide = shell == Shell::PowerShell7 && !environment(L"STILL_TEST_ZOXIDE").empty();
     Terminal term(window, 27, config, dir.parent_path().wstring(), shell, nullptr, std::move(executable));
     term.resize(132, 18, 8, 16);
     term.start();
@@ -259,6 +260,24 @@ void testShellIntegration(HWND window, Config config, Shell shell, const std::fi
                   "F7 inserts the selected command without running it");
         key(term, GHOSTTY_KEY_ESCAPE);
         waitUntil([&] { return term.frame().cursor.viewport_x == column; }, "Escape clears a recalled draft");
+        const auto folder = dir.parent_path() / L"StillJumpFixture";
+        require(std::filesystem::create_directory(folder), "Create a bare folder name for PowerShell");
+        command(term, L"StillJumpFixture");
+        waitUntil([&] { return atPrompt() && term.directory() == folder.wstring(); },
+                  "A bare directory name changes the working directory");
+        command(term, L"..");
+        waitUntil([&] { return atPrompt() && term.directory() == dir.parent_path().wstring(); },
+                  "Two dots return to the parent directory");
+        if (config.pwshZoxide) {
+            command(term, L"z StillJumpFixture");
+            try {
+                waitUntil([&] { return atPrompt() && term.directory() == folder.wstring(); },
+                          "Zoxide resolves a previously visited folder");
+            } catch (...) {
+                std::cerr << narrow(screen(term)) << std::endl;
+                throw;
+            }
+        }
     }
     command(term, shell == Shell::Bash ? L"cd -- '" + dir.generic_wstring() + L"'" :
             L"Set-Location -LiteralPath '" + dir.wstring() + L"'");
@@ -550,6 +569,20 @@ void testProgramStatus(HWND window, const Config& config) {
     event.has_exit_code = true;
     timed.updateCommand(event, start + std::chrono::seconds(3));
     require(timed.summary(false).label == L"3s · Command completed", "A slow command reports elapsed seconds");
+    using State = ProgramStatus::CommandState;
+    require(timed.takeLongCommand() == State::None && timed.summary(false).command == State::Succeeded,
+            "Short commands update the glyph without a notification");
+    for (const auto code : {0, 1}) {
+        event.kind = GHOSTTY_SEMANTIC_PROMPT_OUTPUT_START;
+        timed.updateCommand(event, start);
+        require(timed.summary(false).command == State::Running, "A new command resets the previous glyph");
+        event.kind = GHOSTTY_SEMANTIC_PROMPT_COMMAND_END;
+        event.exit_code = code;
+        timed.updateCommand(event, start + std::chrono::seconds(10));
+        const auto expected = code ? State::Failed : State::Succeeded;
+        require(timed.summary(false).command == expected && timed.takeLongCommand() == expected &&
+                timed.takeLongCommand() == State::None, "A long command signals its result once at ten seconds");
+    }
     feed("\x1b" "c");
     require(term.programSummary().label.empty(), "A full reset removes status from the previous terminal state");
 }
@@ -2888,6 +2921,8 @@ int wmain(int argc, wchar_t** argv) {
             return 0;
         }
         if (testMode == L"--shell-integration") {
+            if (!environment(L"STILL_TEST_ZOXIDE").empty())
+                require(SetEnvironmentVariableW(L"_ZO_DATA_DIR", scratch.c_str()), "Isolate the zoxide database");
             require(std::filesystem::create_directory(integrationDir), "Create the integration directory fixture");
             require(SetEnvironmentVariableW(L"APPDATA", scratch.c_str()) && SetEnvironmentVariableW(L"HOME", scratch.c_str()),
                     "Keep interactive shell history within the integration test directory");

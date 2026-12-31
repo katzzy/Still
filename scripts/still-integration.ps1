@@ -10,7 +10,26 @@ $global:StillIntegration = @{
     Directory = ''
     Cursor = $env:STILL_SHELL_INTEGRATION_CURSOR -ne 'off'
     HistoryHost = $env:STILL_HISTORY_HOST
+    AutoCd = $PSVersionTable.PSVersion.Major -ge 7 -and $env:STILL_PWSH_AUTO_CD -ne 'off'
+    Zoxide = $null
 }
+if ($PSVersionTable.PSVersion.Major -ge 7 -and $env:STILL_PWSH_ZOXIDE -eq 'on' -and
+    !(Get-Command z -ErrorAction Ignore)) {
+    $global:StillIntegration.Zoxide = Get-Command zoxide.exe -CommandType Application -ErrorAction Ignore |
+        Select-Object -First 1 -ExpandProperty Source
+    if ($global:StillIntegration.Zoxide) {
+        function global:z {
+            if (!$args.Count) { Set-Location ~; return }
+            $encoding = [Console]::OutputEncoding
+            try {
+                [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+                $path = & $global:StillIntegration.Zoxide query -- @args
+            } finally { [Console]::OutputEncoding = $encoding }
+            if (!$LASTEXITCODE -and $path) { Set-Location -LiteralPath $path }
+        }
+    }
+}
+$env:STILL_PWSH_ZOXIDE = $env:STILL_PWSH_AUTO_CD = $null
 $env:STILL_HISTORY_HOST = $null
 $env:STILL_SHELL_INTEGRATION_CURSOR = $null
 
@@ -167,6 +186,14 @@ function global:prompt {
             function global:PSConsoleHostReadLine {
                 $state = $global:StillIntegration
                 $line = $state.ReadLine.Invoke() -join ''
+                if ($state.AutoCd -and $pwd.Provider.Name -eq 'FileSystem' -and
+                    $line -match '^(\.{2,8}|[\p{L}_-][\w.-]*)\z') {
+                    $folder = if ($line -match '^\.{2,8}$') { '../' * ($line.Length-1) } else { $line }
+                    if ([IO.Directory]::Exists([IO.Path]::Combine($pwd.ProviderPath, $folder)) -and
+                        !(Get-Command $line -ErrorAction Ignore)) {
+                        $line = "Set-Location -LiteralPath '$folder'"
+                    }
+                }
                 if (-not [string]::IsNullOrWhiteSpace($line)) {
                     $state.Running = $true
                     $esc = [char]27
@@ -185,6 +212,12 @@ function global:prompt {
     }
     if ($pwd.Provider.Name -eq 'FileSystem' -and $state.Directory -ne $pwd.ProviderPath) {
         $state.Directory = $pwd.ProviderPath
+        if ($state.Zoxide) {
+            $savedExitCode = $global:LASTEXITCODE
+            try { & $state.Zoxide add -- $state.Directory 2>$null }
+            catch { $state.Zoxide = $null }
+            finally { $global:LASTEXITCODE = $savedExitCode }
+        }
         $path = $state.Directory.Replace('\', '/')
         if ($path -match '^[a-zA-Z]:/') {
             $encoded = ($path.Substring(2).Split('/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'

@@ -27,6 +27,8 @@ Use `-WarningsAsErrors` to match Windows CI's compiler warning checks. Use a fre
 .\scripts\build.ps1 -BuildDirectory build\vs-fresh -WarningsAsErrors
 ```
 
+Set `STILL_TEST_PWSH` to the PowerShell 7 executable or app execution alias to exercise history, editing and directory navigation in `shell-integration`. To test optional directory ranking, put `zoxide.exe` on PATH and set `STILL_TEST_ZOXIDE=1`. The test uses a temporary database.
+
 ## Run tests
 
 Use CTest from the same CMake installation as the build. Run the full suite or select the window regression tests.

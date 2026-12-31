@@ -35,6 +35,11 @@ clipboard-write=ask
 title-report=off
 shell-integration=on
 shell-integration-cursor=on
+pwsh-auto-cd=on
+; Requires zoxide.exe on PATH. Records visited folders in the zoxide database.
+pwsh-zoxide=off
+; Notify when a background command finishes after at least 10 seconds.
+long-command-notifications=on
 confirm-close-surface=true
 default-profile=
 ; Check GitHub in the background for new Still Terminal releases.

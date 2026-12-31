@@ -1739,6 +1739,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             source->needsSnapshot = true;
             const bool interactiveOutput = updated->takeInteractiveOutput();
             auto notices = updated->takeDesktopNotifications();
+            const auto completed = updated->takeLongCommand();
+            if (!foreground && config_.longCommandNotifications && notices.empty() &&
+                completed != ProgramStatus::CommandState::None) {
+                notices.push_back({L"Still Terminal", completed == ProgramStatus::CommandState::Failed ?
+                                   L"Background command failed" : L"Background command completed"});
+            }
             const bool bell = updated->takeBell();
             if (!foreground && (bell || !notices.empty()) && !source->notificationPending) {
                 source->notificationPending = true;
