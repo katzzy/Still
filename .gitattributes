@@ -1,1 +1,2 @@
 licenses/** -text -whitespace
+third_party/tomlplusplus/** -text -whitespace

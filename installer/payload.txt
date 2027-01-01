@@ -6,6 +6,7 @@ config.ini.example|config.ini.example
 still-integration.bash|scripts/still-integration.bash
 still-integration.ps1|scripts/still-integration.ps1
 LICENSE|LICENSE
+licenses/tomlplusplus/LICENSE|licenses/tomlplusplus/LICENSE
 THIRD-PARTY-LICENSES.txt|@CMAKE_CURRENT_BINARY_DIR@/THIRD-PARTY-LICENSES.txt
 licenses/jetbrains-mono/OFL.txt|licenses/jetbrains-mono/OFL.txt
 licenses/conpty/LICENSE|licenses/conpty/@CONPTY_VERSION@/LICENSE

@@ -20,3 +20,6 @@ Package: https://www.nuget.org/packages/Microsoft.Windows.Console.ConPTY/@CONPTY
 
 Puff 2.3 (Mark Adler, zlib contrib) is linked into Still for Kitty indexed graphics.
 See licenses/puff/LICENSE.
+
+Still uses toml++ 3.4.0 by Mark Gillard under the MIT license.
+See licenses/tomlplusplus/LICENSE and https://github.com/marzer/tomlplusplus/tree/v3.4.0.
