@@ -11,6 +11,7 @@
 #include <shellapi.h>
 #include <shobjidl.h>
 #include <windowsx.h>
+#include <uxtheme.h>
 #include <algorithm>
 #include <array>
 #include <bitset>
@@ -178,12 +179,30 @@ static HWND frameOwner = nullptr;
 
 static constexpr UINT FrameProbe = WM_APP + 12;
 
-static void scheduleFrameWake(HWND window, std::chrono::steady_clock::duration delay = FrameScheduler::QuietTime) {
-    if (!frameWake) return;
+static Win32Handle animationWake;
+static HWND animationOwner = nullptr;
+
+static bool armWake(HANDLE timer, FrameScheduler::Clock::duration delay) {
+    if (!timer) return false;
     using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
     LARGE_INTEGER due{};
     due.QuadPart = -std::chrono::ceil<TimerTicks>(delay).count();
-    if (SetWaitableTimer(frameWake.get(), &due, 0, nullptr, nullptr, FALSE)) frameOwner = window;
+    return SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != FALSE;
+}
+
+static void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay = FrameScheduler::QuietTime) {
+    if (armWake(frameWake.get(), delay)) frameOwner = window;
+}
+
+static void cancelAnimationWake(HWND window) {
+    if (animationOwner != window) return;
+    animationOwner = nullptr;
+    CancelWaitableTimer(animationWake.get());
+}
+
+static void dispatchAnimationWake() {
+    if (auto owner = std::exchange(animationOwner, nullptr))
+        SendMessageW(owner, WM_TIMER, FrameDeadlineTimer, 0);
 }
 
 static void cancelFrameWake(HWND window) {
@@ -1512,7 +1531,25 @@ void openConfigFile(HWND owner) {
     showNotice(owner, L"Still Terminal", message.c_str());
 }
 
+void Window::updateRefreshRate(bool force) {
+    const auto monitor = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+    if (!force && monitor == monitor_) return;
+    monitor_ = monitor;
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    const bool found = GetMonitorInfoW(monitor, &info) &&
+        EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode);
+    scheduler_.setRefreshRate(found ? mode.dmDisplayFrequency : 0);
+}
+
 void Window::updateCaption() {
+    if (tabTip_) {
+        SetWindowTheme(tabTip_, L"", L"");
+        SendMessageW(tabTip_, TTM_SETTIPBKCOLOR, winColor(palette_.panel), 0);
+        SendMessageW(tabTip_, TTM_SETTIPTEXTCOLOR, winColor(palette_.ink), 0);
+    }
     styleWindowFrame(window_, palette_);
 }
 
@@ -1665,6 +1702,20 @@ void Window::zoomFont(int delta) {
     zoomOffset_ = points - config_.points;
     layout();
     redraw();
+}
+
+void Window::scheduleFrameDeadline(FrameScheduler::Clock::duration delay) {
+    KillTimer(window_, FrameDeadlineTimer);
+    scheduler_.setFallback(0);
+    cancelAnimationWake(window_);
+    if (delay <= FrameScheduler::Clock::duration::zero()) return;
+    // The modal-loop fallback stays armed independently of the foreground wake.
+    if (activated_ && armWake(animationWake.get(), delay)) animationOwner = window_;
+    const auto ms = static_cast<UINT>(std::chrono::ceil<std::chrono::milliseconds>(delay).count());
+    if (!SetTimer(window_, FrameDeadlineTimer, ms, nullptr)) {
+        scheduler_.setFallback(GetTickCount64() + ms);
+        timerFallback = true;
+    }
 }
 
 void Window::finishOutputFrame() {
@@ -1932,6 +1983,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_CREATE: {
+        updateRefreshRate(true);
         taskbar_.listen();
         tabTip_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr, WS_POPUP | TTS_NOPREFIX,
                                   CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT,
@@ -2021,7 +2073,9 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case WM_DPICHANGED: {
+        updateRefreshRate(false);
         dpi_ = HIWORD(wparam);
+        if (tabTip_) SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, scale(420));
         if (searchBar_.input()) searchBar_.setFont(scale(13));
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
             OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
@@ -2041,12 +2095,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         redraw();
         return 0;
     case WM_SIZE:
+        if (wparam != SIZE_MINIMIZED) updateRefreshRate(false);
         if (wparam == SIZE_MINIMIZED) {
             if (input_.gesture().scrollbarPane) cancelDrag();
             layout();
             queueAccessibility();
             KillTimer(window_, FrameTimer);
             cancelFrameWake(window_);
+            scheduleFrameDeadline({});
             scheduler_.reset();
             for (auto& tab : workspace_.tabs()) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
         } else {
@@ -2054,7 +2110,14 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             redraw(sizingWindow_ ? Refresh::ChangedPanes : Refresh::All);
         }
         return 0;
-    case WM_MOVE: queueAccessibility(); break;
+    case WM_DISPLAYCHANGE:
+        updateRefreshRate(true);
+        redraw(Refresh::Visual);
+        break;
+    case WM_MOVE:
+        updateRefreshRate(false);
+        queueAccessibility();
+        break;
     case WM_ERASEBKGND: return 1;
     case WM_PAINT: {
         PAINTSTRUCT paintInfo{};
@@ -2064,10 +2127,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             PAINTSTRUCT& info;
             ~PaintScope() { EndPaint(window, &info); }
         } scope{window_, paintInfo};
-        if (!IsIconic(window_)) {
+        // The HWND can outlive its tabs while retired sessions finish shutting down.
+        if (!destroyed_ && !IsIconic(window_)) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
-            if (scheduler_.pending() && scheduler_.typingIdle(GetTickCount64())) finishOutputFrame();
+            if (scheduler_.pending() && scheduler_.typingIdle(FrameScheduler::nowMs())) finishOutputFrame();
             flushDividerDrag();
             paint(dc);
         }
@@ -2126,7 +2190,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             if (const auto request = updated->takeWindowResizeRequest(); request && foreground && GetFocus() == window_)
                 applyTerminalResize(*request);
             if (i == workspace_.active() && !IsIconic(window_)) {
-                const auto now = GetTickCount64();
+                const auto now = FrameScheduler::nowMs();
                 const auto action = scheduler_.output(now, interactiveOutput && foreground && GetFocus() == window_);
                 if (action == FrameScheduler::Action::Redraw) {
                     redraw(Refresh::ChangedPanes);
@@ -2134,7 +2198,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                     if (SetTimer(window_, FrameTimer, 10, nullptr)) {
                         if (scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
                                            updated->bulkOutput(), graphics_.software()))
-                            scheduleFrameWake(window_);
+                            scheduleFrameWake(window_, std::min<FrameScheduler::Clock::duration>(
+                                FrameScheduler::QuietTime, scheduler_.interval() * 3 / 4));
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw(Refresh::ChangedPanes);
@@ -2195,7 +2260,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         } else if (wparam == ClipboardTimer) {
             completePaste();
         } else if (wparam == FrameDeadlineTimer) {
-            KillTimer(window_, wparam);
+            scheduleFrameDeadline({});
             if (!IsIconic(window_)) redraw(Refresh::ChangedPanes);
         } else if (wparam == FrameTimer) {
             if (!scheduler_.pending()) return 0;
@@ -2307,6 +2372,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     case WM_DESTROY:
         cancelFrameWake(window_);
+        cancelAnimationWake(window_);
         clearDesktopNotification(window_);
         if (destroyed_) --closingWindows;
         if (counted_ && --windows == 0) {
@@ -2494,10 +2560,13 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
     const auto sessionUpdates = Terminal::updateFallbackEvent();
     frameWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                            TIMER_MODIFY_STATE | SYNCHRONIZE));
-    HANDLE events[2]{};
+    animationWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                                               TIMER_MODIFY_STATE | SYNCHRONIZE));
+    HANDLE events[3]{};
     DWORD handles = 0;
     if (sessionUpdates) events[handles++] = sessionUpdates;
     if (frameWake) events[handles++] = frameWake.get();
+    if (animationWake) events[handles++] = animationWake.get();
     constexpr unsigned messagesBetweenEventChecks = 32;
     MSG message{};
     int exitCode = 0;
@@ -2530,7 +2599,10 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
                 break;
             }
             if (sessionUpdates && result == WAIT_OBJECT_0) Window::dispatchPendingSessionUpdates();
-            else if (result < WAIT_OBJECT_0 + handles) dispatchFrameWake();
+            else if (result < WAIT_OBJECT_0 + handles) {
+                if (events[result - WAIT_OBJECT_0] == animationWake.get()) dispatchAnimationWake();
+                else dispatchFrameWake();
+            }
             continue;
         }
         ++dispatched;

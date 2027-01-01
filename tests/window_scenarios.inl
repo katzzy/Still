@@ -1388,6 +1388,21 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SendMessageW(channel, CB_GETCOUNT, 0, 0) == 3 && SendMessageW(channel, CB_GETCURSEL, 0, 0) == 1;
         if (!channelShown) std::fputs("Updates should show the selected update channel.\n", stderr);
         effectiveSettings &= channelShown;
+        const auto checks = GetDlgItem(dialog, 200);
+        const auto initialCheck = SendMessageW(checks, BM_GETCHECK, 0, 0);
+        SendMessageW(checks, BM_CLICK, 0, 0);
+        const bool toggled = SendMessageW(checks, BM_GETCHECK, 0, 0) != initialCheck;
+        SendMessageW(checks, BM_CLICK, 0, 0);
+        if (!toggled || !testControlPixels(checks, [&](HDC dc, RECT area) {
+                return GetPixel(dc, area.right - 1, 0) == winColor(ChromePalette(*activeConfig(), highContrastEnabled()).panel);
+            })) {
+            std::fputs("Automatic checks should toggle and paint the settings panel background.\n", stderr);
+            effectiveSettings = false;
+        }
+        if (const auto directory = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS"); !directory.empty()) {
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            effectiveSettings &= captureDialog(dialog, std::filesystem::path(directory) / L"updates.bmp");
+        }
         SendMessageW(navigation, LB_SETCURSEL, 5, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
@@ -1732,7 +1747,19 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            TerminalTestAccess::delayShutdown(*peer.terminal(), 150);
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
+            if (!require(IsWindow(peerWindow) && peer.workspace_.tabs().empty(),
+                         "The closing peer should retain its HWND while sessions retire")) return false;
+            const auto redraws = peer.uiCounters_.redraws;
+            SendMessageW(peerWindow, WM_TIMER, FrameDeadlineTimer, 0);
+            if (!require(peer.uiCounters_.redraws == redraws,
+                         "A late frame deadline should not redraw a closing window")) return false;
+            peer.headerDirty_ = true;
+            InvalidateRect(peerWindow, nullptr, FALSE);
+            SendMessageW(peerWindow, WM_PAINT, 0, 0);
+            if (!require(!GetUpdateRect(peerWindow, nullptr, FALSE) && peer.headerDirty_,
+                         "A late paint should validate the closing window without drawing retired tabs")) return false;
             const auto deadline = GetTickCount64() + 3000;
             while (IsWindow(peerWindow) && GetTickCount64() < deadline) {
                 Window::maintainWindows();
@@ -2232,6 +2259,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                            "An intervening paint consumes the pending batch and restores notifications");
         };
         if (!testOutputWake()) return false;
+        animationWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
+        const bool wasActive = std::exchange(window.activated_, true);
+        window.scheduleFrameDeadline(std::chrono::milliseconds(4));
+        ValidateRect(hwnd, nullptr);
+        if (!require(animationOwner == hwnd && WaitForSingleObject(animationWake.get(), 1000) == WAIT_OBJECT_0,
+                     "Animation deadlines have their own precise wake")) return false;
+        dispatchAnimationWake();
+        if (!require(!animationOwner && GetUpdateRect(hwnd, nullptr, FALSE),
+                     "An animation wake requests a fresh frame")) return false;
+        window.scheduleFrameDeadline(std::chrono::seconds(1));
+        window.scheduleFrameDeadline({});
+        if (!require(!animationOwner, "Stopping animation releases its wake")) return false;
+        window.activated_ = wasActive;
+        animationWake.close();
         frameWake.close();
         ValidateRect(hwnd, nullptr);
         window.blink_ = true;
@@ -2590,7 +2631,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintScrollbar(*window.focus(), colors);
                     window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
-                                                               : TerminalProgress{}, 0);
+                                                               : TerminalProgress{});
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };

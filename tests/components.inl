@@ -112,6 +112,38 @@ void testFrameScheduler() {
             "An idle gap ends output coalescing");
     require(!timing.arm(1500, start, true, false, true) && timing.pending(),
             "Small software frames use the fallback timer");
+    for (const unsigned hz : {60u, 90u, 120u, 144u, 165u, 240u, 360u, 540u}) {
+        timing.setRefreshRate(hz);
+        require(timing.interval() == std::chrono::nanoseconds(1'000'000'000 / hz) &&
+                timing.arm(2000, start, true, true, false) &&
+                timing.target(start + std::chrono::seconds(1)) == start + timing.interval() * 3 / 4,
+                "Continuous output leaves drawing time inside the monitor refresh period");
+        timing.finish();
+    }
+    timing.setRefreshRate(144);
+    require(timing.output(3000, false) == Action::Redraw &&
+            timing.output(3001, true) == Action::Redraw &&
+            timing.output(3006, true) == Action::ArmTimer &&
+            timing.output(3008, true) == Action::Redraw,
+            "Interactive batches can echo again after one 144 Hz frame");
+    timing.setRefreshRate(1);
+    require(timing.interval() == std::chrono::nanoseconds(16'666'666), "Unknown monitor rates fall back to 60 Hz");
+    timing.setRefreshRate(144);
+    const auto period = timing.interval();
+    timing.beginPaint(start);
+    timing.animate();
+    require(timing.remaining(start + std::chrono::milliseconds(2)) == period - std::chrono::milliseconds(2),
+            "Animation pacing accounts for rendering time");
+    timing.beginPaint(start + period + std::chrono::milliseconds(1));
+    timing.animate();
+    require(timing.remaining(start + period + std::chrono::milliseconds(2)) == period - std::chrono::milliseconds(2),
+            "A late wake does not accumulate drift");
+    timing.beginPaint(start + period * 10);
+    timing.animate();
+    require(timing.remaining(start + period * 10) == period, "Missed animations do not queue catch-up frames");
+    timing.beginPaint(start + period * 11);
+    require(timing.remaining(start + period * 11) == FrameScheduler::Clock::duration::zero(),
+            "A stationary header stops scheduling animation");
     timing.request(33);
     timing.request(12);
     timing.request(16);

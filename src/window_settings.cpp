@@ -1027,6 +1027,7 @@ private:
             } else if (spec.options == toggle) {
                 entry = control(L"Button", L"", id, WS_TABSTOP | BS_AUTOCHECKBOX | BS_NOTIFY,
                                 FieldLeft, y, 20, FieldHeight);
+                styleChromeCheckbox(entry, palette);
                 SendMessageW(entry, BM_SETCHECK, value == L"on" ? BST_CHECKED : BST_UNCHECKED, 0);
             } else if (spec.choices != Choices::Static) {
                 entry = selector(id, FieldLeft, y);
