@@ -270,9 +270,12 @@ if (!$InnoCompiler) {
     $InnoCompiler = @(
         (Join-Path $Deps 'InnoSetup\ISCC.exe')
         (Get-Command ISCC.exe -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source)
-        (Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe')
-        (Join-Path $env:ProgramFiles 'Inno Setup 6\ISCC.exe')
-        (Join-Path $env:LOCALAPPDATA 'Programs\Inno Setup 6\ISCC.exe')
+        foreach ($MajorVersion in 7, 6) {
+            $CompilerPath = "Inno Setup $MajorVersion\ISCC.exe"
+            Join-Path ${env:ProgramFiles(x86)} $CompilerPath
+            Join-Path $env:ProgramFiles $CompilerPath
+            Join-Path $env:LOCALAPPDATA "Programs\$CompilerPath"
+        }
     ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
 }
 if (!$InnoCompiler -or !(Test-Path -LiteralPath $InnoCompiler -PathType Leaf)) {
