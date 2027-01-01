@@ -1,5 +1,7 @@
 # Still Terminal 使用手册
 
+Still 支持 x64 和 ARM64，需要 Windows 11 24H2（内部版本 26100）或更高版本。
+
 [English](user-guide.md) · [项目首页](../README.zh-CN.md)
 
 | 任务 | 相关章节 |

@@ -52,6 +52,15 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
 
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
     instance = module;
+    OSVERSIONINFOEXW minimum{};
+    minimum.dwOSVersionInfoSize = sizeof(minimum);
+    minimum.dwBuildNumber = 26100;
+    if (!VerifyVersionInfoW(&minimum, VER_BUILDNUMBER,
+                            VerSetConditionMask(0, VER_BUILDNUMBER, VER_GREATER_EQUAL))) {
+        MessageBoxW(nullptr, L"Still Terminal requires Windows 11 24H2 (build 26100) or later.",
+                    L"Still Terminal", MB_OK | MB_ICONERROR);
+        return ERROR_OLD_WIN_VERSION;
+    }
     const std::wstring_view command(arguments);
     if (command == L"--history-picker") return runHistoryPicker();
     if (command.starts_with(ImageWorkerArgument)) return runImageWorker(command.substr(ImageWorkerArgument.size()));

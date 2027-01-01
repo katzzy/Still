@@ -502,7 +502,7 @@ void SessionRuntime::run(const SessionLaunch& launch) {
 #ifdef STILL_WINDOW_TESTS
     if (const auto delay = shutdownDelay_.load()) Sleep(delay);
 #endif
-    // Windows 10 can block here until the output pipe is drained by the reader.
+    // Keep draining the bundled ConPTY host while it closes, or close the pipe first on failure.
     if (!reader.joinable() || ioFailed_) {
         if (reader.joinable()) {
             shutdownStage_ = ShutdownStage::JoinReader;

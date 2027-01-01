@@ -6,7 +6,7 @@
 
 The [Windows 11 migration](architecture.md) tracks target ownership and the regression baseline.
 
-Still is a native Windows x64 and ARM64 application written in C++20. Win32 handles windows and input, ConPTY connects the shells, and Ghostty VT maintains terminal state. The renderer uses Direct3D 11, Direct2D, and DirectWrite.
+Still is a native Windows x64 and ARM64 application written in C++23. Win32 handles windows and input, ConPTY connects the shells, and Ghostty VT maintains terminal state. The renderer uses Direct3D 11, Direct2D, and DirectWrite.
 
 | Area | Start here |
 | --- | --- |

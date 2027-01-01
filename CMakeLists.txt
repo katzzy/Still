@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 project(StillTerminal VERSION 0.1.0 LANGUAGES C CXX RC)
+if(CMAKE_VS_WINDOWS_TARGET_PLATFORM_VERSION VERSION_LESS "10.0.26100.0")
+  message(FATAL_ERROR "Still requires Windows SDK 10.0.26100.0 or newer.")
+endif()
 set(STILL_VERSION_SUFFIX "-alpha.7")
 set(STILL_RELEASE_VERSION "${PROJECT_VERSION}${STILL_VERSION_SUFFIX}")
 set(STILL_FILE_FLAGS 0)
@@ -110,9 +113,10 @@ if(NOT STILL_MSVC_COMPILE_JOBS MATCHES "^[1-9][0-9]*$" OR STILL_MSVC_COMPILE_JOB
 endif()
 
 function(configure_still_compiler target)
-  target_compile_features(${target} PRIVATE cxx_std_20)
+  target_compile_features(${target} PRIVATE cxx_std_23)
   target_compile_definitions(${target} PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-    _WIN32_WINNT=0x0A00 WINVER=0x0A00 STILL_VERSION=L"${STILL_RELEASE_VERSION}"
+    _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=NTDDI_WIN11_GE
+    STILL_VERSION=L"${STILL_RELEASE_VERSION}"
     STILL_VERSION_UTF8="${STILL_RELEASE_VERSION}")
   target_compile_options(${target} PRIVATE
     $<$<COMPILE_LANGUAGE:CXX>:/W4>

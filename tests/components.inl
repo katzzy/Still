@@ -17,6 +17,10 @@ void testInstallerContract(const std::filesystem::path& path) {
     std::ifstream file(path);
     require(file.good(), "Read the Inno Setup definition");
     const std::string script(std::istreambuf_iterator<char>(file), {});
+    const auto minimum = script.find("MinVersion=");
+    require(minimum < script.find("#if StillArch") && minimum == script.rfind("MinVersion=") &&
+            script.substr(minimum).starts_with("MinVersion=10.0.26100\n"),
+            "The installer requires Windows build 26100 on both architectures");
     const auto constant = [&](std::string name, int value) {
         return script.find(name + " = " + std::to_string(value) + ";") != script.npos;
     };

@@ -1,5 +1,7 @@
 # Still Terminal user guide
 
+Still requires Windows 11 24H2 (build 26100) or later on x64 or ARM64.
+
 [简体中文](user-guide.zh-CN.md) · [Project home](../README.md)
 
 | Task | Go to |

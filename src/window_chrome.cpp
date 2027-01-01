@@ -459,8 +459,7 @@ void styleWindowFrame(HWND dialog, const ChromePalette& palette) {
     const auto color = palette.window;
     const BOOL immersiveDark = !palette.highContrast &&
         299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255) < 128000;
-    if (FAILED(DwmSetWindowAttribute(dialog, 20, &immersiveDark, sizeof(immersiveDark))))
-        DwmSetWindowAttribute(dialog, 19, &immersiveDark, sizeof(immersiveDark));
+    DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersiveDark, sizeof(immersiveDark));
     const COLORREF border = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &border, sizeof(border));
     paintWindowFrame(dialog, palette);

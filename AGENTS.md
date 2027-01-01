@@ -26,11 +26,11 @@ Still Terminal is a native Windows x64 and ARM64 terminal. Use the [source map](
 
 ## Source and style
 
-Use C++20, four-space indentation, and opening braces on the declaration line. Follow nearby naming, including `PascalCase` for types, `lowerCamelCase` for functions, trailing underscores on private members, and lowercase source filenames. MSVC uses `/W4` and `/utf-8`.
+Use C++23, four-space indentation, and opening braces on the declaration line. Follow nearby naming, including `PascalCase` for types, `lowerCamelCase` for functions, trailing underscores on private members, and lowercase source filenames. MSVC uses `/W4` and `/utf-8`.
 
 ## Build and verify
 
-Use Visual Studio with **Desktop development with C++**, x64 MSVC, and a Windows SDK. Use CMake 3.24+ with Visual Studio 2022 or 4.2+ with Visual Studio 2026. Install Git for Windows for the shell integration test. Run these commands in PowerShell 7 from the repository root.
+Use Visual Studio with **Desktop development with C++**, x64 MSVC, and Windows SDK 10.0.26100.0 or newer. Target Windows 11 24H2 (build 26100) or newer. Use CMake 3.24+ with Visual Studio 2022 or 4.2+ with Visual Studio 2026. Install Git for Windows for the shell integration test. Run these commands in PowerShell 7 from the repository root.
 
 - `.\scripts\build.ps1` verifies pinned Ghostty VT and ConPTY dependencies, builds Release, and runs CTest.
 - `.\build\Release\Still.exe` launches the local build.

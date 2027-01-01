@@ -8,7 +8,7 @@ Still is a native Windows terminal. Run PowerShell, Command Prompt or Git Bash i
 
 ## Install
 
-Choose your architecture on [GitHub Releases](https://github.com/katzzy/Still/releases). Use **x64** on Windows 10 22H2 or Windows 11 with an Intel or AMD processor. Use **ARM64** on Windows 11 on Arm.
+Choose your architecture on [GitHub Releases](https://github.com/katzzy/Still/releases). Still requires Windows 11 24H2 (build 26100) or later. Choose **x64** for Intel or AMD processors and **ARM64** for Arm.
 
 | Package | Getting started |
 | --- | --- |

@@ -13,14 +13,13 @@ DefaultGroupName=Still Terminal
 DisableProgramGroupPage=yes
 WizardStyle=modern
 PrivilegesRequired=lowest
+MinVersion=10.0.26100
 #if StillArch == "arm64"
 ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64
-MinVersion=10.0.22000
 #else
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
-MinVersion=10.0.19045
 #endif
 UninstallDisplayIcon={app}\Still.exe
 SetupIconFile=..\src\still.ico

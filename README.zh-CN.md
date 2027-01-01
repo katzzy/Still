@@ -8,7 +8,7 @@ Still 是原生 Windows 终端。你可以用不同标签页运行 PowerShell、
 
 ## 安装
 
-在 [GitHub Releases](https://github.com/katzzy/Still/releases) 选择适合电脑的版本。Intel 或 AMD 处理器的 Windows 10 22H2 和 Windows 11 请选择 **x64**，Arm 处理器的 Windows 11 请选择 **ARM64**。
+在 [GitHub Releases](https://github.com/katzzy/Still/releases) 选择适合电脑的版本。Still 需要 Windows 11 24H2（内部版本 26100）或更高版本。Intel 或 AMD 处理器请选择 **x64**，Arm 处理器请选择 **ARM64**。
 
 | 发行包 | 启动方式 |
 | --- | --- |
