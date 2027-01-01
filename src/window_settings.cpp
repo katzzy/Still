@@ -24,6 +24,11 @@ constexpr int Navigation = 100, Apply = 101, Status = 103, Browse = 104, OpenFil
               CheckNow = 123, Filter = 124, DisableBinding = 125, SetDefault = 126, Advanced = 127, FirstField = 200, ResetBase = 300, StepBase = 400;
 using namespace settings_schema;
 
+bool rebuildsPage(int id) {
+    return id == NewProfile || id == CopyProfile || id == DeleteProfile || id == Advanced ||
+           id == SetDefault || id == CustomizeColors || id == ResetColors || (id >= ResetBase && id < StepBase);
+}
+
 Text getText(HWND control) {
     Text text(static_cast<size_t>(GetWindowTextLengthW(control)) + 1, L'\0');
     text.resize(GetWindowTextW(control, text.data(), static_cast<int>(text.size())));
@@ -150,9 +155,21 @@ public:
     INT_PTR handle(UINT message, WPARAM wparam, LPARAM lparam) {
         switch (message) {
         case WM_COMMAND:
+            // The native button still uses its HWND after BN_CLICKED returns (including during BM_CLICK).
+            // Let it finish before rebuilding the page destroys the sending control.
+            if (lparam && HIWORD(wparam) == BN_CLICKED && rebuildsPage(LOWORD(wparam))) {
+                if (!loading && !PostMessageW(window, SettingsPageCommand, wparam, lparam))
+                    setStatus(L"Could not queue the settings action. Try again.");
+                return TRUE;
+            }
             if (lparam && (HIWORD(wparam) == CBN_CLOSEUP || HIWORD(wparam) == CBN_DROPDOWN))
                 InvalidateRect(reinterpret_cast<HWND>(lparam), nullptr, FALSE);
             command(LOWORD(wparam), HIWORD(wparam));
+            return TRUE;
+        case SettingsPageCommand:
+            // A page change can replace the button with another control using the same ID.
+            if (lparam && GetDlgItem(window, LOWORD(wparam)) == reinterpret_cast<HWND>(lparam))
+                command(LOWORD(wparam), BN_CLICKED);
             return TRUE;
         case WM_CLOSE: close(); return TRUE;
         case WM_TIMER:
