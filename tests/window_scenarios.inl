@@ -1733,7 +1733,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             Window::maintainWindows();
             Sleep(40);
         }
-        if (!IsWindow(hwnd) || !IsWindow(other) || last.destroyed_ || window.reaper_.pending().empty() ||
+        if (!IsWindow(hwnd) || !IsWindow(other) || last.lifecycle_.retiring() || window.reaper_.pending().empty() ||
             !window.reaper_.pending().front()->shutdownOverdue() ||
             diagnosticSummary().find(L"Closing ConPTY") == std::wstring::npos ||
             last.terminal()->paste(L"echo STILL-SHUTDOWN-ISOLATED", false) != PasteResult::Queued) {
@@ -1782,6 +1782,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
             const auto tabs = peer.workspace_.tabs().size();
+            const auto peerId = peer.id();
+            if (!require(WindowManager::resolve(peerId) == &peer &&
+                         !WindowManager::resolve({peerWindow, peerId.generation + 1}),
+                         "Window lookup rejects another generation of the same handle")) return false;
             SendMessageW(peerWindow, ShellChosen, 0, configGeneration - 1);
             if (!require(peer.workspace_.tabs().size() == tabs,
                          "A shell selection queued before configuration reload must not launch a tab")) return false;
@@ -1809,7 +1813,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 Window::maintainWindows();
                 Sleep(10);
             }
-            if (!require(reloaded && !IsWindow(peerWindow) && closingWindows == previousClosing,
+            if (!require(reloaded && !IsWindow(peerWindow) && !WindowManager::resolve(peerId) &&
+                         closingWindows == previousClosing,
                          "Config reload preserves the current session, OSC colors, and previous valid settings")) return false;
             settingsStage("Reopen settings and verify the modeless dialog");
             const auto settingsDialog = openSettings(hwnd, window.config_);
@@ -1867,10 +1872,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 testCloseReview(owner, L"Close this tab?", true, [&] { state.closeTab(0); }) &&
                 state.workspace_.tabs().size() == 1 && state.terminal()->id() == active;
             const auto close = [&] { SendMessageW(owner, WM_CLOSE, 0, 0); };
-            const bool windowed = testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
+            const bool windowed = testCloseReview(owner, L"Close this window?", false, close) && !state.lifecycle_.retiring();
             ShowWindow(owner, SW_MAXIMIZE);
             const bool maximized = IsZoomed(owner) &&
-                testCloseReview(owner, L"Close this window?", false, close) && !state.destroyed_;
+                testCloseReview(owner, L"Close this window?", false, close) && !state.lifecycle_.retiring();
             std::promise<HRESULT> slowSave;
             state.files_.writeForTest() = slowSave.get_future();
             close();
@@ -1880,16 +1885,23 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 true, [&] { state.advanceFileTasks(); }) && !state.files_.closeDeferred();
             slowSave.set_value(S_OK);
             state.advanceFileTasks();
-            if (!require(cancelled && !state.destroyed_, "Cancelling a delayed close survives late save success"))
+            if (!require(cancelled && !state.lifecycle_.retiring(), "Cancelling a delayed close survives late save success"))
                 return false;
+            std::promise<HRESULT> cancelledSave;
+            state.files_.writeForTest() = cancelledSave.get_future();
+            close();
+            cancelledSave.set_value(HRESULT_FROM_WIN32(ERROR_CANCELLED));
+            state.advanceFileTasks();
+            if (!require(IsWindow(owner) && state.lifecycle_.active() && !state.files_.closeDeferred(),
+                         "Refusing an overwrite must cancel the deferred close")) return false;
             std::promise<HRESULT> pendingSave;
             state.files_.writeForTest() = pendingSave.get_future();
             state.closeTab(0);
-            const bool deferred = IsWindow(owner) && !state.destroyed_ && state.files_.closeDeferred();
+            const bool deferred = IsWindow(owner) && !state.lifecycle_.retiring() && state.files_.closeDeferred();
             pendingSave.set_value(S_OK);
             const bool closed = IsWindow(owner) &&
                 testCloseReview(owner, L"Close this window?", true, [&] { state.advanceFileTasks(); });
-            if (IsWindow(owner) && !state.destroyed_) {
+            if (IsWindow(owner) && !state.lifecycle_.retiring()) {
                 state.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
                 close();
             }
@@ -2256,6 +2268,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "A late fallback timer does not repaint an already dispatched frame")) return false;
+        auto& [frameWake, animationWake, frameOwner, animationOwner] = testWakeTimers();
         frameWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
         window.scheduler_.simulatePending();
         scheduleFrameWake(hwnd);

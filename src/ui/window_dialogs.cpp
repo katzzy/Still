@@ -363,16 +363,16 @@ bool Window::reviewClose(const wchar_t* heading) {
     ReviewDialog review(config_, points_);
     review.action = ReviewAction::Close;
     review.heading = heading;
-    closeReviewActive_ = true;
+    if (!lifecycle_.beginReview()) return false;
     const auto result = DialogBoxParamW(instance, MAKEINTRESOURCEW(IDD_CLOSE_REVIEW), owner, reviewDialog,
                                         reinterpret_cast<LPARAM>(&review));
     if (reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) != this) return false;
-    closeReviewActive_ = false;
+    lifecycle_.endReview();
     return result == IDOK;
 }
 
 bool Window::ownsWindow(HWND owner, const Window* expected) {
-    return reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == expected && !expected->destroyed_;
+    return reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == expected && !expected->lifecycle_.retiring();
 }
 
 Terminal* Window::focusedSession(UINT_PTR id) {
@@ -458,9 +458,9 @@ Window::PendingClipboardRead Window::takeClipboardRead() {
 }
 
 void Window::cancelPaste() {
-    if (!clipboard_.shouldCancel(destroyed_)) return;
+    if (!clipboard_.shouldCancel(lifecycle_.retiring())) return;
     const auto pending = takeClipboardRead();
-    if (pending.policy && !destroyed_) replyClipboardRead(pending.session);
+    if (pending.policy && !lifecycle_.retiring()) replyClipboardRead(pending.session);
 }
 
 void Window::completePaste() {
@@ -565,7 +565,7 @@ bool Window::locateBash() {
     dialog.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
     dialog.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0";
     dialog.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-    if (!GetOpenFileNameW(&dialog) || destroyed_) return false;
+    if (!GetOpenFileNameW(&dialog) || lifecycle_.retiring()) return false;
     path.resize(std::wcslen(path.c_str()));
     const auto name = std::wstring_view(path).substr(path.find_last_of(L"/\\") + 1);
     if (_wcsicmp(name.data(), L"bash.exe") || !isWindowsExecutable(path)) {

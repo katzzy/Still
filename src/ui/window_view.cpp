@@ -470,7 +470,7 @@ void Window::redrawPane(Pane& pane) {
 }
 
 void Window::redraw(Refresh refresh) {
-    if (destroyed_) return;
+    if (lifecycle_.retiring()) return;
 #ifdef STILL_WINDOW_TESTS
     ++uiCounters_.redraws;
 #endif
@@ -482,14 +482,14 @@ void Window::redraw(Refresh refresh) {
 }
 
 void Window::queueAccessibility() {
-    if (accessibilityObserved_ && !accessibilityPending_ && !destroyed_)
+    if (accessibilityObserved_ && !accessibilityPending_ && !lifecycle_.retiring())
         accessibilityPending_ = SetTimer(window_, AccessibilityTimer, 100, nullptr) != 0;
 }
 
 void Window::updateAccessibility() {
     KillTimer(window_, AccessibilityTimer);
     accessibilityPending_ = false;
-    if (destroyed_) return;
+    if (lifecycle_.retiring()) return;
     auto snapshot = std::make_shared<AccessibilitySnapshot>();
     readAccessibility(*snapshot);
     publishAccessibility(accessibility_, std::move(snapshot));

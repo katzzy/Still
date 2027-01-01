@@ -3,6 +3,7 @@
 #include "terminal.h"
 #include "clipboard.h"
 #include "window_controllers.h"
+#include "window_lifecycle.h"
 #include "frame_scheduler.h"
 
 #include "graphics.h"
@@ -31,6 +32,35 @@ extern HINSTANCE instance;
 extern int windows, closingWindows;
 extern bool timerFallback;
 void armShutdownDeadline();
+void cancelShutdownDeadline();
+bool shutdownDeadlineExpired();
+
+inline constexpr UINT FrameProbe = WM_APP + 12;
+void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay = FrameScheduler::QuietTime);
+void scheduleAnimationWake(HWND window, FrameScheduler::Clock::duration delay);
+void cancelFrameWake(HWND window);
+void cancelAnimationWake(HWND window);
+struct WindowWakeTimers {
+    Win32Handle frameWake, animationWake;
+    HWND frameOwner{}, animationOwner{};
+};
+#ifdef STILL_WINDOW_TESTS
+WindowWakeTimers& testWakeTimers();
+void dispatchFrameWake();
+void dispatchAnimationWake();
+#endif
+
+class Window;
+struct WindowId {
+    HWND handle;
+    uint64_t generation;
+};
+
+struct WindowManager {
+    static Window* lookup(HWND handle);
+    static Window* resolve(WindowId id);
+    static std::vector<Window*> snapshot();
+};
 
 struct ScrollbarLayout {
     RECT track{}, thumb{};
@@ -76,6 +106,7 @@ class Window {
 public:
     Window(LaunchOptions options, Config config, bool rememberSize);
     ~Window();
+    WindowId id() const { return {window_, generation_}; }
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static void maintainWindows();
     static void dispatchPendingSessionUpdates();
@@ -254,6 +285,7 @@ private:
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND window_{}, tabTip_{};
+    uint64_t generation_ = 0;
     std::wstring tipText_;
     void updateTabTips();
     SearchBar searchBar_;
@@ -279,10 +311,10 @@ private:
     bool textBlink_ = true, hasBlinkingText_ = false;
     ChromePalette palette_;
     bool animateProgress_ = true;
-    bool destroyed_ = false, counted_ = false, sizingWindow_ = false;
+    WindowLifecycle lifecycle_;
+    bool counted_ = false, sizingWindow_ = false;
     GraphicsRecovery recovery_;
     WindowClipboardController clipboard_;
-    bool closeReviewActive_ = false;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
     std::unique_ptr<PopupMenu> popup_;

@@ -10,6 +10,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 
 | Area | Start here |
 | --- | --- |
+| Application loop, window identities and shutdown | [window_application.cpp](../src/app/window_application.cpp) and [window_lifecycle.h](../src/window_lifecycle.h) |
 | Window messages and UI state | [window.cpp](../src/window.cpp), [workspace.h](../src/workspace.h), [window_controllers.h](../src/window_controllers.h) and [frame_scheduler.h](../src/frame_scheduler.h) |
 | Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal/terminal_session.cpp), [session_runtime.cpp](../src/session/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
 | VT state and frame publication | [terminal_core.h](../src/terminal_core.h) and [terminal_frame.h](../src/terminal_frame.h) |
@@ -34,6 +35,7 @@ A window owns a workspace and coordinates Win32 side effects. Each leaf pane hol
 
 | Change | Owner | Contract |
 | --- | --- | --- |
+| Deferred window work | `WindowManager` and `WindowLifecycle` | Resolve the handle and generation again after nested message dispatch. A retiring HWND accepts cleanup work and validates paints without drawing. |
 | Tab order, focus or split structure | `Workspace` | Return detached panes for retirement. Recompute progress across leaves and invalidate the tab title when focus or topology changes. |
 | Live resize | `GridRequests` in `SessionRuntime` | Publish size and generation together. Allow an identical request after a failed resize. During snapshot loading, defer the resize in `SnapshotCodec`. |
 | Closing a session | `SessionReaper` and `SessionRuntime` | Stop the session, retain it until the workers finish and report a delayed shutdown once. |

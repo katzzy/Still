@@ -1072,6 +1072,7 @@ bool Window::execute(ShortcutAction command, HWND source) {
 }
 
 bool Window::pretranslate(const MSG& message) try {
+    if (lifecycle_.retiring()) return false;
     auto key = message.wParam;
     if (message.hwnd == window_ && key == VK_PROCESSKEY &&
         (copying_ || leader_ || !hints_.empty() || headerFocus_ != HeaderFocus::None)) {

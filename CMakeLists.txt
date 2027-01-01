@@ -218,7 +218,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILE
 
 function(add_still_window target)
   add_executable(${target} WIN32 "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
-  add_still_variant(${target} app src/app/main.cpp src/app/updates.cpp)
+  add_still_variant(${target} app src/app/main.cpp src/app/updates.cpp src/app/window_application.cpp)
   add_still_variant(${target} render src/render/graphics.cpp src/render/text_atlas.cpp)
   add_still_variant(${target} ui
     src/ui/accessibility.cpp src/ui/accessibility_text.cpp src/window.cpp src/ui/window_layout.cpp

@@ -145,7 +145,7 @@ bool Window::needsCloseConfirmation(Pane& root) {
 }
 
 void Window::closeTab(size_t index) {
-    if (destroyed_ || closeReviewActive_ || index >= workspace_.tabs().size()) return;
+    if (!lifecycle_.active() || index >= workspace_.tabs().size()) return;
     if (workspace_.tabs().size() == 1) {
         SendMessageW(window_, WM_CLOSE, 0, 0);
         return;
@@ -183,7 +183,7 @@ void Window::split(bool stacked) {
 }
 
 void Window::closePane() {
-    if (destroyed_ || closeReviewActive_) return;
+    if (!lifecycle_.active()) return;
     auto* leaf = focus();
     if (!leaf) return;
     if (workspace_.tabs()[workspace_.active()].root.get() == leaf) { closeTab(workspace_.active()); return; }
@@ -229,12 +229,15 @@ void Window::retry(std::wstring directory) {
 }
 
 void Window::closeWindowSessions(bool waitForSave) {
-    if (destroyed_ || closeReviewActive_) return;
-    if (waitForSave && files_.deferClose()) return;
+    if (!lifecycle_.active()) return;
+    if (waitForSave && files_.deferClose()) {
+        lifecycle_.waitForSave();
+        return;
+    }
     if (std::ranges::any_of(workspace_.tabs(), [&](const Tab& tab) { return needsCloseConfirmation(*tab.root); }) &&
         !reviewClose(L"Close this window?")) return;
     saveWindowSize();
-    destroyed_ = true;
+    if (!lifecycle_.retire()) return;
     scheduleFrameDeadline({});
     finishOutputFrame();
     ++closingWindows;
@@ -247,14 +250,14 @@ void Window::closeWindowSessions(bool waitForSave) {
 }
 
 void Window::reapSessions() {
-    if (reaper_.reap() && !destroyed_) {
+    if (reaper_.reap() && !lifecycle_.retiring()) {
         if (reaper_.delayed()) MessageBeep(MB_ICONWARNING);
         redraw();
     }
     if (reaper_.pending().empty()) {
         reapFallback_ = false;
         KillTimer(window_, ReapTimer);
-        if (destroyed_) DestroyWindow(window_);
+        if (lifecycle_.retiring()) DestroyWindow(window_);
     }
 }
 

@@ -2,6 +2,7 @@
 
 #include "terminal.h"
 #include "workspace.h"
+#include "window_lifecycle.h"
 #include "resources.h"
 #include "frame_scheduler.h"
 #include "terminal_graphics.h"
@@ -2870,6 +2871,7 @@ int wmain(int argc, wchar_t** argv) {
         if (testMode == L"--catalog") return testResourceCatalog();
         if (testMode == L"--components") {
             testInputQueueLeases();
+            testWindowLifecycle();
             testStartingDirectories();
             testGridRequests();
             testGraphicsRecovery();

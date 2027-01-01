@@ -167,96 +167,6 @@ constexpr WPARAM OpenUpdate = static_cast<WPARAM>(-7);
 constexpr WPARAM ShowAbout = static_cast<WPARAM>(-8);
 static LPARAM configGeneration = 0;
 static std::wstring configWarning;
-HINSTANCE instance;
-int windows = 0;
-int closingWindows = 0;
-bool timerFallback = false;
-
-// Only the foreground window uses the precise wakeup. Keep its WM_TIMER as a
-// fallback for modal message loops and systems without high-resolution timers.
-static Win32Handle frameWake;
-static HWND frameOwner = nullptr;
-
-static constexpr UINT FrameProbe = WM_APP + 12;
-
-static Win32Handle animationWake;
-static HWND animationOwner = nullptr;
-
-static bool armWake(HANDLE timer, FrameScheduler::Clock::duration delay) {
-    if (!timer) return false;
-    using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
-    LARGE_INTEGER due{};
-    due.QuadPart = -std::chrono::ceil<TimerTicks>(delay).count();
-    return SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != FALSE;
-}
-
-static void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay = FrameScheduler::QuietTime) {
-    if (armWake(frameWake.get(), delay)) frameOwner = window;
-}
-
-static void cancelAnimationWake(HWND window) {
-    if (animationOwner != window) return;
-    animationOwner = nullptr;
-    CancelWaitableTimer(animationWake.get());
-}
-
-static void dispatchAnimationWake() {
-    if (auto owner = std::exchange(animationOwner, nullptr))
-        SendMessageW(owner, WM_TIMER, FrameDeadlineTimer, 0);
-}
-
-static void cancelFrameWake(HWND window) {
-    if (frameOwner != window) return;
-    frameOwner = nullptr;
-    CancelWaitableTimer(frameWake.get());
-}
-
-static void dispatchFrameWake() {
-    if (auto owner = std::exchange(frameOwner, nullptr)) SendMessageW(owner, FrameProbe, 0, 0);
-}
-
-static ULONGLONG shutdownDeadline = 0;
-static SRWLOCK shutdownLock = SRWLOCK_INIT;
-
-static void scheduleShutdownTimer(PTP_TIMER timer, ULONGLONG milliseconds) {
-    const ULONGLONG relative = 0ull - milliseconds * 10000;
-    FILETIME due{static_cast<DWORD>(relative), static_cast<DWORD>(relative >> 32)};
-    SetThreadpoolTimer(timer, &due, 0, 0);
-}
-
-static PTP_TIMER shutdownTimer() {
-    static PTP_TIMER timer = CreateThreadpoolTimer([](PTP_CALLBACK_INSTANCE, void*, PTP_TIMER current) {
-        AcquireSRWLockExclusive(&shutdownLock);
-        if (shutdownDeadline) {
-            const auto now = GetTickCount64();
-            if (now >= shutdownDeadline) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
-            else scheduleShutdownTimer(current, shutdownDeadline - now);
-        }
-        ReleaseSRWLockExclusive(&shutdownLock);
-    }, nullptr, nullptr);
-    return timer;
-}
-
-void armShutdownDeadline() {
-    if (!closingWindows || closingWindows != windows) return;
-    const auto timer = shutdownTimer();
-    AcquireSRWLockExclusive(&shutdownLock);
-    if (!shutdownDeadline) {
-        shutdownDeadline = GetTickCount64() + SessionShutdownGraceMs;
-        if (timer) scheduleShutdownTimer(timer, SessionShutdownGraceMs);
-    }
-    ReleaseSRWLockExclusive(&shutdownLock);
-}
-
-static void cancelShutdownDeadline() {
-    AcquireSRWLockExclusive(&shutdownLock);
-    if (shutdownDeadline) {
-        shutdownDeadline = 0;
-        if (const auto timer = shutdownTimer()) SetThreadpoolTimer(timer, nullptr, 0, 0);
-    }
-    ReleaseSRWLockExclusive(&shutdownLock);
-}
-
 struct PopupMenu {
     struct Item {
         std::wstring label;
@@ -908,7 +818,7 @@ void Window::saveTerminalSnapshot() {
             FAILED(result = dialog->Show(window_))) return result;
         std::wstring path;
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
-        if (destroyed_ || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+        if (lifecycle_.retiring() || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         if (files_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
         return startSnapshotWrite(std::move(path), focus()->terminal);
     };
@@ -1005,7 +915,7 @@ void Window::openTerminalSnapshot() {
 }
 
 HRESULT Window::startSnapshotRead(std::wstring path) {
-    if (destroyed_) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
+    if (lifecycle_.retiring()) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
     if (!Terminal::hasCapacity()) return HRESULT_FROM_WIN32(ERROR_TOO_MANY_SESS);
     return files_.startRead(window_,
         [path = std::move(path), compressHistory = config_.scrollbackCompression]() -> SnapshotFile {
@@ -1059,7 +969,7 @@ HRESULT Window::finishSnapshotRead() {
 }
 
 void Window::advanceFileTasks() {
-    if (destroyed_) {
+    if (lifecycle_.retiring()) {
         files_.cancel();
         KillTimer(window_, FileTimer);
         return;
@@ -1088,7 +998,7 @@ void Window::advanceFileTasks() {
         showNotice(window_, L"Still Terminal", message);
         return;
     }
-    if (!destroyed_ && !closeReviewActive_ && files_.writing()) advanceSave();
+    if (!lifecycle_.retiring() && !lifecycle_.reviewing() && files_.writing()) advanceSave();
 }
 
 void Window::advanceSave() {
@@ -1098,10 +1008,10 @@ void Window::advanceSave() {
         const auto message = L"Replace the existing file?\r\n\r\n" + files_.target();
         const auto title = kind == Save::Snapshot ? L"Save terminal snapshot" :
                            kind == Save::Output ? L"Save terminal output" : L"Save terminal download";
-        closeReviewActive_ = true;
+        if (!lifecycle_.beginReview()) return;
         const bool replace = showNotice(owner, title, message.c_str(), L"&Replace");
         if (!ownsWindow(owner, this)) return;
-        closeReviewActive_ = false;
+        lifecycle_.endReview();
         files_.approve(replace);
     } else if (files_.writeReady()) {
         const auto written = finishWrite();
@@ -1113,37 +1023,20 @@ void Window::advanceSave() {
             if (!ownsWindow(owner, this)) return;
         }
         if (terminal()) terminal()->notifyPendingDownload();
-        if (files_.takeClose()) closeWindowSessions();
+        if (files_.takeClose()) {
+            lifecycle_.finishSave();
+            if (SUCCEEDED(written)) closeWindowSessions();
+        }
     } else if (files_.closeExpired()) {
         files_.cancelClose();
-        closeReviewActive_ = true;
+        lifecycle_.finishSave();
+        if (!lifecycle_.beginReview()) return;
         const bool close = showNotice(owner, L"File still saving",
             L"Closing may interrupt the save. Cancel keeps this window open and lets the save continue.", L"Close &anyway");
         if (!ownsWindow(owner, this)) return;
-        closeReviewActive_ = false;
+        lifecycle_.endReview();
         if (close) closeWindowSessions(false);
     }
-}
-
-static std::vector<Window*> threadWindows() {
-    struct Enumeration {
-        std::vector<Window*> windows;
-        std::exception_ptr failed;
-    } enumeration;
-    EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM context) -> BOOL {
-        auto& result = *reinterpret_cast<Enumeration*>(context);
-        try {
-            if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == Window::procedure)
-                if (auto* window = reinterpret_cast<Window*>(GetWindowLongPtrW(handle, GWLP_USERDATA)))
-                    result.windows.push_back(window);
-            return TRUE;
-        } catch (...) {
-            result.failed = std::current_exception();
-            return FALSE;
-        }
-    }, reinterpret_cast<LPARAM>(&enumeration));
-    if (enumeration.failed) std::rethrow_exception(enumeration.failed);
-    return std::move(enumeration.windows);
 }
 
 // Only exchange session labels with other windows from the same Still executable.
@@ -1186,7 +1079,7 @@ void Window::collectSessions(PopupMenu& menu, bool local) {
 }
 
 void Window::activateSession(UINT_PTR id) {
-    if (destroyed_ || !IsWindowEnabled(window_)) return;
+    if (lifecycle_.retiring() || !IsWindowEnabled(window_)) return;
     const auto& tabs = workspace_.tabs();
     for (size_t i = 0; i < tabs.size(); ++i) {
         if (auto* pane = findSessionPane(*tabs[i].root, id)) {
@@ -1210,8 +1103,8 @@ void Window::openPicker(ShortcutAction mode) {
     const auto title = sessions ? L"Switch session" : rename ? L"Rename tab" : L"Command palette";
     menu->prompt = std::wstring(title) + L"   ›   ";
     if (sessions) {
-        for (auto* owner : threadWindows())
-            if (!owner->destroyed_) owner->collectSessions(*menu, owner == this);
+        for (auto* owner : WindowManager::snapshot())
+            if (!owner->lifecycle_.retiring()) owner->collectSessions(*menu, owner == this);
         menu->rankSessions();
     } else if (!rename) {
         auto order = recentCommands_;
@@ -1342,7 +1235,7 @@ void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShel
 }
 
 void Window::openTerminalMenu(POINT screenPoint) {
-    if (destroyed_ || workspace_.tabs().empty()) return;
+    if (lifecycle_.retiring() || workspace_.tabs().empty()) return;
     auto* pane = focus();
     ViewerImage targetImage;
     POINT cell{-1, -1};
@@ -1562,7 +1455,7 @@ std::optional<Config> Window::settingsConfig(HWND owner) {
     if (!owner || reinterpret_cast<WNDPROC>(GetClassLongPtrW(owner, GCLP_WNDPROC)) != procedure)
         return std::nullopt;
     const auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
-    if (!state || state->destroyed_) return std::nullopt;
+    if (!state || state->lifecycle_.retiring()) return std::nullopt;
     auto config = state->config_;
     if (state->graphicsReady_ && !state->graphics_.fontFamily().empty())
         config.font = state->graphics_.fontFamily();
@@ -1608,10 +1501,10 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         std::unique_ptr<Graphics> font;
         float points;
         bool colorsChanged, layoutChanged, keysChanged;
-        HWND handle;
+        WindowId id;
     };
-    auto targets = threadWindows();
-    std::erase_if(targets, [](Window* window) { return window->destroyed_; });
+    auto targets = WindowManager::snapshot();
+    std::erase_if(targets, [](Window* window) { return window->lifecycle_.retiring(); });
     auto nextActive = active ? std::optional(config) : std::nullopt;
     std::vector<Update> updates;
     updates.reserve(targets.size());
@@ -1632,14 +1525,14 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         if (validateOnly) continue;
         Update update{window, config, candidateBindings, std::move(font), points,
                       changes.colors, changes.layout, changes.keys,
-                      window->window_};
+                      window->id()};
         update.layoutChanged |= static_cast<bool>(update.font) || previous.tabTitle != config.tabTitle;
         updates.push_back(std::move(update));
     }
     if (validateOnly) return true;
     const auto current = [](const Update& update) {
-        return reinterpret_cast<Window*>(GetWindowLongPtrW(update.handle, GWLP_USERDATA)) == update.window &&
-               !update.window->destroyed_;
+        return WindowManager::resolve(update.id) == update.window &&
+               !update.window->lifecycle_.retiring();
     };
     // Release keys using the old encoder before committing the new settings.
     for (const auto& update : updates)
@@ -1681,8 +1574,8 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         } catch (...) {
             diagnoseException(DiagnosticOperation::WindowMessage);
             if (current(update)) {
-                SetTimer(update.handle, StartupTimer, 100, nullptr);
-                InvalidateRect(update.handle, nullptr, FALSE);
+                SetTimer(update.id.handle, StartupTimer, 100, nullptr);
+                InvalidateRect(update.id.handle, nullptr, FALSE);
             }
         }
     }
@@ -1710,7 +1603,7 @@ void Window::scheduleFrameDeadline(FrameScheduler::Clock::duration delay) {
     cancelAnimationWake(window_);
     if (delay <= FrameScheduler::Clock::duration::zero()) return;
     // The modal-loop fallback stays armed independently of the foreground wake.
-    if (activated_ && armWake(animationWake.get(), delay)) animationOwner = window_;
+    if (activated_) scheduleAnimationWake(window_, delay);
     const auto ms = static_cast<UINT>(std::chrono::ceil<std::chrono::milliseconds>(delay).count());
     if (!SetTimer(window_, FrameDeadlineTimer, ms, nullptr)) {
         scheduler_.setFallback(GetTickCount64() + ms);
@@ -1750,11 +1643,20 @@ void Window::updateTabTips() {
 }
 
 LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (lifecycle_.retiring()) {
+        if (message == WM_TIMER && wparam != ReapTimer && wparam != FileTimer) return 0;
+        if (message == WM_COMMAND || message == SessionUpdate || message == FrameProbe ||
+            message == WM_CLOSE || message == WM_SIZE || message == WM_DPICHANGED ||
+            (message >= WM_KEYFIRST && message <= WM_KEYLAST) ||
+            (message >= WM_MOUSEFIRST && message <= WM_MOUSELAST)) return 0;
+    }
     if (taskbar_.created(message)) {
-        if (!destroyed_ && taskbar_.connect()) updateTaskbarProgress();
+        if (!lifecycle_.retiring() && taskbar_.connect()) updateTaskbarProgress();
         return 0;
     }
-    if (const auto input = inputMessage(message, wparam, lparam)) return *input;
+    if (!lifecycle_.retiring()) {
+        if (const auto input = inputMessage(message, wparam, lparam)) return *input;
+    }
     switch (message) {
     case WM_NOTIFY: {
         auto* info = reinterpret_cast<NMTTDISPINFOW*>(lparam);
@@ -1768,7 +1670,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     }
     case ShellChosen: {
-        if (destroyed_ || closeReviewActive_ || lparam != configGeneration) return 0;
+        if (!lifecycle_.active() || lparam != configGeneration) return 0;
         if (wparam == ShowSettings) openConfig();
         else if (wparam == CheckUpdates && !updateCheckInProgress()) checkForUpdates(window_);
         else if (wparam == OpenUpdate) openUpdateRelease(window_);
@@ -1802,7 +1704,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     }
     case QuerySessions: {
         const auto requester = reinterpret_cast<HWND>(wparam);
-        if (destroyed_ || !peerWindow(requester) ||
+        if (lifecycle_.retiring() || !peerWindow(requester) ||
             GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != requester) return 0;
         PopupMenu list(dpi_, palette_, PickerChosen);
         collectSessions(list, false);
@@ -1859,7 +1761,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                 SetForegroundWindow(handle);
                 PostMessageW(handle, ActivateSession, id, 0);
             } else {
-                for (auto* owner : threadWindows())
+                for (auto* owner : WindowManager::snapshot())
                     if (owner->window_ == handle) owner->activateSession(id);
             }
         } else if (std::ranges::any_of(menu->items, [&](const auto& item) {
@@ -1873,7 +1775,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         return 0;
     }
     case TerminalMenuChosen:
-        if (destroyed_ || !terminal() || terminal()->id() != static_cast<UINT_PTR>(lparam)) return 0;
+        if (lifecycle_.retiring() || !terminal() || terminal()->id() != static_cast<UINT_PTR>(lparam)) return 0;
         if (wparam >= static_cast<WPARAM>(TerminalMenuAction::DirectoryBase)) {
             const auto index = wparam - static_cast<WPARAM>(TerminalMenuAction::DirectoryBase);
             if (index < menuDirectories_.size()) newTab(menuDirectories_[index]);
@@ -1937,7 +1839,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         return 0;
     case WM_GETOBJECT:
-        if (static_cast<LONG>(lparam) == UiaRootObjectId && !destroyed_) {
+        if (static_cast<LONG>(lparam) == UiaRootObjectId && !lifecycle_.retiring()) {
             if (!accessibilityObserved_) {
                 accessibilityObserved_ = true;
                 updateAccessibility();
@@ -1947,7 +1849,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     case AccessibilityScroll:
     case AccessibilityInvoke:
-        if (destroyed_ || workspace_.tabs().empty()) return 0;
+        if (lifecycle_.retiring() || workspace_.tabs().empty()) return 0;
         if (message == AccessibilityInvoke && wparam == AccessibleItem::Tab) {
             for (size_t index = 0; index < workspace_.tabs().size(); ++index)
                 if (workspace_.tabs()[index].id == static_cast<UINT_PTR>(lparam)) { selectTab(index); break; }
@@ -2003,6 +1905,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         cancelShutdownDeadline();
         ++windows;
         counted_ = true;
+        lifecycle_.activate();
         auto launch = std::move(initialLaunch_);
         const auto* profile = launch.resolvedProfile ? &*launch.resolvedProfile : findLaunchProfile(config_, launch.profile);
         auto directory = launch.inheritedDirectory ? std::move(*launch.inheritedDirectory)
@@ -2128,7 +2031,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             ~PaintScope() { EndPaint(window, &info); }
         } scope{window_, paintInfo};
         // The HWND can outlive its tabs while retired sessions finish shutting down.
-        if (!destroyed_ && !IsIconic(window_)) {
+        if (lifecycle_.canRender() && !IsIconic(window_)) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
             if (scheduler_.pending() && scheduler_.typingIdle(FrameScheduler::nowMs())) finishOutputFrame();
@@ -2367,14 +2270,15 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (LOWORD(wparam) == SearchClose) toggleSearch(false);
         return 0;
     case WM_CLOSE:
-        if (!destroyed_ && popup_) popup_->close(false);
+        if (!lifecycle_.retiring() && popup_) popup_->close(false);
         closeWindowSessions();
         return 0;
     case WM_DESTROY:
         cancelFrameWake(window_);
         cancelAnimationWake(window_);
         clearDesktopNotification(window_);
-        if (destroyed_) --closingWindows;
+        if (lifecycle_.retiring()) --closingWindows;
+        lifecycle_.destroying();
         if (counted_ && --windows == 0) {
             cancelShutdownDeadline();
             PostQuitMessage(0);
@@ -2396,11 +2300,14 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
         if (!SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self)) && GetLastError())
             return FALSE;
         owner.release();
+        static thread_local uint64_t nextGeneration = 0;
+        self->generation_ = ++nextGeneration;
         self->window_ = window;
         self->accessibility_->window = window;
     }
     if (!self) return DefWindowProcW(window, message, wparam, lparam);
     if (message == WM_NCDESTROY) {
+        self->lifecycle_.destroyed();
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         self->accessibility_->window = nullptr;
         self->accessibility_->snapshot = nullptr;
@@ -2422,19 +2329,21 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
 }
 
 BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
-    if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
-    auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    auto* state = WindowManager::lookup(window);
     if (!state) return TRUE;
+    const auto id = state->id();
     if (state->scheduler_.fallback() && state->scheduler_.fallback() <= GetTickCount64()) {
         state->scheduler_.setFallback(0);
         SendMessageW(window, WM_TIMER, FrameDeadlineTimer, 0);
+        state = WindowManager::resolve(id);
+        if (!state) return TRUE;
     }
     if (state->clipboardTimerFallback()) SendMessageW(window, WM_TIMER, ClipboardTimer, 0);
-    state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    state = WindowManager::resolve(id);
     if (!state) return TRUE;
-    if (state->reapFallback_ || (state->destroyed_ && !state->reaper_.pending().empty()))
+    if (state->reapFallback_ || (state->lifecycle_.retiring() && !state->reaper_.pending().empty()))
         SendMessageW(window, WM_TIMER, ReapTimer, 0);
-    state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+    state = WindowManager::resolve(id);
     if (state && (state->reapFallback_ || state->scheduler_.fallback() || state->clipboardTimerFallback()))
         *reinterpret_cast<bool*>(fallback) = true;
     return TRUE;
@@ -2443,7 +2352,7 @@ BOOL CALLBACK Window::maintainTimers(HWND window, LPARAM fallback) {
 BOOL CALLBACK Window::reportShutdownTimeouts(HWND window, LPARAM timedOut) {
     if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
     const auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (!state || !state->destroyed_) return TRUE;
+    if (!state || !state->lifecycle_.retiring()) return TRUE;
     for (const auto& session : state->reaper_.pending()) {
         if (session->finished()) continue;
         *reinterpret_cast<bool*>(timedOut) = true;
@@ -2460,7 +2369,7 @@ void Window::maintainWindows() {
     const auto thread = GetCurrentThreadId();
     timerFallback = false;
     EnumThreadWindows(thread, maintainTimers, reinterpret_cast<LPARAM>(&timerFallback));
-    if (shutdownDeadline && !shutdownTimer() && closingWindows == windows && GetTickCount64() >= shutdownDeadline) {
+    if (shutdownDeadlineExpired()) {
         bool timedOut = false;
         EnumThreadWindows(thread, reportShutdownTimeouts, reinterpret_cast<LPARAM>(&timedOut));
         if (timedOut) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
@@ -2470,7 +2379,7 @@ void Window::maintainWindows() {
 BOOL CALLBACK Window::dispatchPendingSessionUpdates(HWND window, LPARAM) {
     if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(window, GCLP_WNDPROC)) != procedure) return TRUE;
     auto* state = reinterpret_cast<Window*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-    if (!state || state->destroyed_) return TRUE;
+    if (!state || state->lifecycle_.retiring()) return TRUE;
     // Clipboard and download prompts can run a nested message loop. Save IDs before dispatch.
     std::array<UINT_PTR, SessionLimit> pending{};
     size_t count = 0;
@@ -2479,7 +2388,8 @@ BOOL CALLBACK Window::dispatchPendingSessionUpdates(HWND window, LPARAM) {
             if (pane.terminal->needsUpdateDispatch()) pending[count++] = pane.terminal->id();
         });
     }
-    for (size_t index = 0; index < count && ownsWindow(window, state); ++index)
+    const auto id = state->id();
+    for (size_t index = 0; index < count && WindowManager::resolve(id) && !state->lifecycle_.retiring(); ++index)
         SendMessageW(window, SessionUpdate, pending[index], 0);
     return TRUE;
 }
@@ -2543,83 +2453,4 @@ bool registerWindowClass(HINSTANCE module) {
     return RegisterClassExW(&window) != 0;
 }
 
-int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError) {
-    if (!configError.empty()) {
-        Window::showConfigStatus(configError);
-        refreshSettings(configError + L" Still started with default settings.");
-    }
-    startConfigMonitor(config);
-    const bool automaticUpdateChecks = config.automaticUpdateChecks;
-    const auto updateChannel = config.updateChannel;
-    openWindow(std::move(options), std::move(config));
-    if (!windows) {
-        stopConfigMonitor();
-        return 1;
-    }
-    startUpdateChecks(automaticUpdateChecks, updateChannel);
-    const auto sessionUpdates = Terminal::updateFallbackEvent();
-    frameWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                           TIMER_MODIFY_STATE | SYNCHRONIZE));
-    animationWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
-                                               TIMER_MODIFY_STATE | SYNCHRONIZE));
-    HANDLE events[3]{};
-    DWORD handles = 0;
-    if (sessionUpdates) events[handles++] = sessionUpdates;
-    if (frameWake) events[handles++] = frameWake.get();
-    if (animationWake) events[handles++] = animationWake.get();
-    constexpr unsigned messagesBetweenEventChecks = 32;
-    MSG message{};
-    int exitCode = 0;
-    unsigned dispatched = 0;
-    ULONGLONG nextMaintenance = 0;
-    const auto maintenanceNeeded = [&] { return timerFallback || closingWindows || !sessionUpdates; };
-    for (;;) {
-        if (maintenanceNeeded()) {
-            const auto now = GetTickCount64();
-            if (now >= nextMaintenance) {
-                nextMaintenance = now + 100;
-                if (!sessionUpdates) Window::dispatchPendingSessionUpdates();
-                Window::maintainWindows();
-            }
-        }
-        // Check the event periodically even if the message queue stays busy.
-        const bool checkEvent = dispatched == messagesBetweenEventChecks;
-        if (checkEvent || !PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-            dispatched = 0;
-            DWORD timeout = checkEvent ? 0 : INFINITE;
-            if (!checkEvent && maintenanceNeeded()) {
-                const auto now = GetTickCount64();
-                timeout = nextMaintenance > now ? static_cast<DWORD>(nextMaintenance - now) : 0;
-            }
-            const auto result = MsgWaitForMultipleObjectsEx(handles, events,
-                                                           timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            if (result == WAIT_FAILED) {
-                diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError());
-                exitCode = 1;
-                break;
-            }
-            if (sessionUpdates && result == WAIT_OBJECT_0) Window::dispatchPendingSessionUpdates();
-            else if (result < WAIT_OBJECT_0 + handles) {
-                if (events[result - WAIT_OBJECT_0] == animationWake.get()) dispatchAnimationWake();
-                else dispatchFrameWake();
-            }
-            continue;
-        }
-        ++dispatched;
-        if (message.message == WM_QUIT) {
-            exitCode = static_cast<int>(message.wParam);
-            break;
-        }
-        if (translateSettings(message)) continue;
-        auto root = GetAncestor(message.hwnd, GA_ROOT);
-        auto* state = root && reinterpret_cast<WNDPROC>(GetClassLongPtrW(root, GCLP_WNDPROC)) == Window::procedure
-            ? reinterpret_cast<Window*>(GetWindowLongPtrW(root, GWLP_USERDATA)) : nullptr;
-        if (state && state->pretranslate(message)) continue;
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
-    }
-    stopUpdateChecks();
-    stopConfigMonitor();
-    return exitCode;
-}
 }

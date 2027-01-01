@@ -1,3 +1,27 @@
+void testWindowLifecycle() {
+    still::WindowLifecycle lifecycle;
+    require(!lifecycle.canRender() && !lifecycle.retire(), "Creation cannot retire or render a partial workspace");
+    lifecycle.activate();
+    require(lifecycle.beginReview() && !lifecycle.beginReview() && !lifecycle.retire(),
+            "A close prompt blocks reentrant close requests");
+    lifecycle.endReview();
+    require(lifecycle.active(), "Cancelling a prompt restores input");
+    lifecycle.waitForSave();
+    require(lifecycle.beginReview(), "An overwrite prompt can interrupt a deferred close");
+    lifecycle.endReview();
+    require(lifecycle.phase() == still::WindowLifecycle::Phase::Saving && lifecycle.canRender(),
+            "Overwrite review preserves the pending save");
+    lifecycle.finishSave();
+    require(lifecycle.retire() && !lifecycle.canRender() && !lifecycle.retire(),
+            "Retirement is counted once and stops drawing");
+    lifecycle.destroying();
+    lifecycle.destroyed();
+    lifecycle.activate();
+    lifecycle.finishSave();
+    lifecycle.endReview();
+    require(lifecycle.phase() == still::WindowLifecycle::Phase::Destroyed, "Late completions cannot revive an HWND");
+}
+
 void testStartingDirectories() {
     const auto root = environment(L"SystemRoot");
     const auto missing = root + L"\\still-missing-" + std::to_wstring(GetCurrentProcessId());
