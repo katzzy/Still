@@ -12,6 +12,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 | --- | --- |
 | Application loop, window identities and shutdown | [window_application.cpp](../src/app/window_application.cpp) and [window_lifecycle.h](../src/window_lifecycle.h) |
 | Window messages and UI state | [window.cpp](../src/window.cpp), [workspace.h](../src/workspace.h), [window_controllers.h](../src/window_controllers.h) and [frame_scheduler.h](../src/frame_scheduler.h) |
+| Command IDs, bindings and dispatch | [Command definitions](../src/commands.inc), [keymap compiler](../src/commands/keymap.cpp) and [window command router](../src/ui/window_commands.cpp). [PopupMenu](../src/window.cpp) owns the choice until dispatch. |
 | Save, snapshot and search coordination | [window_files.cpp](../src/ui/window_files.cpp) and [window_search.cpp](../src/ui/window_search.cpp) |
 | Tab transfers and session binding | [workspace.cpp](../src/workspace/workspace.cpp) handles topology. [session_state.cpp](../src/workspace/session_state.cpp) reads live state for labels, progress and retirement. [window_sessions.cpp](../src/ui/window_sessions.cpp) rebinds notifications and DPI. |
 | Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal/terminal_session.cpp), [session_runtime.cpp](../src/session/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
@@ -26,7 +27,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 
 ## Follow a keystroke
 
-1. The window routes input to the focused pane. `TerminalInput` encodes the key using the active terminal modes.
+1. The window checks the effective keymap and routes bound commands through `Window::execute`. A disabled binding still consumes its chord. For terminal input, `TerminalInput` encodes the key using the focused pane's active terminal modes.
 2. `InputQueue` hands bytes to the pipe writer. The session owns the shell and its ConPTY connection.
 3. The output reader feeds the shell response into Ghostty VT. Search, selection and graphics share the live terminal state.
 4. `TerminalFrameBuilder` captures the data needed for a frame. The renderer consumes published frames, so it can draw without borrowing the live VT.
@@ -38,6 +39,7 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 | Change | Owner | Contract |
 | --- | --- | --- |
 | Deferred window work | `WindowManager` and `WindowLifecycle` | Resolve the handle and generation again after nested message dispatch. A retiring HWND accepts cleanup work and validates paints without drawing. |
+| Command state and execution | `Window::commandState` and `Window::execute` | Check availability again at dispatch. A popup choice belongs to one menu, configuration generation and focused session. Moving the final tab may destroy the sender synchronously. |
 | Tab order, focus or split structure | `Workspace` | Return detached panes for retirement. Recompute progress across leaves and invalidate the tab title when focus or topology changes. |
 | Live resize | `GridRequests` in `SessionRuntime` | Publish size and generation together. Allow an identical request after a failed resize. During snapshot loading, defer the resize in `SnapshotCodec`. |
 | Closing a session | `SessionReaper` and `SessionRuntime` | Stop the session, retain it until the workers finish and report a delayed shutdown once. |

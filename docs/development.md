@@ -74,7 +74,7 @@ Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark an
 
 Set `STILL_TEST_NOTIFICATION_SCREENSHOTS` to an existing directory to capture the pending notification marker in a split pane in both themes.
 
-Set `STILL_TEST_PALETTE_SCREENSHOT` to an absolute `.bmp` path under `build/` to capture the filtered tab transfer commands. The window suite also writes a sibling `-high-contrast.bmp`. It displays the real popup without activating it. Verify foreground activation, keyboard selection and cross-monitor moves separately on an interactive desktop.
+Set `STILL_TEST_PALETTE_SCREENSHOT` to an absolute `.bmp` path under `build/` to capture the filtered tab transfer commands. The window suite also writes a sibling `-high-contrast.bmp`, plus `tabs.bmp` and `tabs-high-contrast.bmp` for the checked and disabled tab commands. It displays the real popup without activating it. Verify foreground activation, keyboard selection and cross-monitor moves separately on an interactive desktop.
 
 Set `STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE` to an absolute local image path and `STILL_TEST_IMAGE_VIEWER_SCREENSHOT` to a `.bmp` path under `build/` to capture the image viewer in both themes during `window-regressions`.
 

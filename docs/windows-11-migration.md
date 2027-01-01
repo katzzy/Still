@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 6, command routing.** The Phase 5 checkpoint covers moving live split tabs within one process. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at Phase 7, ConfigService and TOML v2.** Phase 6 unified command definitions and window dispatch. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -22,12 +22,13 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 3. Application | `db44b3e` | Application loop, shutdown coordination, window enumeration, handle generation checks and lifecycle transitions including cancelled saves |
 | 4. Window routing | `675afb2` | Menu, chrome and update routing, file task implementation and tests, search scheduling tied to the initiating session |
 | 5. Workspace and sessions | `ed8ee07`, `4b141e8`, `26db430` | Application-owned session registry, exclusive movable pane bindings, live tab transfer, window notification and DPI rebinding, topology separated from live state |
+| 6. Commands | `acf27f2`, `0cd349b` | Hierarchical command registry, keymap and guide migration, shared command state and routing, stale selection and live transfer checks |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
 ### How to exercise Phase 5
 
-Open two windows from one running instance. Split a tab, rename it, start a shell job and open the command palette. Filter for **move tab**. Use **Move Tab to New Window** or **Move Tab to Another Window**. The latter selects another eligible visible window in this process. The commands have no default bindings. Their current IDs are `move-tab-new-window` and `move-tab-next-window`.
+Open two windows from one running instance. Split a tab, rename it, start a shell job and open the command palette. Filter for **move tab**. Use **Move Tab to New Window** or **Move Tab to Another Window**. The latter selects another eligible visible window in this process. The commands have no default bindings. Their current IDs are `tab.moveToNewWindow` and `tab.moveToNextWindow`.
 
 Check split ratios, focus, shell output, keyboard input, multiline paste and interactive divider movement. Move across monitors of different scale, then close the old host. A transfer of the final tab closes the source. Pending file operations, loading snapshots or an unavailable receiver can prevent a transfer. A rejected transfer must retain the original tree. The receiving window starts without launching an extra shell.
 
@@ -38,14 +39,20 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - One earlier Kitty image click test failed during a screenshot run. It did not recur on repeat runs. The test now distinguishes normal click, application capture, modified click and keyboard restoration failures. Investigate if it recurs.
 - The desktop prevented the test palette from taking foreground focus. Screenshots show the actual popup without activation in dark and system-color modes. Real foreground input, cross-monitor DPI changes, system-wide contrast switching, physical drag and paste, ARM64 and OS version boundary machines still need verification. Local package verification was last run at Phase 1.
 
-## Remaining implementation sequence
-
 ### Phase 6 — Command registry and routing
 
-1. Start in [commands.inc](../src/commands.inc), [keymap.cpp](../src/commands/keymap.cpp), [window_input.cpp](../src/ui/window_input.cpp), [window.cpp](../src/window.cpp) and the settings binding editor. Reuse the existing palette, recent commands, session switcher and Leader mode.
-2. Create a single command registry for stable identifiers, display names, categories, parameters and context. Use a router to share availability, checked state, disabled reasons and execution between shortcuts, menus, title-bar controls and the palette. Revalidate the destination, focus and lifecycle on execution. A command can destroy its own sender.
-3. Separate labels from identifiers. Adopt hierarchical IDs such as `tab.new`, `pane.splitRight`, `terminal.copy` and `settings.open`. Preserve all keymap styles, custom overrides, disabled bindings, repeat behavior and shortcut hints. Migrate built-in keymaps, settings, examples, tests and both guides together. Coordinate legacy name mapping with Phase 7 so existing configs cannot silently lose shortcuts during the transition.
-4. Verify unique IDs, lookup, search, duplicates, conflicts, unavailable commands, disabled rows and parity across entry points. Cover both transfer commands, a destroyed sender, a disappearing destination, focus changes and stale menu selections.
+- [commands.inc](../src/commands.inc) defines 60 bindable actions and 21 actions supplied by menus or controls. Each entry separates the display label and hierarchical ID. The ID prefix gives the category. Definitions also record context, tab number, repeat behavior and any legacy name. All three presets, the example, settings and both user guides use the new IDs.
+- [window_commands.cpp](../src/ui/window_commands.cpp) handles command state and dispatch. Shortcuts, Leader, title-bar controls, menus and the palette share the same execution checks. Menu choices carry a one-use ticket and must match the originating configuration generation and focused session. A pending move cannot silently switch to another receiver. Re-resolve the sender after dispatch before touching its input state.
+- Search for `tab.select` in the palette to see the checked current tab, hints and disabled rows. Try `settings.open` in the palette and shortcut editor. Test disabled bindings with `terminal.paste=none` and enable Leader with `window.leader=F12`. The session switcher and recent command ordering remain available.
+
+### Phase 6 verification and handoff
+
+- Local x64 Release passed 18 of 20 CTest entries with zero failures on both implementation commits. Optional `inline-video` and `codex-interaction` skipped. The first registry run exposed a legacy name in the link modifier parser. The corrected build passed resource, window and settings checks.
+- Tests cover registry and legacy lookup, duplicate overrides and chord conflicts, ID search, disabled and checked states, repeat handling, stale menus, changed focus and both transfer commands. A test destroys the chosen receiver before dispatch with a different window available. Moving the last tab by shortcut exercises synchronous sender destruction.
+- Three additional consecutive window regression runs passed. The UI benchmark matched the baseline counts for redraws, hover snapshots, changed pane snapshots and divider layouts. Logs and real popup captures in dark and system-color modes are under `build/phase6/`. Automated checks exercise keyboard routing, paste review and divider dragging. Physical input, foreground palette activation, system-wide contrast switching, mixed-DPI desktops and ARM64 remain unverified.
+- Phase 7 owns the TOML cutover and explicit import UI. The current INI reader still serves the existing configuration path. Legacy command names trigger a diagnostic with the replacement ID. Unknown or duplicate shortcut overrides also fail validation. Use `findLegacyCommand` only for diagnostics and user-requested import preview. Do not register aliases, convert files on startup or write the source INI.
+
+## Remaining implementation sequence
 
 ### Phase 7 — ConfigService and TOML v2
 
