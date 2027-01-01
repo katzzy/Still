@@ -8,7 +8,7 @@
 namespace still {
 namespace {
 std::wstring windowSizePath() {
-    return configFilePath(std::filesystem::path(configPath()).replace_filename(L"window-size").wstring());
+    return configFilePath(std::filesystem::path(configPath()).replace_filename(L"state\\window-size").wstring());
 }
 
 SIZE readWindowSize() {

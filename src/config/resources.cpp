@@ -37,7 +37,7 @@ ResourceCatalog loadResources(const std::wstring& kind, const fs::path& root) {
         std::wstring error;
         if (!bytes.starts_with("\xef\xbb\xbf") && !bytes.starts_with("\xff\xfe"))
             bytes.insert(0, "\xef\xbb\xbf");
-        auto doc = decodeConfigDocument(std::move(bytes), error);
+        auto doc = decodeIniDocument(std::move(bytes), error);
         if (!doc) return fail(error);
         PresetSource item;
         item.path = path;

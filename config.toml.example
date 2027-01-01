@@ -1,0 +1,67 @@
+# Still Terminal. Use UTF-8 and explicit table headers.
+version = 2
+
+[terminal]
+shell = "powershell"
+bash = ""
+directory = "%USERPROFILE%"
+scrollback-mib = 16
+bell = true
+scroll-on-input = true
+kitty-image-previews = true
+clipboard-read = "ask"
+clipboard-write = "ask"
+title-report = false
+shell-integration = true
+shell-integration-cursor = true
+pwsh-auto-cd = true
+pwsh-zoxide = false
+long-command-notifications = true
+default-profile = ""
+check-for-updates = true
+update-channel = "auto"
+
+[appearance]
+theme = "still-dark"
+# foreground = "#dfe7ec"
+# background = "#141b23"
+# cursor-color = "#9fe2d1"
+# cursor-text = "#141b23"
+# selection-background = "#2b5151"
+# selection-foreground = "#f1faf7"
+# chrome-background = "#1b242e"
+# chrome-foreground = "#e7eef2"
+# chrome-muted = "#a8b6c3"
+# accent-color = "#78c9b7"
+# border-color = "#354653"
+# split-divider = "#364550"
+# active-pane = "#78c9b7"
+# ansi-1 = "#e9918b"
+
+[font]
+# font-profile = "default"
+font = "JetBrains Mono"
+font-ligatures = true
+font-size = 12
+
+[window]
+padding = 12
+tab-title = "auto"
+confirm-close-surface = "true"
+
+[keybindings]
+shortcut-style = "mac"
+# "terminal.search" = "Ctrl+Shift+F"
+# "pane.splitRight" = "Ctrl+Shift+D"
+# "terminal.paste" = "Ctrl+Shift+V"
+# "terminal.previousPrompt" = "Ctrl+Alt+PageUp"
+# "terminal.nextPrompt" = "Ctrl+Alt+PageDown"
+
+# [profiles."Work"]
+# executable = "shell:pwsh"
+# arguments = "-NoLogo"
+# directory = '%USERPROFILE%\Work'
+# clipboard-read = "ask"
+
+# [profiles."Work".environment]
+# EDITOR = "notepad.exe"

@@ -15,7 +15,7 @@ Choose your architecture on [GitHub Releases](https://github.com/katzzy/Still/re
 | Installer (`*-setup.exe`) | Run setup and open **Still Terminal** from Start. Setup can add **Open Still here** to File Explorer. |
 | Portable (`*-win-x64.zip` or `*-win-arm64.zip`) | Extract the whole archive to a folder and run `Still.exe` there. |
 
-Both packages share `%LOCALAPPDATA%\Still Terminal\config.ini` for your Windows account. On a fresh install, setup selects PowerShell 7 if available. Without a saved preference, Still defaults to Windows PowerShell. [Installer preferences](docs/user-guide.md#choose-settings-at-installation) · [Updates](docs/user-guide.md#updates)
+Both packages share `%LOCALAPPDATA%\Still\config.toml` for your Windows account. On a fresh install, setup selects PowerShell 7 if available. Without a saved preference, Still defaults to Windows PowerShell. [Installer preferences](docs/user-guide.md#choose-settings-at-installation) · [Updates](docs/user-guide.md#updates)
 
 ## Try a split workspace
 
@@ -27,7 +27,7 @@ These keys use the default preset. Open **Settings** from the same menu or press
 
 | I want to… | Start here |
 | --- | --- |
-| Launch a project in a specific folder | [Launch profiles](docs/user-guide.md#launch-profiles) · [Example settings](config.ini.example) |
+| Launch a project in a specific folder | [Launch profiles](docs/user-guide.md#launch-profiles) · [Example settings](config.toml.example) |
 | Keep an app's key bindings | [Shortcut presets](docs/user-guide.md#keyboard-shortcuts) |
 | Save output for later | [Text exports](docs/user-guide.md#search-copy-and-paste) · [Snapshots](docs/user-guide.md#terminal-snapshots) |
 | Attach a screenshot or open an inline image | [Terminal apps](docs/user-guide.md#terminal-apps) |

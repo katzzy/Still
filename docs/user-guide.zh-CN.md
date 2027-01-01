@@ -58,7 +58,7 @@ Still 会记住关闭时的普通窗口尺寸。若关闭时窗口处于最大�
 
 Still 会为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话启用 Shell 集成。这些 Shell 会报告当前本地目录，并在历史记录中标记提示符。按 **Ctrl+Alt+PageUp** 或 **Ctrl+Alt+PageDown** 可以跳到上一处或下一处提示符。提示符使用闪烁竖线，命令运行时，终端应用可以设置自己的光标样式。
 
-在 `[terminal]` 中设置 `shell-integration=off` 可以关闭自动加载。设置 `shell-integration-cursor=off` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
+在 `[terminal]` 中设置 `shell-integration = false` 可以关闭自动加载。设置 `shell-integration-cursor = false` 可以保留提示符标记和目录上报，同时沿用 Shell 原有的光标。自定义启动配置可以在自己的 Shell 启动脚本中，用 `source` 加载 Still 安装目录中的 `still-integration.bash`，或用 PowerShell 的点号语法加载 `still-integration.ps1`。
 
 在 PowerShell 7 中使用 PSReadLine 2.2 或更高版本时，按 **F7** 搜索历史命令。输入文字筛选，按 **↑/↓** 选择，按 **Enter** 填入并继续编辑，按 **Esc** 取消。在行尾按 **→** 接受整条内联预测，按 **Ctrl+→** 接受一个词。括号和引号会自动配对，退格可删除空配对，Esc 可清空输入。这些编辑增强跳过 Vi 模式并保留自定义按键。
 
@@ -147,7 +147,7 @@ Kitty 文件和临时文件传输会访问 Windows 本机文件系统。临时�
 
 ### 终端程序的剪贴板权限
 
-OSC 52 读写权限默认都是 `ask`。焦点分屏中的程序请求读写剪贴板时，Still 会预览文本并等待用户确认。`ask` 会拒绝后台分屏发出的请求。可在 `[terminal]` 中将 `clipboard-read` 和 `clipboard-write` 设为 `ask`、`allow` 或 `deny`，也可在启动配置中覆盖。显式设为 `allow` 的操作也适用于后台分屏。如果旧配置中有 `clipboard-write=allow`，可将其改为 `ask` 以启用确认。剪贴板权限修改对新会话生效。旧值 `clipboard-write=on` 等同于 `allow`，`clipboard-read=on` 等同于 `ask`，两项的 `off` 都等同于 `deny`。
+OSC 52 读写权限默认都是 `ask`。焦点分屏中的程序请求读写剪贴板时，Still 会预览文本并等待用户确认。`ask` 会拒绝后台分屏发出的请求。可在 `[terminal]` 中将 `clipboard-read` 和 `clipboard-write` 设为 `ask`、`allow` 或 `deny`，也可在启动配置中覆盖。显式设为 `allow` 的操作也适用于后台分屏。如果旧配置中有 `clipboard-write = "allow"`，可将其改为 `ask` 以启用确认。剪贴板权限修改对新会话生效。旧值 `clipboard-write = "on"` 等同于 `allow`，`clipboard-read=on` 等同于 `ask`，两项的 `off` 都等同于 `deny`。
 
 Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生应用仍可直接使用 Windows 剪贴板附加图片。
 
@@ -161,17 +161,17 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**↺** 会在保存时移除所选字段的覆盖值。
 
-在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still Terminal\config.ini`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。启动时若无法读取配置或配置校验失败，Still 会使用默认设置，并在设置窗口显示原因。重载失败时，当前生效的设置会保留。编辑中文路径或字体名时，使用 UTF-16 LE 或带 BOM 的 UTF-8 编码。
+在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still\config.toml`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。启动时若无法读取配置或配置校验失败，Still 会使用默认设置，并在设置窗口显示原因。重载失败时，当前生效的设置会保留。请使用 UTF-8。
 
-设置页保存时会检查冲突。使用外部编辑器时，请先完成文件保存，再在 Still 中应用改动。如果外部编辑器恰好在最后一次替换时保存，Still 会将被替换的版本保存在 `config.ini.*.conflict.bak` 中，并显示路径，方便查看和合并。
+设置页保存时会检查冲突。使用外部编辑器时，请先完成文件保存，再在 Still 中应用改动。如果外部编辑器恰好在最后一次替换时保存，Still 会将被替换的版本保存在 `config.toml.*.conflict.bak` 中，并显示路径，方便查看和合并。
 
 外观、快捷键、铃声和键入后滚动会更新到已打开的窗口。Shell、启动目录、环境变量、回滚容量和 Shell 集成设置在新建会话时生效。
 
-同一 Windows 用户的安装版和便携版共用这个文件。仓库提供了 PowerShell 7、Codex CLI 和 Claude Code 的启动配置示例。 [配置示例](../config.ini.example)
+安装版和便携版共用此文件。使用 UTF-8，首行写 `version = 2`，上限 1 MiB。请使用显式表头，字符串要加引号。每次替换前的版本保存在 `config.toml.bak`。旧 INI 不会自动导入。[配置示例](../config.toml.example)
 
 ### 自定义资源
 
-在 `config.ini` 旁创建 `themes`、`keymaps` 和 `fonts` 目录。每个 INI 文件定义一项资源，可以直接使用 UTF-8。文件名自定，`id` 在同类中必须唯一，不区分大小写。可用英文字母、数字、短横线、下划线和点，最长 80 个字符。保存后 Still 会重新读取资源。若正在使用的资源无效，仍沿用上一次有效配置。可参考[内置资源](../resources)。
+在 `config.toml` 旁创建 `themes`、`keymaps` 和 `fonts` 目录。每个 INI 文件定义一项资源，可以直接使用 UTF-8。文件名自定，`id` 在同类中必须唯一，不区分大小写。可用英文字母、数字、短横线、下划线和点，最长 80 个字符。保存后 Still 会重新读取资源。若正在使用的资源无效，仍沿用上一次有效配置。可参考[内置资源](../resources)。
 
 例如在 `themes/ocean.ini` 中继承 Still Dark，修改背景和警告色。
 
@@ -189,7 +189,7 @@ background=#101820
 warning=#ffb040
 ```
 
-在 `keymaps/personal.ini` 中继承默认键位，为复制设置两个组合键。用 `Comma` 表示逗号键，`none` 禁用操作。`[shortcuts]` 的显式绑定优先于方案。
+在 `keymaps/personal.ini` 中继承默认键位，为复制设置两个组合键。用 `Comma` 表示逗号键，`none` 禁用操作。`[keybindings]` 的显式绑定优先于方案。
 
 ```ini
 [keymap]
@@ -213,7 +213,7 @@ ligatures=off
 fallback=JetBrains Mono, Courier New
 ```
 
-在 `config.ini` 的 `[terminal]` 下设置 `theme=ocean`、`shortcut-style=personal` 和 `font-profile=dev`。已有的颜色、`font`、`font-size`、`font-ligatures` 仍会覆盖方案中的值。
+在 `[appearance]` 下设置 `theme = "ocean"`，在 `[keybindings]` 下设置 `shortcut-style = "personal"`，在 `[font]` 下设置 `font-profile = "dev"`。显式值优先。
 
 ### 启动配置
 
@@ -221,66 +221,66 @@ fallback=JetBrains Mono, Courier New
 
 在 **Profiles** 页可以复制本机可用的内置 Shell。设置 `executable=shell:pwsh` 可复用 PowerShell 7 的路径发现机制，也支持 `shell:cmd`、`shell:powershell` 和 `shell:bash`。保留默认启动参数时使用原有 Shell 集成。自定义启动参数会关闭自动集成。
 
-在 `[profile:名称]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile=名称`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
+在 `[profiles."名称"]` 中保存命令、参数和起始目录，再从 **+** 旁的菜单启动。如果希望普通启动和 **+** 按钮都使用该配置，在 `[terminal]` 下设置 `default-profile = "名称"`。拆分会话或重启失败的会话时，Still 会沿用原来的启动配置。
 
 Still 会在 `PATH` 和常见的 Windows 安装位置查找 **Codex CLI** 和 **Claude Code**，包括原生安装器目录、WinGet 链接和 npm 启动器。检测到哪个，菜单就显示哪个。点击后会在当前终端所在目录新开标签页。也可以用 `--profile "Codex CLI"` 或 `--profile "Claude Code"` 从命令行启动，或将相同名称设为 `default-profile`。手动配置了 **Codex**、**Codex CLI** 或 **Claude Code** 时，Still 会优先使用对应的手动配置。安装在 WSL 内的 CLI 可以通过调用 `wsl.exe` 的自定义配置启动。
 
-```ini
-[profile:PowerShell 7 (custom)]
-executable=pwsh.exe
-arguments=-NoLogo
-directory=%USERPROFILE%
+```toml
+[profiles."PowerShell 7 (custom)"]
+executable = "pwsh.exe"
+arguments = "-NoLogo"
+directory = "%USERPROFILE%"
 
-[environment:PowerShell 7 (custom)]
-EDITOR=notepad.exe
+[profiles."PowerShell 7 (custom)".environment]
+EDITOR = "notepad.exe"
 ```
 
-`executable` 可填写绝对路径或 `PATH` 中的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。要运行批处理文件，将 `executable` 设为 `cmd.exe`，再通过 `arguments` 调用批处理文件。使用同名的 `[environment:名称]` 为该配置的子进程设定环境变量。
+`executable` 可填写绝对路径或 `PATH` 中的可执行文件名。`arguments` 使用 Windows 命令行的引号规则。要运行批处理文件，将 `executable` 设为 `cmd.exe`，再通过 `arguments` 调用批处理文件。使用同名的 `[profiles."名称".environment]` 为该配置的子进程设定环境变量。
 
 ### 终端设置
 
 下表列出内置默认值。安装时的选择和已保存的设置可以覆盖这些值。
 
-在 **Settings → Appearance → Theme** 中预览 Still Dark 或 Still Light。展开 **Customize colors…** 可逐项调整终端、ANSI、窗口和分屏配色。留空即可使用预设值，也可用 **Reset all colors** 清除所有覆盖。应用后，已经打开的会话会立即更新。配置键见[示例配置](../config.ini.example)。
+在 **Settings → Appearance → Theme** 中预览 Still Dark 或 Still Light。展开 **Customize colors…** 可逐项调整终端、ANSI、窗口和分屏配色。留空即可使用预设值，也可用 **Reset all colors** 清除所有覆盖。应用后，已经打开的会话会立即更新。配置键见[示例配置](../config.toml.example)。
 
-| `[terminal]` 配置项 | 默认值 | 取值或用途 |
+| TOML 表与配置项 | 默认值 | 取值或用途 |
 | --- | --- | --- |
-| `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
-| `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
-| `directory` | `%USERPROFILE%` | 后备起始目录 |
-| `font-profile` | `default` | `fonts/` 下的字体方案 ID。默认方案依次回退到 JetBrains Mono、Consolas、Courier New。 |
-| `font` | `JetBrains Mono` | 内置、私有或系统已安装的等宽字体族，要求各字形样式格宽一致。 |
-| `font-ligatures` | `on` | JetBrains Mono 等支持编程连字的字体会对相邻的 ASCII 字符显示连字。字符各自保留原来的列，光标移到连字上时会显示独立字符。设为 `off` 可关闭。 |
-| `font-size` | `12` | 整数磅值，配置和缩放范围均为 8–36 |
-| `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
-| `theme` | `still-dark` | `still-dark`、`still-light` 或 `themes/` 下的主题 ID |
-| `background` / `foreground` | 由主题提供 | 十六进制 RGB 覆盖值 |
-| `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |
-| `scrollback-lines` | `0` | 每个会话的额外历史行数上限。设为 `0` 时不限制行数。旧历史按整页淘汰。 |
-| `scrollback-compression` | `off` | 设为 `on` 后，新会话空闲时会压缩可压缩的历史。 |
-| `shortcut-style` | `mac` | `mac`、`windows`、`tui` 或 `keymaps/` 下的键位方案 ID |
-| `bell` | `on` | 设为 `off` 可关闭后台标签页的提示标记。 |
-| `scroll-on-input` | `on` | 设为 `off` 可在输入时保留当前历史浏览位置。 |
-| `default-profile` | 空 | 默认使用的启动配置名称 |
-| `kitty-image-previews` | `on` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
-| `shell-integration` | `on` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。在 PowerShell 7 中，PSReadLine 搜索历史记录后会将光标移到命令末尾。 |
-| `shell-integration-cursor` | `on` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `off` 可沿用 Shell 的光标样式。 |
-| `pwsh-auto-cd` | `on` | 在 PowerShell 7 中直接输入子目录名进入目录，或输入 2 至 8 个点返回上级目录。 |
-| `pwsh-zoxide` | `off` | 使用 PATH 中的 `zoxide.exe` 将访问过的目录记入 zoxide 数据库，并在 PowerShell 7 启用 `z` 命令。 |
-| `long-command-notifications` | `on` | 后台 Shell 命令运行至少十秒并结束后发送通知。 |
-| `confirm-close-surface` | `true` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `always` 时，处于提示符的活跃会话也会确认。设为 `false` 可跳过确认。 |
-| `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
-| `tab-title` | `auto` | 可选 `auto`、`directory`、`profile` 或 `application`。手动命名优先。 |
-| `title-report` | `off` | 设为 `on` 可通过 CSI 21 t 回报窗口标题。 |
-| `allow-window-resize` | `off` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
-| `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |
-| `check-for-updates` / `update-channel` | `on` / `auto` | [后台更新检查与发布渠道](#更新) |
+| `[terminal]` `shell` | `powershell` | `bash`（Git Bash）、`cmd`（命令提示符）、`powershell`（Windows PowerShell）或 `pwsh`（PowerShell 7）。如果选中的 Git Bash 或 PowerShell 7 不可用，Still 会打开 Windows PowerShell。 |
+| `[terminal]` `bash` | 空 | Git for Windows 的 `bin\bash.exe` 路径。留空时自动查找。 |
+| `[terminal]` `directory` | `%USERPROFILE%` | 后备起始目录 |
+| `[font]` `font-profile` | `default` | `fonts/` 下的字体方案 ID。默认方案依次回退到 JetBrains Mono、Consolas、Courier New。 |
+| `[font]` `font` | `JetBrains Mono` | 内置、私有或系统已安装的等宽字体族，要求各字形样式格宽一致。 |
+| `[font]` `font-ligatures` | `true` | JetBrains Mono 等支持编程连字的字体会对相邻的 ASCII 字符显示连字。字符各自保留原来的列，光标移到连字上时会显示独立字符。设为 `false` 可关闭。 |
+| `[font]` `font-size` | `12` | 整数磅值，配置和缩放范围均为 8–36 |
+| `[window]` `padding` | `12` | 终端网格四周的留白，96 DPI 下范围 0–40 |
+| `[appearance]` `theme` | `still-dark` | `still-dark`、`still-light` 或 `themes/` 下的主题 ID |
+| `[appearance]` `background` / `foreground` | 由主题提供 | 十六进制 RGB 覆盖值 |
+| `[terminal]` `scrollback-mib` | `16` | 每个会话的历史缓冲区预算，范围 1–128 MiB |
+| `[terminal]` `scrollback-lines` | `0` | 每个会话的额外历史行数上限。设为 `0` 时不限制行数。旧历史按整页淘汰。 |
+| `[terminal]` `scrollback-compression` | `false` | 设为 `true` 后，新会话空闲时会压缩可压缩的历史。 |
+| `[keybindings]` `shortcut-style` | `mac` | `mac`、`windows`、`tui` 或 `keymaps/` 下的键位方案 ID |
+| `[terminal]` `bell` | `true` | 设为 `false` 可关闭后台标签页的提示标记。 |
+| `[terminal]` `scroll-on-input` | `true` | 设为 `false` 可在输入时保留当前历史浏览位置。 |
+| `[terminal]` `default-profile` | 空 | 默认使用的启动配置名称 |
+| `[terminal]` `kitty-image-previews` | `true` | 为新会话设置 `KITTY_WINDOW_ID=0`，供 Codex CLI 等应用识别 Kitty 图像能力。启动配置可以覆盖该变量。 |
+| `[terminal]` `shell-integration` | `true` | 为内置的 Git Bash、Windows PowerShell 和 PowerShell 7 会话加载 Shell 集成。在 PowerShell 7 中，PSReadLine 搜索历史记录后会将光标移到命令末尾。 |
+| `[terminal]` `shell-integration-cursor` | `true` | 将集成 Shell 的提示符光标设为闪烁竖线。设为 `false` 可沿用 Shell 的光标样式。 |
+| `[terminal]` `pwsh-auto-cd` | `true` | 在 PowerShell 7 中直接输入子目录名进入目录，或输入 2 至 8 个点返回上级目录。 |
+| `[terminal]` `pwsh-zoxide` | `false` | 使用 PATH 中的 `zoxide.exe` 将访问过的目录记入 zoxide 数据库，并在 PowerShell 7 启用 `z` 命令。 |
+| `[terminal]` `long-command-notifications` | `true` | 后台 Shell 命令运行至少十秒并结束后发送通知。 |
+| `[window]` `confirm-close-surface` | `"true"` | 关闭分屏、标签页或窗口时，如果任一受影响的活跃会话未处于可识别的 Shell 提示符，会确认一次。没有提示符标记的会话也会确认。设为 `"always"` 时，处于提示符的活跃会话也会确认。设为 `"false"` 可跳过确认。 |
+| `[terminal]` `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 剪贴板权限](#终端程序的剪贴板权限) |
+| `[window]` `tab-title` | `auto` | 可选 `auto`、`directory`、`profile` 或 `application`。手动命名优先。 |
+| `[terminal]` `title-report` | `false` | 设为 `true` 可通过 CSI 21 t 回报窗口标题。 |
+| `[window]` `allow-window-resize` | `false` | 允许前台未分屏标签页中的程序请求调整窗口大小。对新会话生效。 |
+| `[terminal]` `answerback` | 空 | 收到 ENQ 时返回的可打印 ASCII 文本，最多 128 个字符。对新会话生效。 |
+| `[terminal]` `check-for-updates` / `update-channel` | `true` / `auto` | [后台更新检查与发布渠道](#更新) |
 
 ## 快捷键
 
 在 **Settings → Shortcuts** 中按操作名称或按键组合搜索。选中操作后，用 **Record** 录制或用 **Disable** 禁用。点击绑定旁的 **↺** 可恢复预设。
 
-在 `[terminal]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt，并把 Ctrl+C 等组合键交给 Shell。`windows` 使用 Windows 风格的快捷键。`tui` 会把常用组合键留给[终端应用](#终端应用)。
+在 `[keybindings]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt，并把 Ctrl+C 等组合键交给 Shell。`windows` 使用 Windows 风格的快捷键。`tui` 会把常用组合键留给[终端应用](#终端应用)。
 
 | 操作与配置键 | `mac` | `windows` | `tui` |
 | --- | --- | --- | --- |
@@ -318,14 +318,14 @@ EDITOR=notepad.exe
 | 循环切换焦点 `window.focusNext` / `window.focusPrevious` | F6 / Shift+F6 | F6 / Shift+F6 | — |
 | 上下文菜单 `terminal.contextMenu` | Shift+F10 | Shift+F10 | — |
 
-在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。显式绑定优先于预设。不同操作的显式绑定须使用不同组合键。
+在 `[keybindings]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。显式绑定优先于预设。不同操作的显式绑定须使用不同组合键。
 
 命令面板和设置页都支持按名称或 ID 搜索。旧版命令名需要手动改为表中的 ID，例如将 `copy` 改为 `terminal.copy`。Still 不会自动转换旧键位。
 
-```ini
-[shortcuts]
-terminal.search=Ctrl+Shift+F
-terminal.paste=none
+```toml
+[keybindings]
+"terminal.search" = "Ctrl+Shift+F"
+"terminal.paste" = "none"
 ```
 
 ### 只用键盘操作
@@ -345,7 +345,7 @@ terminal.paste=none
 
 ### 可选前缀键
 
-默认关闭。在 `[shortcuts]` 下设置 `window.leader=F12` 或其他空闲组合键。按下前缀后，在 2.5 秒内按 D 或 Shift+D 分屏，H/J/K/L 切换分屏，Z 最大化或恢复，[ 进入复制模式，P 打开命令面板，? 查看帮助。Esc 取消，重复前缀键将该键交给终端应用。
+默认关闭。在 `[keybindings]` 下设置 `"window.leader" = "F12"` 或其他空闲组合键。按下前缀后，在 2.5 秒内按 D 或 Shift+D 分屏，H/J/K/L 切换分屏，Z 最大化或恢复，[ 进入复制模式，P 打开命令面板，? 查看帮助。Esc 取消，重复前缀键将该键交给终端应用。
 
 ## 更新
 
@@ -359,11 +359,11 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 
 在 **Settings → Updates** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
 
-- **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel=auto`）。
-- **Stable only** 只检查正式发布（`update-channel=stable`）。
-- **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel=prerelease`）。
+- **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel = "auto"`）。
+- **Stable only** 只检查正式发布（`update-channel = "stable"`）。
+- **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel = "prerelease"`）。
 
-要关闭后台检查，在 **Settings → Updates** 中取消勾选 **Automatic checks**，或在 `[terminal]` 中设置 `check-for-updates=off`。关闭后仍可手动检查。
+要关闭后台检查，在 **Settings → Updates** 中取消勾选 **Automatic checks**，或在 `[terminal]` 中设置 `check-for-updates = false`。关闭后仍可手动检查。
 
 ## 终端兼容性
 
@@ -388,7 +388,7 @@ Still 使用 Ghostty VT 进行终端仿真，随包附带的 Microsoft ConPTY �
 | 菜单中没有 Git Bash | 用 **Manage profiles… → Locate Git Bash…** 选择 Git for Windows 的 `bin\bash.exe`，或在 `[terminal]` 中设置 `bash`。 |
 | 启动时提示缺少依赖 | 重新安装或完整解压软件包，让同一版本的 `ghostty-vt.dll`、`conpty.dll` 和 `OpenConsole.exe` 与 `Still.exe` 位于同一目录。 |
 | 会话在其他文件夹启动 | 检查启动配置的 `directory`、可能切换目录的 Shell 启动脚本，以及上一会话是否通过 OSC 7 报告过当前目录。 |
-| 应用快捷键触发了 Still 的操作 | 切换到 `tui` 预设，或在 `[shortcuts]` 中修改冲突的绑定。 |
+| 应用快捷键触发了 Still 的操作 | 切换到 `tui` 预设，或在 `[keybindings]` 中修改冲突的绑定。 |
 | 修改配置后没有生效 | 打开 **Settings** 查看加载错误。Shell、回滚容量等设置在新建会话时生效。见[打开并编辑配置](#打开并编辑配置)。 |
 
 复制诊断摘要时，`mac` 预设用 **左 Alt+Shift+F12**，`windows` 和 `tui` 用 **Ctrl+Shift+F12**。摘要包含 Still 版本、依赖版本和近期错误码。如果 Still 无法启动，可将依赖报告重定向到文本文件。

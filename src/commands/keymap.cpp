@@ -106,7 +106,7 @@ std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring
                 return {};
             }
             if (error) {
-                *error = L"Invalid shortcut for [shortcuts] " + name + L".";
+                *error = L"Invalid shortcut for [keybindings] " + name + L".";
                 return {};
             }
             continue;

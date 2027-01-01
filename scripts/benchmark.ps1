@@ -22,18 +22,21 @@ $ExpectedGrid = $Size.Replace(',', 'x')
 $Workload = Join-Path $PSScriptRoot 'benchmark-workload.ps1'
 $Work = Join-Path $Project ('build\benchmark-' + [Guid]::NewGuid().ToString('N'))
 $LocalAppData = Join-Path $Work 'localappdata'
-$Config = Join-Path $LocalAppData 'Still Terminal'
+$Config = Join-Path $LocalAppData 'Still'
 New-Item -ItemType Directory -Path $Config -Force | Out-Null
+$ShellArguments = '-NoLogo -NoProfile -NoExit -ExecutionPolicy RemoteSigned -File "{0}"' -f $Workload
 @"
-[terminal]
-font=Cascadia Mono
-font-size=12
-confirm-close-surface=false
+version = 2
+[font]
+font = "Cascadia Mono"
+font-size = 12
+[window]
+confirm-close-surface = "false"
 
-[profile:Benchmark]
-executable=$Shell
-arguments=-NoLogo -NoProfile -NoExit -ExecutionPolicy RemoteSigned -File "$Workload"
-"@ | Set-Content -LiteralPath (Join-Path $Config 'config.ini') -Encoding Unicode
+[profiles.Benchmark]
+executable = $(ConvertTo-Json -InputObject $Shell -Compress)
+arguments = $(ConvertTo-Json -InputObject $ShellArguments -Compress)
+"@ | Set-Content -LiteralPath (Join-Path $Config 'config.toml') -Encoding utf8NoBOM
 
 function Get-Events([string]$Path) {
     if (!(Test-Path -LiteralPath $Path)) { return }

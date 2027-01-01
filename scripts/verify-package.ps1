@@ -136,14 +136,19 @@ try {
     $probe = (New-Item -ItemType Directory -Path (Join-Path $work 'shell-probe')).FullName
     $probeApp = Join-Path $probe 'Still.exe'
     Copy-Item -LiteralPath $app -Destination $probeApp
-    $probeConfig = (New-Item -ItemType Directory -Path (Join-Path $probe 'Still Terminal')).FullName
-    $probeConfig = Join-Path $probeConfig 'config.ini'
-    Set-Content -LiteralPath $probeConfig -Value @('[terminal]', 'foreground=#e2e4e9') -Encoding Unicode
+    $probeConfig = (New-Item -ItemType Directory -Path (Join-Path $probe 'Still')).FullName
+    $probeConfig = Join-Path $probeConfig 'config.toml'
+    Set-Content -LiteralPath $probeConfig -Value @('version = 2', '[appearance]', 'foreground = "#e2e4e9"') -Encoding utf8NoBOM
+    $legacy = New-Item -ItemType Directory -Path (Join-Path $probe 'Still Terminal')
+    $oldFile = Join-Path $legacy.FullName 'config.ini'
+    Set-Content -LiteralPath $oldFile -Value @('[terminal]', 'padding=23') -Encoding Unicode
+    $oldHash = (Get-FileHash -LiteralPath $oldFile).Hash
     Invoke-Checked $probeApp @('--installer-detect-shells') -WorkingDirectory $probe -LocalAppData $probe `
         -ExpectedExitCodes @(0x106, 0x107, 0x10e, 0x10f)
     Invoke-Checked $probeApp @('--installer-preferences', 'cmd', '-', '-', '-') -WorkingDirectory $probe -LocalAppData $probe
     $probeSettings = Get-Content -LiteralPath $probeConfig
-    if ('shell=cmd' -notin $probeSettings -or 'foreground=#e2e4e9' -notin $probeSettings) {
+    if ('shell = "cmd"' -notin $probeSettings -or 'foreground = "#e2e4e9"' -notin $probeSettings -or
+        (Get-FileHash -LiteralPath $oldFile).Hash -ne $oldHash -or !(Test-Path -LiteralPath "$probeConfig.bak")) {
         throw 'Setup could not update the default shell while preserving the existing color setting.'
     }
     foreach ($file in @($app, $packages['.exe'])) {
@@ -159,8 +164,8 @@ try {
     $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{F964EE3B-623A-49E3-B96C-89358BDA17A3}_is1'
     $verbs = @('HKCU:\Software\Classes\Directory\shell\StillTerminal.OpenHere',
                'HKCU:\Software\Classes\Directory\Background\shell\StillTerminal.OpenHere')
-    $configFolder = Join-Path $env:LOCALAPPDATA 'Still Terminal'
-    $config = Join-Path $configFolder 'config.ini'
+    $configFolder = Join-Path $env:LOCALAPPDATA 'Still'
+    $config = Join-Path $configFolder 'config.toml'
     foreach ($existing in @($uninstallKey, $config) + $verbs) {
         if (Test-Path -LiteralPath $existing) { throw 'The installer test requires a disposable profile without Still Terminal.' }
     }
@@ -173,7 +178,7 @@ try {
         $firstInstall = if ($PreviousInstaller) { (Resolve-Path -LiteralPath $PreviousInstaller).Path } else { $packages['.exe'] }
         Invoke-Inno $firstInstall $setupArgs (Join-Path $work 'install.log')
         New-Item -ItemType Directory -Path $configFolder -Force | Out-Null
-        Set-Content -LiteralPath $config -Value @('[terminal]', $sentinel) -Encoding Unicode
+        Set-Content -LiteralPath $config -Value @('version = 2', '[window]', $sentinel) -Encoding utf8NoBOM
         Invoke-Inno $packages['.exe'] $setupArgs (Join-Path $work 'reinstall.log')
         $installedApp = Join-Path $install 'Still.exe'
         Invoke-Checked $installedApp @('--check-dependencies') $install
@@ -194,13 +199,13 @@ try {
                 throw "Unexpected Explorer command: $command"
             }
         }
-        if ((Get-Content -LiteralPath $config)[1] -ne $sentinel) { throw 'Install replaced user configuration.' }
+        if ((Get-Content -LiteralPath $config)[2] -ne $sentinel) { throw 'Install replaced user configuration.' }
         $uninstallStarted = $true
         Invoke-Uninstall $uninstall (Join-Path $work 'uninstall.log')
         foreach ($removed in @($installedApp, $uninstallKey) + $verbs) {
             if (Test-Path -LiteralPath $removed) { throw "Uninstall did not remove: $removed" }
         }
-        if ((Get-Content -LiteralPath $config)[1] -ne $sentinel) { throw 'Uninstall removed user configuration.' }
+        if ((Get-Content -LiteralPath $config)[2] -ne $sentinel) { throw 'Uninstall removed user configuration.' }
         Write-Output 'Install, reinstall or upgrade, uninstall, and configuration preservation passed.'
         $verified = $true
     } finally {

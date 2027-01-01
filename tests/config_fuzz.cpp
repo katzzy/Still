@@ -51,35 +51,17 @@ bool launchInvariant(std::string_view input) {
            (options->directory.empty() || directoryExists(options->directory));
 }
 
-std::string utf16Config(std::wstring_view text) {
-    std::string bytes = "\xff\xfe";
-    bytes.append(reinterpret_cast<const char*>(text.data()), text.size() * sizeof(wchar_t));
-    return bytes;
-}
-
 bool documentInvariant(std::string input) {
     std::wstring error;
     auto document = decodeConfigDocument(std::move(input), error);
     if (!document) return !error.empty();
-    if (!error.empty()) return false;
-
-    document->text += L"\n[fuzz-probe]\nuntouched=keep\n";
     const auto initial = parseConfig(*document, error);
     if (initial.has_value() != error.empty()) return false;
-    const auto shortcuts = document->section(L"shortcuts");
-    document->set({L"terminal", L"PaDdinG", {}, L"7"});
-    document->set({L"fuzz-probe", L"edited", {}, L"new"});
-    const auto reread = decodeConfigDocument(utf16Config(document->text), error);
-    if (!reread || !error.empty() || reread->text != document->text ||
-        reread->value(L"terminal", L"padding") != L"7" || reread->value(L"fuzz-probe", L"edited") != L"new" ||
-        reread->value(L"fuzz-probe", L"untouched") != L"keep" || reread->section(L"shortcuts") != shortcuts)
-        return false;
-
-    // Tolerant reads must see the edited value even when another setting is malformed.
-    const auto tolerant = parseConfig(*reread, error, false);
-    if (!tolerant || !error.empty() || tolerant->padding != 7) return false;
+    const auto edited = document->edited({{L"terminal", L"padding", {}, L"7"}}, error);
+    if (!edited || !error.empty() || edited->value(L"terminal", L"padding") != L"7" ||
+        edited->section(L"shortcuts") != document->section(L"shortcuts")) return false;
     if (!initial) return true;
-    const auto strict = parseConfig(*reread, error);
+    const auto strict = parseConfig(*edited, error);
     return strict && error.empty() && strict->padding == 7;
 }
 
@@ -121,11 +103,11 @@ int main(int argc, char** argv) {
         "--working-directory \".\"",
     };
     const std::array<std::pair<std::string, bool>, 8> documents{{
-        {"", true},
-        {"[terminal]\npadding=5\nPADDING=17\n", true},
-        {"\xef\xbb\xbf; note\r\n[terminal]\r\nfont=\xe7\xad\x89\xe5\xae\xbd\r\n", true},
-        {"[profile:Tools]\rinput-mode=vt\rinput-mode=\r[PROFILE:tools]\rexecutable=cmd.exe\r", true},
-        {utf16Config(L"[terminal]\r\nfont-size=12\r\n[shortcuts]\r\nterminal.copy=Ctrl+Shift+C\r\n"), true},
+        {"version = 2", true},
+        {"version=2\n[window]\npadding=5\npadding=17\n", false},
+        {"\xef\xbb\xbf# note\r\nversion=2\r\n[font]\r\nfont='等宽'\r\n", true},
+        {"version=2\n[profiles.Tools]\nexecutable='cmd.exe'\n", true},
+        {"version=2\n[keybindings]\n\"terminal.copy\"='Ctrl+Shift+C'\n", true},
         {"\xef\xbb\xbf\xff", false},
         {"\xff\xfe" "x", false},
         {std::string("[terminal]\0", 11), false},
@@ -146,8 +128,8 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "Configuration fuzz invariant failed. Seed %u, case %u.\n", seed, i + 1);
             return 1;
         }
-        const auto& ini = documents[documentRandom() % documents.size()].first;
-        const auto document = mutate(ini, documentRandom, "%:/\\\"-[]=;\r\n abcdef0123456789");
+        const auto& seedDocument = documents[documentRandom() % documents.size()].first;
+        const auto document = mutate(seedDocument, documentRandom, "%:/\\\"-[]=;\r\n abcdef0123456789");
         if (!documentInvariant(document)) {
             std::fprintf(stderr, "Configuration document invariant failed. Seed %u, case %u.\n", seed, i + 1);
             return 1;

@@ -58,7 +58,7 @@ The first session uses the folder passed on the command line, then the launch pr
 
 Still enables shell integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. These shells report their local folder and mark prompts in scrollback. Use **Ctrl+Alt+PageUp** and **Ctrl+Alt+PageDown** to jump between prompts. The prompt uses a blinking bar. While a command runs, terminal apps can set their own cursor style.
 
-Set `shell-integration=off` under `[terminal]` to disable automatic startup, or `shell-integration-cursor=off` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
+Set `shell-integration = false` under `[terminal]` to disable automatic startup, or `shell-integration-cursor = false` to keep the prompt markers and directory reporting with the shell's usual cursor. Custom launch profiles can load `still-integration.bash` with `source` or dot-source `still-integration.ps1` from the Still installation folder in their own shell startup files.
 
 In PowerShell 7 with PSReadLine 2.2 or newer, press **F7** to search recent commands. Type to filter, use **↑/↓** to choose, **Enter** to edit the command, or **Esc** to cancel. At the end of a draft, **→** accepts an inline prediction and **Ctrl+→** accepts one word. Brackets and quotes pair automatically. Backspace removes an empty pair and Esc clears the draft. These editing shortcuts skip Vi mode and respect custom handlers.
 
@@ -148,7 +148,7 @@ Kitty file and temporary-file transfers access the local Windows filesystem. Tem
 
 ### Clipboard permissions for terminal programs
 
-Still defaults to `ask` for both OSC 52 reads and writes. It previews the text and asks for confirmation when a program in the focused pane requests a transfer. With `ask`, Still declines requests from background panes. Set `clipboard-read` or `clipboard-write` to `ask`, `allow`, or `deny` under `[terminal]` or override them in a launch profile. An explicit `allow` also applies to background panes. If an older config contains `clipboard-write=allow`, change it to `ask` to require confirmation. Clipboard policy changes apply to new sessions. Older `clipboard-write=on` maps to `allow`, `clipboard-read=on` maps to `ask`, and `off` maps to `deny` for either setting.
+Still defaults to `ask` for both OSC 52 reads and writes. It previews the text and asks for confirmation when a program in the focused pane requests a transfer. With `ask`, Still declines requests from background panes. Set `clipboard-read` or `clipboard-write` to `ask`, `allow`, or `deny` under `[terminal]` or override them in a launch profile. An explicit `allow` also applies to background panes. If an older config contains `clipboard-write = "allow"`, change it to `ask` to require confirmation. Clipboard policy changes apply to new sessions. Older `clipboard-write = "on"` maps to `allow`, `clipboard-read=on` maps to `ask`, and `off` maps to `deny` for either setting.
 
 The Paste shortcut continues to offer multiline confirmation. Native Windows apps such as Codex CLI can use the Windows clipboard directly for image attachments.
 
@@ -162,17 +162,17 @@ Choose a shell or launch profile under **Settings → General → Default profil
 
 Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **↺** removes the selected override when you save.
 
-The **Config file** page opens `%LOCALAPPDATA%\Still Terminal\config.ini` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-16 LE or UTF-8 with a BOM for non-ASCII text.
+The **Config file** page opens `%LOCALAPPDATA%\Still\config.toml` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-8.
 
-Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still. If an external save reaches the file during the final replacement, Still keeps the displaced version in a `config.ini.*.conflict.bak` file and shows its path so you can review and merge the changes.
+Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still. If an external save reaches the file during the final replacement, Still keeps the displaced version in a `config.toml.*.conflict.bak` file and shows its path so you can review and merge the changes.
 
 Appearance, shortcuts, bell, and scroll-on-input update in open windows. Launch targets, working directories, profile environments, scrollback limits, and shell integration settings apply when creating a session.
 
-The installer and portable ZIP share this file for the current Windows account. The repository includes examples for PowerShell 7, Codex CLI, and Claude Code. [Example configuration](../config.ini.example)
+The installer and portable ZIP share this file. Start with `version = 2`, use explicit table headers and quote string values. The file limit is 1 MiB. Still retains the previous file as `config.toml.bak`. Legacy INI files are never imported automatically. [Example configuration](../config.toml.example)
 
 ### Custom resources
 
-Create `themes`, `keymaps` and `fonts` beside `config.ini`. Each UTF-8 INI file describes one preset. Use a unique case-insensitive ID of up to 80 ASCII letters, digits, dots, underscores or hyphens. Still watches these folders and keeps the last working configuration if an active preset becomes invalid. See the [built-in examples](../resources).
+Create `themes`, `keymaps` and `fonts` beside `config.toml`. Each UTF-8 INI file describes one preset. Use a unique case-insensitive ID of up to 80 ASCII letters, digits, dots, underscores or hyphens. Still watches these folders and keeps the last working configuration if an active preset becomes invalid. See the [built-in examples](../resources).
 
 Save this example as `themes/ocean.ini` to inherit Still Dark and change the background and warning color.
 
@@ -190,7 +190,7 @@ background=#101820
 warning=#ffb040
 ```
 
-Use `keymaps/personal.ini` to give Copy two bindings. Use `Comma` for the comma key and `none` to disable a command. Explicit `[shortcuts]` entries take precedence.
+Use `keymaps/personal.ini` to give Copy two bindings. Use `Comma` for the comma key and `none` to disable a command. Explicit `[keybindings]` entries take precedence.
 
 ```ini
 [keymap]
@@ -214,7 +214,7 @@ ligatures=off
 fallback=JetBrains Mono, Courier New
 ```
 
-Select these IDs with `theme=ocean`, `shortcut-style=personal` and `font-profile=dev` in the existing `[terminal]` section of `config.ini`. Explicit colors, `font`, `font-size` and `font-ligatures` override the preset values.
+Use `theme = "ocean"` under `[appearance]`, `shortcut-style = "personal"` under `[keybindings]` and `font-profile = "dev"` under `[font]`. Explicit values take precedence.
 
 ### Launch profiles
 
@@ -222,66 +222,66 @@ Choose **Manage profiles…** beside **+**. Copy a built-in or detected entry to
 
 Copy any available built-in shell from **Profiles**. Set `executable=shell:pwsh` to reuse PowerShell 7 discovery. The other targets are `shell:cmd`, `shell:powershell` and `shell:bash`. Keeping the default arguments preserves shell integration. Custom arguments disable automatic integration.
 
-Save a command, arguments, and optional starting folder in a `[profile:Name]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile=Name` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
+Save a command, arguments, and optional starting folder in a `[profiles."Name"]` section. Select the profile from the arrow menu next to **+**. To use it for ordinary launches and the **+** button, set `default-profile = "Name"` under `[terminal]`. Splitting or restarting a failed session reuses its profile.
 
 Still adds **Codex CLI** and **Claude Code** to this menu when it finds their Windows commands on `PATH` or in common installation locations, including the native installers, WinGet links, and npm shims. Each entry opens a new tab in the current terminal folder. Use `--profile "Codex CLI"` or `--profile "Claude Code"` to open it from the command line, or use the same name for `default-profile`. A custom profile named **Codex**, **Codex CLI**, or **Claude Code** takes precedence for that tool. For a WSL installation, you can create a custom profile that invokes the CLI through `wsl.exe`.
 
-```ini
-[profile:PowerShell 7 (custom)]
-executable=pwsh.exe
-arguments=-NoLogo
-directory=%USERPROFILE%
+```toml
+[profiles."PowerShell 7 (custom)"]
+executable = "pwsh.exe"
+arguments = "-NoLogo"
+directory = "%USERPROFILE%"
 
-[environment:PowerShell 7 (custom)]
-EDITOR=notepad.exe
+[profiles."PowerShell 7 (custom)".environment]
+EDITOR = "notepad.exe"
 ```
 
-Use an absolute path or an executable on `PATH`. Arguments follow Windows command-line quoting. For a batch file, use `cmd.exe` as the executable and invoke the file from `arguments`. The matching `[environment:Name]` section sets variables for that profile's child process.
+Use an absolute path or an executable on `PATH`. Arguments follow Windows command-line quoting. For a batch file, use `cmd.exe` as the executable and invoke the file from `arguments`. The matching `[profiles."Name".environment]` section sets variables for that profile's child process.
 
 ### Terminal settings
 
 The table lists built-in defaults. Setup and saved settings can override them.
 
-Choose **Settings → Appearance → Theme** to preview Still Dark or Still Light. **Customize colors…** lets you override terminal, ANSI, window and split colors individually. Leave a field empty to inherit the preset or use **Reset all colors** to clear the overrides. Apply the changes to update open sessions. See [the example config](../config.ini.example) for color keys.
+Choose **Settings → Appearance → Theme** to preview Still Dark or Still Light. **Customize colors…** lets you override terminal, ANSI, window and split colors individually. Leave a field empty to inherit the preset or use **Reset all colors** to clear the overrides. Apply the changes to update open sessions. See [the example config](../config.toml.example) for color keys.
 
-| Setting in `[terminal]` | Default | Accepted values or purpose |
+| TOML table and key | Default | Accepted values or purpose |
 | --- | --- | --- |
-| `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
-| `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
-| `directory` | `%USERPROFILE%` | Fallback starting folder |
-| `font-profile` | `default` | A profile ID from `fonts/`. The default fallback order is JetBrains Mono, Consolas, then Courier New. |
-| `font` | `JetBrains Mono` | A bundled, private or installed monospaced family with consistent cell widths across styles. |
-| `font-ligatures` | `on` | Shows programming ligatures between adjacent ASCII characters in JetBrains Mono or another font that supports them. Characters retain their terminal columns. Moving the cursor onto a ligature reveals its individual characters. Set to `off` to disable ligatures. |
-| `font-size` | `12` | Integer points, 8–36. Zoom uses the same range. |
-| `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
-| `theme` | `still-dark` | `still-dark`, `still-light` or a theme ID from `themes/` |
-| `background` / `foreground` | From the theme | Hex RGB overrides |
-| `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
-| `scrollback-lines` | `0` | Additional history limit per session, with `0` meaning no line limit. Old history is removed by whole pages. |
-| `scrollback-compression` | `off` | Set to `on` to compress eligible history while new sessions are idle. |
-| `shortcut-style` | `mac` | `mac`, `windows`, `tui` or a keymap ID from `keymaps/` |
-| `bell` | `on` | Set to `off` to disable the background-tab marker. |
-| `scroll-on-input` | `on` | Set to `off` to keep the current history position when typing. |
-| `default-profile` | Empty | Name of the launch profile to use by default |
-| `kitty-image-previews` | `on` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
-| `shell-integration` | `on` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. In PowerShell 7, PSReadLine history searches place the cursor at the end of the recalled command. |
-| `shell-integration-cursor` | `on` | Sets the integrated shell prompt cursor to a blinking bar. Use `off` to keep the shell’s cursor style. |
-| `pwsh-auto-cd` | `on` | Enter a child folder by name or type two to eight dots to navigate up in PowerShell 7. |
-| `pwsh-zoxide` | `off` | Use `zoxide.exe` on PATH to record visited folders in the zoxide database and enable `z` in PowerShell 7. |
-| `long-command-notifications` | `on` | Notify on completion of background shell commands lasting at least ten seconds. |
-| `confirm-close-surface` | `true` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `always` to include active sessions at a prompt, or `false` to skip confirmation. |
-| `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
-| `tab-title` | `auto` | Choose `auto`, `directory`, `profile` or `application`. Manual names take priority. |
-| `title-report` | `off` | Set to `on` to allow terminal title reporting via CSI 21 t. |
-| `allow-window-resize` | `off` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
-| `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
-| `check-for-updates` / `update-channel` | `on` / `auto` | [Background update checks and release channels](#updates) |
+| `[terminal]` `shell` | `powershell` | `bash` (Git Bash), `cmd` (Command Prompt), `powershell` (Windows PowerShell), or `pwsh` (PowerShell 7). Still falls back to Windows PowerShell when the selected Git Bash or PowerShell 7 installation is unavailable. |
+| `[terminal]` `bash` | Empty | Path to Git for Windows’ `bin\bash.exe`. Empty enables detection. |
+| `[terminal]` `directory` | `%USERPROFILE%` | Fallback starting folder |
+| `[font]` `font-profile` | `default` | A profile ID from `fonts/`. The default fallback order is JetBrains Mono, Consolas, then Courier New. |
+| `[font]` `font` | `JetBrains Mono` | A bundled, private or installed monospaced family with consistent cell widths across styles. |
+| `[font]` `font-ligatures` | `true` | Shows programming ligatures between adjacent ASCII characters in JetBrains Mono or another font that supports them. Characters retain their terminal columns. Moving the cursor onto a ligature reveals its individual characters. Set to `false` to disable ligatures. |
+| `[font]` `font-size` | `12` | Integer points, 8–36. Zoom uses the same range. |
+| `[window]` `padding` | `12` | Space around the terminal grid, 0–40 at 96 DPI |
+| `[appearance]` `theme` | `still-dark` | `still-dark`, `still-light` or a theme ID from `themes/` |
+| `[appearance]` `background` / `foreground` | From the theme | Hex RGB overrides |
+| `[terminal]` `scrollback-mib` | `16` | History budget per session, 1–128 MiB |
+| `[terminal]` `scrollback-lines` | `0` | Additional history limit per session, with `0` meaning no line limit. Old history is removed by whole pages. |
+| `[terminal]` `scrollback-compression` | `false` | Set to `true` to compress eligible history while new sessions are idle. |
+| `[keybindings]` `shortcut-style` | `mac` | `mac`, `windows`, `tui` or a keymap ID from `keymaps/` |
+| `[terminal]` `bell` | `true` | Set to `false` to disable the background-tab marker. |
+| `[terminal]` `scroll-on-input` | `true` | Set to `false` to keep the current history position when typing. |
+| `[terminal]` `default-profile` | Empty | Name of the launch profile to use by default |
+| `[terminal]` `kitty-image-previews` | `true` | Gives new sessions `KITTY_WINDOW_ID=0` for apps such as Codex CLI that check for Kitty image support. A launch profile can override the variable. |
+| `[terminal]` `shell-integration` | `true` | Loads integration for built-in Git Bash, Windows PowerShell, and PowerShell 7 sessions. In PowerShell 7, PSReadLine history searches place the cursor at the end of the recalled command. |
+| `[terminal]` `shell-integration-cursor` | `true` | Sets the integrated shell prompt cursor to a blinking bar. Use `false` to keep the shell’s cursor style. |
+| `[terminal]` `pwsh-auto-cd` | `true` | Enter a child folder by name or type two to eight dots to navigate up in PowerShell 7. |
+| `[terminal]` `pwsh-zoxide` | `false` | Use `zoxide.exe` on PATH to record visited folders in the zoxide database and enable `z` in PowerShell 7. |
+| `[terminal]` `long-command-notifications` | `true` | Notify on completion of background shell commands lasting at least ten seconds. |
+| `[window]` `confirm-close-surface` | `"true"` | Asks once before closing a split, tab, or window if any affected session is active and away from a recognized shell prompt. Sessions without prompt markers also ask. Use `"always"` to include active sessions at a prompt, or `"false"` to skip confirmation. |
+| `[terminal]` `clipboard-read` / `clipboard-write` | `ask` / `ask` | [OSC 52 clipboard policies](#clipboard-permissions-for-terminal-programs) |
+| `[window]` `tab-title` | `auto` | Choose `auto`, `directory`, `profile` or `application`. Manual names take priority. |
+| `[terminal]` `title-report` | `false` | Set to `true` to allow terminal title reporting via CSI 21 t. |
+| `[window]` `allow-window-resize` | `false` | Allow a program in the foreground, unsplit tab to request a window resize. Applies to new sessions. |
+| `[terminal]` `answerback` | empty | Printable ASCII response to ENQ, up to 128 characters. Applies to new sessions. |
+| `[terminal]` `check-for-updates` / `update-channel` | `true` / `auto` | [Background update checks and release channels](#updates) |
 
 ## Keyboard shortcuts
 
 In **Settings → Shortcuts**, search by action or key combination. Select an action and choose **Record** or **Disable**. Use **↺** next to the binding to restore the preset.
 
-Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left Alt key and passes chords such as Ctrl+C to the shell. The `windows` preset uses Windows-style shortcuts. The `tui` preset reserves common app keys described in [Terminal apps](#terminal-apps).
+Set `shortcut-style` under `[keybindings]`. The default `mac` preset uses the left Alt key and passes chords such as Ctrl+C to the shell. The `windows` preset uses Windows-style shortcuts. The `tui` preset reserves common app keys described in [Terminal apps](#terminal-apps).
 
 | Action name | `mac` | `windows` | `tui` |
 | --- | --- | --- | --- |
@@ -319,14 +319,14 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 | `window.focusNext` / `window.focusPrevious` | F6 / Shift+F6 | F6 / Shift+F6 | — |
 | `terminal.contextMenu` | Shift+F10 | Shift+F10 | — |
 
-Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it. An explicit binding takes precedence over the preset. Two explicit actions must use different chords.
+Override an action under `[keybindings]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it. An explicit binding takes precedence over the preset. Two explicit actions must use different chords.
 
 Search by label or ID in the palette and Settings. Replace legacy command names manually using the table above, for example `copy` with `terminal.copy`. Still does not convert old bindings automatically.
 
-```ini
-[shortcuts]
-terminal.search=Ctrl+Shift+F
-terminal.paste=none
+```toml
+[keybindings]
+"terminal.search" = "Ctrl+Shift+F"
+"terminal.paste" = "none"
 ```
 
 ### Working from the keyboard
@@ -346,7 +346,7 @@ Start a selection with V, Shift+V for lines or Ctrl+V for rectangles. Shift+arro
 
 ### Optional leader key
 
-Set `window.leader=F12` or another available chord under `[shortcuts]` to enable the prefix. Within 2.5 seconds press D or Shift+D to split, H/J/K/L to focus a pane, Z to maximize or restore, [ for copy mode, P for the command palette or ? for help. Esc cancels. Repeat the prefix to send it to the terminal.
+Set `"window.leader" = "F12"` or another available chord under `[keybindings]` to enable the prefix. Within 2.5 seconds press D or Shift+D to split, H/J/K/L to focus a pane, Z to maximize or restore, [ for copy mode, P for the command palette or ? for help. Esc cancels. Repeat the prefix to send it to the terminal.
 
 ## Updates
 
@@ -360,11 +360,11 @@ Still checks GitHub in the background while the terminal is open. A dot beside *
 
 In **Settings → Updates**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
 
-- **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel=auto`).
-- **Stable only** checks for stable releases (`update-channel=stable`).
-- **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel=prerelease`).
+- **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel = "auto"`).
+- **Stable only** checks for stable releases (`update-channel = "stable"`).
+- **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel = "prerelease"`).
 
-To turn off background checks, clear **Automatic checks** in **Settings → Updates**, or set `check-for-updates=off` under `[terminal]`. Manual checks remain available.
+To turn off background checks, clear **Automatic checks** in **Settings → Updates**, or set `check-for-updates = false` under `[terminal]`. Manual checks remain available.
 
 ## Terminal compatibility
 
@@ -389,7 +389,7 @@ Still uses Ghostty VT for emulation and bundles Microsoft ConPTY and OpenConsole
 | Git Bash is missing | Use **Manage profiles… → Locate Git Bash…** to select the Git for Windows `bin\bash.exe`, or set `bash` under `[terminal]`. |
 | Still reports a missing dependency | Reinstall or extract the complete package. Keep `ghostty-vt.dll`, `conpty.dll`, and `OpenConsole.exe` from the same release next to `Still.exe`. |
 | A session starts in another folder | Check the profile's `directory`, startup scripts that may change folders, and whether the preceding shell reported its current folder via OSC 7. |
-| Terminal app keys trigger Still shortcuts | Try the `tui` preset or remap the conflicting action in `[shortcuts]`. |
+| Terminal app keys trigger Still shortcuts | Try the `tui` preset or remap the conflicting action in `[keybindings]`. |
 | Configuration changes do not take effect | Open **Settings** to check for a load error. Settings such as the shell and scrollback budget apply when you open a new session. See [Edit settings](#edit-settings). |
 
 To copy a diagnostic summary, press **Left Alt+Shift+F12** in `mac` or **Ctrl+Shift+F12** in `windows` and `tui`. It includes the Still and dependency versions and recent error codes. If Still fails to start, run the dependency report with redirected standard output.

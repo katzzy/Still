@@ -1554,7 +1554,7 @@ private:
             if (ensureConfigFile(configPath())) {
                 refresh(requestConfigReload() ? L"Configuration file created." :
                     L"Configuration file created. Restart Still Terminal to load it.");
-            } else setStatus(L"Could not create config.ini.");
+            } else setStatus(L"Could not create config.toml.");
         }
         else if (id == Apply) save();
         else if (id == IDOK) { if (save()) DestroyWindow(window); }

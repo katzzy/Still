@@ -186,7 +186,7 @@ private:
                             const bool valid = config.has_value();
                             if (valid || error != lastError || force) {
                                 std::wstring status = document->exists ? L"Configuration loaded." :
-                                    L"Config.ini has not been created. Save settings to create it.";
+                                    L"config.toml has not been created. Save settings to create it.";
                                 const auto warning = valid ? config->resourceWarning() : std::optional(error);
                                 queue({std::move(config), warning.value_or(status), warning.has_value(), std::move(bindings)});
                             }
@@ -194,7 +194,7 @@ private:
                         }
                     } else {
                         bytes.reset();
-                        if (document) error = L"Config.ini is missing. The current settings are still active.";
+                        if (document) error = L"config.toml is missing. The current settings are still active.";
                         if (error != lastError || force) queue({{}, error, true});
                         lastError = error;
                     }

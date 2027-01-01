@@ -51,10 +51,9 @@ void testInstallerContract(const std::filesystem::path& path) {
     require(constant("MinFontSize", MinFontPoints) && constant("MaxFontSize", MaxFontPoints) &&
             constant("DefaultFontSize", static_cast<int>(Config{}.points)), "Installer font limits match Still");
     for (int size : {MinFontPoints - 1, MinFontPoints, MaxFontPoints, MaxFontPoints + 1}) {
-        ConfigDocument document;
-        document.text = L"[terminal]\r\nfont-size=" + std::to_wstring(size) + L"\r\n";
         std::wstring error;
-        const auto config = parseConfig(document, error);
+        const auto document = decodeConfigDocument("version = 2\n[font]\nfont-size=" + std::to_string(size), error);
+        const auto config = document ? parseConfig(*document, error) : std::nullopt;
         require(config.has_value() == (size >= MinFontPoints && size <= MaxFontPoints),
                 "Config validation accepts exactly the installer font range at its boundaries");
     }

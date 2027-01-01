@@ -2,7 +2,7 @@ Still.exe|TARGET
 ghostty-vt.dll|@GHOSTTY_DLL@
 conpty.dll|@CONPTY_DLL@
 OpenConsole.exe|@CONPTY_HOST@
-config.ini.example|config.ini.example
+config.toml.example|config.toml.example
 still-integration.bash|scripts/still-integration.bash
 still-integration.ps1|scripts/still-integration.ps1
 LICENSE|LICENSE

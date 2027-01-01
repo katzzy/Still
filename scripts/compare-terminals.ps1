@@ -40,20 +40,22 @@ if ($TargetColumns -le 96 -or $TargetColumns -gt 1000 -or $TargetRows -gt 1000 -
 $Workload = Join-Path $PSScriptRoot 'benchmark-workload.ps1'
 $Work = Join-Path $Project ('build\compare-' + [Guid]::NewGuid().ToString('N'))
 $LocalAppData = Join-Path $Work 'localappdata'
-$StillConfig = Join-Path $LocalAppData 'Still Terminal'
+$StillConfig = Join-Path $LocalAppData 'Still'
 $AlacrittyConfig = Join-Path $Work 'alacritty.toml'
 New-Item -ItemType Directory -Path $StillConfig -Force | Out-Null
 $ShellArguments = '-NoLogo -NoProfile -NoExit -ExecutionPolicy RemoteSigned -File "{0}"' -f $Workload
 @"
-[terminal]
-font=Cascadia Mono
-font-size=12
-confirm-close-surface=false
+version = 2
+[font]
+font = "Cascadia Mono"
+font-size = 12
+[window]
+confirm-close-surface = "false"
 
-[profile:Benchmark]
-executable=$Shell
-arguments=$ShellArguments
-"@ | Set-Content -LiteralPath (Join-Path $StillConfig 'config.ini') -Encoding Unicode
+[profiles.Benchmark]
+executable = $(ConvertTo-Json -InputObject $Shell -Compress)
+arguments = $(ConvertTo-Json -InputObject $ShellArguments -Compress)
+"@ | Set-Content -LiteralPath (Join-Path $StillConfig 'config.toml') -Encoding utf8NoBOM
 @"
 [font]
 normal = { family = "Cascadia Mono", style = "Regular" }

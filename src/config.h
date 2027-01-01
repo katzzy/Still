@@ -105,15 +105,29 @@ struct ConfigEdit {
     std::optional<std::wstring> before, after;
 };
 
-class ConfigDocument {
-public:
+using ConfigSections = std::vector<std::pair<std::wstring, Settings>>;
+
+struct IniDocument {
+    std::wstring text;
+    ConfigSections readSections(std::wstring& error, bool strict) const;
+};
+std::optional<IniDocument> decodeIniDocument(std::string contents, std::wstring& error);
+
+struct ConfigDocument {
+    struct Field {
+        std::wstring section, key, value;
+        size_t keyStart, valueStart, end, line, column;
+        std::wstring location() const;
+    };
     bool exists = false;
     std::string bytes;
-    std::wstring text;
+    std::vector<Field> fields;
+    std::vector<std::pair<std::wstring, size_t>> tables;
+    const Field* find(std::wstring_view section, std::wstring_view key) const;
     std::optional<std::wstring> value(std::wstring_view section, std::wstring_view key) const;
     Settings section(std::wstring_view name) const;
-    std::vector<std::pair<std::wstring, Settings>> readSections(std::wstring& error, bool strict) const;
-    void set(const ConfigEdit& edit);
+    ConfigSections sections() const;
+    std::optional<ConfigDocument> edited(const std::vector<ConfigEdit>& edits, std::wstring& error) const;
 };
 
 std::optional<ConfigDocument> decodeConfigDocument(std::string bytes, std::wstring& error);
@@ -167,7 +181,6 @@ std::wstring configPath();
 std::wstring configFilePath(const std::wstring& path);
 bool ensureConfigFile(const std::wstring& path);
 std::optional<std::wstring> defaultConfigText();
-Config readLegacyConfig();
 SessionConfig readInstallerShellConfig();
 bool saveBashPath(const std::wstring& path);
 bool saveDefaultShell(Shell shell);

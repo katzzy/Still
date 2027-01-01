@@ -1208,8 +1208,8 @@ void settingsStage(const char* stage) {
 bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
     settingsStage("Start monitoring and apply the initial palette to both windows");
     const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
-    const auto folder = root / L"Still Terminal";
-    const auto path = folder / L"config.ini";
+    const auto folder = root / L"Still";
+    const auto path = folder / L"config.toml";
     const auto replacement = folder / L"config.next";
     std::error_code error;
     if (!std::filesystem::create_directories(folder, error)) return false;
@@ -1232,9 +1232,9 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     };
     const UINT_PTR session = terminal.id();
     TerminalTestAccess::output(terminal, "\x1b]11;#202122\x07");
-    const bool initial = write(path, "; preserve\r\n[terminal]\r\nfont=\r\nfont-size=15\r\npadding=7\r\n"
-                                    "background=#102030\r\nforeground=AbCdEf\r\nconfirm-close-surface=always\r\n"
-                                    "update-channel=stable\r\n[other]\r\nvalue=keep\r\n") &&
+    const bool initial = write(path, "# preserve\r\nversion=2\r\n[font]\r\nfont=''\r\nfont-size=15\r\n[window]\r\npadding=7\r\n"
+                                    "confirm-close-surface='always'\r\n[appearance]\r\nbackground='#102030'\r\nforeground='AbCdEf'\r\n"
+                                    "[terminal]\r\nupdate-channel='stable'\r\n") &&
         await([] {
             return activeConfig()->points == 15 && activeConfig()->padding == 7 &&
                    activeConfig()->confirmCloseSurface == ConfirmCloseSurface::Always &&
@@ -1253,7 +1253,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     };
     settingsStage("Reject invalid settings and encoding");
     std::wstring startupError, writeError;
-    const bool invalid = write(path, "[terminal]\r\nshell=cmd\r\npadding=100\r\n") &&
+    const bool invalid = write(path, "version=2\r\n[terminal]\r\nshell='cmd'\r\n[window]\r\npadding=100\r\n") &&
                          readStartupConfig(startupError).shell == Config{}.shell &&
                          startupError.find(L"padding") != startupError.npos &&
                          await(warned) && activeConfig()->points == 15;
@@ -1459,13 +1459,10 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     if (!effectiveSettings)
         std::fputs("Settings should show applied values, paint its selector and icon, and preview ligature changes.\n", stderr);
     settingsStage("Replace the configuration and check save conflicts");
-    const bool replaced = write(replacement, "\xef\xbb\xbf; preserve\r\n[terminal]\r\nfont-size=18\r\n"
-                                "FONT-SIZE=25\r\n[other]\r\nvalue=keep\r\n"
-                                "[profile:Example]\r\nexecutable=unavailable.exe\r\nclipboard-write=allow\r\n"
-                                "input-mode=vt\r\nshift-enter=CTRL-J\r\n[environment:Example]\r\nProbe=first\n[PROFILE:example]\n"
-                                "EXECUTABLE=cmd.exe\nCLIPBOARD-WRITE=deny\ninput-mode=\n"
-                                "arguments=\"C:\\Path With Spaces\\file.txt\"\r\n"
-                                "[ENVIRONMENT:EXAMPLE]\r\nPROBE=last\r\n") &&
+    const bool replaced = write(replacement, "\xef\xbb\xbf# preserve\r\nversion=2\r\n[font]\r\nfont-size=18 # keep\r\n"
+                                "[profiles.Example]\r\nexecutable='cmd.exe'\nclipboard-write='deny'\n"
+                                "arguments='\"C:\\Path With Spaces\\file.txt\"'\r\n"
+                                "[profiles.Example.environment]\r\nPROBE='last'\r\n") &&
         MoveFileExW(replacement.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) &&
         await([] { return activeConfig()->points == 18; }) &&
         activeConfig()->profiles.size() == 1 &&
@@ -1488,12 +1485,10 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Ask &&
             activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"updated"}}; });
     const auto document = readConfigDocument(configPath(), writeError);
-    const bool preserved = document && document->text.starts_with(L"; preserve") &&
-                           document->bytes.starts_with("\xef\xbb\xbf") &&
-                           document->value(L"other", L"value") == L"keep" &&
-                           document->text.find(L"clipboard-write=allow") == std::wstring::npos &&
-                           document->text.find(L"Probe=first") == std::wstring::npos;
-    const std::string shortcutBase = "[terminal]\r\npadding=9\r\n[shortcuts]\r\n";
+    const bool preserved = document && document->bytes.starts_with("\xef\xbb\xbf# preserve") &&
+                           document->bytes.contains("font-size=18 # keep") &&
+                           std::filesystem::exists(path.wstring() + L".bak");
+    const std::string shortcutBase = "version=2\r\n[window]\r\npadding=9\r\n[keybindings]\r\n";
     const auto rejected = [&](std::string_view invalidChord) {
         const auto content = shortcutBase + std::string(invalidChord);
         if (!write(path, content)) return false;
@@ -1506,15 +1501,15 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                await(warned) && activeConfig()->padding == 9;
     };
     settingsStage("Validate shortcut reloads");
-    const bool invalidShortcut = rejected("terminal.copy=Broken\r\n");
-    const bool duplicateShortcut = rejected("terminal.copy=Ctrl+Shift+C\r\nterminal.paste=ctrl+shift+c\r\n");
-    const bool validShortcut = write(path, shortcutBase + "terminal.copy=Alt+V\r\nterminal.paste=none\r\n") &&
+    const bool invalidShortcut = rejected("'terminal.copy'='Broken'\r\n");
+    const bool duplicateShortcut = rejected("'terminal.copy'='Ctrl+Shift+C'\r\n'terminal.paste'='ctrl+shift+c'\r\n");
+    const bool validShortcut = write(path, shortcutBase + "'terminal.copy'='Alt+V'\r\n'terminal.paste'='none'\r\n") &&
         await([&] { return !warned() && activeConfig()->shortcuts.size() == 2; }) &&
         shortcutFor(still::builtinKeymap(L"mac"), readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
     if (!profileConflict || !invalidShortcut || !duplicateShortcut || !validShortcut)
         std::fputs("Effective profile conflict and merged shortcut validation must agree with hot reload.\n", stderr);
     settingsStage("Reject an unavailable font and recreate the configuration");
-    const std::string unavailableFont = "[terminal]\r\npadding=9\r\nfont=Still Test Uninstalled Font\r\n";
+    const std::string unavailableFont = "version=2\r\n[window]\r\npadding=9\r\n[font]\r\nfont='Still Test Uninstalled Font'\r\n";
     const bool rejectedFont = write(path, unavailableFont) &&
         !saveConfigEdits({{L"terminal", L"padding", L"9", L"13"}}, writeError, ConfigSave::CheckConflicts,
                          nullptr, Window::configSaveError) && writeError.find(L"monospaced") != std::wstring::npos &&
@@ -1522,19 +1517,19 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         await(warned) && activeConfig()->padding == 9;
     if (!rejectedFont) std::fputs("A settings save must preflight the externally changed font before writing.\n", stderr);
     const bool deleted = DeleteFileW(path.c_str()) && await(warned) && activeConfig()->padding == 9;
-    const bool recreated = write(path, "[terminal]\r\npadding=11\r\nshell=cmd\r\n") &&
+    const bool recreated = write(path, "version=2\r\n[window]\r\npadding=11\r\n[terminal]\r\nshell='cmd'\r\n") &&
                            await([&] { return !warned() && activeConfig()->padding == 11; });
     const auto restarted = readStartupConfig(startupError);
     const bool startup = invalidEncoding && startupError.empty() && restarted.padding == 11 &&
                          restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
     if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
-    constexpr std::string_view external = "; external save\r\n[terminal]\r\npadding=15\r\nshell=cmd\r\n";
+    constexpr std::string_view external = "# external save\r\nversion=2\r\n[window]\r\npadding=15\r\n[terminal]\r\nshell='cmd'\r\n";
     settingsStage("Reload theme files");
     const auto themes = folder / L"themes";
     const auto ocean = themes / L"ocean.ini";
     const std::string header = "[theme]\nversion=1\nid=ocean\nextends=still-dark\n[terminal]\nbackground=";
     const bool resources = std::filesystem::create_directory(themes, error) &&
-        write(ocean, header + "#123456") && write(path, "[terminal]\ntheme=ocean\npadding=11\n") &&
+        write(ocean, header + "#123456") && write(path, "version=2\n[appearance]\ntheme='ocean'\n[window]\npadding=11\n") &&
         await([&] { return activeConfig()->background == 0x123456; }) &&
         write(ocean, header + "#abcdef") && await([&] { return activeConfig()->background == 0xabcdef; }) &&
         write(ocean, header + "broken") && await(warned) && activeConfig()->background == 0xabcdef &&
@@ -1550,14 +1545,14 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         write(custom, "[keymap]\nversion=1\nid=custom\nextends=mac\n[bindings]\nterminal.copy=F8") &&
         write(dev, "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=16") &&
         await([] { return activeConfig()->fonts->find(L"dev") && activeConfig()->keymaps->find(L"custom"); });
-    if (!discovered) std::fputs("New font and keymap profiles should appear without touching config.ini.\n", stderr);
+    if (!discovered) std::fputs("New font and keymap profiles should appear without touching config.toml.\n", stderr);
     std::filesystem::remove(custom, error);
     std::filesystem::remove(dev, error);
     std::filesystem::remove(maps, error);
     std::filesystem::remove(fonts, error);
     std::filesystem::remove(ocean, error);
     std::filesystem::remove(themes, error);
-    write(path, "[terminal]\r\npadding=11\r\nshell=cmd\r\n");
+    write(path, "version=2\r\n[window]\r\npadding=11\r\n[terminal]\r\nshell='cmd'\r\n");
     settingsStage("Simulate an external edit during save");
     const bool prepared = write(replacement, external);
     setConfigReplaceTestHook([](const std::wstring& target) {
@@ -1584,6 +1579,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool restored = Window::applyConfig(original);
     SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
     std::filesystem::remove(path, error);
+    std::filesystem::remove(path.wstring() + L".bak", error);
     std::filesystem::remove(replacement, error);
     std::filesystem::remove(folder, error);
     std::filesystem::remove(root, error);
@@ -1633,9 +1629,9 @@ bool testUpdateReleaseSelection() {
     std::wstring error;
     ConfigDocument document;
     const auto on = parseConfig(document, error);
-    document.text = L"[terminal]\ncheck-for-updates=off\nupdate-channel=PRERELEASE\n";
+    document = decodeConfigDocument("version=2\n[terminal]\ncheck-for-updates=false\nupdate-channel='PRERELEASE'\n", error).value();
     const auto off = parseConfig(document, error);
-    document.text = L"[terminal]\nupdate-channel=unknown\n";
+    document = decodeConfigDocument("version=2\n[terminal]\nupdate-channel='unknown'\n", error).value();
     if (!on || !on->automaticUpdateChecks || on->updateChannel != UpdateChannel::Automatic ||
         !off || off->automaticUpdateChecks || off->updateChannel != UpdateChannel::Prerelease ||
         parseConfig(document, error) || error.find(L"update-channel") == std::wstring::npos) {
@@ -2181,11 +2177,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "The configuration shortcut follows the selected profile")) return false;
 
         const auto configFolder = std::filesystem::current_path() / (L"配置 " + std::to_wstring(GetCurrentProcessId()));
-        const auto settings = (configFolder / L"config.ini").wstring();
+        const auto settings = (configFolder / L"config.toml").wstring();
         const auto configValue = [&](const wchar_t* key) {
-            wchar_t value[64]{};
-            GetPrivateProfileStringW(L"terminal", key, L"", value, 64, settings.c_str());
-            return std::wstring(value);
+            std::wstring error;
+            const auto doc = readConfigDocument(settings, error);
+            return doc ? doc->value(L"terminal", key).value_or(L"") : L"";
         };
         const Config defaultConfig;
         const bool seeded = ensureConfigFile(settings) && configValue(L"font") == defaultConfig.font &&
@@ -2195,9 +2191,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                             configValue(L"padding") == std::to_wstring(defaultConfig.padding) &&
                             configValue(L"scrollback-mib") == std::to_wstring(defaultConfig.scrollback / (1024 * 1024)) &&
                             configValue(L"shortcut-style") == L"mac";
-        const bool preserved = seeded &&
-            WritePrivateProfileStringW(L"terminal", L"font", L"测试字体", settings.c_str()) &&
-            ensureConfigFile(settings) && configValue(L"font") == L"测试字体";
+        const bool wroteUnicode = seeded && (std::ofstream(std::filesystem::path(settings), std::ios::binary) << "version=2\n[font]\nfont='测试字体'\n");
+        const bool preserved = wroteUnicode && ensureConfigFile(settings) && configValue(L"font") == L"测试字体";
         DeleteFileW(settings.c_str());
         RemoveDirectoryW(configFolder.c_str());
         if (!require(seeded && preserved, "Opening configuration seeds the example and keeps existing Unicode settings"))
@@ -2208,35 +2203,26 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(SetEnvironmentVariableW(L"LOCALAPPDATA", longBase.c_str()), "Set isolated config root")) return false;
         const auto longConfig = L"\\\\?\\" + configPath();
         const bool longCreated = ensureConfigFile(configPath());
-        const bool invalidWritten = longCreated &&
-            WritePrivateProfileStringW(L"terminal", L"shell", nullptr, longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"font-ligatures", nullptr, longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"font-size", L"17junk", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"padding", L"", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"scrollback-mib", L"999999999999", longConfig.c_str());
-        const auto defaults = readLegacyConfig();
-        const bool validWritten = invalidWritten &&
-            WritePrivateProfileStringW(L"terminal", L"shell", L"CMD", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"font-ligatures", L"OFF", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"font-size", L"19", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"shortcut-style", L"tui", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"input-mode", L"vt", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"kitty-image-previews", L"off", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"terminal", L"default-profile", L"编码助手", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"shortcuts", L"terminal.search", L"Ctrl+Shift+F", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"profile:编码助手", L"executable", L"codex.exe", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"profile:编码助手", L"arguments", L"--no-alt-screen", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"profile:编码助手", L"shift-enter", L"ctrl-j", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"profile:编码助手", L"input-mode", L"native", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"environment:编码助手", L"STILL_PROBE", L"some value", longConfig.c_str());
-        const auto configured = readLegacyConfig();
-        const bool wroteLegacy = WritePrivateProfileStringW(L"terminal", L"shell", L"bash", longConfig.c_str());
-        const auto legacy = readLegacyConfig();
+        const auto writeConfig = [&](std::string_view bytes) {
+            return static_cast<bool>(std::ofstream(std::filesystem::path(longConfig), std::ios::binary) << bytes);
+        };
+        std::wstring startupError;
+        const bool invalidWritten = longCreated && writeConfig("version=2\n[font]\nfont-size='17junk'\n");
+        const auto defaults = readStartupConfig(startupError);
+        const bool validWritten = invalidWritten && !startupError.empty() && writeConfig(
+            "version=2\n[terminal]\nshell='cmd'\nkitty-image-previews=false\ndefault-profile='编码助手'\n"
+            "[font]\nfont-size=19\nfont-ligatures=false\n[keybindings]\nshortcut-style='tui'\n"
+            "'terminal.search'='Ctrl+Shift+F'\n[profiles.'编码助手']\nexecutable='codex.exe'\n"
+            "arguments='--no-alt-screen'\n[profiles.'编码助手'.environment]\nSTILL_PROBE='some value'\n");
+        const auto configured = readStartupConfig(startupError);
+        const bool wroteLegacy = saveDefaultShell(Shell::Bash);
+        const auto legacy = readStartupConfig(startupError);
         const bool wrotePowerShell7 = saveDefaultShell(Shell::PowerShell7);
-        const auto powerShell7 = readLegacyConfig();
+        const auto powerShell7 = readStartupConfig(startupError);
         SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
         DeleteFileW(longConfig.c_str());
-        RemoveDirectoryW((L"\\\\?\\" + (longBase / L"Still Terminal").wstring()).c_str());
+        DeleteFileW((longConfig + L".bak").c_str());
+        RemoveDirectoryW((L"\\\\?\\" + (longBase / L"Still").wstring()).c_str());
         RemoveDirectoryW((L"\\\\?\\" + longBase.wstring()).c_str());
         RemoveDirectoryW(longBase.parent_path().c_str());
         RemoveDirectoryW(configFolder.c_str());
@@ -2252,7 +2238,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      configured.defaultProfile == L"编码助手" && configured.profiles.size() == 1 &&
                      configured.profiles[0].arguments == L"--no-alt-screen" &&
                      configured.profiles[0].environment == Settings{{L"STILL_PROBE", L"some value"}},
-                     "Existing INI handling supports Unicode launch profiles and shortcut overrides")) return false;
+                     "TOML supports Unicode launch profiles and shortcut overrides")) return false;
         if (!require(defaults.fontLigatures && !configured.fontLigatures,
                      "Programming ligatures are enabled by default and respect an explicit opt-out")) return false;
         {

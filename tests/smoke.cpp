@@ -1269,11 +1269,10 @@ void testKittyExtensions(HWND window, const Config& config, const std::filesyste
 }
 
 void testCliProfiles(HWND window, const Config& config, const std::filesystem::path& scratch) {
-    ConfigDocument document;
-    document.text = L"[profile:Work]\nexecutable=shell:cmd\narguments=/d /c echo STILL-PROFILE-%MARKER%\n"
-                    L"[environment:Work]\nMARKER=OK\n";
     std::wstring error;
-    const auto parsed = parseConfig(document, error);
+    auto document = decodeConfigDocument("version=2\n[profiles.Work]\nexecutable='shell:cmd'\n"
+        "arguments='/d /c echo STILL-PROFILE-%MARKER%'\n[profiles.Work.environment]\nMARKER='OK'\n", error);
+    const auto parsed = document ? parseConfig(*document, error) : std::nullopt;
     require(parsed && parsed->profiles.size() == 1, "Shell-backed profiles parse like executable profiles");
     const auto builtIn = resolveLaunchProfile(*parsed, L"cmd");
     const auto work = resolveLaunchProfile(*parsed, L"Work");
@@ -2816,10 +2815,9 @@ static int testResourceCatalog() {
     fs::create_directory(root / L"fonts");
     std::ofstream(root / L"fonts/dev.ini") << "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=15\n"
         "fallback=Courier New, JetBrains Mono\nligatures=off";
-    ConfigDocument document;
-    document.text = L"[terminal]\nfont-profile=dev\nfont-size=17";
     std::wstring error;
-    const auto config = parseConfig(document, error, true, root);
+    const auto document = decodeConfigDocument("version=2\n[font]\nfont-profile='dev'\nfont-size=17", error);
+    const auto config = document ? parseConfig(*document, error, true, root) : std::nullopt;
     fs::remove_all(root / L"fonts");
     if (!config || config->font != L"Consolas" || config->points != 17 || config->fontLigatures ||
         config->fontFallback.front() != L"Courier New") return 1;

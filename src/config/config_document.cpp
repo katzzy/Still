@@ -32,11 +32,6 @@ bool lastWins(std::wstring_view section) {
     return profileSection(section) || environmentSection(section);
 }
 
-bool keyMatches(std::wstring_view a, std::wstring_view b, bool environment) {
-    if (!environment) return equals(a, b);
-    return a.size() == b.size() && (a.empty() || _wcsnicmp(a.data(), b.data(), a.size()) == 0);
-}
-
 struct ConfigNameLess {
     bool environment = false;
 
@@ -94,18 +89,6 @@ std::vector<Line> lines(std::wstring_view text) {
     return result;
 }
 
-const Line* effectiveLine(const std::vector<Line>& entries, std::wstring_view section, std::wstring_view key) {
-    const bool last = lastWins(section);
-    const bool environment = environmentSection(section);
-    const Line* match = nullptr;
-    for (const auto& line : entries) {
-        if (line.key.empty() || !equals(line.section, section) || !keyMatches(line.key, key, environment)) continue;
-        if (!last) return &line;
-        match = &line;
-    }
-    return match;
-}
-
 void keepEffective(Settings& values, std::wstring_view section) {
     const bool environment = environmentSection(section);
     const bool last = profileSection(section) || environment;
@@ -119,24 +102,6 @@ void keepEffective(Settings& values, std::wstring_view section) {
     }
     size_t i = 0;
     std::erase_if(values, [&](const auto&) { return !keep[i++]; });
-}
-
-std::string encode(const ConfigDocument& document) {
-    if (!document.exists || document.bytes.starts_with("\xff\xfe")) {
-        std::string bytes = "\xff\xfe";
-        bytes.append(reinterpret_cast<const char*>(document.text.data()), document.text.size() * sizeof(wchar_t));
-        return bytes;
-    }
-    if (document.bytes.starts_with("\xef\xbb\xbf")) return "\xef\xbb\xbf" + narrow(document.text);
-    if (document.text.empty()) return {};
-    BOOL replaced = FALSE;
-    const int length = static_cast<int>(document.text.size());
-    const auto size = WideCharToMultiByte(CP_ACP, 0, document.text.data(), length, nullptr, 0, nullptr,
-                                          GetACP() == CP_UTF8 ? nullptr : &replaced);
-    if (!size || replaced) return {};
-    std::string bytes(size, '\0');
-    WideCharToMultiByte(CP_ACP, 0, document.text.data(), length, bytes.data(), size, nullptr, nullptr);
-    return bytes;
 }
 
 bool fileExists(const std::wstring& path) {
@@ -162,15 +127,7 @@ struct ConfigMutex {
 };
 }
 
-Settings ConfigDocument::section(std::wstring_view name) const {
-    Settings values;
-    for (const auto& line : lines(text))
-        if (!line.key.empty() && equals(line.section, name)) values.emplace_back(line.key, line.value);
-    if (lastWins(name)) keepEffective(values, name);
-    return values;
-}
-
-std::vector<std::pair<std::wstring, Settings>> ConfigDocument::readSections(std::wstring& error, bool strict) const {
+ConfigSections IniDocument::readSections(std::wstring& error, bool strict) const {
     std::vector<std::pair<std::wstring, Settings>> sections;
     std::map<std::wstring_view, size_t, ConfigNameLess> positions;
     size_t number = 0;
@@ -192,50 +149,6 @@ std::vector<std::pair<std::wstring, Settings>> ConfigDocument::readSections(std:
     return sections;
 }
 
-std::optional<std::wstring> ConfigDocument::value(std::wstring_view name, std::wstring_view key) const {
-    const auto entries = lines(text);
-    if (const auto* line = effectiveLine(entries, name, key)) return std::wstring(line->value);
-    return std::nullopt;
-}
-
-void ConfigDocument::set(const ConfigEdit& edit) {
-    auto entries = lines(text);
-    const std::wstring_view newline = text.find(L"\r\n") != text.npos || text.find(L'\n') == text.npos ?
-                                         L"\r\n" : L"\n";
-    std::wstring replacement;
-    if (edit.after) {
-        replacement = *edit.after;
-        if (equals(edit.section, L"terminal") && !replacement.empty() && (trim(replacement) != replacement ||
-            (replacement.front() == replacement.back() &&
-             (replacement.front() == L'"' || replacement.front() == L'\''))))
-            replacement = L'"' + replacement + L'"';
-    }
-    const auto* effective = edit.after ? effectiveLine(entries, edit.section, edit.key) : nullptr;
-    const bool environment = environmentSection(edit.section);
-    std::vector<const Line*> matches;
-    for (const auto& line : entries)
-        if (!line.key.empty() && equals(line.section, edit.section) && keyMatches(line.key, edit.key, environment))
-            matches.push_back(&line);
-    for (auto it = matches.rbegin(); it != matches.rend(); ++it) {
-        const auto& line = **it;
-        if (&line == effective) text.replace(line.valueStart, line.valueEnd - line.valueStart, replacement);
-        else text.erase(line.start, line.end - line.start);
-    }
-    if (effective || !edit.after) return;
-    auto insertAt = text.size();
-    bool inSection = false;
-    for (const auto& line : entries) {
-        if (!line.header) continue;
-        if (inSection) { insertAt = line.start; break; }
-        inSection = equals(line.section, edit.section);
-    }
-    std::wstring addition;
-    if (insertAt && text[insertAt - 1] != L'\n' && text[insertAt - 1] != L'\r') addition.append(newline);
-    if (!inSection) addition.append(L"[" + edit.section + L"]").append(newline);
-    addition.append(edit.key + L"=" + replacement).append(newline);
-    text.insert(insertAt, addition);
-}
-
 std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error) {
     error.clear();
     std::string contents;
@@ -245,7 +158,7 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
     if (!file) {
         const auto code = GetLastError();
         if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return ConfigDocument{};
-        error = L"Could not read config.ini (Windows error " + std::to_wstring(code) + L").";
+        error = L"Could not read configuration (Windows error " + std::to_wstring(code) + L").";
         return std::nullopt;
     }
     LARGE_INTEGER size{};
@@ -262,16 +175,14 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
     return decodeConfigDocument(std::move(contents), error);
 }
 
-std::optional<ConfigDocument> decodeConfigDocument(std::string contents, std::wstring& error) {
+std::optional<IniDocument> decodeIniDocument(std::string contents, std::wstring& error) {
     error.clear();
     if (contents.size() > MaxConfigBytes) {
         error = L"Could not read a complete configuration file (limit 1 MiB).";
         return std::nullopt;
     }
-    ConfigDocument document;
-    document.exists = true;
-    document.bytes = std::move(contents);
-    std::string_view bytes = document.bytes;
+    IniDocument document;
+    std::string_view bytes = contents;
     if (bytes.starts_with("\xff\xfe")) {
         bytes.remove_prefix(2);
         if (bytes.size() % sizeof(wchar_t)) {
@@ -307,7 +218,7 @@ bool ensureConfigFile(const std::wstring& requestedPath) {
     if (fileExists(path)) return true;
     const auto defaults = defaultConfigText();
     if (!defaults) return false;
-    const auto contents = L"\uFEFF" + *defaults;
+    const auto contents = narrow(*defaults);
 
     std::error_code error;
     std::filesystem::create_directories(std::filesystem::path(path).parent_path(), error);
@@ -345,7 +256,11 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
     if (!original) return false;
     auto document = *original;
     if (!original->exists) {
-        if (const auto defaults = defaultConfigText()) document.text = *defaults;
+        if (const auto defaults = defaultConfigText()) {
+            auto initial = decodeConfigDocument(narrow(*defaults), error);
+            if (!initial) return false;
+            document = std::move(*initial);
+        }
         std::error_code createError;
         std::filesystem::create_directories(std::filesystem::path(path).parent_path(), createError);
         if (createError) {
@@ -353,9 +268,8 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             return false;
         }
     }
-    // Shell recovery and installer choices can update their own keys in older configurations.
+    // Explicit installer and shell choices have no settings draft to compare against.
     const bool checkConflicts = mode == ConfigSave::CheckConflicts;
-    const auto originalLines = checkConflicts ? lines(original->text) : std::vector<Line>{};
     for (size_t index = 0; index < edits.size(); ++index) {
         const auto& edit = edits[index];
         if (edit.section.empty() || edit.key.empty() || edit.section.find_first_of(L"\r\n[]") != edit.section.npos ||
@@ -364,25 +278,23 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             error = L"Invalid setting name or value.";
             return false;
         }
-        const auto* line = effectiveLine(originalLines, edit.section, edit.key);
-        const auto current = line ? std::optional(std::wstring(line->value)) : std::nullopt;
+        const auto current = original->value(edit.section, edit.key);
         if (checkConflicts && current != edit.before && current != edit.after) {
             error = L"Config conflict in [" + edit.section + L"] " + edit.key + L".";
             if (conflict) *conflict = {index, current};
             return false;
         }
-        document.set(edit);
     }
+    auto updated = document.edited(edits, error);
+    if (!updated) return false;
+    document = std::move(*updated);
+    // Setup validates its own choices before the delay-loaded terminal DLLs are installed.
     if (checkConflicts) {
         const auto config = parseConfig(document, error, true, std::filesystem::path(configPath()).parent_path());
         if (!config) return false;
         if (validate && !(error = validate(*config)).empty()) return false;
     }
-    const auto bytes = encode(document);
-    if (bytes.empty() || bytes.size() > MaxConfigBytes) {
-        error = L"Could not encode the new configuration. Use UTF-16 LE or UTF-8 with a BOM for Unicode settings.";
-        return false;
-    }
+    const auto& bytes = document.bytes;
     if (bytes == original->bytes) return true;
     const auto temporary = temporaryConfigPath(path);
     if (!temporary) {
@@ -412,14 +324,18 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             if (const auto hook = std::exchange(beforeConfigReplace, nullptr)) hook(path);
 #endif
             if (!ReplaceFileW(path.c_str(), temporary->c_str(), backup->c_str(), 0, nullptr, nullptr)) {
-                if (fileExists(*backup)) error = L"Could not replace config.ini. The prior file is at:\r\n" + *backup;
-                else error = L"Could not replace config.ini.";
+                if (fileExists(*backup)) error = L"Could not replace config.toml. The prior file is at:\r\n" + *backup;
+                else error = L"Could not replace config.toml.";
                 return false;
             }
             staged.committed();
             const auto displaced = readConfigDocument(*backup, error);
             if (displaced && displaced->exists && displaced->bytes == original->bytes) {
-                DeleteFileW(backup->c_str());
+                const auto last = path + L".bak";
+                if (!MoveFileExW(backup->c_str(), last.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+                    error = L"Previous settings retained at " + *backup;
+                    return true;
+                }
                 error.clear();
             } else {
                 error = L"Still saved your settings. Review the previous file for changes made by another editor:\r\n" +
@@ -428,8 +344,8 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             return true;
         }
     }
-    if (error.empty()) error = ready && !current ? L"Config.ini changed during save. Try again." :
-                                                   L"Could not replace config.ini.";
+    if (error.empty()) error = ready && !current ? L"config.toml changed during save. Try again." :
+                                                   L"Could not replace config.toml.";
     return false;
 }
 

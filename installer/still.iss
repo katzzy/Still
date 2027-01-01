@@ -253,7 +253,7 @@ procedure InitializeWizard;
 var
   BrowseWidth: Integer;
 begin
-  HasConfig := FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini'));
+  HasConfig := FileExists(ExpandConstant('{localappdata}\Still\config.toml'));
   if WizardSilent then
     Exit;
 
@@ -402,7 +402,7 @@ begin
 
   if WizardSilent then
   begin
-    if not HasConfig and not FileExists(ExpandConstant('{localappdata}\Still Terminal\config.ini')) then
+    if not HasConfig and not FileExists(ExpandConstant('{localappdata}\Still\config.toml')) then
     begin
       if (DetectShells(ExpandConstant('{app}\Still.exe')) and PowerShell7Bit) <> 0 then
         ApplyPreferences('pwsh', KeepValue, KeepValue, KeepValue);

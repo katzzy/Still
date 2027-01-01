@@ -125,7 +125,7 @@ std::string narrow(std::wstring_view text) {
 std::wstring configPath() {
     auto base = environment(L"LOCALAPPDATA");
     if (base.empty()) base = environment(L"USERPROFILE");
-    return base + L"\\Still Terminal\\config.ini";
+    return base + L"\\Still\\config.toml";
 }
 
 namespace {
@@ -176,7 +176,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.themes = loadThemes(root);
     config.fonts = loadFonts(root);
     config.keymaps = still::loadKeymaps(root);
-    auto sections = document.readSections(error, strict);
+    auto sections = document.sections();
     if (!error.empty()) return std::nullopt;
     Settings empty;
     const auto sectionValues = [&](const std::wstring& name) -> Settings& {
@@ -230,7 +230,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                      same(key, L"scrollback-compression"))
                 valid = same(value, L"on") || same(value, L"off");
             if (!valid) {
-                error = L"Invalid value for [terminal] " + key + L".";
+                error = document.find(L"terminal", key)->location() + L"Invalid value for " + key + L".";
                 if (same(key, L"theme") || same(key, L"shortcut-style") || same(key, L"font-profile"))
                     error += L" " + config.resourceWarning().value_or(L"Unknown resource " + value);
                 return std::nullopt;
@@ -250,6 +250,17 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
     config.scrollbackCompression = same(setting(L"scrollback-compression"), L"on");
     if (const auto* map = config.keymaps->find(setting(L"shortcut-style"))) config.shortcutStyle = *map;
     config.shortcuts = std::move(sectionValues(L"shortcuts"));
+    if (strict) {
+        still::readBindings(config.shortcuts, &error);
+        if (!error.empty()) {
+            for (const auto& [key, chord] : config.shortcuts) {
+                if (!error.contains(key)) continue;
+                error = document.find(L"shortcuts", key)->location() + error;
+                break;
+            }
+            return std::nullopt;
+        }
+    }
     config.defaultProfile = setting(L"default-profile");
     config.bell = !same(setting(L"bell"), L"off");
     config.longCommandNotifications = !same(setting(L"long-command-notifications"), L"off");
@@ -284,7 +295,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
                 const bool reading = same(key, L"clipboard-read");
                 const auto policy = clipboardPolicy(value, reading);
                 if (strict && !value.empty() && !policy) {
-                    error = L"Invalid value for [" + section + L"] " + key + L".";
+                    error = document.find(section, key)->location() + L"Invalid value for [" + section + L"] " + key + L".";
                     return std::nullopt;
                 }
                 if (reading) profile.clipboardRead = policy;
@@ -296,7 +307,7 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
             profile.shell = parseShell(std::wstring_view(profile.executable).substr(6));
             if (!profile.shell) {
                 if (!strict) continue;
-                error = L"Unknown shell in [" + section + L"] executable.";
+                error = document.find(section, L"executable")->location() + L"Unknown shell in [" + section + L"] executable.";
                 return std::nullopt;
             }
             if (profile.arguments.empty()) profile.arguments = shellProfile(*profile.shell).arguments;
@@ -305,12 +316,6 @@ std::optional<Config> parseConfig(const ConfigDocument& document, std::wstring& 
         config.profiles.push_back(std::move(profile));
     }
     return config;
-}
-
-Config readLegacyConfig() {
-    std::wstring error;
-    const auto document = readConfigDocument(configFilePath(configPath()), error);
-    return parseConfig(document.value_or(ConfigDocument{}), error, false, std::filesystem::path(configPath()).parent_path()).value_or(Config{});
 }
 
 SessionConfig readInstallerShellConfig() {
