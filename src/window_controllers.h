@@ -272,7 +272,9 @@ public:
     void setFont(int height);
     int layout(RECT client, int top, UINT dpi);
     std::wstring query() const;
-    void clear() { searchStatus_.clear(); }
+    std::optional<std::wstring> start(HWND owner, Terminal& session, bool reverse);
+    std::optional<std::wstring> advance(HWND owner, Terminal& session);
+    void cancel(HWND owner, Terminal* session);
     void showResult(std::optional<std::wstring> result) {
         searchStatus_ = result ? std::move(*result) : L"Searching…";
     }
@@ -292,6 +294,7 @@ private:
     HFONT searchFont_{};
     RECT searchField_{}, searchResult_{};
     std::wstring searchStatus_;
+    UINT_PTR pendingSession_ = 0;
 };
 
 class TaskbarController {

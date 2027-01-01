@@ -282,6 +282,9 @@ private:
     void updateCaption();
     void openConfig();
     void zoomFont(int delta);
+    std::optional<LRESULT> menuMessage(UINT message, WPARAM wparam, LPARAM lparam);
+    std::optional<LRESULT> chromeMessage(UINT message, WPARAM wparam, LPARAM lparam);
+    std::optional<LRESULT> updateMessage(UINT message, WPARAM wparam);
     LRESULT handle(UINT message, WPARAM wparam, LPARAM lparam);
 
     HWND window_{}, tabTip_{};
