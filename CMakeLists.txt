@@ -186,7 +186,7 @@ function(configure_still_target target)
     src/terminal/terminal_events.cpp src/terminal/terminal_text.cpp src/terminal/terminal_input.cpp
     src/terminal/terminal.cpp src/terminal/terminal_core.cpp src/terminal/terminal_frame.cpp src/terminal/terminal_graphics.cpp src/terminal/terminal_image_placement.cpp
     src/terminal/terminal_session.cpp src/terminal/terminal_snapshot.cpp)
-  add_still_variant(${target} workspace src/workspace/workspace.cpp)
+  add_still_variant(${target} workspace src/workspace/workspace.cpp src/workspace/session_state.cpp)
   add_still_variant(${target} document src/config/config_document.cpp)
   target_link_libraries(${target} PRIVATE still_dependencies still_base still_platform still_config still_commands still_codecs
     "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs

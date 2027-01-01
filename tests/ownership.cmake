@@ -3,7 +3,8 @@ cmake_minimum_required(VERSION 3.24)
 # Keep the two facades out of reusable headers. Check new files by default.
 set(src "${CMAKE_CURRENT_LIST_DIR}/../src")
 file(GLOB_RECURSE sources RELATIVE "${src}" "${src}/*.h" "${src}/*.hpp" "${src}/*.cpp" "${src}/*.inl")
-set(terminal_clients window.h session/session_manager.cpp workspace/workspace.cpp terminal/terminal.cpp terminal/terminal_session.cpp terminal/terminal_frame.cpp terminal/terminal_snapshot.cpp)
+set(terminal_clients window.h session/session_manager.cpp workspace/session_state.cpp
+  terminal/terminal.cpp terminal/terminal_session.cpp terminal/terminal_frame.cpp terminal/terminal_snapshot.cpp)
 foreach(source IN LISTS sources)
   file(STRINGS "${src}/${source}" includes REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]")
   foreach(line IN LISTS includes)

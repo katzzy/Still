@@ -5,6 +5,7 @@
 #include "clipboard_protocol.h"
 #include "config.h"
 #include "terminal_input.h"
+#include "session_limits.h"
 #include "session_runtime.h"
 #include "terminal_events.h"
 #include "terminal_core.h"
@@ -22,7 +23,6 @@
 #include <utility>
 
 inline constexpr UINT SessionUpdate = WM_APP + 1;
-inline constexpr size_t SessionLimit = 32;
 
 enum class OutputRange { Viewport, Selection, History };
 

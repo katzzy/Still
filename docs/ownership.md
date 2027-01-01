@@ -13,6 +13,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 | Application loop, window identities and shutdown | [window_application.cpp](../src/app/window_application.cpp) and [window_lifecycle.h](../src/window_lifecycle.h) |
 | Window messages and UI state | [window.cpp](../src/window.cpp), [workspace.h](../src/workspace.h), [window_controllers.h](../src/window_controllers.h) and [frame_scheduler.h](../src/frame_scheduler.h) |
 | Save, snapshot and search coordination | [window_files.cpp](../src/ui/window_files.cpp) and [window_search.cpp](../src/ui/window_search.cpp) |
+| Tab transfers and session binding | [workspace.cpp](../src/workspace/workspace.cpp) handles topology. [session_state.cpp](../src/workspace/session_state.cpp) reads live state for labels, progress and retirement. [window_sessions.cpp](../src/ui/window_sessions.cpp) rebinds notifications and DPI. |
 | Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal/terminal_session.cpp), [session_runtime.cpp](../src/session/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
 | VT state and frame publication | [terminal_core.h](../src/terminal_core.h) and [terminal_frame.h](../src/terminal_frame.h) |
 | Rendering and glyphs | [graphics.cpp](../src/render/graphics.cpp) and [text_atlas.cpp](../src/render/text_atlas.cpp) |

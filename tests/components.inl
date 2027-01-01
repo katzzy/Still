@@ -239,6 +239,18 @@ void testWorkspace() {
             "Replacing a failed session removes its old binding");
     require(tab.labelDirty() && workspace.focus()->needsSnapshot && !workspace.focus()->notificationPending &&
             workspace.focus()->terminal->id() == 6, "A replacement session discards stale pane state");
+    still::Workspace destination;
+    destination.add(pane(7));
+    workspace.rename(L"Build output");
+    const auto* remaining = workspace.tabs().front().focus;
+    const auto* moved = workspace.focus();
+    require(workspace.transferActiveTo(destination) && workspace.focus() == remaining &&
+            destination.focus() == moved && destination.tabs().back().label() == L"Build output" &&
+            destination.lastTab() == 0 && destination.focus()->terminal.id() == 6,
+            "Moving a renamed tab preserves its binding and selects a surviving source tab");
+    require(destination.transferActiveTo(workspace) && workspace.focus() == moved &&
+            destination.focus()->terminal.id() == 7 && workspace.lastTab() == 0,
+            "Moving a tab back restores the destination focus and previous tab");
     workspace.removeTab(1);
     workspace.removeTab(0);
     require(workspace.tabs().empty() && !workspace.focus() && !workspace.active(),
