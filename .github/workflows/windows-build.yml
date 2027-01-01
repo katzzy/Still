@@ -82,6 +82,16 @@ jobs:
           $unpack = Start-Process $portable -ArgumentList @('-y', ('-o"{0}"' -f $gitHome)) -WindowStyle Hidden -PassThru -Wait
           if ($unpack.ExitCode -ne 0) { throw 'Portable Git extraction failed.' }
           "STILL_TEST_BASH=$gitHome\bin\bash.exe" >> $env:GITHUB_ENV
+      - name: Enable ARM64 window test minidumps
+        if: matrix.arch == 'arm64'
+        shell: pwsh
+        run: |
+          # Let Windows capture even fail-fast heap errors outside the crashing process.
+          $folder = New-Item -ItemType Directory -Force build/window-dumps
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\still-window-tests.exe'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value $folder.FullName -Force
+          New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 1 -Force
       - name: Build, test and verify installer lifecycle
         shell: pwsh
         env:
@@ -114,6 +124,18 @@ jobs:
           }
           .\scripts\build.ps1 -Architecture $env:ARCH -BuildDirectory build -OutputDirectory dist/candidate `
             -Package -InstallLifecycle -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors -CompilerJobs 4 @Overrides
+      - name: Save ARM64 window test diagnostics
+        if: failure() && matrix.arch == 'arm64' && hashFiles('build/Testing/Temporary/LastTestsFailed.log', 'build/window-dumps/*.dmp') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: still-window-diagnostics-arm64
+          path: |
+            build/window-dumps/*.dmp
+            build/Testing/Temporary/LastTest.log
+            build/window-tests/Release/still-window-tests.exe
+            build/window-tests/Release/still-window-tests.pdb
+          retention-days: 3
+          overwrite: true
       - name: Save title bar screenshots
         if: github.event_name == 'pull_request' && matrix.arch == 'x64'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

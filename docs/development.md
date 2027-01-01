@@ -68,6 +68,8 @@ ctest --test-dir build -C Release -R '^codex-interaction$' --output-on-failure
 
 Check the default dark theme, Windows high contrast, keyboard navigation, and applicable hover, focus, and disabled states. For terminal UI, also exercise typing, multiline paste with a trailing newline, and interactive split resizing.
 
+For a failing ARM64 CTest run, download `still-window-diagnostics-arm64` within three days. Match the process ID in the last `[settings-reload pid=...]` line of `LastTest.log` to the Windows Error Reporting minidump, if present. Open the dump in WinDbg with the included executable and PDB on the image and symbol paths. A failed assertion or timeout may produce only the log.
+
 Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark and system-color title bars from `window-regressions`. The Windows x64 PR job attaches these screenshots to its CI run. For a release candidate, also record a desktop smoke test on Windows 10 22H2 (build 19045), including session shutdown.
 
 Set `STILL_TEST_NOTIFICATION_SCREENSHOTS` to an existing directory to capture the pending notification marker in a split pane in both themes.

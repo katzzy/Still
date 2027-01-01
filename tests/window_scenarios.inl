@@ -1253,7 +1253,13 @@ bool testSettingsPreview(HWND dialog, const Config& config) {
     return passed;
 }
 
+void settingsStage(const char* stage) {
+    std::fprintf(stderr, "[settings-reload pid=%lu] %s\n", GetCurrentProcessId(), stage);
+    std::fflush(stderr);
+}
+
 bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
+    settingsStage("Start monitoring and apply the initial palette to both windows");
     const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
     const auto folder = root / L"Still Terminal";
     const auto path = folder / L"config.ini";
@@ -1298,6 +1304,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         GetWindowTextW(window, title, static_cast<int>(std::size(title)));
         return std::wstring_view(title).find(L"needs attention") != std::wstring_view::npos;
     };
+    settingsStage("Reject invalid settings and encoding");
     std::wstring startupError, writeError;
     const bool invalid = write(path, "[terminal]\r\nshell=cmd\r\npadding=100\r\n") &&
                          readStartupConfig(startupError).shell == Config{}.shell &&
@@ -1306,6 +1313,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool invalidEncoding = write(path, "\xff\xfe" "x") &&
         readStartupConfig(startupError).padding == Config{}.padding && !startupError.empty() &&
         !saveConfigEdits({{L"terminal", L"padding", {}, L"9"}}, writeError) && !writeError.empty();
+    settingsStage("Open settings and exercise appearance controls");
     bool effectiveSettings = false;
     if (const auto dialog = openSettings(window, *activeConfig())) {
         const auto navigation = GetDlgItem(dialog, 100);
@@ -1381,6 +1389,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
         effectiveSettings &= GetDlgItem(dialog, 205) == overrideEdit && GetDlgItem(dialog, 117) == role &&
                              GetWindowTextLengthW(overrideEdit) == 0;
+        settingsStage("Toggle automatic update checks");
         SendMessageW(navigation, LB_SETCURSEL, 6, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto channel = GetDlgItem(dialog, 201);
@@ -1403,6 +1412,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
             effectiveSettings &= captureDialog(dialog, std::filesystem::path(directory) / L"updates.bmp");
         }
+        settingsStage("Edit shortcut bindings");
         SendMessageW(navigation, LB_SETCURSEL, 5, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto actions = GetDlgItem(dialog, 111), binding = GetDlgItem(dialog, 201);
@@ -1440,6 +1450,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         effectiveSettings &= std::wstring_view(restored) == L"none";
         SendDlgItemMessageW(dialog, 301, BM_CLICK, 0, 0);
         effectiveSettings &= GetWindowTextLengthW(binding) == 0;
+        settingsStage("Edit profiles and return to General");
         SendMessageW(navigation, LB_SETCURSEL, 2, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         for (int i = 0; i < 2; ++i) SendMessageW(GetDlgItem(dialog, 108), BM_CLICK, 0, 0);
@@ -1477,10 +1488,12 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             std::fputs("Setting a renamed profile as default must update General before saving.\n", stderr);
             effectiveSettings = false;
         }
+        settingsStage("Destroy the settings dialog");
         DestroyWindow(dialog);
     }
     if (!effectiveSettings)
         std::fputs("Settings should show applied values, paint its selector and icon, and preview ligature changes.\n", stderr);
+    settingsStage("Replace the configuration and check save conflicts");
     const bool replaced = write(replacement, "\xef\xbb\xbf; preserve\r\n[terminal]\r\nfont-size=18\r\n"
                                 "FONT-SIZE=25\r\n[other]\r\nvalue=keep\r\n"
                                 "[profile:Example]\r\nexecutable=unavailable.exe\r\nclipboard-write=allow\r\n"
@@ -1527,6 +1540,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                readStartupConfig(startupError).shortcuts.empty() && !startupError.empty() &&
                await(warned) && activeConfig()->padding == 9;
     };
+    settingsStage("Validate shortcut reloads");
     const bool invalidShortcut = rejected("copy=Broken\r\n");
     const bool duplicateShortcut = rejected("copy=Ctrl+Shift+C\r\npaste=ctrl+shift+c\r\n");
     const bool validShortcut = write(path, shortcutBase + "copy=Alt+V\r\npaste=none\r\nunknown=ignored\r\n") &&
@@ -1534,6 +1548,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         shortcutFor(still::builtinKeymap(L"mac"), readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
     if (!profileConflict || !invalidShortcut || !duplicateShortcut || !validShortcut)
         std::fputs("Effective profile conflict and merged shortcut validation must agree with hot reload.\n", stderr);
+    settingsStage("Reject an unavailable font and recreate the configuration");
     const std::string unavailableFont = "[terminal]\r\npadding=9\r\nfont=Still Test Uninstalled Font\r\n";
     const bool rejectedFont = write(path, unavailableFont) &&
         !saveConfigEdits({{L"terminal", L"padding", L"9", L"13"}}, writeError, ConfigSave::CheckConflicts,
@@ -1549,6 +1564,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                          restarted.shell == Shell::Cmd && activeConfig()->shell == restarted.shell;
     if (!startup) std::fputs("Startup must reject invalid encoding and accept the repaired file like hot reload.\n", stderr);
     constexpr std::string_view external = "; external save\r\n[terminal]\r\npadding=15\r\nshell=cmd\r\n";
+    settingsStage("Reload theme files");
     const auto themes = folder / L"themes";
     const auto ocean = themes / L"ocean.ini";
     const std::string header = "[theme]\nversion=1\nid=ocean\nextends=still-dark\n[terminal]\nbackground=";
@@ -1559,6 +1575,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         write(ocean, header + "broken") && await(warned) && activeConfig()->background == 0xabcdef &&
         write(ocean, header + "#222222") && await([&] { return !warned() && activeConfig()->background == 0x222222; });
     if (!resources) std::fputs("Theme files must reload independently and preserve the last valid palette.\n", stderr);
+    settingsStage("Discover font and keymap profiles");
     const auto maps = folder / L"keymaps";
     const auto fonts = folder / L"fonts";
     const auto custom = maps / L"custom.ini";
@@ -1576,6 +1593,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     std::filesystem::remove(ocean, error);
     std::filesystem::remove(themes, error);
     write(path, "[terminal]\r\npadding=11\r\nshell=cmd\r\n");
+    settingsStage("Simulate an external edit during save");
     const bool prepared = write(replacement, external);
     setConfigReplaceTestHook([](const std::wstring& target) {
         const auto next = std::filesystem::path(target).parent_path() / L"config.next";
@@ -1595,6 +1613,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     }
     const bool concurrentSave = wrote && committed && committed->value(L"terminal", L"padding") == L"13" && preservedRace;
     if (!concurrentSave) std::fputs("An editor replacement during commit must be preserved in a reported backup.\n", stderr);
+    settingsStage("Stop monitoring and restore the original configuration");
     stopConfigMonitor();
     Window::showConfigStatus(L"");
     const bool restored = Window::applyConfig(original);
@@ -1662,6 +1681,7 @@ bool testUpdateReleaseSelection() {
 }
 
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
+    if (configReload) settingsStage("Initialize the primary window");
     APTTYPE apartment{};
     APTTYPEQUALIFIER qualifier{};
     if (FAILED(CoGetApartmentType(&apartment, &qualifier)) || (apartment != APTTYPE_MAINSTA && apartment != APTTYPE_STA)) {
@@ -1743,10 +1763,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     const auto tests = [&] {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
         if (configReload) {
+            settingsStage("Create the peer window");
             const auto peerWindow = createWindow(options, config);
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            settingsStage("Close the peer and dispatch late timer and paint messages");
             TerminalTestAccess::delayShutdown(*peer.terminal(), 150);
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             if (!require(IsWindow(peerWindow) && peer.workspace_.tabs().empty(),
@@ -1767,6 +1789,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             }
             if (!require(reloaded && !IsWindow(peerWindow),
                          "Config reload preserves the current session, OSC colors, and previous valid settings")) return false;
+            settingsStage("Reopen settings and verify the modeless dialog");
             const auto settingsDialog = openSettings(hwnd, window.config_);
             const bool singleDialog = settingsDialog && openSettings(hwnd, window.config_) == settingsDialog &&
                 GetDlgItem(settingsDialog, IDOK) && GetDlgItem(settingsDialog, IDCANCEL) &&
@@ -3300,6 +3323,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     };
 
     const bool passed = tests();
+    if (configReload) settingsStage("Close the primary window and retire sessions");
     SendMessageW(hwnd, WM_CLOSE, 0, 0);
     const auto deadline = GetTickCount64() + 10000;
     while (IsWindow(hwnd) && GetTickCount64() < deadline) {
@@ -3312,5 +3336,6 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         Sleep(10);
     }
     const bool closed = require(!IsWindow(hwnd), "Test window and retired sessions shut down");
+    if (configReload) settingsStage("Finish window checks");
     return passed && closed ? 0 : 1;
 }
