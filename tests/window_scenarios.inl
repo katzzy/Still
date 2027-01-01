@@ -1781,11 +1781,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            const auto tabs = peer.workspace_.tabs().size();
+            SendMessageW(peerWindow, ShellChosen, 0, configGeneration - 1);
+            if (!require(peer.workspace_.tabs().size() == tabs,
+                         "A shell selection queued before configuration reload must not launch a tab")) return false;
             settingsStage("Close the peer and dispatch late timer and paint messages");
             TerminalTestAccess::delayShutdown(*peer.terminal(), 150);
+            const auto previousClosing = closingWindows;
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             if (!require(IsWindow(peerWindow) && peer.workspace_.tabs().empty(),
                          "The closing peer should retain its HWND while sessions retire")) return false;
+            SendMessageW(peerWindow, WM_CLOSE, 0, 0);
+            SendMessageW(peerWindow, ShellChosen, 0, configGeneration);
+            if (!require(closingWindows == previousClosing + 1 && peer.workspace_.tabs().empty(),
+                         "Repeated close and late shell selection must not restart or double-count retirement")) return false;
             const auto redraws = peer.uiCounters_.redraws;
             SendMessageW(peerWindow, WM_TIMER, FrameDeadlineTimer, 0);
             if (!require(peer.uiCounters_.redraws == redraws,
@@ -1800,7 +1809,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 Window::maintainWindows();
                 Sleep(10);
             }
-            if (!require(reloaded && !IsWindow(peerWindow),
+            if (!require(reloaded && !IsWindow(peerWindow) && closingWindows == previousClosing,
                          "Config reload preserves the current session, OSC colors, and previous valid settings")) return false;
             settingsStage("Reopen settings and verify the modeless dialog");
             const auto settingsDialog = openSettings(hwnd, window.config_);
