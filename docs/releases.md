@@ -14,7 +14,9 @@ pwsh -NoProfile -File tests/release.ps1
 
 ## Package a release
 
-Install Inno Setup 6.3 or newer, or pass the path to `ISCC.exe` with `-InnoCompiler`. Build into a fresh output directory under `dist\`. Without `-OutputDirectory`, the script uses `dist\<version>` for x64 and `dist\arm64\<version>` for ARM64. Each architecture ships its own ZIP, installer, checksum list and provenance file.
+Install Inno Setup 6.3 or newer. The build script looks for `ISCC.exe` in the dependency directory and on `PATH`, then checks the default installation folders for Inno Setup 7 before 6. To select a specific compiler, pass its path with `-InnoCompiler`.
+
+Build into a fresh output directory under `dist\`. Without `-OutputDirectory`, the script uses `dist\<version>` for x64 and `dist\arm64\<version>` for ARM64. Each architecture ships its own ZIP, installer, checksum list and provenance file.
 
 ```powershell
 .\scripts\build.ps1 -Package -OutputDirectory dist\candidate
