@@ -992,6 +992,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         bool colorsChanged, layoutChanged, keysChanged;
         WindowId id;
     };
+    const auto generation = configGeneration;
     auto targets = WindowManager::snapshot();
     std::erase_if(targets, [](Window* window) { return window->lifecycle_.retiring(); });
     auto nextActive = active ? std::optional(config) : std::nullopt;
@@ -1018,6 +1019,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         update.layoutChanged |= static_cast<bool>(update.font) || previous.tabTitle != config.tabTitle;
         updates.push_back(std::move(update));
     }
+    if (generation != configGeneration) return false;
     if (validateOnly) return true;
     const auto current = [](const Update& update) {
         return WindowManager::resolve(update.id) == update.window &&
@@ -1027,6 +1029,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
     for (const auto& update : updates)
         if (update.keysChanged && current(update)) update.window->releaseKeys();
 
+    if (generation != configGeneration) return false;
     ++configGeneration;
     for (auto& update : updates) {
         if (!current(update)) continue;

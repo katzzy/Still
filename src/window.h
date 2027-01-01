@@ -89,6 +89,9 @@ void refreshSettings(const std::wstring& status);
 Config readStartupConfig(std::wstring& error);
 void startConfigMonitor(const Config& config);
 void stopConfigMonitor();
+#ifdef STILL_WINDOW_TESTS
+bool testSupersededReload();
+#endif
 bool requestConfigReload();
 void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);

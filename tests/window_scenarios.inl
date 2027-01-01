@@ -1216,7 +1216,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const auto previousLocal = environment(L"LOCALAPPDATA");
     if (!SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str())) return false;
     startConfigMonitor(original);
-    const bool accepted = requestConfigReload();
+    const bool accepted = testSupersededReload();
     const auto await = [&](const auto& predicate) {
         const auto deadline = GetTickCount64() + 4500;
         do {
@@ -1729,7 +1729,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const auto peerWindow = createWindow(sessionManager, options, config);
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
+            peer.zoomFont(2);
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            if (!require(peer.points_ == window.points_ + 2 && peer.zoomOffset_ == 2,
+                         "Reload must preserve the peer's independent zoom offset")) return false;
+            peer.zoomFont(0);
             const auto tabs = peer.workspace_.tabs().size();
             const auto peerId = peer.id();
             if (!require(WindowManager::resolve(peerId) == &peer &&

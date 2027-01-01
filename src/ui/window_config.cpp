@@ -19,6 +19,7 @@ struct Reload {
     std::wstring status;
     bool warning = false;
     std::vector<ShortcutBinding> bindings;
+    uint64_t generation = 0;
 };
 
 std::optional<Config> parseWindowConfig(const ConfigDocument& document, std::wstring& error,
@@ -53,10 +54,10 @@ ResourceStamp resourceStamp(const std::filesystem::path& directory) {
     return stamp;
 }
 
-class ConfigMonitor {
+class ConfigService {
 public:
-    explicit ConfigMonitor(const Config& config) : active(config), path(configPath()) {
-        constexpr auto name = L"StillTerminal.ConfigMonitor";
+    explicit ConfigService(const Config& config) : active(config), path(configPath()) {
+        constexpr auto name = L"StillTerminal.ConfigService";
         WNDCLASSW type{};
         type.lpfnWndProc = procedure;
         type.hInstance = instance;
@@ -83,14 +84,16 @@ public:
         }
     }
 
-    bool requestReload() const {
+    bool requestReload() {
         if (!running) return false;
+        // A settings save supersedes any in-flight parse, even before the worker wakes.
+        ++generation;
         if (SetEvent(reload.get())) return true;
         diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError());
         return false;
     }
 
-    ~ConfigMonitor() {
+    ~ConfigService() {
         if (stop) SetEvent(stop.get());
         if (worker.joinable()) worker.join();
         window.reset();
@@ -98,8 +101,22 @@ public:
 
     Config active;
 
+#ifdef STILL_WINDOW_TESTS
+    bool testSupersededReload() {
+        auto stale = active;
+        stale.padding = active.padding == 1 ? 2 : 1;
+        const auto expected = active.padding;
+        queue({std::move(stale), {}, false, {}, generation.load()});
+        if (!requestReload()) return false;
+        SendMessageW(window.get(), ConfigChanged, 0, 0);
+        return active.padding == expected;
+    }
+#endif
+
 private:
+    bool applying = false;
     Win32Handle reload;
+    std::atomic_uint64_t generation{0};
     std::atomic_bool running{false};
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) try {
         if (message == WM_NCCREATE) {
@@ -111,19 +128,29 @@ private:
             refreshSettings(warning);
             return 0;
         } else if (message == ConfigChanged) {
-            auto& monitor = *reinterpret_cast<ConfigMonitor*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+            auto& monitor = *reinterpret_cast<ConfigService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
             std::optional<Reload> result;
             {
                 std::lock_guard lock(monitor.mutex);
                 result = std::exchange(monitor.pending, std::nullopt);
             }
-            if (result) {
+            if (result && result->generation == monitor.generation) {
+                if (monitor.applying) {
+                    monitor.requestReload();
+                    return 0;
+                }
+                struct ApplyScope {
+                    bool& applying;
+                    ~ApplyScope() { applying = false; }
+                } scope{monitor.applying};
+                monitor.applying = true;
                 if (result->config) {
                     if (!Window::applyConfig(*result->config, &monitor.active, &result->bindings)) {
                         result->status = L"Settings could not be applied. Check the terminal font, then choose Reload now to retry.";
                         result->warning = true;
                     }
                 }
+                if (result->generation != monitor.generation) return 0;
                 Window::showConfigStatus(result->warning ? result->status : L"");
                 if (!result->status.empty()) refreshSettings(result->status);
             }
@@ -137,6 +164,7 @@ private:
 
     void queue(Reload result) {
         std::lock_guard lock(mutex);
+        if (result.generation != generation) return;
         pending = std::move(result);
         if (!PostMessageW(window.get(), ConfigChanged, 0, 0))
             throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
@@ -168,6 +196,7 @@ private:
             }
             if (read) {
                 try {
+                    auto revision = generation.load();
                     std::wstring error;
                     auto document = readConfigDocument(path, error);
                     for (int attempt = 0; !document && attempt < 3; ++attempt) {
@@ -179,6 +208,8 @@ private:
                         const bool created = document->exists && !hadFile;
                         hadFile = document->exists;
                         if (force || created || stamp != resources || !bytes || *bytes != document->bytes || !lastError.empty()) {
+                            if (!generation.compare_exchange_strong(revision, revision + 1)) continue;
+                            ++revision;
                             resources = std::move(stamp);
                             bytes = document->bytes;
                             std::vector<ShortcutBinding> bindings;
@@ -188,14 +219,17 @@ private:
                                 std::wstring status = document->exists ? L"Configuration loaded." :
                                     L"config.toml has not been created. Save settings to create it.";
                                 const auto warning = valid ? config->resourceWarning() : std::optional(error);
-                                queue({std::move(config), warning.value_or(status), warning.has_value(), std::move(bindings)});
+                                queue({std::move(config), warning.value_or(status), warning.has_value(), std::move(bindings), revision});
                             }
                             lastError = error;
                         }
                     } else {
                         bytes.reset();
                         if (document) error = L"config.toml is missing. The current settings are still active.";
-                        if (error != lastError || force) queue({{}, error, true});
+                        if (error != lastError || force) {
+                            if (!generation.compare_exchange_strong(revision, revision + 1)) continue;
+                            queue({{}, error, true, {}, revision + 1});
+                        }
                         lastError = error;
                     }
                     force = false;
@@ -237,7 +271,7 @@ private:
     std::optional<Reload> pending;
 };
 
-std::unique_ptr<ConfigMonitor> monitor;
+std::unique_ptr<ConfigService> monitor;
 }
 
 Config readStartupConfig(std::wstring& error) {
@@ -250,8 +284,11 @@ Config readStartupConfig(std::wstring& error) {
     return parseConfig(ConfigDocument{}, unused).value_or(Config{});
 }
 
-void startConfigMonitor(const Config& config) { monitor = std::make_unique<ConfigMonitor>(config); }
+void startConfigMonitor(const Config& config) { monitor = std::make_unique<ConfigService>(config); }
 void stopConfigMonitor() { monitor.reset(); }
+#ifdef STILL_WINDOW_TESTS
+bool testSupersededReload() { return monitor && monitor->testSupersededReload(); }
+#endif
 const Config* activeConfig() { return monitor ? &monitor->active : nullptr; }
 bool requestConfigReload() { return monitor && monitor->requestReload(); }
 }
