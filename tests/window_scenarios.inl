@@ -1779,6 +1779,37 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                    require(testInlineCompositing(hwnd, window.graphics_, 0x000000, 0xffff00),
                            "Inline images preserve their pixels and split boundaries with high-contrast colors");
         }
+        const auto testTabTransfer = [&] {
+            const auto source = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
+            const auto target = createWindow(sessionManager, {}, config, false, WindowStart::ReceiveTab);
+            auto* from = WindowManager::lookup(source);
+            auto* to = WindowManager::lookup(target);
+            if (!from || !to || !to->graphicsReady_ || to->terminal()) return false;
+            from->split(false);
+            auto* root = from->workspace_.visibleRoot();
+            auto* focused = from->terminal();
+            const auto session = focused->id();
+            const auto original = window.terminal();
+            if (!root->first || !root->second || from->transferTab(*from)) return false;
+            to->graphicsReady_ = false;
+            if (from->transferTab(*to) || from->terminal() != focused || to->terminal()) return false;
+            to->graphicsReady_ = true;
+            if (!from->transferTab(*to)) return false;
+            if (IsWindow(source) || to->terminal() != focused || to->workspace_.visibleRoot() != root ||
+                sessionManager.find(session) != focused || focused->finished()) return false;
+            MSG update{};
+            bool routed = false;
+            while (PeekMessageW(&update, target, SessionUpdate, SessionUpdate, PM_REMOVE)) {
+                routed |= update.wParam == session;
+                DispatchMessageW(&update);
+            }
+            if (!routed || !to->transferTab(window) || IsWindow(target) || window.terminal() != focused ||
+                window.workspace_.visibleRoot() != root || focused->finished()) return false;
+            window.closeTab(window.workspace_.active());
+            return window.terminal() == original && !sessionManager.find(session);
+        };
+        if (!require(testTabTransfer(), "A live split tab retains its sessions and targets updates to each receiving window"))
+            return false;
         const auto closeConfirmation = [&] {
             const auto owner = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
             if (!owner) return false;
@@ -1925,6 +1956,25 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return false;
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
+        if (const auto path = environment(L"STILL_TEST_PALETTE_SCREENSHOT"); !path.empty()) {
+            for (bool contrast : {false, true}) {
+                PopupMenu picker(window.dpi_, ChromePalette(window.config_, contrast), PickerChosen,
+                                 static_cast<LPARAM>(ShortcutAction::Palette));
+                picker.history = true;
+                picker.prompt = L"Command palette   ›   ";
+                picker.query = L"move tab";
+                window.populateCommands(picker);
+                picker.filterHistory();
+                if (!require(picker.create(hwnd, {40, 40}, L"Command palette"), "Create the filtered command palette"))
+                    return false;
+                ShowWindow(picker.window, SW_SHOWNOACTIVATE);
+                SendMessageW(picker.list, LB_SETCURSEL, picker.firstEnabled(), 0);
+                RedrawWindow(picker.window, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+                auto screenshot = std::filesystem::path(path);
+                if (contrast) screenshot.replace_filename(screenshot.stem().wstring() + L"-high-contrast.bmp");
+                if (!require(captureDialog(picker.window, screenshot), "Capture the filtered move tab commands")) return false;
+            }
+        }
         {
             PopupMenu picker(96, window.config_, PickerChosen);
             picker.options = {{L"Split Right", 1, false, L"Unavailable"}, {L"Split Down", 2}, {L"Paste", 3}};
@@ -3040,7 +3090,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 window.click(point, GHOSTTY_MOUSE_BUTTON_LEFT, false);
                 window.release(point, GHOSTTY_MOUSE_BUTTON_LEFT);
             };
-            if (!testImageViewerDialog(hwnd, L"2 × 1", click) || window.focus() != pane ||
+            if (!require(testImageViewerDialog(hwnd, L"2 × 1", click), "Open the full raster with a normal click") ||
+                window.focus() != pane ||
                 terminal.frame().scrollbar.offset != scrollPosition) return false;
             TerminalTestAccess::output(terminal, "\x1b[?1002h\x1b[?1006h");
             window.click(point, GHOSTTY_MOUSE_BUTTON_LEFT, false);
@@ -3057,7 +3108,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const bool restored = SetKeyboardState(keyboard) != FALSE;
             window.config_.shortcutStyle = style;
             TerminalTestAccess::output(terminal, "\x1b[?1002l\x1b[?1006l\x1b[?1049l");
-            return appOwnsClick && modified && restored;
+            return require(appOwnsClick, "Application mouse reporting must intercept an unmodified click") &&
+                   require(modified, "Alt-click must open the image during application mouse reporting") &&
+                   require(restored, "Restore keyboard modifiers after the image viewer test");
         };
         if (!require(testClickImage(), "Clicking a Kitty placement opens its full stored raster and honors application mouse capture"))
             return false;

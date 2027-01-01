@@ -304,6 +304,8 @@ EDITOR=notepad.exe
 | 直达标签页 `tab-1` … `tab-9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
 | 上次访问的标签页 `last-tab` | Alt+Q | Ctrl+Shift+Q | — |
 | 移动标签页 `move-tab-left` / `move-tab-right` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
+| 将当前标签页及分屏移到新窗口 `move-tab-new-window` | — | — | — |
+| 移到同一 Still 进程中的另一个可见窗口 `move-tab-next-window` | — | — | — |
 | 向左、下、上、右切换分屏 `focus-left` / `focus-down` / `focus-up` / `focus-right` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
 | 移动分隔线 `resize-left` / `resize-down` / `resize-up` / `resize-right` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
 | 最大化或恢复分屏 `maximize-pane` | Alt+Enter | Ctrl+Shift+Enter | — |

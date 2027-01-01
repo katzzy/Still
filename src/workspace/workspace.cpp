@@ -196,6 +196,19 @@ void Workspace::moveTab(size_t from, size_t to) {
     else if (to <= active_ && active_ < from) ++active_;
 }
 
+bool Workspace::transferActiveTo(Workspace& destination) {
+    if (this == &destination || tabs_.empty() || destination.tabs_.size() >= SessionLimit) return false;
+    // Both vectors reserve the process session limit at construction. Preserve the
+    // split tree and its focus pointer together, without freeing or recreating panes.
+    static_assert(std::is_nothrow_move_constructible_v<Tab> && std::is_nothrow_move_assignable_v<Tab>);
+    if (!destination.tabs_.empty()) destination.previous_ = destination.tabs_[destination.active_].id;
+    destination.tabs_.push_back(std::move(tabs_[active_]));
+    destination.active_ = destination.tabs_.size() - 1;
+    tabs_.erase(tabs_.begin() + active_);
+    if (active_ && active_ == tabs_.size()) --active_;
+    return true;
+}
+
 std::unique_ptr<Pane> Workspace::removeTab(size_t index) {
     if (index >= tabs_.size()) return {};
     auto root = std::move(tabs_[index].root);

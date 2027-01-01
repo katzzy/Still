@@ -93,7 +93,9 @@ bool requestConfigReload();
 void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);
 const Config* activeConfig();
-HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize = false);
+enum class WindowStart { Launch, ReceiveTab };
+HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize = false,
+                  WindowStart start = WindowStart::Launch);
 void openWindow(SessionManager& sessions, LaunchOptions options, Config config);
 bool registerWindowClass(HINSTANCE module);
 int runHistoryPicker();
@@ -104,7 +106,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 
 class Window {
 public:
-    Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize);
+    Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize, WindowStart start);
     ~Window();
     WindowId id() const { return {window_, generation_}; }
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -149,12 +151,16 @@ private:
                            bool hasCodex = false, bool hasClaude = false, bool hasPowerShell7Alias = false) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
+    Window* nextDestination();
+    bool transferTab(Window& destination);
+    void moveTabToWindow(bool create);
     bool needsCloseConfirmation(Pane& root);
     bool reviewClose(const wchar_t* heading);
     void split(bool stacked);
     void closePane();
     void retire(std::unique_ptr<Pane> pane);
     bool execute(ShortcutAction command, HWND source = nullptr);
+    void populateCommands(PopupMenu& menu);
     void openPicker(ShortcutAction mode);
     void collectSessions(PopupMenu& menu, bool local);
     void activateSession(UINT_PTR id);
@@ -299,6 +305,7 @@ private:
     bool rememberSize_;
     float zoomOffset_ = 0;
     LaunchOptions initialLaunch_;
+    WindowStart start_;
     SessionManager& sessions_;
     Workspace workspace_;
     SessionReaper reaper_;

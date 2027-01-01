@@ -1015,6 +1015,10 @@ bool Window::execute(ShortcutAction command, HWND source) {
         layout();
         redraw();
         break;
+    case ShortcutAction::MoveTabNewWindow:
+    case ShortcutAction::MoveTabNextWindow:
+        moveTabToWindow(command == ShortcutAction::MoveTabNewWindow);
+        return true;
     case ShortcutAction::FocusLeft:
     case ShortcutAction::FocusDown:
     case ShortcutAction::FocusUp:
@@ -1146,10 +1150,12 @@ bool Window::pretranslate(const MSG& message) try {
         return true;
     }
     if (key == VK_OEM_COMMA && input_.shortcutHeld(key)) return true;
+    const auto sender = id();
     if (!passLeader && (!repeat || input_.shortcutHeld(key)) &&
         (message.hwnd == window_ || cycle || config_.shortcutStyle.childShortcuts || key == VK_OEM_COMMA) &&
         shortcut(key, mods, message.hwnd, repeat)) {
-        input_.trackShortcut(key, true);
+        // Moving the last tab can synchronously destroy the sending window.
+        if (auto* current = WindowManager::resolve(sender)) current->input_.trackShortcut(key, true);
         return true;
     }
     if (input_.shortcutHeld(key)) return true;

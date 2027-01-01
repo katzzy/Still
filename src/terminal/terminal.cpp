@@ -197,7 +197,7 @@ std::optional<LocalFileLink> localFileLink(std::wstring_view target) {
 
 Terminal::Terminal(HWND window, UINT_PTR id, const Config& config, StartingDirectory directory,
                    std::optional<Shell> shell, const LaunchProfile* profile, std::optional<std::wstring> executable)
-    : window_(window), id_(id), config_(config), executable_(std::move(executable)),
+    : window_(window), dpi_(window ? GetDpiForWindow(window) : 96), id_(id), config_(config), executable_(std::move(executable)),
       initialDirectory_(std::move(directory)),
       shell_(profile && profile->shell ? *profile->shell : shell.value_or(config.shell)),
       profile_(profile ? std::optional(*profile) : std::nullopt),

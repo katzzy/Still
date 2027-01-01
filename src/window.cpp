@@ -285,6 +285,7 @@ struct PopupMenu {
         RestoreDC(dc, saved);
     }
 
+    bool create(HWND parent, POINT anchor, const wchar_t* title, int aboveGap = 0);
     bool show(HWND parent, POINT anchor, const wchar_t* title, int aboveGap = 0);
     void close(bool restoreFocus);
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -410,7 +411,7 @@ std::shared_ptr<PopupMenu> openEditMenu(HWND edit, POINT anchor, const ChromePal
     return menu;
 }
 
-bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveGap) {
+bool PopupMenu::create(HWND parent, POINT anchor, const wchar_t* title, int aboveGap) {
     if (!brush || !regular || items.empty()) return false;
     constexpr wchar_t name[] = L"StillTerminal.PopupMenu";
     WNDCLASSEXW type{sizeof(type)};
@@ -457,6 +458,11 @@ bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveG
             return false;
         }
     }
+    return true;
+}
+
+bool PopupMenu::show(HWND parent, POINT anchor, const wchar_t* title, int aboveGap) {
+    if (!create(parent, anchor, title, aboveGap)) return false;
     ShowWindow(window, SW_SHOW);
     if (history) {
         SendMessageW(list, LB_SETCURSEL, firstEnabled(), 0);
@@ -678,6 +684,72 @@ void Window::activateSession(UINT_PTR id) {
     }
 }
 
+void Window::populateCommands(PopupMenu& menu) {
+    auto order = recentCommands_;
+    for (size_t i = 0; !shortcutName(i).empty(); ++i) {
+        const auto action = static_cast<ShortcutAction>(i);
+        if (action != ShortcutAction::Palette && std::find(order.begin(), order.end(), action) == order.end())
+            order.push_back(action);
+    }
+    for (auto action : order) {
+        std::wstring label(shortcutName(static_cast<size_t>(action)));
+        bool upper = true;
+        for (auto& c : label) {
+            if (c == L'-') c = L' ';
+            if (upper) c = static_cast<wchar_t>(towupper(c));
+            upper = c == L' ';
+        }
+        auto hint = actionHint(config_.shortcutStyle, bindings_, action);
+        if (action == ShortcutAction::MoveTabNewWindow) label = L"Move Tab to New Window";
+        if (action == ShortcutAction::MoveTabNextWindow) label = L"Move Tab to Another Window";
+        bool enabled = true;
+        if (action == ShortcutAction::MoveTabNextWindow && !nextDestination()) {
+            enabled = false;
+            hint = L"No other window";
+        }
+        if (action == ShortcutAction::Leader && hint.empty()) {
+            enabled = false;
+            hint = L"Assign a shortcut first";
+        }
+        if ((action >= ShortcutAction::FocusLeft && action <= ShortcutAction::EqualizePanes) ||
+            action == ShortcutAction::PreviousPane || action == ShortcutAction::NextPane) {
+            if (workspace_.tabs()[workspace_.active()].root->terminal) {
+                enabled = false;
+                hint = L"Requires a split";
+            }
+        }
+        if (action >= ShortcutAction::Tab1 && action <= ShortcutAction::Tab9 &&
+            static_cast<size_t>(action) - static_cast<size_t>(ShortcutAction::Tab1) >= workspace_.tabs().size()) {
+            enabled = false;
+            hint = L"Tab unavailable";
+        }
+        if ((action == ShortcutAction::MoveTabLeft && !workspace_.active()) ||
+            (action == ShortcutAction::MoveTabRight && workspace_.active() + 1 == workspace_.tabs().size()) ||
+            (action == ShortcutAction::LastTab && workspace_.lastTab() == workspace_.active()) ||
+            ((action == ShortcutAction::PreviousTab || action == ShortcutAction::NextTab) && workspace_.tabs().size() < 2)) {
+            enabled = false;
+            hint = L"No target tab";
+        }
+        if (action >= ShortcutAction::FocusLeft && action <= ShortcutAction::FocusRight && enabled &&
+            !workspace_.neighbor((action == ShortcutAction::FocusRight) - (action == ShortcutAction::FocusLeft),
+                                 (action == ShortcutAction::FocusDown) - (action == ShortcutAction::FocusUp))) {
+            enabled = false;
+            hint = L"No adjacent pane";
+        }
+        if (action >= ShortcutAction::ResizeLeft && action <= ShortcutAction::ResizeRight &&
+            workspace_.tabs()[workspace_.active()].maximized) {
+            enabled = false;
+            hint = L"Restore panes first";
+        }
+        if (action == ShortcutAction::Copy && !terminal()->hasSelection()) {
+            enabled = false;
+            hint = L"No selection";
+        }
+        menu.options.push_back({std::move(label), static_cast<WPARAM>(action), enabled, std::move(hint)});
+    }
+    std::stable_partition(menu.options.begin(), menu.options.end(), [](const auto& item) { return item.enabled; });
+}
+
 void Window::openPicker(ShortcutAction mode) {
     if (!focus()) return;
     if (popup_ && popup_->window) popup_->close(false);
@@ -692,63 +764,7 @@ void Window::openPicker(ShortcutAction mode) {
             if (!owner->lifecycle_.retiring()) owner->collectSessions(*menu, owner == this);
         menu->rankSessions();
     } else if (!rename) {
-        auto order = recentCommands_;
-        for (size_t i = 0; !shortcutName(i).empty(); ++i) {
-            const auto action = static_cast<ShortcutAction>(i);
-            if (action != ShortcutAction::Palette && std::find(order.begin(), order.end(), action) == order.end())
-                order.push_back(action);
-        }
-        for (auto action : order) {
-            std::wstring label(shortcutName(static_cast<size_t>(action)));
-            bool upper = true;
-            for (auto& c : label) {
-                if (c == L'-') c = L' ';
-                if (upper) c = static_cast<wchar_t>(towupper(c));
-                upper = c == L' ';
-            }
-            auto hint = actionHint(config_.shortcutStyle, bindings_, action);
-            bool enabled = true;
-            if (action == ShortcutAction::Leader && hint.empty()) {
-                enabled = false;
-                hint = L"Assign a shortcut first";
-            }
-            if ((action >= ShortcutAction::FocusLeft && action <= ShortcutAction::EqualizePanes) ||
-                action == ShortcutAction::PreviousPane || action == ShortcutAction::NextPane) {
-                if (workspace_.tabs()[workspace_.active()].root->terminal) {
-                    enabled = false;
-                    hint = L"Requires a split";
-                }
-            }
-            if (action >= ShortcutAction::Tab1 && action <= ShortcutAction::Tab9 &&
-                static_cast<size_t>(action) - static_cast<size_t>(ShortcutAction::Tab1) >= workspace_.tabs().size()) {
-                enabled = false;
-                hint = L"Tab unavailable";
-            }
-            if ((action == ShortcutAction::MoveTabLeft && !workspace_.active()) ||
-                (action == ShortcutAction::MoveTabRight && workspace_.active() + 1 == workspace_.tabs().size()) ||
-                (action == ShortcutAction::LastTab && workspace_.lastTab() == workspace_.active()) ||
-                ((action == ShortcutAction::PreviousTab || action == ShortcutAction::NextTab) && workspace_.tabs().size() < 2)) {
-                enabled = false;
-                hint = L"No target tab";
-            }
-            if (action >= ShortcutAction::FocusLeft && action <= ShortcutAction::FocusRight && enabled &&
-                !workspace_.neighbor((action == ShortcutAction::FocusRight) - (action == ShortcutAction::FocusLeft),
-                                     (action == ShortcutAction::FocusDown) - (action == ShortcutAction::FocusUp))) {
-                enabled = false;
-                hint = L"No adjacent pane";
-            }
-            if (action >= ShortcutAction::ResizeLeft && action <= ShortcutAction::ResizeRight &&
-                workspace_.tabs()[workspace_.active()].maximized) {
-                enabled = false;
-                hint = L"Restore panes first";
-            }
-            if (action == ShortcutAction::Copy && !terminal()->hasSelection()) {
-                enabled = false;
-                hint = L"No selection";
-            }
-            menu->options.push_back({std::move(label), static_cast<WPARAM>(action), enabled, std::move(hint)});
-        }
-        std::stable_partition(menu->options.begin(), menu->options.end(), [](const auto& item) { return item.enabled; });
+        populateCommands(*menu);
     }
     menu->filterHistory();
     RECT client{};
@@ -1388,6 +1404,8 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
     case WM_DPICHANGED: {
         updateRefreshRate(false);
         dpi_ = HIWORD(wparam);
+        for (const auto& tab : workspace_.tabs())
+            visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setWindowDpi(dpi_); });
         if (tabTip_) SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, scale(420));
         if (searchBar_.input()) searchBar_.setFont(scale(13));
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
@@ -1684,6 +1702,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         ++windows;
         counted_ = true;
         lifecycle_.activate();
+        if (start_ == WindowStart::ReceiveTab) return 0;
         auto launch = std::move(initialLaunch_);
         const auto* profile = launch.resolvedProfile ? &*launch.resolvedProfile : findLaunchProfile(config_, launch.profile);
         auto directory = launch.inheritedDirectory ? std::move(*launch.inheritedDirectory)
@@ -1913,9 +1932,9 @@ void Window::dispatchPendingSessionUpdates() {
     EnumThreadWindows(GetCurrentThreadId(), dispatchPendingSessionUpdates, 0);
 }
 
-HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize) {
-    if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
-    auto state = std::make_unique<Window>(sessions, std::move(options), std::move(config), rememberSize);
+HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize, WindowStart start) {
+    if (start == WindowStart::Launch && !Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
+    auto state = std::make_unique<Window>(sessions, std::move(options), std::move(config), rememberSize, start);
     UINT dpi = GetDpiForSystem();
     int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
     POINT pointer{};
@@ -1946,9 +1965,9 @@ void openWindow(SessionManager& sessions, LaunchOptions options, Config config) 
 #include "window_scenarios.inl"
 #endif
 
-Window::Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize) :
+Window::Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize, WindowStart start) :
     config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
-    rememberSize_(rememberSize && !options.windowGrid), sessions_(sessions) {
+    rememberSize_(rememberSize && !options.windowGrid), start_(start), sessions_(sessions) {
     initialLaunch_ = std::move(options);
 }
 

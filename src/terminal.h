@@ -93,6 +93,8 @@ public:
     auto lastOutputTime() const { return updates_.lastOutputTime(); }
     bool takeInteractiveOutput() { return updates_.takeInteractiveOutput(); }
     void acknowledge() { updates_.acknowledge(); }
+    void rebind(HWND window, UINT dpi) noexcept;
+    void setWindowDpi(UINT dpi) { dpi_ = dpi; }
     bool needsUpdateDispatch() const { return updates_.pending(); }
     static HANDLE updateFallbackEvent() noexcept;
     void resize(uint16_t columns, uint16_t rows, uint32_t width, uint32_t height);
@@ -160,7 +162,7 @@ private:
     bool compressionPending() const override { return core_.compressionScheduled(); }
     void compress() override;
     void notify() noexcept override;
-    UINT windowDpi() const override { return GetDpiForWindow(window_); }
+    UINT windowDpi() const override { return dpi_; }
     void replyGraphics(std::string_view bytes) override { send(bytes, InputPriority::Reply); }
     std::wstring linkAtLocked(int column, int row, LinkRange* range = nullptr);
     using InputPriority = InputQueue::Priority;
@@ -185,7 +187,9 @@ private:
     bool resizeGrid(Size size) override;
     void wakeScrollbackCompressionLocked();
 
+    std::mutex targetMutex_;
     HWND window_;
+    std::atomic<UINT> dpi_;
     UINT_PTR id_;
     void applyTerminalColors(const TerminalPalette& colors, bool initial = false) noexcept;
     SessionConfig config_;

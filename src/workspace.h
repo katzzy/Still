@@ -88,6 +88,7 @@ public:
         tabs_[active_].invalidateLabel();
     }
     void moveTab(size_t from, size_t to);
+    bool transferActiveTo(Workspace& destination);
     std::unique_ptr<Pane> removeTab(size_t index);
     void split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked);
     std::unique_ptr<Pane> removeFocusedPane();

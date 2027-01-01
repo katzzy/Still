@@ -165,6 +165,99 @@ void Window::closeTab(size_t index) {
     else redraw();
 }
 
+Window* Window::nextDestination() {
+    for (auto* candidate : WindowManager::snapshot()) {
+        if (candidate != this && &candidate->sessions_ == &sessions_ && candidate->lifecycle_.active() &&
+            candidate->graphicsReady_ && candidate->files_.idle() &&
+            IsWindowEnabled(candidate->window_) && IsWindowVisible(candidate->window_)) return candidate;
+    }
+    return nullptr;
+}
+
+bool Window::transferTab(Window& destination) {
+    if (&destination == this || &sessions_ != &destination.sessions_ || !lifecycle_.active() ||
+        !destination.lifecycle_.active() || !destination.graphicsReady_ || !focus() ||
+        !files_.idle() || !destination.files_.idle()) return false;
+    const auto sourceId = id();
+    const auto targetId = destination.id();
+    const auto tabId = workspace_.tabs()[workspace_.active()].id;
+    bool loading = false;
+    visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
+        loading |= pane.terminal->snapshotLoading() || pane.terminal->encodingSnapshot();
+    });
+    if (loading) return false;
+    finishOutputFrame();
+    beginSessionSwitch();
+    if (!WindowManager::resolve(sourceId) || !WindowManager::resolve(targetId)) {
+        if (auto* source = WindowManager::resolve(sourceId); source && source->lifecycle_.active())
+            source->finishSessionSwitch();
+        return false;
+    }
+    destination.finishOutputFrame();
+    destination.beginSessionSwitch();
+    if (!WindowManager::resolve(sourceId) || !WindowManager::resolve(targetId) ||
+        !lifecycle_.active() || !destination.lifecycle_.active() || !focus() ||
+        !files_.idle() || !destination.files_.idle() ||
+        workspace_.tabs()[workspace_.active()].id != tabId ||
+        !workspace_.transferActiveTo(destination.workspace_)) {
+        if (auto* source = WindowManager::resolve(sourceId); source && source->lifecycle_.active())
+            source->finishSessionSwitch();
+        if (auto* target = WindowManager::resolve(targetId); target && target->lifecycle_.active())
+            target->finishSessionSwitch();
+        return false;
+    }
+    auto& moved = destination.workspace_.tabs().back();
+    visitLeaves(*moved.root, [&](Pane& pane) {
+        pane.grid = {};
+        pane.needsSnapshot = true;
+        pane.snapshotHover.reset();
+        pane.terminal->rebind(destination.window_, destination.dpi_);
+    });
+    // The binding is committed. A presentation failure must not discard the new window.
+    try {
+        destination.layout();
+        if (WindowManager::resolve(targetId)) destination.finishSessionSwitch();
+    } catch (...) {
+        diagnoseException(DiagnosticOperation::WindowMessage);
+        if (WindowManager::resolve(targetId)) SetTimer(targetId.handle, StartupTimer, 100, nullptr);
+    }
+    if (!WindowManager::resolve(sourceId)) return true;
+    if (workspace_.tabs().empty()) closeWindowSessions();
+    else {
+        layout();
+        finishSessionSwitch();
+    }
+    return true;
+}
+
+void Window::moveTabToWindow(bool create) {
+    const auto sender = id();
+    auto* target = create ? WindowManager::lookup(createWindow(sessions_, {}, config_, true, WindowStart::ReceiveTab))
+                          : nextDestination();
+    if (!target) {
+        MessageBeep(MB_ICONWARNING);
+        return;
+    }
+    const auto targetId = target->id();
+    try {
+        if (!WindowManager::resolve(sender) || !transferTab(*target)) {
+            if (create && WindowManager::resolve(targetId)) DestroyWindow(targetId.handle);
+            MessageBeep(MB_ICONWARNING);
+            return;
+        }
+    } catch (...) {
+        if (create && WindowManager::resolve(targetId)) {
+            if (target->workspace_.tabs().empty()) DestroyWindow(targetId.handle);
+            else ShowWindow(targetId.handle, SW_SHOW);
+        }
+        throw;
+    }
+    if (WindowManager::resolve(targetId)) {
+        ShowWindow(targetId.handle, IsIconic(targetId.handle) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(targetId.handle);
+    }
+}
+
 void Window::split(bool stacked) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
     auto* leaf = focus();

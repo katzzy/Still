@@ -49,8 +49,20 @@ HANDLE Terminal::updateFallbackEvent() noexcept {
     return event.get();
 }
 
+void Terminal::rebind(HWND window, UINT dpi) noexcept {
+    {
+        std::lock_guard lock(targetMutex_);
+        window_ = window;
+        dpi_ = dpi;
+        // A queued notification may still be addressed to the previous HWND.
+        updates_.acknowledge();
+    }
+    notify();
+}
+
 void Terminal::notify() noexcept {
     if (!updates_.begin()) return;
+    std::lock_guard lock(targetMutex_);
 #ifdef STILL_WINDOW_TESTS
     if (runtime_.finished() && failFinalNotification_) {
         SetLastError(ERROR_NOT_ENOUGH_QUOTA);

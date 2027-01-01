@@ -305,6 +305,8 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 | `tab-1` … `tab-9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
 | `last-tab` | Alt+Q | Ctrl+Shift+Q | — |
 | `move-tab-left` / `move-tab-right` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
+| Move the active tab and its splits to a new window (`move-tab-new-window`) | — | — | — |
+| Move to another visible window in the same Still process (`move-tab-next-window`) | — | — | — |
 | `focus-left` / `focus-down` / `focus-up` / `focus-right` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
 | `resize-left` / `resize-down` / `resize-up` / `resize-right` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
 | `maximize-pane` | Alt+Enter | Ctrl+Shift+Enter | — |
