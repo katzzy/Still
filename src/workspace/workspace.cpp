@@ -71,7 +71,7 @@ Pane* Workspace::neighbor(int dx, int dy) const {
     return best;
 }
 
-void Workspace::resizeDivider(bool stacked, int delta) {
+Pane* Workspace::divider(bool stacked) const {
     Pane* divider = nullptr;
     auto find = [&](auto&& self, Pane& pane) -> bool {
         if (pane.terminal) return &pane == focus();
@@ -80,6 +80,11 @@ void Workspace::resizeDivider(bool stacked, int delta) {
         return true;
     };
     find(find, *visibleRoot());
+    return divider;
+}
+
+void Workspace::resizeDivider(bool stacked, int delta) {
+    auto* divider = this->divider(stacked);
     if (!divider) return;
     const auto& area = divider->area;
     const auto extent = stacked ? area.bottom - area.top : area.right - area.left;

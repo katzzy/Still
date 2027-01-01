@@ -222,7 +222,7 @@ function(add_still_window target)
   add_still_variant(${target} render src/render/graphics.cpp src/render/text_atlas.cpp)
   add_still_variant(${target} ui
     src/ui/accessibility.cpp src/ui/accessibility_text.cpp src/window.cpp src/ui/window_layout.cpp
-    src/ui/window_geometry.cpp src/ui/window_input.cpp src/ui/window_sessions.cpp src/ui/window_view.cpp src/ui/window_dialogs.cpp
+    src/ui/window_commands.cpp src/ui/window_geometry.cpp src/ui/window_input.cpp src/ui/window_sessions.cpp src/ui/window_view.cpp src/ui/window_dialogs.cpp
     src/ui/window_chrome.cpp src/ui/window_edit.cpp src/ui/window_files.cpp src/ui/window_search.cpp
     src/ui/window_config.cpp src/ui/window_settings.cpp src/ui/window_image_viewer.cpp
     src/ui/window_benchmark.cpp)

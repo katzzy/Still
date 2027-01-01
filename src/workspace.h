@@ -80,6 +80,7 @@ public:
     Pane* visibleRoot() const { return tabs_[active_].visibleRoot(); }
     size_t lastTab() const;
     Pane* neighbor(int dx, int dy) const;
+    Pane* divider(bool stacked) const;
     void resizeDivider(bool stacked, int delta);
     void equalize();
     void maximize();

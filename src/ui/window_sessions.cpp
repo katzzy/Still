@@ -174,18 +174,23 @@ Window* Window::nextDestination() {
     return nullptr;
 }
 
-bool Window::transferTab(Window& destination) {
-    if (&destination == this || &sessions_ != &destination.sessions_ || !lifecycle_.active() ||
-        !destination.lifecycle_.active() || !destination.graphicsReady_ || !focus() ||
-        !files_.idle() || !destination.files_.idle()) return false;
-    const auto sourceId = id();
-    const auto targetId = destination.id();
-    const auto tabId = workspace_.tabs()[workspace_.active()].id;
+bool Window::canMoveTab() {
+    if (!lifecycle_.active() || !focus() || !files_.idle()) return false;
     bool loading = false;
     visitLeaves(*workspace_.tabs()[workspace_.active()].root, [&](Pane& pane) {
         loading |= pane.terminal->snapshotLoading() || pane.terminal->encodingSnapshot();
     });
-    if (loading) return false;
+    return !loading;
+}
+
+bool Window::transferTab(Window& destination) {
+    if (&destination == this || &sessions_ != &destination.sessions_ || !canMoveTab() ||
+        !destination.lifecycle_.active() || !destination.graphicsReady_ ||
+        !destination.files_.idle()) return false;
+    const auto sourceId = id();
+    const auto targetId = destination.id();
+    const auto tabId = workspace_.tabs()[workspace_.active()].id;
+    const auto session = terminal()->id();
     finishOutputFrame();
     beginSessionSwitch();
     if (!WindowManager::resolve(sourceId) || !WindowManager::resolve(targetId)) {
@@ -196,8 +201,8 @@ bool Window::transferTab(Window& destination) {
     destination.finishOutputFrame();
     destination.beginSessionSwitch();
     if (!WindowManager::resolve(sourceId) || !WindowManager::resolve(targetId) ||
-        !lifecycle_.active() || !destination.lifecycle_.active() || !focus() ||
-        !files_.idle() || !destination.files_.idle() ||
+        !canMoveTab() || terminal()->id() != session || !destination.lifecycle_.active() ||
+        !destination.files_.idle() ||
         workspace_.tabs()[workspace_.active()].id != tabId ||
         !workspace_.transferActiveTo(destination.workspace_)) {
         if (auto* source = WindowManager::resolve(sourceId); source && source->lifecycle_.active())
@@ -230,17 +235,20 @@ bool Window::transferTab(Window& destination) {
     return true;
 }
 
-void Window::moveTabToWindow(bool create) {
+void Window::moveTabToWindow(WindowId destination) {
+    const bool create = !destination.handle;
+    const auto session = terminal()->id();
     const auto sender = id();
     auto* target = create ? WindowManager::lookup(createWindow(sessions_, {}, config_, true, WindowStart::ReceiveTab))
-                          : nextDestination();
+                          : WindowManager::resolve(destination);
     if (!target) {
         MessageBeep(MB_ICONWARNING);
         return;
     }
     const auto targetId = target->id();
     try {
-        if (!WindowManager::resolve(sender) || !transferTab(*target)) {
+        if (!WindowManager::resolve(sender) || !terminal() || terminal()->id() != session ||
+            !transferTab(*target)) {
             if (create && WindowManager::resolve(targetId)) DestroyWindow(targetId.handle);
             MessageBeep(MB_ICONWARNING);
             return;
@@ -258,11 +266,16 @@ void Window::moveTabToWindow(bool create) {
     }
 }
 
+bool Window::canSplit(bool stacked) {
+    auto* leaf = focus();
+    return leaf && leaf->area.right - leaf->area.left >= scale(stacked ? 110 : 210) &&
+           leaf->area.bottom - leaf->area.top >= scale(stacked ? 140 : 65);
+}
+
 void Window::split(bool stacked) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return; }
+    if (!canSplit(stacked)) return;
     auto* leaf = focus();
-    if (!leaf || leaf->area.right - leaf->area.left < scale(stacked ? 110 : 210) ||
-        leaf->area.bottom - leaf->area.top < scale(stacked ? 140 : 65)) return;
     auto& current = *leaf->terminal;
     auto second = pane(current.inheritedDirectory(current.profile() != nullptr),
                        current.shell(), current.profile());

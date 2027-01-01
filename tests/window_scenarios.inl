@@ -1400,6 +1400,11 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         };
         effectiveSettings &= captureSettings(L"bindings.bmp");
         const auto filter = GetDlgItem(dialog, 124);
+        SetWindowTextW(filter, L"settings.open");
+        if (SendMessageW(actions, LB_GETCOUNT, 0, 0) != 1) {
+            std::fputs("Shortcut search must match a hierarchical command ID.\n", stderr);
+            effectiveSettings = false;
+        }
         SetWindowTextW(filter, L"Open Settings");
         if (!filter || SendMessageW(actions, LB_GETCOUNT, 0, 0) != 1) {
             std::fputs("Filtering shortcuts should select the matching command.\n", stderr);
@@ -1734,7 +1739,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(WindowManager::resolve(peerId) == &peer &&
                          !WindowManager::resolve({peerWindow, peerId.generation + 1}),
                          "Window lookup rejects another generation of the same handle")) return false;
-            SendMessageW(peerWindow, ShellChosen, 0, configGeneration - 1);
+            peer.popup_ = std::make_unique<PopupMenu>(96, config, ShellChosen);
+            peer.prepareMenu(*peer.popup_);
+            peer.popup_->append(L"Launch", 0);
+            --peer.popup_->generation;
+            SendMessageW(peerWindow, ShellChosen, 0, peer.popup_->ticket);
             if (!require(peer.workspace_.tabs().size() == tabs,
                          "A shell selection queued before configuration reload must not launch a tab")) return false;
             settingsStage("Close the peer and dispatch late timer and paint messages");
@@ -1779,6 +1788,77 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                    require(testInlineCompositing(hwnd, window.graphics_, 0x000000, 0xffff00),
                            "Inline images preserve their pixels and split boundaries with high-contrast colors");
         }
+        const auto testCommandRouting = [&] {
+            using Action = ShortcutAction;
+            const auto sender = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
+            auto* source = WindowManager::lookup(sender);
+            if (!source) return false;
+            const auto original = source->id();
+            const auto picker = [&] {
+                auto menu = std::make_unique<PopupMenu>(96, config, PickerChosen, static_cast<LPARAM>(Action::Palette));
+                source->prepareMenu(*menu);
+                source->populateCommands(*menu);
+                menu->filterHistory();
+                source->popup_ = std::move(menu);
+                return source->popup_->ticket;
+            };
+            const auto choose = [&](LPARAM ticket, Action action) {
+                SendMessageW(sender, PickerChosen, static_cast<WPARAM>(action), ticket);
+            };
+            const auto stale = picker();
+            const auto current = picker();
+            choose(stale, Action::SplitRight);
+            if (!source->popup_ || source->popup_->ticket != current || source->execute(Action::MaximizePane))
+                return false;
+            auto& menu = *source->popup_;
+            for (const auto& item : menu.options) {
+                const auto action = static_cast<Action>(item.command);
+                const auto state = source->commandState(action, {});
+                if (state.enabled() != item.enabled || state.checked != item.checked ||
+                    (!item.enabled && (item.shortcut.empty() || item.shortcut != state.reason))) return false;
+            }
+            menu.query = L"pane.splitRight";
+            menu.filterHistory();
+            if (menu.items.size() != 2 || menu.items[1].label != L"Split Right") return false;
+            choose(current, Action::SplitRight);
+            if (source->recentCommands_ != std::vector{Action::SplitRight}) return false;
+            const auto otherPane = source->workspace_.visibleRoot()->first.get();
+            if (!otherPane) return false;
+            const auto beforeFocus = picker();
+            source->focusPane(otherPane);
+            choose(beforeFocus, Action::MaximizePane);
+            if (source->workspace_.tabs()[0].maximized || !source->execute(Action::MaximizePane) ||
+                !source->commandState(Action::MaximizePane, {}).checked || source->execute(Action::ResizeRight))
+                return false;
+            source->leaderKey('Z', 0);
+            if (source->workspace_.tabs()[0].maximized) return false;
+            const auto receiver = createWindow(sessionManager, {}, config, false, WindowStart::ReceiveTab);
+            if (!receiver) return false;
+            ShowWindow(receiver, SW_SHOWNOACTIVATE);
+            const auto pending = picker();
+            if (source->popup_->destination.handle != receiver) return false;
+            DestroyWindow(receiver);
+            const bool visible = IsWindowVisible(hwnd) != FALSE;
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            choose(pending, Action::MoveTabNextWindow);
+            if (WindowManager::resolve(original) != source || source->recentCommands_.size() != 1) return false;
+            auto* session = source->terminal();
+            source->bindings_.push_back({Action::MoveTabNewWindow, VK_F11});
+            if (!source->pretranslate(MSG{sender, WM_KEYDOWN, VK_F11, 1}) || WindowManager::resolve(original))
+                return false;
+            Window* moved = nullptr;
+            for (auto* candidate : WindowManager::snapshot())
+                if (candidate->terminal() == session) moved = candidate;
+            if (!moved || moved->nextDestination() != &window) return false;
+            const auto second = moved->id();
+            if (!moved->execute(Action::MoveTabNextWindow) || WindowManager::resolve(second) ||
+                window.terminal() != session) return false;
+            window.closeTab(window.workspace_.active());
+            if (!visible) ShowWindow(hwnd, SW_HIDE);
+            return true;
+        };
+        if (!require(testCommandRouting(), "Commands must validate popup, pane and receiver identity across both moves"))
+            return false;
         const auto testTabTransfer = [&] {
             const auto source = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
             const auto target = createWindow(sessionManager, {}, config, false, WindowStart::ReceiveTab);
@@ -1957,12 +2037,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(testShellMenuAppearance(hwnd), "Shell menu paints themed rows and exposes the default item label"))
             return false;
         if (const auto path = environment(L"STILL_TEST_PALETTE_SCREENSHOT"); !path.empty()) {
-            for (bool contrast : {false, true}) {
+            const auto capturePalette = [&](bool contrast, bool tabs) {
                 PopupMenu picker(window.dpi_, ChromePalette(window.config_, contrast), PickerChosen,
                                  static_cast<LPARAM>(ShortcutAction::Palette));
                 picker.history = true;
                 picker.prompt = L"Command palette   ›   ";
-                picker.query = L"move tab";
+                picker.query = tabs ? L"tab.select" : L"move tab";
                 window.populateCommands(picker);
                 picker.filterHistory();
                 if (!require(picker.create(hwnd, {40, 40}, L"Command palette"), "Create the filtered command palette"))
@@ -1971,8 +2051,16 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 SendMessageW(picker.list, LB_SETCURSEL, picker.firstEnabled(), 0);
                 RedrawWindow(picker.window, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
                 auto screenshot = std::filesystem::path(path);
+                if (tabs) {
+                    if (picker.items.size() != 10 || !picker.items[1].checked || picker.items[2].enabled) return false;
+                    screenshot.replace_filename(L"tabs.bmp");
+                }
                 if (contrast) screenshot.replace_filename(screenshot.stem().wstring() + L"-high-contrast.bmp");
-                if (!require(captureDialog(picker.window, screenshot), "Capture the filtered move tab commands")) return false;
+                return captureDialog(picker.window, screenshot);
+            };
+            for (bool contrast : {false, true}) {
+                if (!require(capturePalette(contrast, false) && capturePalette(contrast, true),
+                             "Capture move, checked and unavailable tab commands")) return false;
             }
         }
         {
@@ -2507,7 +2595,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      shortcutFor(still::builtinKeymap(L"mac"), 'F', shortcut) == ShortcutAction::Search,
                      "Mac-style commands leave Ctrl chords available to Bash")) return false;
         for (const auto& entry : commandRegistry) {
-            if (!require(findCommand(entry.id) == &entry && findLegacyCommand(entry.legacyId) == &entry &&
+            if (!require(findCommand(entry.id) == &entry &&
+                         (entry.context == CommandContext::Menu || findLegacyCommand(entry.legacyId) == &entry) &&
                          !findCommand(entry.legacyId) && !entry.label.empty() && !entry.category().empty() &&
                          entry.id.contains(L'.') && &commandDefinition(entry.action) == &entry,
                          "Command IDs and legacy mappings must be unique and round-trip")) return false;
@@ -2835,7 +2924,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.shortcut('1', shortcut) && window.terminal()->id() == original &&
                      window.shortcut('Q', shortcut) && window.terminal()->id() == second,
                      "Number keys select tabs and last-tab returns to the previous session")) return false;
+        if (!require(!window.execute(ShortcutAction::Leader), "Unbound Leader must be unavailable")) return false;
+        window.bindings_.push_back({ShortcutAction::Leader, VK_F12});
         window.execute(ShortcutAction::Leader);
+        window.bindings_.pop_back();
         if (!require(window.leader_, "Leader starts a timed chord")) return false;
         SendMessageW(hwnd, WM_TIMER, LeaderTimer, 0);
         if (!require(!window.leader_, "Leader timeout restores normal keyboard routing")) return false;
@@ -3251,7 +3343,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(context->list, LB_SETCURSEL, 1, 0);
         SendMessageW(context->list, WM_KEYDOWN, VK_RETURN, 0);
         if (!require(context->window, "Activating the disabled Copy entry leaves the context menu open")) return false;
-        const auto clear = std::ranges::find(context->items, static_cast<WPARAM>(TerminalMenuAction::ClearScreen),
+        const auto clear = std::ranges::find(context->items, static_cast<WPARAM>(ShortcutAction::ClearScreen),
                                              &PopupMenu::Item::command);
         if (!require(clear != context->items.end(), "The menu contains Clear Screen")) return false;
         SendMessageW(context->list, LB_SETCURSEL, clear - context->items.begin(), 0);
@@ -3259,8 +3351,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         MSG menuChoice{};
         if (!require(!context->window && GetFocus() == hwnd &&
                      PeekMessageW(&menuChoice, hwnd, TerminalMenuChosen, TerminalMenuChosen, PM_REMOVE) &&
-                     menuChoice.wParam == static_cast<WPARAM>(TerminalMenuAction::ClearScreen) &&
-                     static_cast<UINT_PTR>(menuChoice.lParam) == window.terminal()->id(),
+                     menuChoice.wParam == static_cast<WPARAM>(ShortcutAction::ClearScreen) &&
+                     menuChoice.lParam == context->ticket && context->session == window.terminal()->id(),
                      "Selecting a menu action restores terminal focus and targets the session that opened it")) return false;
         window.toggleSearch(true);
         RECT edit{};

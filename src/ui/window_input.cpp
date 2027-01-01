@@ -293,22 +293,23 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     }
     cancelDrag();
     input_.hoverAt(point);
-    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.plus, point)) { newTab(); return; }
-    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.shellMenu, point)) { openShellMenu(); return; }
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.plus, point)) { execute(ShortcutAction::NewTab); return; }
+    if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.shellMenu, point)) { execute(ShortcutAction::ShellMenu); return; }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.previous, point)) {
-        if (workspace_.active() > 0) selectTab(workspace_.active() - 1);
+        if (workspace_.active() > 0) execute(ShortcutAction::PreviousTab);
         return;
     }
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.next, point)) {
-        if (workspace_.active() + 1 < workspace_.tabs().size()) selectTab(workspace_.active() + 1);
+        if (workspace_.active() + 1 < workspace_.tabs().size()) execute(ShortcutAction::NextTab);
         return;
     }
     for (size_t i = 0; i < chrome_.tabs.size(); ++i) {
         if (!PtInRect(&chrome_.tabs[i].hit, point)) continue;
         if ((button == GHOSTTY_MOUSE_BUTTON_LEFT && PtInRect(&chrome_.tabs[i].close, point)) ||
-            button == GHOSTTY_MOUSE_BUTTON_MIDDLE) closeTab(i);
+            button == GHOSTTY_MOUSE_BUTTON_MIDDLE) execute(ShortcutAction::CloseTab, {.index = i});
         else if (button == GHOSTTY_MOUSE_BUTTON_LEFT && workspace_.tabs().size() > 1) {
-            selectTab(i);
+            const auto sender = id();
+            if (!execute(ShortcutAction::SelectTab, {.index = i}) || !WindowManager::resolve(sender)) return;
             input_.beginTabDrag(workspace_.active(), point);
             SetCapture(window_);
         }
@@ -778,13 +779,13 @@ void Window::headerKey(WPARAM key, GhosttyMods mods) {
         headerFocus_ = static_cast<HeaderFocus>(next + 1);
     } else if (key == VK_RETURN || key == VK_SPACE || key == VK_DOWN) {
         const auto item = std::exchange(headerFocus_, HeaderFocus::None);
-        if (item == HeaderFocus::Profiles || key == VK_DOWN) openShellMenu();
-        else if (item == HeaderFocus::NewTab) newTab();
+        if (item == HeaderFocus::Profiles || key == VK_DOWN) execute(ShortcutAction::ShellMenu);
+        else if (item == HeaderFocus::NewTab) execute(ShortcutAction::NewTab);
     } else if (headerFocus_ == HeaderFocus::Tabs) {
         if (key == VK_LEFT || key == VK_RIGHT)
             execute(key == VK_LEFT ? ShortcutAction::PreviousTab : ShortcutAction::NextTab);
-        if (key == VK_HOME) selectTab(0);
-        if (key == VK_END) selectTab(workspace_.tabs().size() - 1);
+        if (key == VK_HOME) execute(ShortcutAction::Tab1);
+        if (key == VK_END) execute(ShortcutAction::SelectTab, {.index = workspace_.tabs().size() - 1});
     }
     redraw();
 }
@@ -905,174 +906,6 @@ void Window::copyKey(WPARAM key, GhosttyMods mods) {
     else redrawPane(*focus());
 }
 
-bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
-    const auto action = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
-    if (!action) return false;
-    if (repeat && !commandDefinition(*action).repeatable) return true;
-    return execute(*action, source);
-}
-
-bool Window::execute(ShortcutAction command, HWND source) {
-    switch (command) {
-    case ShortcutAction::FocusNext:
-    case ShortcutAction::FocusPrevious:
-        cycleFocus(command == ShortcutAction::FocusPrevious);
-        break;
-    case ShortcutAction::ContextMenu: openTerminalMenu({-1, -1}); break;
-    case ShortcutAction::Leader:
-        if (!copying_) {
-            SetFocus(window_);
-            leader_ = SetTimer(window_, LeaderTimer, 2500, nullptr) != 0;
-            redraw();
-        }
-        break;
-    case ShortcutAction::Hints:
-        if (terminal()) {
-            cancelDrag();
-            releaseKeys();
-            SetFocus(window_);
-            hints_ = terminal()->visibleHints();
-            if (hints_.empty()) MessageBeep(MB_ICONINFORMATION);
-            redraw();
-        }
-        break;
-    case ShortcutAction::CopyMode:
-        if (terminal()) {
-            cancelDrag();
-            releaseKeys();
-            SetFocus(window_);
-            const auto& cursor = terminal()->publishedFrame().cursor;
-            copyCell_ = cursor.viewport_has_value ? POINT{cursor.viewport_x, cursor.viewport_y} : POINT{};
-            copying_ = true;
-            redraw();
-        }
-        break;
-    case ShortcutAction::Palette:
-    case ShortcutAction::Sessions:
-    case ShortcutAction::RenameTab:
-        openPicker(command);
-        break;
-    case ShortcutAction::NewTab: newTab(); break;
-    case ShortcutAction::ShellMenu: openShellMenu(); break;
-    case ShortcutAction::NewWindow:
-        openWindow(sessions_, {.inheritedDirectory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory{}}, config_);
-        break;
-    case ShortcutAction::Close: closePane(); break;
-    case ShortcutAction::SplitRight: split(false); break;
-    case ShortcutAction::SplitDown: split(true); break;
-    case ShortcutAction::Search: toggleSearch(true); break;
-    case ShortcutAction::OpenConfig: openConfig(); break;
-    case ShortcutAction::CopyLastCommand:
-    case ShortcutAction::CopyLastOutput:
-    case ShortcutAction::SelectLastOutput:
-        if (terminal() && terminal()->lastOutput(command == ShortcutAction::SelectLastOutput)) {
-            if (command == ShortcutAction::CopyLastOutput) copy(true);
-            else if (command == ShortcutAction::SelectLastOutput) redrawPane(*focus());
-            else if (auto text = terminal()->commandInput(); !text.empty()) writeClipboard(window_, text);
-        } else MessageBeep(MB_ICONINFORMATION);
-        break;
-    case ShortcutAction::CopyDiagnostics: {
-        const auto report = diagnosticSummary();
-        if (!writeClipboard(window_, report))
-            showNotice(window_, L"Still Terminal diagnostics", report.c_str());
-        break;
-    }
-    case ShortcutAction::Copy:
-        if (source && source == searchBar_.input()) SendMessageW(source, WM_COPY, 0, 0);
-        else copy();
-        break;
-    case ShortcutAction::Paste:
-        if (source && source == searchBar_.input()) SendMessageW(source, WM_PASTE, 0, 0);
-        else paste();
-        break;
-    case ShortcutAction::PreviousTab:
-    case ShortcutAction::NextTab:
-        if (!workspace_.tabs().empty()) {
-            const auto step = command == ShortcutAction::PreviousTab ? workspace_.tabs().size() - 1 : 1;
-            selectTab((workspace_.active() + step) % workspace_.tabs().size());
-        }
-        break;
-    case ShortcutAction::Tab1:
-    case ShortcutAction::Tab2:
-    case ShortcutAction::Tab3:
-    case ShortcutAction::Tab4:
-    case ShortcutAction::Tab5:
-    case ShortcutAction::Tab6:
-    case ShortcutAction::Tab7:
-    case ShortcutAction::Tab8:
-    case ShortcutAction::Tab9:
-        selectTab(commandDefinition(command).tabNumber - 1);
-        break;
-    case ShortcutAction::LastTab:
-        if (focus()) selectTab(workspace_.lastTab());
-        break;
-    case ShortcutAction::MoveTabLeft:
-    case ShortcutAction::MoveTabRight:
-        cancelDrag();
-        workspace_.moveTab(workspace_.active(), workspace_.active() + (command == ShortcutAction::MoveTabLeft ? -1 : 1));
-        layout();
-        redraw();
-        break;
-    case ShortcutAction::MoveTabNewWindow:
-    case ShortcutAction::MoveTabNextWindow:
-        moveTabToWindow(command == ShortcutAction::MoveTabNewWindow);
-        return true;
-    case ShortcutAction::FocusLeft:
-    case ShortcutAction::FocusDown:
-    case ShortcutAction::FocusUp:
-    case ShortcutAction::FocusRight:
-        focusPane(workspace_.neighbor((command == ShortcutAction::FocusRight) - (command == ShortcutAction::FocusLeft),
-                                      (command == ShortcutAction::FocusDown) - (command == ShortcutAction::FocusUp)));
-        break;
-    case ShortcutAction::ResizeLeft:
-    case ShortcutAction::ResizeDown:
-    case ShortcutAction::ResizeUp:
-    case ShortcutAction::ResizeRight:
-    case ShortcutAction::MaximizePane:
-    case ShortcutAction::EqualizePanes:
-        if (focus()) {
-            cancelDrag();
-            if (command == ShortcutAction::MaximizePane) workspace_.maximize();
-            else if (command == ShortcutAction::EqualizePanes) workspace_.equalize();
-            else {
-                const bool vertical = command == ShortcutAction::ResizeUp || command == ShortcutAction::ResizeDown;
-                const int sign = command == ShortcutAction::ResizeLeft || command == ShortcutAction::ResizeUp ? -1 : 1;
-                workspace_.resizeDivider(vertical, sign * (vertical ? graphics_.cellHeight() : 2 * graphics_.cellWidth()));
-            }
-            layout();
-            redraw();
-        }
-        break;
-    case ShortcutAction::PreviousPane: cyclePane(-1); break;
-    case ShortcutAction::NextPane: cyclePane(1); break;
-    case ShortcutAction::ZoomIn: zoomFont(1); break;
-    case ShortcutAction::ZoomOut: zoomFont(-1); break;
-    case ShortcutAction::ResetZoom: zoomFont(0); break;
-    case ShortcutAction::ScrollUp:
-    case ShortcutAction::ScrollDown:
-        if (auto* pane = focus()) {
-            pane->terminal->scrollPage(command == ShortcutAction::ScrollUp ? -1 : 1);
-            redrawPane(*pane);
-        }
-        break;
-    case ShortcutAction::ScrollTop:
-    case ShortcutAction::ScrollBottom:
-        if (auto* pane = focus()) {
-            pane->terminal->scrollTo(command == ShortcutAction::ScrollBottom ? 1. : 0.);
-            redrawPane(*pane);
-        }
-        break;
-    case ShortcutAction::PreviousPrompt:
-    case ShortcutAction::NextPrompt:
-        if (auto* pane = focus()) {
-            pane->terminal->scroll(command == ShortcutAction::PreviousPrompt ? -1 : 1, true);
-            redrawPane(*pane);
-        }
-        break;
-    }
-    return true;
-}
-
 bool Window::pretranslate(const MSG& message) try {
     if (lifecycle_.retiring()) return false;
     auto key = message.wParam;
@@ -1143,7 +976,7 @@ bool Window::pretranslate(const MSG& message) try {
         return true;
     }
     if (message.hwnd == window_ && key == VK_APPS) {
-        if (!repeat) openTerminalMenu({-1, -1});
+        if (!repeat) execute(ShortcutAction::ContextMenu);
         input_.trackShortcut(key, true);
         return true;
     }
@@ -1263,7 +1096,7 @@ std::optional<LRESULT> Window::inputMessage(UINT message, WPARAM wparam, LPARAM&
     }
     case WM_CONTEXTMENU:
         if (reinterpret_cast<HWND>(wparam) == window_)
-            openTerminalMenu({GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)});
+            execute(ShortcutAction::ContextMenu, {.point = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)}});
         return 0;
     case WM_CAPTURECHANGED:
         cancelDrag();

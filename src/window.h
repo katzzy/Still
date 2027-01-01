@@ -153,13 +153,33 @@ private:
     void closeTab(size_t index);
     Window* nextDestination();
     bool transferTab(Window& destination);
-    void moveTabToWindow(bool create);
+    bool canMoveTab();
+    void moveTabToWindow(WindowId destination);
     bool needsCloseConfirmation(Pane& root);
     bool reviewClose(const wchar_t* heading);
+    bool canSplit(bool stacked);
     void split(bool stacked);
     void closePane();
     void retire(std::unique_ptr<Pane> pane);
-    bool execute(ShortcutAction command, HWND source = nullptr);
+    struct CommandArgs {
+        HWND source = nullptr;
+        POINT point{-1, -1};
+        WindowId destination{};
+        size_t index = SIZE_MAX;
+        bool output = false;
+        bool palette = false;
+    };
+    struct CommandState {
+        std::wstring_view reason{};
+        bool checked = false;
+        WindowId destination{};
+        bool enabled() const { return reason.empty(); }
+    };
+    CommandState commandState(ShortcutAction action, const CommandArgs& args);
+    bool execute(ShortcutAction action, CommandArgs args);
+    bool execute(ShortcutAction action) { return execute(action, {}); }
+    bool executeMenu(ShortcutAction action, const CommandArgs& args);
+    void prepareMenu(PopupMenu& menu);
     void populateCommands(PopupMenu& menu);
     void openPicker(ShortcutAction mode);
     void collectSessions(PopupMenu& menu, bool local);

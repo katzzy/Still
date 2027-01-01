@@ -8,7 +8,7 @@ namespace still {
 static const CommandDefinition* lookupCommand(std::wstring_view id, bool legacy) {
     for (const auto& command : commandRegistry) {
         const auto key = legacy ? command.legacyId : command.id;
-        if (key.size() == id.size() && !_wcsnicmp(key.data(), id.data(), key.size())) return &command;
+        if (!key.empty() && key.size() == id.size() && !_wcsnicmp(key.data(), id.data(), key.size())) return &command;
     }
     return nullptr;
 }
@@ -35,7 +35,8 @@ constexpr std::pair<const wchar_t*, WPARAM> namedShortcutKeys[] = {
 };
 
 std::wstring_view shortcutName(size_t index) {
-    return index < std::size(commandRegistry) ? commandRegistry[index].id : L"";
+    return index < std::size(commandRegistry) && commandRegistry[index].context != CommandContext::Menu
+        ? commandRegistry[index].id : L"";
 }
 
 std::wstring actionHint(const Keymap& style, const std::vector<ShortcutBinding>& bindings, ShortcutAction action) {
@@ -67,7 +68,7 @@ bool linkModifiers(const Keymap& style, GhosttyMods mods) {
 
 std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured) {
     const auto* command = findCommand(name);
-    if (!command) return std::nullopt;
+    if (!command || command->context == CommandContext::Menu) return std::nullopt;
     ShortcutBinding binding{command->action};
     if (_wcsicmp(configured.c_str(), L"none") == 0) return binding;
     auto uppercase = configured;

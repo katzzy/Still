@@ -12,7 +12,7 @@ enum class ShortcutAction {
 #undef COMMAND
 };
 
-enum class CommandContext { Window, Tab, Split, Terminal };
+enum class CommandContext { Window, Tab, Split, Terminal, Menu };
 
 struct CommandDefinition {
     ShortcutAction action;

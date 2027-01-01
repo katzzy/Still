@@ -796,8 +796,9 @@ private:
         const auto top = SendMessageW(list, LB_GETTOPINDEX, 0, 0);
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
         int selected = -1;
-        for (size_t i = 0; !shortcutName(i).empty(); ++i) {
+        for (size_t i = 0; i < std::size(commandRegistry); ++i) {
             const auto& definition = commandRegistry[i];
+            if (definition.context == CommandContext::Menu) continue;
             auto label = Text(definition.label);
             const auto command = definition.action;
             auto hint = actionHint(*style, bindings, command);
