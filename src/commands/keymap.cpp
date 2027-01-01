@@ -2,13 +2,25 @@
 #include "resources.h"
 #include <algorithm>
 #include <cwctype>
+#include <set>
 
 namespace still {
-constexpr const wchar_t* shortcutNames[] = {
-#define COMMAND(id, key) key,
-#include "commands.inc"
-#undef COMMAND
-};
+static const CommandDefinition* lookupCommand(std::wstring_view id, bool legacy) {
+    for (const auto& command : commandRegistry) {
+        const auto key = legacy ? command.legacyId : command.id;
+        if (key.size() == id.size() && !_wcsnicmp(key.data(), id.data(), key.size())) return &command;
+    }
+    return nullptr;
+}
+
+const CommandDefinition* findCommand(std::wstring_view id) { return lookupCommand(id, false); }
+const CommandDefinition* findLegacyCommand(std::wstring_view id) { return lookupCommand(id, true); }
+
+static std::wstring unknownCommand(const std::wstring& name) {
+    if (const auto* legacy = findLegacyCommand(name))
+        return L"Legacy command " + name + L". Replace it manually with " + std::wstring(legacy->id) + L".";
+    return L"Unknown command " + name + L".";
+}
 
 constexpr GhosttyMods ShortcutModifiers = GHOSTTY_MODS_ALT | GHOSTTY_MODS_CTRL |
     GHOSTTY_MODS_SHIFT | GHOSTTY_MODS_SUPER;
@@ -23,7 +35,7 @@ constexpr std::pair<const wchar_t*, WPARAM> namedShortcutKeys[] = {
 };
 
 std::wstring_view shortcutName(size_t index) {
-    return index < std::size(shortcutNames) ? shortcutNames[index] : L"";
+    return index < std::size(commandRegistry) ? commandRegistry[index].id : L"";
 }
 
 std::wstring actionHint(const Keymap& style, const std::vector<ShortcutBinding>& bindings, ShortcutAction action) {
@@ -54,10 +66,9 @@ bool linkModifiers(const Keymap& style, GhosttyMods mods) {
 }
 
 std::optional<ShortcutBinding> readBinding(const std::wstring& name, const std::wstring& configured) {
-    const auto action = std::find_if(std::begin(shortcutNames), std::end(shortcutNames),
-        [&](const wchar_t* option) { return _wcsicmp(name.c_str(), option) == 0; });
-    if (action == std::end(shortcutNames)) return std::nullopt;
-    ShortcutBinding binding{static_cast<ShortcutAction>(action - std::begin(shortcutNames))};
+    const auto* command = findCommand(name);
+    if (!command) return std::nullopt;
+    ShortcutBinding binding{command->action};
     if (_wcsicmp(configured.c_str(), L"none") == 0) return binding;
     auto uppercase = configured;
     std::transform(uppercase.begin(), uppercase.end(), uppercase.begin(), [](wchar_t c) { return std::towupper(c); });
@@ -89,13 +100,19 @@ std::vector<ShortcutBinding> readBindings(const Settings& settings, std::wstring
     for (const auto& [name, chord] : settings) {
         const auto binding = readBinding(name, chord);
         if (!binding) {
-            if (error && std::ranges::any_of(shortcutNames, [&](const auto* known) {
-                    return _wcsicmp(name.c_str(), known) == 0;
-                })) {
+            if (error && !findCommand(name)) {
+                *error = unknownCommand(name);
+                return {};
+            }
+            if (error) {
                 *error = L"Invalid shortcut for [shortcuts] " + name + L".";
                 return {};
             }
             continue;
+        }
+        if (error && std::ranges::find(bindings, binding->action, &ShortcutBinding::action) != bindings.end()) {
+            *error = L"Duplicate shortcut for " + name + L".";
+            return {};
         }
         // Explicit chords may override built-in presets. Two explicit actions
         // cannot claim the same chord when saving or reloading.
@@ -138,9 +155,11 @@ const Keymap* KeymapCatalog::find(const std::wstring& id) const {
 
 static std::wstring compileBindings(Keymap& map, const Settings& fields) {
     std::map<Keymap::Chord, ShortcutAction> layer;
+    std::set<ShortcutAction> seen;
     for (const auto& [name, value] : fields) {
         const auto command = readBinding(name, L"none");
-        if (!command) return L"unknown command " + name;
+        if (!command) return unknownCommand(name);
+        if (!seen.insert(command->action).second) return L"duplicate command " + name;
         std::erase_if(map.lookup, [&](const auto& pair) { return pair.second == command->action; });
         if (resourceKey(value) == L"none") continue;
         size_t start = 0;
@@ -177,7 +196,7 @@ static Keymaps buildKeymaps(const std::filesystem::path& root) {
         if (!parent && !item.parent.empty()) error = L"invalid parent " + item.parent;
         for (const auto& [key, value] : item.sections[L"behavior"]) {
             if (key == L"link-modifier") {
-                const auto chord = readBinding(L"copy", value + L"+C");
+                const auto chord = readBinding(L"terminal.copy", value + L"+C");
                 if (chord) map.link = chord->mods;
                 else error = key;
             } else if (key == L"alt-side" && (value == L"left" || value == L"either"))

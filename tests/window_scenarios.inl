@@ -1400,7 +1400,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         };
         effectiveSettings &= captureSettings(L"bindings.bmp");
         const auto filter = GetDlgItem(dialog, 124);
-        SetWindowTextW(filter, L"Open Config");
+        SetWindowTextW(filter, L"Open Settings");
         if (!filter || SendMessageW(actions, LB_GETCOUNT, 0, 0) != 1) {
             std::fputs("Filtering shortcuts should select the matching command.\n", stderr);
             effectiveSettings = false;
@@ -1501,10 +1501,10 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                await(warned) && activeConfig()->padding == 9;
     };
     settingsStage("Validate shortcut reloads");
-    const bool invalidShortcut = rejected("copy=Broken\r\n");
-    const bool duplicateShortcut = rejected("copy=Ctrl+Shift+C\r\npaste=ctrl+shift+c\r\n");
-    const bool validShortcut = write(path, shortcutBase + "copy=Alt+V\r\npaste=none\r\nunknown=ignored\r\n") &&
-        await([&] { return !warned() && activeConfig()->shortcuts.size() == 3; }) &&
+    const bool invalidShortcut = rejected("terminal.copy=Broken\r\n");
+    const bool duplicateShortcut = rejected("terminal.copy=Ctrl+Shift+C\r\nterminal.paste=ctrl+shift+c\r\n");
+    const bool validShortcut = write(path, shortcutBase + "terminal.copy=Alt+V\r\nterminal.paste=none\r\n") &&
+        await([&] { return !warned() && activeConfig()->shortcuts.size() == 2; }) &&
         shortcutFor(still::builtinKeymap(L"mac"), readBindings(activeConfig()->shortcuts), 'V', GHOSTTY_MODS_ALT) == ShortcutAction::Copy;
     if (!profileConflict || !invalidShortcut || !duplicateShortcut || !validShortcut)
         std::fputs("Effective profile conflict and merged shortcut validation must agree with hot reload.\n", stderr);
@@ -1542,7 +1542,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const auto dev = fonts / L"dev.ini";
     const bool discovered = std::filesystem::create_directory(maps, error) &&
         std::filesystem::create_directory(fonts, error) &&
-        write(custom, "[keymap]\nversion=1\nid=custom\nextends=mac\n[bindings]\ncopy=F8") &&
+        write(custom, "[keymap]\nversion=1\nid=custom\nextends=mac\n[bindings]\nterminal.copy=F8") &&
         write(dev, "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=16") &&
         await([] { return activeConfig()->fonts->find(L"dev") && activeConfig()->keymaps->find(L"custom"); });
     if (!discovered) std::fputs("New font and keymap profiles should appear without touching config.ini.\n", stderr);
@@ -2135,7 +2135,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             WritePrivateProfileStringW(L"terminal", L"input-mode", L"vt", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"kitty-image-previews", L"off", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"terminal", L"default-profile", L"编码助手", longConfig.c_str()) &&
-            WritePrivateProfileStringW(L"shortcuts", L"search", L"Ctrl+Shift+F", longConfig.c_str()) &&
+            WritePrivateProfileStringW(L"shortcuts", L"terminal.search", L"Ctrl+Shift+F", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"executable", L"codex.exe", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"arguments", L"--no-alt-screen", longConfig.c_str()) &&
             WritePrivateProfileStringW(L"profile:编码助手", L"shift-enter", L"ctrl-j", longConfig.c_str()) &&
@@ -2506,8 +2506,20 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      shortcutFor(still::builtinKeymap(L"mac"), 'V', shortcut) == ShortcutAction::Paste &&
                      shortcutFor(still::builtinKeymap(L"mac"), 'F', shortcut) == ShortcutAction::Search,
                      "Mac-style commands leave Ctrl chords available to Bash")) return false;
-        const auto bindings = readBindings({{L"search", L"Ctrl+Shift+S"}, {L"paste", L"none"},
-                                            {L"zoom-in", L"invalid"}});
+        for (const auto& entry : commandRegistry) {
+            if (!require(findCommand(entry.id) == &entry && findLegacyCommand(entry.legacyId) == &entry &&
+                         !findCommand(entry.legacyId) && !entry.label.empty() && !entry.category().empty() &&
+                         entry.id.contains(L'.') && &commandDefinition(entry.action) == &entry,
+                         "Command IDs and legacy mappings must be unique and round-trip")) return false;
+        }
+        std::wstring bindingError;
+        readBindings({{L"copy", L"F7"}}, &bindingError);
+        if (!require(bindingError.contains(L"terminal.copy"), "Legacy bindings require manual migration")) return false;
+        bindingError.clear();
+        readBindings({{L"tab.new", L"F7"}, {L"TAB.NEW", L"none"}}, &bindingError);
+        if (!require(!bindingError.empty(), "Duplicate command overrides must fail")) return false;
+        const auto bindings = readBindings({{L"terminal.search", L"Ctrl+Shift+S"}, {L"terminal.paste", L"none"},
+                                            {L"window.zoomIn", L"invalid"}});
         if (!require(!shortcutFor(still::builtinKeymap(L"mac"), bindings, 'F', shortcut) &&
                      !shortcutFor(still::builtinKeymap(L"mac"), bindings, 'V', shortcut) &&
                      shortcutFor(still::builtinKeymap(L"mac"), bindings, 'S', windowsShortcut) == ShortcutAction::Search &&
@@ -2517,7 +2529,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      !shortcutFor(still::builtinKeymap(L"tui"), VK_PRIOR, GHOSTTY_MODS_SHIFT),
                      "Overrides replace preset chords and the TUI preset preserves app navigation")) return false;
         constexpr auto promptShortcut = GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT;
-        const auto promptBindings = readBindings({{L"previous-prompt", L"none"}, {L"next-prompt", L"Ctrl+Shift+P"}});
+        const auto promptBindings = readBindings({{L"terminal.previousPrompt", L"none"}, {L"terminal.nextPrompt", L"Ctrl+Shift+P"}});
         if (!require(shortcutFor(still::builtinKeymap(L"mac"), VK_PRIOR, promptShortcut) == ShortcutAction::PreviousPrompt &&
                      shortcutFor(still::builtinKeymap(L"windows"), VK_NEXT, promptShortcut) == ShortcutAction::NextPrompt &&
                      shortcutFor(still::builtinKeymap(L"windows"), VK_DOWN, windowsShortcut) == ShortcutAction::ShellMenu &&

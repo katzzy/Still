@@ -125,7 +125,7 @@ int main(int argc, char** argv) {
         {"[terminal]\npadding=5\nPADDING=17\n", true},
         {"\xef\xbb\xbf; note\r\n[terminal]\r\nfont=\xe7\xad\x89\xe5\xae\xbd\r\n", true},
         {"[profile:Tools]\rinput-mode=vt\rinput-mode=\r[PROFILE:tools]\rexecutable=cmd.exe\r", true},
-        {utf16Config(L"[terminal]\r\nfont-size=12\r\n[shortcuts]\r\ncopy=Ctrl+Shift+C\r\n"), true},
+        {utf16Config(L"[terminal]\r\nfont-size=12\r\n[shortcuts]\r\nterminal.copy=Ctrl+Shift+C\r\n"), true},
         {"\xef\xbb\xbf\xff", false},
         {"\xff\xfe" "x", false},
         {std::string("[terminal]\0", 11), false},

@@ -7,10 +7,36 @@
 
 namespace still {
 enum class ShortcutAction {
-#define COMMAND(id, key) id,
+#define COMMAND(action, ...) action,
 #include "commands.inc"
 #undef COMMAND
 };
+
+enum class CommandContext { Window, Tab, Split, Terminal };
+
+struct CommandDefinition {
+    ShortcutAction action;
+    std::wstring_view id, label;
+    CommandContext context;
+    unsigned tabNumber;
+    bool repeatable;
+    std::wstring_view legacyId;
+
+    constexpr std::wstring_view category() const { return id.substr(0, id.find(L'.')); }
+};
+
+inline constexpr CommandDefinition commandRegistry[] = {
+#define COMMAND(action, id, label, context, tab, repeat, legacy) \
+    {ShortcutAction::action, id, label, CommandContext::context, tab, repeat, legacy},
+#include "commands.inc"
+#undef COMMAND
+};
+
+constexpr const CommandDefinition& commandDefinition(ShortcutAction action) {
+    return commandRegistry[static_cast<size_t>(action)];
+}
+const CommandDefinition* findCommand(std::wstring_view id);
+const CommandDefinition* findLegacyCommand(std::wstring_view id);
 
 struct ShortcutBinding {
     ShortcutAction action;

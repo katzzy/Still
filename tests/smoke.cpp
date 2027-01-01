@@ -2804,8 +2804,8 @@ static int testResourceCatalog() {
         still::ChromePalette(ocean->colors, false).semantic.warning != 0x123456) return 1;
     fs::create_directory(root / L"keymaps");
     std::ofstream(root / L"keymaps/custom.ini") << "[keymap]\nversion=1\nid=personal\nextends=mac\n"
-        "[bindings]\ncopy=Ctrl+Shift+C, F8\npaste=none";
-    std::ofstream(root / L"keymaps/invalid.ini") << "[keymap]\nversion=1\nid=bad\n[bindings]\ncopy=F9\npaste=F9";
+        "[bindings]\nterminal.copy=Ctrl+Shift+C, F8\nterminal.paste=none";
+    std::ofstream(root / L"keymaps/invalid.ini") << "[keymap]\nversion=1\nid=bad\n[bindings]\nterminal.copy=F9\nterminal.paste=F9";
     const auto maps = still::loadKeymaps(root);
     const auto* custom = maps->find(L"personal");
     fs::remove_all(root / L"keymaps");

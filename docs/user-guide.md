@@ -199,7 +199,7 @@ id=personal
 extends=mac
 
 [bindings]
-copy=Ctrl+Shift+C, F8
+terminal.copy=Ctrl+Shift+C, F8
 ```
 
 Define a profile in `fonts/dev.ini`. Put private TTF or OTF files directly in `fonts` or one folder below. Type part of a family name and open the arrow beside the field to filter compatible fonts. Choosing **Font profile** clears the family, size and ligature overrides when you apply the change.
@@ -285,46 +285,48 @@ Set `shortcut-style` under `[terminal]`. The default `mac` preset uses the left 
 
 | Action name | `mac` | `windows` | `tui` |
 | --- | --- | --- | --- |
-| `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
-| `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
-| `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
-| `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
-| `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
-| `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
-| `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
-| `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
-| `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
-| `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Copy mode or mouse wheel |
-| `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | Copy mode or scrollbar |
-| `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
-| `open-config` | Alt+, | Ctrl+, | Ctrl+, |
-| `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
-| `command-palette` | Alt+P | Ctrl+Shift+P | Ctrl+Shift+P |
-| `session-switcher` | Alt+S | Ctrl+Shift+S | Ctrl+Shift+S |
-| `rename-tab` | Alt+R | Ctrl+Shift+R | Ctrl+Shift+R |
-| `tab-1` … `tab-9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
-| `last-tab` | Alt+Q | Ctrl+Shift+Q | — |
-| `move-tab-left` / `move-tab-right` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
-| Move the active tab and its splits to a new window (`move-tab-new-window`) | — | — | — |
-| Move to another visible window in the same Still process (`move-tab-next-window`) | — | — | — |
-| `focus-left` / `focus-down` / `focus-up` / `focus-right` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
-| `resize-left` / `resize-down` / `resize-up` / `resize-right` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
-| `maximize-pane` | Alt+Enter | Ctrl+Shift+Enter | — |
-| `equalize-panes` | Alt+Shift+B | Ctrl+Shift+B | — |
-| `copy-mode` | Alt+M | Ctrl+Shift+M | Ctrl+Shift+M |
-| `quick-hints` | Alt+O | Ctrl+Shift+O | Ctrl+Shift+O |
-| `copy-last-output` | Alt+Shift+C | — | — |
-| `copy-last-command` | Alt+Shift+Y | — | — |
-| `select-last-output` | Alt+U | — | — |
-| `focus-next` / `focus-previous` | F6 / Shift+F6 | F6 / Shift+F6 | — |
-| `context-menu` | Shift+F10 | Shift+F10 | — |
+| `tab.new` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
+| `window.shellMenu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
+| `window.new` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
+| `tab.previous` / `tab.next` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
+| `pane.splitRight` / `pane.splitDown` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
+| `pane.previous` / `pane.next` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
+| `pane.close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
+| `terminal.search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
+| `terminal.copy` / `terminal.paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| `terminal.scrollUp` / `terminal.scrollDown` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | Copy mode or mouse wheel |
+| `terminal.scrollTop` / `terminal.scrollBottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | Copy mode or scrollbar |
+| `terminal.previousPrompt` / `terminal.nextPrompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
+| `settings.open` | Alt+, | Ctrl+, | Ctrl+, |
+| `window.zoomIn` / `window.zoomOut` / `window.resetZoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| `window.commandPalette` | Alt+P | Ctrl+Shift+P | Ctrl+Shift+P |
+| `window.sessionSwitcher` | Alt+S | Ctrl+Shift+S | Ctrl+Shift+S |
+| `tab.rename` | Alt+R | Ctrl+Shift+R | Ctrl+Shift+R |
+| `tab.select1` … `tab.select9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
+| `tab.last` | Alt+Q | Ctrl+Shift+Q | — |
+| `tab.moveLeft` / `tab.moveRight` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
+| Move the active tab and its splits to a new window (`tab.moveToNewWindow`) | — | — | — |
+| Move to another visible window in the same Still process (`tab.moveToNextWindow`) | — | — | — |
+| `pane.focusLeft` / `pane.focusDown` / `pane.focusUp` / `pane.focusRight` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
+| `pane.resizeLeft` / `pane.resizeDown` / `pane.resizeUp` / `pane.resizeRight` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
+| `pane.maximize` | Alt+Enter | Ctrl+Shift+Enter | — |
+| `pane.equalize` | Alt+Shift+B | Ctrl+Shift+B | — |
+| `terminal.copyMode` | Alt+M | Ctrl+Shift+M | Ctrl+Shift+M |
+| `terminal.quickHints` | Alt+O | Ctrl+Shift+O | Ctrl+Shift+O |
+| `terminal.copyLastOutput` | Alt+Shift+C | — | — |
+| `terminal.copyLastCommand` | Alt+Shift+Y | — | — |
+| `terminal.selectLastOutput` | Alt+U | — | — |
+| `window.focusNext` / `window.focusPrevious` | F6 / Shift+F6 | F6 / Shift+F6 | — |
+| `terminal.contextMenu` | Shift+F10 | Shift+F10 | — |
 
 Override an action under `[shortcuts]` using Ctrl, Shift, or Alt with a letter, digit, or a supported key such as PageUp. You can also bind **F1** through **F24** individually. Set an action to `none` to disable it. An explicit binding takes precedence over the preset. Two explicit actions must use different chords.
 
+Search by label or ID in the palette and Settings. Replace legacy command names manually using the table above, for example `copy` with `terminal.copy`. Still does not convert old bindings automatically.
+
 ```ini
 [shortcuts]
-search=Ctrl+Shift+F
-paste=none
+terminal.search=Ctrl+Shift+F
+terminal.paste=none
 ```
 
 ### Working from the keyboard
@@ -344,7 +346,7 @@ Start a selection with V, Shift+V for lines or Ctrl+V for rectangles. Shift+arro
 
 ### Optional leader key
 
-Set `leader=F12` or another available chord under `[shortcuts]` to enable the prefix. Within 2.5 seconds press D or Shift+D to split, H/J/K/L to focus a pane, Z to maximize or restore, [ for copy mode, P for the command palette or ? for help. Esc cancels. Repeat the prefix to send it to the terminal.
+Set `window.leader=F12` or another available chord under `[shortcuts]` to enable the prefix. Within 2.5 seconds press D or Shift+D to split, H/J/K/L to focus a pane, Z to maximize or restore, [ for copy mode, P for the command palette or ? for help. Esc cancels. Repeat the prefix to send it to the terminal.
 
 ## Updates
 

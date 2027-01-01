@@ -56,11 +56,11 @@ update-channel=auto
 ; Use shortcut-style=tui to leave Alt letter keys and Shift+PageUp/PageDown to apps.
 ; Override a terminal action with a chord or disable it with none.
 [shortcuts]
-; search=Ctrl+Shift+F
-; split-right=Ctrl+Shift+D
-; paste=Ctrl+Shift+V
-; previous-prompt=Ctrl+Alt+PageUp
-; next-prompt=Ctrl+Alt+PageDown
+; terminal.search=Ctrl+Shift+F
+; pane.splitRight=Ctrl+Shift+D
+; terminal.paste=Ctrl+Shift+V
+; terminal.previousPrompt=Ctrl+Alt+PageUp
+; terminal.nextPrompt=Ctrl+Alt+PageDown
 
 ; Uncomment a profile to add it to the + menu.
 ; Still detects Windows installations of Codex CLI and Claude Code automatically.

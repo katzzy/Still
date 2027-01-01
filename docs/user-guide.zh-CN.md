@@ -198,7 +198,7 @@ id=personal
 extends=mac
 
 [bindings]
-copy=Ctrl+Shift+C, F8
+terminal.copy=Ctrl+Shift+C, F8
 ```
 
 在 `fonts/dev.ini` 中定义字体方案。私有 TTF、OTF 可放在 `fonts` 或它的一级子目录中。在字体框中输入部分名称，展开箭头可查看匹配的等宽字体。选择 **Font profile** 会清除之前的字体、字号和连字覆盖，点击 **Apply** 后保存。
@@ -284,46 +284,48 @@ EDITOR=notepad.exe
 
 | 操作与配置键 | `mac` | `windows` | `tui` |
 | --- | --- | --- | --- |
-| 新建标签页 `new-tab` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
-| 选择 Shell `shell-menu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
-| 新建窗口 `new-window` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
-| 前后切换标签页 `previous-tab` / `next-tab` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
-| 向右或向下分屏 `split-right` / `split-down` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
-| 前后切换分屏 `previous-pane` / `next-pane` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
-| 关闭当前分屏或标签页 `close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
-| 搜索 `search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
-| 复制或粘贴 `copy` / `paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
-| 向上或向下滚动 `scroll-up` / `scroll-down` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 复制模式或滚轮 |
-| 跳到历史开头或实时输出 `scroll-top` / `scroll-bottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | 复制模式或滚动条 |
-| 上一处或下一处提示符 `previous-prompt` / `next-prompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
-| 打开设置 `open-config` | Alt+, | Ctrl+, | Ctrl+, |
-| 放大、缩小或重置 `zoom-in` / `zoom-out` / `reset-zoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
-| 命令面板 `command-palette` | Alt+P | Ctrl+Shift+P | Ctrl+Shift+P |
-| 切换会话 `session-switcher` | Alt+S | Ctrl+Shift+S | Ctrl+Shift+S |
-| 重命名标签页 `rename-tab` | Alt+R | Ctrl+Shift+R | Ctrl+Shift+R |
-| 直达标签页 `tab-1` … `tab-9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
-| 上次访问的标签页 `last-tab` | Alt+Q | Ctrl+Shift+Q | — |
-| 移动标签页 `move-tab-left` / `move-tab-right` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
-| 将当前标签页及分屏移到新窗口 `move-tab-new-window` | — | — | — |
-| 移到同一 Still 进程中的另一个可见窗口 `move-tab-next-window` | — | — | — |
-| 向左、下、上、右切换分屏 `focus-left` / `focus-down` / `focus-up` / `focus-right` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
-| 移动分隔线 `resize-left` / `resize-down` / `resize-up` / `resize-right` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
-| 最大化或恢复分屏 `maximize-pane` | Alt+Enter | Ctrl+Shift+Enter | — |
-| 均分布局 `equalize-panes` | Alt+Shift+B | Ctrl+Shift+B | — |
-| 复制模式 `copy-mode` | Alt+M | Ctrl+Shift+M | Ctrl+Shift+M |
-| 快速提示 `quick-hints` | Alt+O | Ctrl+Shift+O | Ctrl+Shift+O |
-| 复制上一条命令的输出 `copy-last-output` | Alt+Shift+C | — | — |
-| 复制上一条命令 `copy-last-command` | Alt+Shift+Y | — | — |
-| 选中上一条命令的输出 `select-last-output` | Alt+U | — | — |
-| 循环切换焦点 `focus-next` / `focus-previous` | F6 / Shift+F6 | F6 / Shift+F6 | — |
-| 上下文菜单 `context-menu` | Shift+F10 | Shift+F10 | — |
+| 新建标签页 `tab.new` | Alt+T | Ctrl+Shift+T | Ctrl+Shift+T |
+| 选择 Shell `window.shellMenu` | Alt+↓ | Ctrl+Shift+↓ | Ctrl+Shift+↓ |
+| 新建窗口 `window.new` | Alt+N | Ctrl+Shift+N | Ctrl+Shift+N |
+| 前后切换标签页 `tab.previous` / `tab.next` | Alt+Shift+[ / Alt+Shift+] | Ctrl+Shift+Tab / Ctrl+Tab | Ctrl+Shift+PageUp / Ctrl+Shift+PageDown |
+| 向右或向下分屏 `pane.splitRight` / `pane.splitDown` | Alt+D / Alt+Shift+D | Ctrl+Shift+D / Ctrl+Shift+E | Ctrl+Shift+D / Ctrl+Shift+E |
+| 前后切换分屏 `pane.previous` / `pane.next` | Alt+[ / Alt+] | Ctrl+[ / Ctrl+] | Ctrl+Shift+[ / Ctrl+Shift+] |
+| 关闭当前分屏或标签页 `pane.close` | Alt+W | Ctrl+Shift+W | Ctrl+Shift+W |
+| 搜索 `terminal.search` | Alt+F | Ctrl+Shift+F | Ctrl+Shift+F |
+| 复制或粘贴 `terminal.copy` / `terminal.paste` | Alt+C / Alt+V | Ctrl+Shift+C / Ctrl+Shift+V | Ctrl+Shift+C / Ctrl+Shift+V |
+| 向上或向下滚动 `terminal.scrollUp` / `terminal.scrollDown` | Shift+PageUp / Shift+PageDown | Shift+PageUp / Shift+PageDown | 复制模式或滚轮 |
+| 跳到历史开头或实时输出 `terminal.scrollTop` / `terminal.scrollBottom` | Shift+Home / Shift+End | Shift+Home / Shift+End | 复制模式或滚动条 |
+| 上一处或下一处提示符 `terminal.previousPrompt` / `terminal.nextPrompt` | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown | Ctrl+Alt+PageUp / Ctrl+Alt+PageDown |
+| 打开设置 `settings.open` | Alt+, | Ctrl+, | Ctrl+, |
+| 放大、缩小或重置 `window.zoomIn` / `window.zoomOut` / `window.resetZoom` | Alt+= / Alt+- / Alt+0 | Ctrl+= / Ctrl+- / Ctrl+0 | Ctrl+= / Ctrl+- / Ctrl+0 |
+| 命令面板 `window.commandPalette` | Alt+P | Ctrl+Shift+P | Ctrl+Shift+P |
+| 切换会话 `window.sessionSwitcher` | Alt+S | Ctrl+Shift+S | Ctrl+Shift+S |
+| 重命名标签页 `tab.rename` | Alt+R | Ctrl+Shift+R | Ctrl+Shift+R |
+| 直达标签页 `tab.select1` … `tab.select9` | Alt+1…9 | Ctrl+Shift+1…9 | — |
+| 上次访问的标签页 `tab.last` | Alt+Q | Ctrl+Shift+Q | — |
+| 移动标签页 `tab.moveLeft` / `tab.moveRight` | Alt+Shift+←/→ | Ctrl+Shift+←/→ | — |
+| 将当前标签页及分屏移到新窗口 `tab.moveToNewWindow` | — | — | — |
+| 移到同一 Still 进程中的另一个可见窗口 `tab.moveToNextWindow` | — | — | — |
+| 向左、下、上、右切换分屏 `pane.focusLeft` / `pane.focusDown` / `pane.focusUp` / `pane.focusRight` | Alt+H/J/K/L | Ctrl+Shift+H/J/K/L | — |
+| 移动分隔线 `pane.resizeLeft` / `pane.resizeDown` / `pane.resizeUp` / `pane.resizeRight` | Alt+Shift+H/J/K/L | Ctrl+Alt+Shift+H/J/K/L | — |
+| 最大化或恢复分屏 `pane.maximize` | Alt+Enter | Ctrl+Shift+Enter | — |
+| 均分布局 `pane.equalize` | Alt+Shift+B | Ctrl+Shift+B | — |
+| 复制模式 `terminal.copyMode` | Alt+M | Ctrl+Shift+M | Ctrl+Shift+M |
+| 快速提示 `terminal.quickHints` | Alt+O | Ctrl+Shift+O | Ctrl+Shift+O |
+| 复制上一条命令的输出 `terminal.copyLastOutput` | Alt+Shift+C | — | — |
+| 复制上一条命令 `terminal.copyLastCommand` | Alt+Shift+Y | — | — |
+| 选中上一条命令的输出 `terminal.selectLastOutput` | Alt+U | — | — |
+| 循环切换焦点 `window.focusNext` / `window.focusPrevious` | F6 / Shift+F6 | F6 / Shift+F6 | — |
+| 上下文菜单 `terminal.contextMenu` | Shift+F10 | Shift+F10 | — |
 
 在 `[shortcuts]` 中覆盖某个操作的绑定。组合键可以用 Ctrl、Shift 或 Alt 搭配字母、数字或 PageUp 等按键，也可单独使用 **F1** 到 **F24**。设为 `none` 可禁用该快捷键。显式绑定优先于预设。不同操作的显式绑定须使用不同组合键。
 
+命令面板和设置页都支持按名称或 ID 搜索。旧版命令名需要手动改为表中的 ID，例如将 `copy` 改为 `terminal.copy`。Still 不会自动转换旧键位。
+
 ```ini
 [shortcuts]
-search=Ctrl+Shift+F
-paste=none
+terminal.search=Ctrl+Shift+F
+terminal.paste=none
 ```
 
 ### 只用键盘操作
@@ -343,7 +345,7 @@ paste=none
 
 ### 可选前缀键
 
-默认关闭。在 `[shortcuts]` 下设置 `leader=F12` 或其他空闲组合键。按下前缀后，在 2.5 秒内按 D 或 Shift+D 分屏，H/J/K/L 切换分屏，Z 最大化或恢复，[ 进入复制模式，P 打开命令面板，? 查看帮助。Esc 取消，重复前缀键将该键交给终端应用。
+默认关闭。在 `[shortcuts]` 下设置 `window.leader=F12` 或其他空闲组合键。按下前缀后，在 2.5 秒内按 D 或 Shift+D 分屏，H/J/K/L 切换分屏，Z 最大化或恢复，[ 进入复制模式，P 打开命令面板，? 查看帮助。Esc 取消，重复前缀键将该键交给终端应用。
 
 ## 更新
 

@@ -348,7 +348,8 @@ struct PopupMenu {
                 append(query.empty() ? L"Restore automatic title" : L"Use this title", 1);
             } else {
                 for (const auto& item : options)
-                    if (matches(item.label)) items.push_back(item);
+                    if (matches(item.label) || (commandContext == static_cast<LPARAM>(ShortcutAction::Palette) &&
+                        matches(shortcutName(item.command)))) items.push_back(item);
             }
         } else append(query.empty() ? L"Search history…" : L"History   " + query, 0, false, false);
         for (size_t i = 0; i < commands.size(); ++i) {
@@ -692,16 +693,8 @@ void Window::populateCommands(PopupMenu& menu) {
             order.push_back(action);
     }
     for (auto action : order) {
-        std::wstring label(shortcutName(static_cast<size_t>(action)));
-        bool upper = true;
-        for (auto& c : label) {
-            if (c == L'-') c = L' ';
-            if (upper) c = static_cast<wchar_t>(towupper(c));
-            upper = c == L' ';
-        }
+        std::wstring label(commandDefinition(action).label);
         auto hint = actionHint(config_.shortcutStyle, bindings_, action);
-        if (action == ShortcutAction::MoveTabNewWindow) label = L"Move Tab to New Window";
-        if (action == ShortcutAction::MoveTabNextWindow) label = L"Move Tab to Another Window";
         bool enabled = true;
         if (action == ShortcutAction::MoveTabNextWindow && !nextDestination()) {
             enabled = false;

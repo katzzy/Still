@@ -797,19 +797,16 @@ private:
         SendMessageW(list, LB_RESETCONTENT, 0, 0);
         int selected = -1;
         for (size_t i = 0; !shortcutName(i).empty(); ++i) {
-            auto label = Text(shortcutName(i));
-            bool upper = true;
-            for (auto& ch : label) {
-                if (ch == L'-') ch = L' ';
-                if (upper) ch = static_cast<wchar_t>(towupper(ch));
-                upper = ch == L' ';
-            }
-            const auto command = static_cast<ShortcutAction>(i);
+            const auto& definition = commandRegistry[i];
+            auto label = Text(definition.label);
+            const auto command = definition.action;
             auto hint = actionHint(*style, bindings, command);
             const auto custom = std::ranges::find(bindings, command, &ShortcutBinding::action);
             if (custom != bindings.end()) hint = custom->key ? hint + L"  ·  Custom" : L"Disabled";
             label += L"\t" + (hint.empty() ? Text(L"—") : hint);
-            if (!query.empty() && FindStringOrdinal(FIND_FROMSTART, label.c_str(), -1, query.c_str(), -1, TRUE) < 0)
+            if (!query.empty() &&
+                FindStringOrdinal(FIND_FROMSTART, definition.id.data(), -1, query.c_str(), -1, TRUE) < 0 &&
+                FindStringOrdinal(FIND_FROMSTART, label.c_str(), -1, query.c_str(), -1, TRUE) < 0)
                 continue;
             const auto row = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
             SendMessageW(list, LB_SETITEMDATA, row, i);

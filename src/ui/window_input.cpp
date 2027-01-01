@@ -908,9 +908,7 @@ void Window::copyKey(WPARAM key, GhosttyMods mods) {
 bool Window::shortcut(WPARAM key, GhosttyMods mods, HWND source, bool repeat) {
     const auto action = shortcutFor(config_.shortcutStyle, bindings_, key, mods);
     if (!action) return false;
-    if (repeat && !(*action >= ShortcutAction::ResizeLeft && *action <= ShortcutAction::ResizeRight) &&
-        *action != ShortcutAction::ZoomIn && *action != ShortcutAction::ZoomOut &&
-        *action != ShortcutAction::ScrollUp && *action != ShortcutAction::ScrollDown) return true;
+    if (repeat && !commandDefinition(*action).repeatable) return true;
     return execute(*action, source);
 }
 
@@ -1003,7 +1001,7 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::Tab7:
     case ShortcutAction::Tab8:
     case ShortcutAction::Tab9:
-        selectTab(static_cast<size_t>(command) - static_cast<size_t>(ShortcutAction::Tab1));
+        selectTab(commandDefinition(command).tabNumber - 1);
         break;
     case ShortcutAction::LastTab:
         if (focus()) selectTab(workspace_.lastTab());
