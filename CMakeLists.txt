@@ -154,11 +154,11 @@ function(add_still_objects target)
   target_link_libraries(${target} PRIVATE still_dependencies)
 endfunction()
 
-add_still_objects(still_base src/benchmark.cpp src/diagnostics.cpp)
-add_still_objects(still_platform src/clipboard.cpp src/terminal_runtime.cpp)
-add_still_objects(still_config src/config.cpp src/font_catalog.cpp src/resources.cpp src/theme.cpp)
-add_still_objects(still_commands src/keymap.cpp)
-add_still_objects(still_codecs src/keyboard.cpp src/kitty_image.cpp src/png.cpp src/sixel.cpp third_party/puff/puff.c)
+add_still_objects(still_base src/base/benchmark.cpp src/base/diagnostics.cpp)
+add_still_objects(still_platform src/platform/clipboard.cpp src/platform/terminal_runtime.cpp)
+add_still_objects(still_config src/config/config.cpp src/config/font_catalog.cpp src/config/resources.cpp src/config/theme.cpp)
+add_still_objects(still_commands src/commands/keymap.cpp)
+add_still_objects(still_codecs src/terminal/keyboard.cpp src/terminal/kitty_image.cpp src/terminal/png.cpp src/terminal/sixel.cpp third_party/puff/puff.c)
 target_include_directories(still_codecs PRIVATE third_party/puff)
 
 # Test access changes class layouts. Compile each dependent module with its consumer's definitions.
@@ -181,13 +181,13 @@ endfunction()
 
 function(configure_still_target target)
   configure_still_compiler(${target})
-  add_still_variant(${target} session src/input_queue.cpp src/session_runtime.cpp)
-  add_still_variant(${target} terminal src/inline_media.cpp src/kitty_protocol.cpp
-    src/terminal_events.cpp src/terminal_text.cpp src/terminal_input.cpp
-    src/terminal.cpp src/terminal_core.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
-    src/terminal_session.cpp src/terminal_snapshot.cpp)
-  add_still_variant(${target} workspace src/workspace.cpp)
-  add_still_variant(${target} document src/config_document.cpp)
+  add_still_variant(${target} session src/session/input_queue.cpp src/session/session_runtime.cpp)
+  add_still_variant(${target} terminal src/terminal/inline_media.cpp src/terminal/kitty_protocol.cpp
+    src/terminal/terminal_events.cpp src/terminal/terminal_text.cpp src/terminal/terminal_input.cpp
+    src/terminal/terminal.cpp src/terminal/terminal_core.cpp src/terminal/terminal_frame.cpp src/terminal/terminal_graphics.cpp src/terminal/terminal_image_placement.cpp
+    src/terminal/terminal_session.cpp src/terminal/terminal_snapshot.cpp)
+  add_still_variant(${target} workspace src/workspace/workspace.cpp)
+  add_still_variant(${target} document src/config/config_document.cpp)
   target_link_libraries(${target} PRIVATE still_dependencies still_base still_platform still_config still_commands still_codecs
     "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
     ole32 oleaut32 runtimeobject mfplat mfreadwrite mfuuid shlwapi)
@@ -218,14 +218,14 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILE
 
 function(add_still_window target)
   add_executable(${target} WIN32 "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
-  add_still_variant(${target} app src/main.cpp src/updates.cpp)
-  add_still_variant(${target} render src/graphics.cpp src/text_atlas.cpp)
+  add_still_variant(${target} app src/app/main.cpp src/app/updates.cpp)
+  add_still_variant(${target} render src/render/graphics.cpp src/render/text_atlas.cpp)
   add_still_variant(${target} ui
-    src/accessibility.cpp src/accessibility_text.cpp src/window.cpp src/window_layout.cpp
-    src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
-    src/window_chrome.cpp src/window_edit.cpp
-    src/window_config.cpp src/window_settings.cpp src/window_image_viewer.cpp
-    src/window_benchmark.cpp)
+    src/ui/accessibility.cpp src/ui/accessibility_text.cpp src/window.cpp src/ui/window_layout.cpp
+    src/ui/window_geometry.cpp src/ui/window_input.cpp src/ui/window_sessions.cpp src/ui/window_view.cpp src/ui/window_dialogs.cpp
+    src/ui/window_chrome.cpp src/ui/window_edit.cpp
+    src/ui/window_config.cpp src/ui/window_settings.cpp src/ui/window_image_viewer.cpp
+    src/ui/window_benchmark.cpp)
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi uxtheme
     imm32 comctl32 comdlg32 shell32 advapi32 user32 gdi32 ole32 oleaut32 uiautomationcore winhttp)
@@ -312,7 +312,7 @@ if(BUILD_TESTING)
   add_test(NAME resource-catalog COMMAND still-smoke --catalog)
   add_test(NAME shell-integration COMMAND still-smoke --shell-integration)
   add_test(NAME clipboard-paste COMMAND still-smoke --clipboard-paste)
-  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config.cpp src/font_catalog.cpp src/keymap.cpp src/resources.cpp src/theme.cpp src/config_document.cpp)
+  add_executable(still-config-fuzz tests/config_fuzz.cpp src/config/config.cpp src/config/font_catalog.cpp src/commands/keymap.cpp src/config/resources.cpp src/config/theme.cpp src/config/config_document.cpp)
   configure_still_compiler(still-config-fuzz)
   target_include_directories(still-config-fuzz PRIVATE src "${GHOSTTY_INCLUDE}" "${CMAKE_CURRENT_BINARY_DIR}")
   target_link_libraries(still-config-fuzz PRIVATE bcrypt shell32 version "${GHOSTTY_IMPORT}")

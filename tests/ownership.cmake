@@ -3,23 +3,23 @@ cmake_minimum_required(VERSION 3.24)
 # Keep the two facades out of reusable headers. Check new files by default.
 set(src "${CMAKE_CURRENT_LIST_DIR}/../src")
 file(GLOB_RECURSE sources RELATIVE "${src}" "${src}/*.h" "${src}/*.hpp" "${src}/*.cpp" "${src}/*.inl")
-set(terminal_clients window.h workspace.cpp terminal.cpp terminal_session.cpp terminal_frame.cpp terminal_snapshot.cpp)
+set(terminal_clients window.h workspace/workspace.cpp terminal/terminal.cpp terminal/terminal_session.cpp terminal/terminal_frame.cpp terminal/terminal_snapshot.cpp)
 foreach(source IN LISTS sources)
   file(STRINGS "${src}/${source}" includes REGEX "^[ \t]*#[ \t]*include[ \t]*[<\"]")
   foreach(line IN LISTS includes)
     string(TOLOWER "${line}" line)
-    if(source MATCHES "^(terminal|session|config|keymap|workspace|graphics|text_atlas)" AND
+    if(source MATCHES "^(terminal|session|config|commands|keymap|workspace|render|graphics|text_atlas)" AND
        line MATCHES [=[([<"/\\])window(_[a-z_]+)?[.]h[>"]]=])
       message(SEND_ERROR "${source} includes a window component. Keep the engine independent of UI controls.")
     endif()
-    if(source MATCHES "^(config|keymap|graphics|text_atlas)" AND
-       line MATCHES [=[([<"/\\])(terminal_(vt|core)|session_runtime|workspace)[.]h[>"]]=])
+    if(source MATCHES "^(config|commands|keymap|render|graphics|text_atlas)" AND
+       line MATCHES [=[([<"/\\])(terminal_core|session_runtime|workspace)[.]h[>"]]=])
       message(SEND_ERROR "${source} depends on live session state. Pass configuration or published frame data.")
     endif()
     if(line MATCHES [=[([<"/\\])terminal[.]h[>"]]=] AND NOT source IN_LIST terminal_clients)
       message(SEND_ERROR "${source} depends on Terminal. Use a component contract or frame.h instead.")
     endif()
-    if(line MATCHES [=[([<"/\\])window[.]h[>"]]=] AND NOT source MATCHES "^(main|updates|window(_[a-z_]+)?)[.]cpp$")
+    if(line MATCHES [=[([<"/\\])window[.]h[>"]]=] AND NOT source MATCHES "^(app/(main|updates|window_application)|window|ui/window_[a-z_]+)[.]cpp$")
       message(SEND_ERROR "${source} depends on Window. Keep Win32 coordination in the window implementation.")
     endif()
   endforeach()
