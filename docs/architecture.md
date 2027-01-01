@@ -1,6 +1,6 @@
 # Windows 11 architecture migration
 
-Use [the source map](ownership.md) for the current implementation. The contracts below guide changes during the migration.
+See the [migration plan and handoff](windows-11-migration.md) for progress and the next phase. Use [the source map](ownership.md) for the current implementation.
 
 ## Ownership and transitions
 
