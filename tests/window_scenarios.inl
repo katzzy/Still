@@ -1747,7 +1747,19 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            TerminalTestAccess::delayShutdown(*peer.terminal(), 150);
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
+            if (!require(IsWindow(peerWindow) && peer.workspace_.tabs().empty(),
+                         "The closing peer should retain its HWND while sessions retire")) return false;
+            const auto redraws = peer.uiCounters_.redraws;
+            SendMessageW(peerWindow, WM_TIMER, FrameDeadlineTimer, 0);
+            if (!require(peer.uiCounters_.redraws == redraws,
+                         "A late frame deadline should not redraw a closing window")) return false;
+            peer.headerDirty_ = true;
+            InvalidateRect(peerWindow, nullptr, FALSE);
+            SendMessageW(peerWindow, WM_PAINT, 0, 0);
+            if (!require(!GetUpdateRect(peerWindow, nullptr, FALSE) && peer.headerDirty_,
+                         "A late paint should validate the closing window without drawing retired tabs")) return false;
             const auto deadline = GetTickCount64() + 3000;
             while (IsWindow(peerWindow) && GetTickCount64() < deadline) {
                 Window::maintainWindows();

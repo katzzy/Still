@@ -2127,7 +2127,8 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             PAINTSTRUCT& info;
             ~PaintScope() { EndPaint(window, &info); }
         } scope{window_, paintInfo};
-        if (!IsIconic(window_)) {
+        // The HWND can outlive its tabs while retired sessions finish shutting down.
+        if (!destroyed_ && !IsIconic(window_)) {
             // A full repaint already covers pending output. Re-enable notifications
             // before capturing so writes racing the snapshot get their own frame.
             if (scheduler_.pending() && scheduler_.typingIdle(FrameScheduler::nowMs())) finishOutputFrame();

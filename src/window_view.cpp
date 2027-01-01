@@ -470,6 +470,7 @@ void Window::redrawPane(Pane& pane) {
 }
 
 void Window::redraw(Refresh refresh) {
+    if (destroyed_) return;
 #ifdef STILL_WINDOW_TESTS
     ++uiCounters_.redraws;
 #endif

@@ -235,6 +235,8 @@ void Window::closeWindowSessions(bool waitForSave) {
         !reviewClose(L"Close this window?")) return;
     saveWindowSize();
     destroyed_ = true;
+    scheduleFrameDeadline({});
+    finishOutputFrame();
     ++closingWindows;
     armShutdownDeadline();
     beginSessionSwitch();
