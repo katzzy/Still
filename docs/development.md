@@ -90,13 +90,15 @@ The fuzz test covers OSC 7 directory reports, command-line options, and INI file
 
 ## Prepare a pull request
 
+[Windows CI](../.github/workflows/windows-ci.yml) runs release script tests and the shared [Windows build](../.github/workflows/windows-build.yml) on pull requests and pushes to `main`. A new run cancels older runs for the same pull request. Both architectures run CTest, package the application and test the installer lifecycle.
+
 Base each change on a new branch from the latest `main` and target `main` in the pull request. Describe the change and the verification you ran, link related issues, and attach screenshots for visible UI changes. Check Windows CI before requesting review. [Repository guidelines](../AGENTS.md)
 
 ## Validate a dependency update
 
 Start with the checked-in [Ghostty VT pin](../ghostty-dependency.json) or [ConPTY pin](../conpty-dependency.json). Add the candidate's license and notice files under `licenses/<component>/<version>/` and update [the payload manifest](../installer/payload.txt) if its file list changes.
 
-On the branch containing those changes, run **Windows CI** manually and select `ghostty` or `conpty`. Supply the upstream version and verified hashes for both architectures. Ghostty uses separate archives. ConPTY shares one NuGet package and needs both OpenConsole.exe hashes. Maintain the [ARM64 Ghostty](../ghostty-dependency-arm64.json) and [ARM64 ConPTY](../conpty-dependency-arm64.json) pins alongside the x64 pins. The workflow builds and packages against the candidate and runs tests and the installer lifecycle check.
+On the branch containing those changes, run **Windows build** manually and select `ghostty` or `conpty`. Supply the upstream version and verified hashes for both architectures. Ghostty uses separate archives. ConPTY shares one NuGet package and needs both OpenConsole.exe hashes. Maintain the [ARM64 Ghostty](../ghostty-dependency-arm64.json) and [ARM64 ConPTY](../conpty-dependency-arm64.json) pins alongside the x64 pins. The workflow builds and packages against the candidate and runs tests and the installer lifecycle check.
 
 For the same check locally, use [dependency-candidate.ps1](../scripts/dependency-candidate.ps1) to write a separate candidate manifest. Pass it to `build.ps1 -Package` using `-GhosttyManifest` or `-ConptyManifest` and use fresh build and package directories. Review the results before updating the checked-in pin.
 

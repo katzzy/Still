@@ -1,0 +1,133 @@
+name: Windows build
+
+on:
+  workflow_call:
+    inputs:
+      release_version:
+        type: string
+  workflow_dispatch:
+    inputs:
+      dependency:
+        description: Dependency to validate against the other release pin
+        type: choice
+        required: true
+        options: [ghostty, conpty]
+      version:
+        description: Candidate release version
+        required: true
+        type: string
+      archive_sha256:
+        description: ZIP or NuGet package SHA-256
+        required: true
+        type: string
+      dll_sha256:
+        description: Runtime DLL SHA-256
+        required: true
+        type: string
+      arm64_archive_sha256:
+        description: ARM64 Ghostty ZIP SHA-256 (ConPTY uses the shared NuGet package)
+        type: string
+      arm64_dll_sha256:
+        description: ARM64 runtime DLL SHA-256
+        required: true
+        type: string
+      arm64_host_sha256:
+        description: ARM64 OpenConsole.exe SHA-256 for ConPTY candidates
+        type: string
+      host_sha256:
+        description: OpenConsole.exe SHA-256 for ConPTY candidates
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Windows ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+            label: x64
+          - runner: windows-11-arm
+            arch: arm64
+            label: ARM64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
+        with:
+          persist-credentials: false
+      - name: Provision pinned packaging and Git Bash tools
+        shell: pwsh
+        run: |
+          $innoSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.6.1.exe'
+          $innoHome = Join-Path $env:RUNNER_TEMP 'inno-6.6.1'
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_6_1/innosetup-6.6.1.exe' -OutFile $innoSetup
+          if ((Get-FileHash -LiteralPath $innoSetup).Hash -ne 'D243CE440C02705530699554FB9612B9B2BD7A2A90629CDB7F41E66F5FAEB91F') {
+            throw 'Inno Setup SHA-256 mismatch.'
+          }
+          $install = Start-Process $innoSetup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
+            '/CURRENTUSER', ('/DIR="{0}"' -f $innoHome)) -WindowStyle Hidden -PassThru -Wait
+          if ($install.ExitCode -ne 0) { throw 'Inno Setup provisioning failed.' }
+          "STILL_CI_ISCC=$innoHome\ISCC.exe" >> $env:GITHUB_ENV
+          $portable = Join-Path $env:RUNNER_TEMP 'portable-git.exe'
+          $gitHome = Join-Path $env:RUNNER_TEMP 'portable-git'
+          Invoke-WebRequest 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe' -OutFile $portable
+          if ((Get-FileHash -LiteralPath $portable).Hash -ne '61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391') {
+            throw 'Portable Git SHA-256 mismatch.'
+          }
+          $unpack = Start-Process $portable -ArgumentList @('-y', ('-o"{0}"' -f $gitHome)) -WindowStyle Hidden -PassThru -Wait
+          if ($unpack.ExitCode -ne 0) { throw 'Portable Git extraction failed.' }
+          "STILL_TEST_BASH=$gitHome\bin\bash.exe" >> $env:GITHUB_ENV
+      - name: Build, test and verify installer lifecycle
+        shell: pwsh
+        env:
+          CMAKE_BUILD_PARALLEL_LEVEL: '1'
+          ARCH: ${{ matrix.arch }}
+          CANDIDATE: ${{ toJSON(github.event.inputs) }}
+        run: |
+          $Overrides = @{}
+          if ($env:ARCH -eq 'x64') {
+            $Overrides.Analyze = $true
+            $Overrides.FuzzAddressSanitizer = $true
+            if ($env:GITHUB_EVENT_NAME -eq 'pull_request') {
+              $env:STILL_TEST_HEADER_SCREENSHOTS = (New-Item -ItemType Directory -Force build/header-screenshots).FullName
+            }
+          }
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch') {
+            $Pin = $env:CANDIDATE | ConvertFrom-Json
+            $Arm = $env:ARCH -eq 'arm64'
+            $Ghostty = $Pin.dependency -eq 'ghostty'
+            $Candidate = @{
+              Dependency = $Pin.dependency
+              Version = $Pin.version
+              ArchiveSha256 = if ($Arm -and $Ghostty) { $Pin.arm64_archive_sha256 } else { $Pin.archive_sha256 }
+              DllSha256 = if ($Arm) { $Pin.arm64_dll_sha256 } else { $Pin.dll_sha256 }
+              HostSha256 = if ($Arm) { $Pin.arm64_host_sha256 } else { $Pin.host_sha256 }
+              OutputFile = Join-Path $env:RUNNER_TEMP 'candidate-dependency.json'
+            }
+            $Key = if ($Ghostty) { 'GhosttyManifest' } else { 'ConptyManifest' }
+            $Overrides[$Key] = .\scripts\dependency-candidate.ps1 @Candidate
+          }
+          .\scripts\build.ps1 -Architecture $env:ARCH -BuildDirectory build -OutputDirectory dist/candidate `
+            -Package -InstallLifecycle -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors -CompilerJobs 4 @Overrides
+      - name: Save title bar screenshots
+        if: github.event_name == 'pull_request' && matrix.arch == 'x64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: still-title-bar-screenshots
+          path: build/header-screenshots/
+          if-no-files-found: error
+          overwrite: true
+      - name: Save verified release packages
+        if: inputs.release_version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: still-release-${{ inputs.release_version }}-${{ matrix.arch }}
+          path: dist/candidate/
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
