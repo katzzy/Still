@@ -140,25 +140,56 @@ foreach(preset IN LISTS presets)
 endforeach()
 file(CONFIGURE OUTPUT embedded_presets.inc CONTENT "@entries@" @ONLY)
 
-# These sources use the same definitions in Still and both smoke executables.
-add_library(still-common OBJECT
-  src/benchmark.cpp src/clipboard.cpp src/config.cpp src/font_catalog.cpp src/keymap.cpp src/resources.cpp src/theme.cpp src/diagnostics.cpp src/keyboard.cpp
-  src/kitty_image.cpp src/png.cpp src/sixel.cpp src/terminal_runtime.cpp third_party/puff/puff.c)
-configure_still_compiler(still-common)
-target_compile_definitions(still-common PUBLIC GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
+# Shared objects use the same ABI in the app, the smoke suite and the window suite.
+add_library(still_dependencies INTERFACE)
+target_compile_definitions(still_dependencies INTERFACE GHOSTTY_DLL_SHA256="${GHOSTTY_DLL_EXPECTED_HASH}"
   GHOSTTY_EXPECTED_VERSION="${GHOSTTY_VERSION}"
   CONPTY_DLL_SHA256="${CONPTY_DLL_EXPECTED_HASH}" CONPTY_HOST_SHA256="${CONPTY_HOST_EXPECTED_HASH}"
   CONPTY_EXPECTED_VERSION="${CONPTY_VERSION}")
-target_include_directories(still-common PUBLIC "${GHOSTTY_INCLUDE}" PRIVATE third_party/puff "${CMAKE_CURRENT_BINARY_DIR}")
+target_include_directories(still_dependencies INTERFACE src "${GHOSTTY_INCLUDE}" "${CMAKE_CURRENT_BINARY_DIR}")
+
+function(add_still_objects target)
+  add_library(${target} OBJECT ${ARGN})
+  configure_still_compiler(${target})
+  target_link_libraries(${target} PRIVATE still_dependencies)
+endfunction()
+
+add_still_objects(still_base src/benchmark.cpp src/diagnostics.cpp)
+add_still_objects(still_platform src/clipboard.cpp src/terminal_runtime.cpp)
+add_still_objects(still_config src/config.cpp src/font_catalog.cpp src/resources.cpp src/theme.cpp)
+add_still_objects(still_commands src/keymap.cpp)
+add_still_objects(still_codecs src/keyboard.cpp src/kitty_image.cpp src/png.cpp src/sixel.cpp third_party/puff/puff.c)
+target_include_directories(still_codecs PRIVATE third_party/puff)
+
+# Test access changes class layouts. Compile each dependent module with its consumer's definitions.
+function(add_still_variant consumer module)
+  if(consumer STREQUAL "Still")
+    set(target "still_${module}")
+  else()
+    set(target "${consumer}_${module}")
+  endif()
+  add_still_objects(${target} ${ARGN})
+  if(consumer STREQUAL "still-window-tests")
+    target_compile_definitions(${target} PRIVATE STILL_WINDOW_TESTS)
+    target_include_directories(${target} PRIVATE tests)
+    target_compile_options(${target} PRIVATE "$<$<CONFIG:Release>:/Z7>")
+  elseif(consumer STREQUAL "still-smoke")
+    target_compile_definitions(${target} PRIVATE STILL_SMOKE_TESTS)
+  endif()
+  target_link_libraries(${consumer} PRIVATE ${target})
+endfunction()
 
 function(configure_still_target target)
   configure_still_compiler(${target})
-  target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
-  target_sources(${target} PRIVATE src/inline_media.cpp src/kitty_protocol.cpp
-    src/input_queue.cpp src/terminal_events.cpp src/terminal_text.cpp src/terminal_input.cpp
+  add_still_variant(${target} session src/input_queue.cpp src/session_runtime.cpp)
+  add_still_variant(${target} terminal src/inline_media.cpp src/kitty_protocol.cpp
+    src/terminal_events.cpp src/terminal_text.cpp src/terminal_input.cpp
     src/terminal.cpp src/terminal_core.cpp src/terminal_frame.cpp src/terminal_graphics.cpp src/terminal_image_placement.cpp
-    src/session_runtime.cpp src/terminal_session.cpp src/terminal_snapshot.cpp)
-  target_link_libraries(${target} PRIVATE still-common "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
+    src/terminal_session.cpp src/terminal_snapshot.cpp)
+  add_still_variant(${target} workspace src/workspace.cpp)
+  add_still_variant(${target} document src/config_document.cpp)
+  target_link_libraries(${target} PRIVATE still_dependencies still_base still_platform still_config still_commands still_codecs
+    "${GHOSTTY_IMPORT}" delayimp bcrypt crypt32 version windowscodecs
     ole32 oleaut32 runtimeobject mfplat mfreadwrite mfuuid shlwapi)
   target_link_options(${target} PRIVATE /DELAYLOAD:ghostty-vt.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
 endfunction()
@@ -186,13 +217,15 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-version.txt" "${STILL_RELEASE_VERS
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\n")
 
 function(add_still_window target)
-  add_executable(${target} WIN32 src/main.cpp src/config_document.cpp src/graphics.cpp src/text_atlas.cpp
+  add_executable(${target} WIN32 "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
+  add_still_variant(${target} app src/main.cpp src/updates.cpp)
+  add_still_variant(${target} render src/graphics.cpp src/text_atlas.cpp)
+  add_still_variant(${target} ui
     src/accessibility.cpp src/accessibility_text.cpp src/window.cpp src/window_layout.cpp
-    src/window_geometry.cpp src/window_input.cpp src/workspace.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
+    src/window_geometry.cpp src/window_input.cpp src/window_sessions.cpp src/window_view.cpp src/window_dialogs.cpp
     src/window_chrome.cpp src/window_edit.cpp
-    src/window_config.cpp src/window_settings.cpp src/window_image_viewer.cpp src/updates.cpp
-    src/window_benchmark.cpp
-    "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
+    src/window_config.cpp src/window_settings.cpp src/window_image_viewer.cpp
+    src/window_benchmark.cpp)
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi uxtheme
     imm32 comctl32 comdlg32 shell32 advapi32 user32 gdi32 ole32 oleaut32 uiautomationcore winhttp)
@@ -240,7 +273,7 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer-files.iss" CONTENT "
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-smoke tests/smoke.cpp src/config_document.cpp src/workspace.cpp)
+  add_executable(still-smoke tests/smoke.cpp)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration still-runtime)
   set(smoke_watchdog_seconds 80)
