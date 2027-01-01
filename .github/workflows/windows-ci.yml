@@ -3,47 +3,18 @@ name: Windows CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
-  workflow_dispatch:
-    inputs:
-      dependency:
-        description: Dependency to validate against the other release pin
-        type: choice
-        required: true
-        options: [ghostty, conpty]
-      version:
-        description: Candidate release version
-        required: true
-        type: string
-      archive_sha256:
-        description: ZIP or NuGet package SHA-256
-        required: true
-        type: string
-      dll_sha256:
-        description: Runtime DLL SHA-256
-        required: true
-        type: string
-      arm64_archive_sha256:
-        description: ARM64 Ghostty ZIP SHA-256 (ConPTY uses the shared NuGet package)
-        type: string
-      arm64_dll_sha256:
-        description: ARM64 runtime DLL SHA-256
-        required: true
-        type: string
-      arm64_host_sha256:
-        description: ARM64 OpenConsole.exe SHA-256 for ConPTY candidates
-        type: string
-      host_sha256:
-        description: OpenConsole.exe SHA-256 for ConPTY candidates
-        type: string
+
+concurrency:
+  group: windows-ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
   test-release:
-    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    name: Release script tests
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -54,166 +25,5 @@ jobs:
         shell: pwsh
         run: ./tests/release.ps1
 
-  release-plan:
-    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted && github.repository == 'katzzy/Still'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      object: ${{ steps.version.outputs.object }}
-      version: ${{ steps.version.outputs.version }}
-      prerelease: ${{ steps.version.outputs.prerelease }}
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Import release public key
-        run: gpg --batch --import scripts/release-key.asc
-      - name: Verify signed release tag
-        id: version
-        shell: pwsh
-        run: ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME -Commit $env:GITHUB_SHA
-
-  build-and-test:
-    name: Windows ${{ matrix.label }}
-    needs: release-plan
-    if: ${{ !cancelled() && needs.release-plan.result != 'failure' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: windows-2025
-            arch: x64
-            label: x64
-          - runner: windows-11-arm
-            arch: arm64
-            label: ARM64
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-      - name: Provision pinned packaging and Git Bash tools
-        shell: pwsh
-        run: |
-          $innoSetup = Join-Path $env:RUNNER_TEMP 'innosetup-6.6.1.exe'
-          $innoHome = Join-Path $env:RUNNER_TEMP 'inno-6.6.1'
-          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_6_1/innosetup-6.6.1.exe' -OutFile $innoSetup
-          if ((Get-FileHash -LiteralPath $innoSetup).Hash -ne 'D243CE440C02705530699554FB9612B9B2BD7A2A90629CDB7F41E66F5FAEB91F') {
-            throw 'Inno Setup SHA-256 mismatch.'
-          }
-          $install = Start-Process $innoSetup -ArgumentList @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART',
-            '/CURRENTUSER', ('/DIR="{0}"' -f $innoHome)) -WindowStyle Hidden -PassThru -Wait
-          if ($install.ExitCode -ne 0) { throw 'Inno Setup provisioning failed.' }
-          "STILL_CI_ISCC=$innoHome\ISCC.exe" >> $env:GITHUB_ENV
-          $portable = Join-Path $env:RUNNER_TEMP 'portable-git.exe'
-          $gitHome = Join-Path $env:RUNNER_TEMP 'portable-git'
-          Invoke-WebRequest 'https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/PortableGit-2.56.1.2-64-bit.7z.exe' -OutFile $portable
-          if ((Get-FileHash -LiteralPath $portable).Hash -ne '61c3b2828a05e801c8b0f70abfd6df3d8af8c25dfd117d96aadb28f6f326f391') {
-            throw 'Portable Git SHA-256 mismatch.'
-          }
-          $unpack = Start-Process $portable -ArgumentList @('-y', ('-o"{0}"' -f $gitHome)) -WindowStyle Hidden -PassThru -Wait
-          if ($unpack.ExitCode -ne 0) { throw 'Portable Git extraction failed.' }
-          "STILL_TEST_BASH=$gitHome\bin\bash.exe" >> $env:GITHUB_ENV
-      - name: Build Windows ${{ matrix.arch }}, run CTest, and package
-        shell: pwsh
-        env:
-          # Bound MSBuild target concurrency while cl.exe compiles source files in parallel.
-          CMAKE_BUILD_PARALLEL_LEVEL: '1'
-          CANDIDATE_DEPENDENCY: ${{ inputs.dependency }}
-          CANDIDATE_VERSION: ${{ inputs.version }}
-          CANDIDATE_ARCHIVE: ${{ inputs.archive_sha256 }}
-          CANDIDATE_DLL: ${{ inputs.dll_sha256 }}
-          CANDIDATE_HOST: ${{ inputs.host_sha256 }}
-          ARM64_ARCHIVE: ${{ inputs.arm64_archive_sha256 }}
-          ARM64_DLL: ${{ inputs.arm64_dll_sha256 }}
-          ARM64_HOST: ${{ inputs.arm64_host_sha256 }}
-        run: |
-          $Overrides = @{}
-          if ('${{ matrix.arch }}' -eq 'x64') {
-            $Overrides['Analyze'] = $true
-            $Overrides['FuzzAddressSanitizer'] = $true
-          }
-          if ('${{ github.event_name }}' -eq 'pull_request' -and '${{ matrix.arch }}' -eq 'x64') {
-            $env:STILL_TEST_HEADER_SCREENSHOTS = (New-Item -ItemType Directory -Force build/header-screenshots).FullName
-          }
-          if ($env:CANDIDATE_DEPENDENCY) {
-            if ('${{ matrix.arch }}' -eq 'arm64') {
-              if ($env:CANDIDATE_DEPENDENCY -eq 'ghostty') { $env:CANDIDATE_ARCHIVE = $env:ARM64_ARCHIVE }
-              $env:CANDIDATE_DLL = $env:ARM64_DLL
-              $env:CANDIDATE_HOST = $env:ARM64_HOST
-            }
-            $Manifest = .\scripts\dependency-candidate.ps1 -Dependency $env:CANDIDATE_DEPENDENCY `
-              -Version $env:CANDIDATE_VERSION -ArchiveSha256 $env:CANDIDATE_ARCHIVE `
-              -DllSha256 $env:CANDIDATE_DLL -HostSha256 $env:CANDIDATE_HOST `
-              -OutputFile (Join-Path $env:RUNNER_TEMP 'candidate-dependency.json')
-            $ManifestKey = if ($env:CANDIDATE_DEPENDENCY -eq 'ghostty') { 'GhosttyManifest' } else { 'ConptyManifest' }
-            $Overrides[$ManifestKey] = $Manifest
-          }
-          .\scripts\build.ps1 -Architecture ${{ matrix.arch }} -BuildDirectory build -OutputDirectory dist/candidate `
-            -Package -InnoCompiler $env:STILL_CI_ISCC -WarningsAsErrors -CompilerJobs 4 @Overrides
-      - name: Save title bar screenshots
-        if: github.event_name == 'pull_request' && matrix.arch == 'x64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: still-title-bar-screenshots
-          path: build/header-screenshots/
-          if-no-files-found: error
-          overwrite: true
-      - name: Verify packages and fresh install lifecycle
-        shell: pwsh
-        run: |
-          .\scripts\verify-package.ps1 -Directory dist/candidate -InstallLifecycle
-      - name: Save verified release packages
-        if: needs.release-plan.outputs.version != ''
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: still-release-${{ needs.release-plan.outputs.version }}-${{ matrix.arch }}
-          path: dist/candidate/
-          if-no-files-found: error
-          compression-level: 0
-          overwrite: true
-
-  publish-release:
-    needs: [release-plan, build-and-test]
-    if: needs.release-plan.result == 'success' && needs.release-plan.outputs.version != ''
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    concurrency:
-      group: still-github-releases
-      queue: max
-    environment: ${{ needs.release-plan.outputs.prerelease == 'true' && 'release-preview' || 'release-stable' }}
-    steps:
-      - name: Check stable release configuration
-        if: needs.release-plan.outputs.prerelease == 'false'
-        shell: pwsh
-        env:
-          STABLE_RELEASE_ENABLED: ${{ vars.STILL_STABLE_RELEASE_ENABLED }}
-        run: |
-          if ($env:STABLE_RELEASE_ENABLED -cne 'true') {
-            throw 'Configure required reviewers and STILL_STABLE_RELEASE_ENABLED on the release-stable environment.'
-          }
-      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6.0.3
-        with:
-          persist-credentials: false
-          fetch-depth: 0
-      - name: Import release public key
-        run: gpg --batch --import scripts/release-key.asc
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: still-release-${{ needs.release-plan.outputs.version }}-*
-          merge-multiple: true
-          path: release-artifact
-      - name: Publish verified release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG_OBJECT: ${{ needs.release-plan.outputs.object }}
-          RELEASE_VERSION: ${{ needs.release-plan.outputs.version }}
-        run: |
-          ./scripts/release.ps1 -Tag $env:GITHUB_REF_NAME -ExpectedObject $env:TAG_OBJECT `
-            -ReleaseVersion $env:RELEASE_VERSION -Commit $env:GITHUB_SHA `
-            -Directory release-artifact -Repository $env:GITHUB_REPOSITORY
+  windows:
+    uses: ./.github/workflows/windows-build.yml

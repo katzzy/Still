@@ -25,7 +25,7 @@ The build script tests the application, produces the installer, portable ZIP, ch
 
 The package provenance records the Release CTest run as `passed` or `skipped`. A local build can use `-Package -SkipTests` to produce packages for inspection. Publishing requires `passed` provenance from the packaged commit.
 
-To check Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to check upgrades from an earlier installer. The default lifecycle check reinstalls the current package. When changing migration or cleanup rules, verify the prior installer and confirm the legacy files or settings exist before testing the upgrade.
+On a disposable runner, CI uses `build.ps1 -Package -InstallLifecycle` to run the lifecycle checks during package verification. To check Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to check upgrades from an earlier installer. The default lifecycle check reinstalls the current package. When changing migration or cleanup rules, verify the prior installer and confirm the legacy files or settings exist before testing the upgrade.
 
 ```powershell
 .\scripts\verify-package.ps1 -Directory dist\candidate -InstallLifecycle
@@ -55,7 +55,7 @@ The script refreshes `origin/main`, checks the version and remote tags, signs `v
 
 ### Verify and recover
 
-A `v*` tag push starts signature, name, version, release order and `main` ancestry checks. Windows Server 2025 tests x64 and Windows 11 tests ARM64. After both jobs pass, CI checks the same signed tag object again and publishes the verified x64 and ARM64 packages. Keep PR titles and descriptions in English for generated release notes.
+A `v*` tag push starts the [Release workflow](../.github/workflows/release.yml) with signature, name, version, release order and `main` ancestry checks. Windows Server 2025 tests x64 and Windows 11 tests ARM64. After both jobs pass, CI checks the same signed tag object again and publishes the verified x64 and ARM64 packages. Keep PR titles and descriptions in English for generated release notes.
 
 Wait for publication before pushing a newer version. Use **Re-run failed jobs** on the original run to resume an incomplete draft. A changed tag or conflicting attachment stops publication. Use a higher version for source fixes and preserve public tags and attachments.
 

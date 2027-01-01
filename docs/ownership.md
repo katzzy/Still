@@ -17,7 +17,7 @@ Still is a native Windows x64 and ARM64 application written in C++20. Win32 hand
 | Settings fields and pending edits | [Field definitions](../src/settings_schema.h), [numeric limits](../src/setting_limits.h) and [settings draft](../src/settings_draft.h) |
 | Configuration and settings UI | [config.cpp](../src/config.cpp), [config_document.cpp](../src/config_document.cpp), and [window_settings.cpp](../src/window_settings.cpp) |
 | Update checks | [updates.cpp](../src/updates.cpp) |
-| Tests, installer, and CI | [tests/](../tests/), [installer/](../installer/), and [Windows CI](../.github/workflows/windows-ci.yml) |
+| Tests, installer, and CI | [tests/](../tests/), [installer/](../installer/), and [GitHub Actions workflows](../.github/workflows/) |
 
 ## Follow a keystroke
 

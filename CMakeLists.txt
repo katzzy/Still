@@ -301,6 +301,9 @@ if(BUILD_TESTING)
   add_still_window(still-window-tests)
   target_include_directories(still-window-tests PRIVATE tests)
   target_compile_definitions(still-window-tests PRIVATE STILL_WINDOW_TESTS)
+  # Keep optimized window-test crashes symbolizable without changing the packaged executable.
+  target_compile_options(still-window-tests PRIVATE "$<$<CONFIG:Release>:/Z7>")
+  target_link_options(still-window-tests PRIVATE "$<$<CONFIG:Release>:/DEBUG:FULL;/INCREMENTAL:NO;/OPT:REF;/OPT:ICF>")
   set_target_properties(still-window-tests PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-tests")
   add_still_runtime(still-window-test-runtime "$<TARGET_FILE_DIR:still-window-tests>")

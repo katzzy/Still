@@ -1,6 +1,7 @@
 param(
     [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
     [switch]$Package,
+    [switch]$InstallLifecycle,
     [switch]$SkipTests,
     [switch]$WarningsAsErrors,
     [string]$InnoCompiler,
@@ -19,6 +20,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($InstallLifecycle -and !$Package) { throw '-InstallLifecycle requires -Package.' }
 $Project = Split-Path -Parent $PSScriptRoot
 
 function Read-DependencyPin([string]$Manifest, [switch]$OpenConsole) {
@@ -347,7 +349,8 @@ try {
         $Hash = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
         "$Hash  $(Split-Path -Leaf $_)"
     } | Set-Content -LiteralPath $Checksums -Encoding ascii
-    & (Join-Path $PSScriptRoot 'verify-package.ps1') -Directory $PublishStage -RequireSigned:$RequireSigned
+    & (Join-Path $PSScriptRoot 'verify-package.ps1') -Directory $PublishStage `
+        -RequireSigned:$RequireSigned -InstallLifecycle:$InstallLifecycle
     $SourceAfter = Get-PackageSource $PublishStage
     if (($Source | ConvertTo-Json -Depth 3 -Compress) -cne ($SourceAfter | ConvertTo-Json -Depth 3 -Compress)) {
         throw 'Source changed during the build or packaging. Rebuild from a stable checkout.'
