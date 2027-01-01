@@ -1344,7 +1344,20 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             return false;
         });
         effectiveSettings &= testButtonBackground(customize);
-        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(116, BN_CLICKED), reinterpret_cast<LPARAM>(customize));
+        const auto clickPageButton = [&](int id) {
+            const auto button = GetDlgItem(dialog, id);
+            SendMessageW(button, BM_CLICK, 0, 0);
+            MSG pending{};
+            if (!button || GetDlgItem(dialog, id) != button ||
+                !PeekMessageW(&pending, dialog, SettingsPageCommand, SettingsPageCommand, PM_REMOVE) ||
+                pending.lParam != reinterpret_cast<LPARAM>(button)) {
+                std::fprintf(stderr, "Settings button %d must survive BM_CLICK and queue its command.\n", id);
+                return false;
+            }
+            DispatchMessageW(&pending);
+            return true;
+        };
+        effectiveSettings &= clickPageButton(116);
         const auto role = GetDlgItem(dialog, 117);
         COMBOBOXINFO info{sizeof(info)};
         SendMessageW(role, CB_SHOWDROPDOWN, TRUE, 0);
@@ -1448,15 +1461,15 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         SendDlgItemMessageW(dialog, 125, BM_CLICK, 0, 0);
         GetWindowTextW(binding, restored, static_cast<int>(std::size(restored)));
         effectiveSettings &= std::wstring_view(restored) == L"none";
-        SendDlgItemMessageW(dialog, 301, BM_CLICK, 0, 0);
+        effectiveSettings &= clickPageButton(301);
         effectiveSettings &= GetWindowTextLengthW(binding) == 0;
         settingsStage("Edit profiles and return to General");
         SendMessageW(navigation, LB_SETCURSEL, 2, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
-        for (int i = 0; i < 2; ++i) SendMessageW(GetDlgItem(dialog, 108), BM_CLICK, 0, 0);
-        SendDlgItemMessageW(dialog, 127, BM_CLICK, 0, 0);
+        for (int i = 0; i < 2; ++i) effectiveSettings &= clickPageButton(108);
+        effectiveSettings &= clickPageButton(127);
         effectiveSettings &= GetDlgItem(dialog, 204) && !GetDlgItem(dialog, 206);
-        SendDlgItemMessageW(dialog, 127, BM_CLICK, 0, 0);
+        effectiveSettings &= clickPageButton(127);
         effectiveSettings &= !GetDlgItem(dialog, 204) && GetDlgItem(dialog, 206);
         const auto profiles = GetDlgItem(dialog, 107), name = GetDlgItem(dialog, 200);
         const auto chooseProfile = [&](int index) {
@@ -1478,7 +1491,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         }
         SetWindowTextW(name, L"Development");
         SetDlgItemTextW(dialog, 201, L"cmd.exe");
-        SendDlgItemMessageW(dialog, 126, BM_CLICK, 0, 0);
+        effectiveSettings &= clickPageButton(126);
         effectiveSettings &= captureSettings(L"profiles.bmp");
         SendMessageW(navigation, LB_SETCURSEL, 0, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));

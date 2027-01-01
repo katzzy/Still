@@ -52,6 +52,7 @@ INT_PTR reviewSettingsConflict(HWND owner, const wchar_t* description);
 bool showNotice(HWND owner, const wchar_t* heading, const wchar_t* message, const wchar_t* action = nullptr);
 std::wstring chooseFolder(HWND owner);
 enum class SettingsTarget { Default, Profiles, File };
+inline constexpr UINT SettingsPageCommand = WM_APP + 3;
 HWND openSettings(HWND owner, const Config& config, SettingsTarget target = SettingsTarget::Default);
 bool translateSettings(MSG& message);
 void refreshSettings(const std::wstring& status);
