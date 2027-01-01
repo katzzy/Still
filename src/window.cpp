@@ -1913,9 +1913,9 @@ void Window::dispatchPendingSessionUpdates() {
     EnumThreadWindows(GetCurrentThreadId(), dispatchPendingSessionUpdates, 0);
 }
 
-HWND createWindow(LaunchOptions options, Config config, bool rememberSize) {
+HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize) {
     if (!Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
-    auto state = std::make_unique<Window>(std::move(options), std::move(config), rememberSize);
+    auto state = std::make_unique<Window>(sessions, std::move(options), std::move(config), rememberSize);
     UINT dpi = GetDpiForSystem();
     int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
     POINT pointer{};
@@ -1935,8 +1935,8 @@ HWND createWindow(LaunchOptions options, Config config, bool rememberSize) {
                            x, y, width, height, nullptr, nullptr, instance, &state);
 }
 
-void openWindow(LaunchOptions options, Config config) {
-    if (const HWND window = createWindow(std::move(options), std::move(config), true)) {
+void openWindow(SessionManager& sessions, LaunchOptions options, Config config) {
+    if (const HWND window = createWindow(sessions, std::move(options), std::move(config), true)) {
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
     }
@@ -1946,9 +1946,9 @@ void openWindow(LaunchOptions options, Config config) {
 #include "window_scenarios.inl"
 #endif
 
-Window::Window(LaunchOptions options, Config config, bool rememberSize) :
+Window::Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize) :
     config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
-    rememberSize_(rememberSize && !options.windowGrid) {
+    rememberSize_(rememberSize && !options.windowGrid), sessions_(sessions) {
     initialLaunch_ = std::move(options);
 }
 

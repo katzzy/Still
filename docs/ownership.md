@@ -32,7 +32,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 
 ## Where to make changes
 
-A window owns a workspace and coordinates Win32 side effects. Each leaf pane holds a terminal. Live terminals run a session worker. A restored snapshot uses the same VT and frame pipeline without launching a child process.
+A window owns a workspace and coordinates Win32 side effects. The application owns a [SessionManager](../src/session_manager.h). A leaf pane holds one move-only binding to a registered session. A snapshot encoder can retain the terminal independently. Retirement detaches the binding and hands the terminal to the reaper. Live terminals run a session worker. A restored snapshot uses the same VT and frame pipeline without launching a child process.
 
 | Change | Owner | Contract |
 | --- | --- | --- |

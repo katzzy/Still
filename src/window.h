@@ -93,8 +93,8 @@ bool requestConfigReload();
 void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);
 const Config* activeConfig();
-HWND createWindow(LaunchOptions options, Config config, bool rememberSize = false);
-void openWindow(LaunchOptions options, Config config);
+HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize = false);
+void openWindow(SessionManager& sessions, LaunchOptions options, Config config);
 bool registerWindowClass(HINSTANCE module);
 int runHistoryPicker();
 int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError);
@@ -104,7 +104,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 
 class Window {
 public:
-    Window(LaunchOptions options, Config config, bool rememberSize);
+    Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize);
     ~Window();
     WindowId id() const { return {window_, generation_}; }
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
@@ -299,6 +299,7 @@ private:
     bool rememberSize_;
     float zoomOffset_ = 0;
     LaunchOptions initialLaunch_;
+    SessionManager& sessions_;
     Workspace workspace_;
     SessionReaper reaper_;
     bool reapFallback_ = false;

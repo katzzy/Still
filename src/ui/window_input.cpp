@@ -819,7 +819,7 @@ void Window::hintKey(WPARAM key, GhosttyMods mods) {
         writeClipboard(window_, hint.target);
         return;
     }
-    auto session = focus()->terminal;
+    auto session = focus()->terminal.retain();
     const auto owner = window_;
     if (session->linkAt(hint.cell.x, hint.cell.y) != hint.target) return;
     if (showNotice(owner, L"Open this target?", hint.target.c_str(), L"&Open") &&
@@ -957,7 +957,7 @@ bool Window::execute(ShortcutAction command, HWND source) {
     case ShortcutAction::NewTab: newTab(); break;
     case ShortcutAction::ShellMenu: openShellMenu(); break;
     case ShortcutAction::NewWindow:
-        openWindow({.inheritedDirectory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory{}}, config_);
+        openWindow(sessions_, {.inheritedDirectory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory{}}, config_);
         break;
     case ShortcutAction::Close: closePane(); break;
     case ShortcutAction::SplitRight: split(false); break;

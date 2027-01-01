@@ -1641,6 +1641,7 @@ bool testUpdateReleaseSelection() {
 }
 
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
+    SessionManager sessionManager;
     if (configReload) settingsStage("Initialize the primary window");
     APTTYPE apartment{};
     APTTYPEQUALIFIER qualifier{};
@@ -1654,14 +1655,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     Config config;
     config.directory = environment(L"SystemRoot");
     config.confirmCloseSurface = ConfirmCloseSurface::Never;
-    const auto hwnd = createWindow(options, config);
+    const auto hwnd = createWindow(sessionManager, options, config);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
         return 1;
     }
     auto& window = *reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (simulateTimeout) {
-        const auto other = createWindow(options, config);
+        const auto other = createWindow(sessionManager, options, config);
         if (!other) return 2;
         auto& last = *reinterpret_cast<Window*>(GetWindowLongPtrW(other, GWLP_USERDATA));
         const auto start = GetTickCount64() + 3000;
@@ -1724,7 +1725,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
         if (configReload) {
             settingsStage("Create the peer window");
-            const auto peerWindow = createWindow(options, config);
+            const auto peerWindow = createWindow(sessionManager, options, config);
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
@@ -1779,7 +1780,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                            "Inline images preserve their pixels and split boundaries with high-contrast colors");
         }
         const auto closeConfirmation = [&] {
-            const auto owner = createWindow({.shell = Shell::Cmd}, config);
+            const auto owner = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
             if (!owner) return false;
             auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
             ShowWindow(owner, SW_SHOWNORMAL);
@@ -1881,7 +1882,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             config.defaultProfile = L"Build Tools";
             config.profiles.push_back({.name = config.defaultProfile, .executable = shellPath(Shell::Cmd, config),
                                        .directory = config.directory});
-            const auto started = createWindow(std::move(launch), std::move(config));
+            const auto started = createWindow(sessionManager, std::move(launch), std::move(config));
             if (!started) return false;
             auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(started, GWLP_USERDATA));
             auto* terminal = state.terminal();
@@ -2343,7 +2344,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             TerminalTestAccess::output(*source, "a中bXYZ\r\nc語dUVW\r\nthird row for the former recovery button");
             const auto peerPath = path + L".peer.stillsnapshot";
             const RemoveFixture peerCleanup{peerPath};
-            const auto peerWindow = createWindow(options, config);
+            const auto peerWindow = createWindow(sessionManager, options, config);
             if (!peerWindow) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             peer.config_.confirmCloseSurface = ConfirmCloseSurface::Never;

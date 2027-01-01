@@ -6,7 +6,7 @@
 namespace still {
 
 Pane* findSessionPane(Pane& pane, UINT_PTR id) {
-    if (pane.terminal) return pane.terminal->id() == id ? &pane : nullptr;
+    if (pane.terminal) return pane.terminal.id() == id ? &pane : nullptr;
     if (auto* first = findSessionPane(*pane.first, id)) return first;
     return findSessionPane(*pane.second, id);
 }
@@ -98,7 +98,7 @@ bool Workspace::refreshProgress(size_t index) {
     return true;
 }
 
-void Workspace::replaceFocusedSession(std::shared_ptr<Terminal> replacement) {
+void Workspace::replaceFocusedSession(SessionBinding replacement) {
     auto* pane = focus();
     if (!pane || !replacement) return;
     pane->terminal = std::move(replacement);
@@ -113,7 +113,7 @@ Workspace::Workspace() { tabs_.reserve(SessionLimit); }
 SessionReaper::SessionReaper() { retired_.reserve(SessionLimit); }
 
 void Workspace::add(std::unique_ptr<Pane> root) {
-    const auto id = root->terminal->id();
+    const auto id = root->terminal.id();
     if (!tabs_.empty()) previous_ = tabs_[active_].id;
     tabs_.emplace_back(std::move(root), id);
     active_ = tabs_.size() - 1;
@@ -259,7 +259,7 @@ bool SessionReaper::retire(std::unique_ptr<Pane> item) {
     const bool wasEmpty = retired_.empty();
     visitLeaves(*item, [&](Pane& node) {
         node.terminal->stop();
-        retired_.push_back(std::move(node.terminal));
+        retired_.push_back(node.terminal.detach());
     });
     return wasEmpty;
 }

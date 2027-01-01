@@ -5,7 +5,6 @@
 #include <utility>
 
 namespace still {
-namespace { UINT_PTR nextSession = 0; }
 
 std::shared_ptr<Terminal> Window::newTerminal(StartingDirectory directory, Shell shell, const LaunchProfile* profile,
                                               std::optional<std::wstring> executable) {
@@ -13,14 +12,14 @@ std::shared_ptr<Terminal> Window::newTerminal(StartingDirectory directory, Shell
         executable = availableShellPath(shell, config_, true);
         if (!executable) shell = Shell::PowerShell;
     }
-    return std::make_shared<Terminal>(window_, ++nextSession, config_, std::move(directory), shell, profile,
+    return std::make_shared<Terminal>(window_, sessions_.nextId(), config_, std::move(directory), shell, profile,
                                       std::move(executable));
 }
 
 std::unique_ptr<Pane> Window::pane(StartingDirectory directory, Shell shell, const LaunchProfile* profile,
                                    std::optional<std::wstring> executable) {
     auto result = std::make_unique<Pane>();
-    result->terminal = newTerminal(std::move(directory), shell, profile, std::move(executable));
+    result->terminal = sessions_.attach(newTerminal(std::move(directory), shell, profile, std::move(executable)));
     return result;
 }
 
@@ -222,7 +221,7 @@ void Window::retry(std::wstring directory) {
     auto start = directory.empty() ? current.inheritedDirectory(true) : StartingDirectory(std::move(directory));
     auto replacement = newTerminal(std::move(start), current.shell(), current.profile());
     beginSessionSwitch();
-    workspace_.replaceFocusedSession(std::move(replacement));
+    workspace_.replaceFocusedSession(sessions_.attach(std::move(replacement)));
     layout();
     selected->terminal->start();
     finishSessionSwitch();

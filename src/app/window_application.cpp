@@ -139,7 +139,8 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
     startConfigMonitor(config);
     const bool automaticUpdateChecks = config.automaticUpdateChecks;
     const auto updateChannel = config.updateChannel;
-    openWindow(std::move(options), std::move(config));
+    SessionManager sessions;
+    openWindow(sessions, std::move(options), std::move(config));
     if (!windows) {
         stopConfigMonitor();
         return 1;

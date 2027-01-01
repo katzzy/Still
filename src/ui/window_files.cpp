@@ -203,7 +203,7 @@ void Window::saveTerminalSnapshot() {
         if (FAILED(result = dialogPath(dialog.Get(), path))) return result;
         if (lifecycle_.retiring() || !terminal() || terminal()->id() != session) return HRESULT_FROM_WIN32(ERROR_CANCELLED);
         if (files_.writing()) return HRESULT_FROM_WIN32(ERROR_BUSY);
-        return startSnapshotWrite(std::move(path), focus()->terminal);
+        return startSnapshotWrite(std::move(path), focus()->terminal.retain());
     };
     const auto result = save();
     if (result == HRESULT_FROM_WIN32(ERROR_BUSY))

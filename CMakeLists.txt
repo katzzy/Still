@@ -181,7 +181,7 @@ endfunction()
 
 function(configure_still_target target)
   configure_still_compiler(${target})
-  add_still_variant(${target} session src/session/input_queue.cpp src/session/session_runtime.cpp)
+  add_still_variant(${target} session src/session/session_manager.cpp src/session/input_queue.cpp src/session/session_runtime.cpp)
   add_still_variant(${target} terminal src/terminal/inline_media.cpp src/terminal/kitty_protocol.cpp
     src/terminal/terminal_events.cpp src/terminal/terminal_text.cpp src/terminal/terminal_input.cpp
     src/terminal/terminal.cpp src/terminal/terminal_core.cpp src/terminal/terminal_frame.cpp src/terminal/terminal_graphics.cpp src/terminal/terminal_image_placement.cpp

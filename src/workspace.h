@@ -1,6 +1,7 @@
 #pragma once
 
 #include "terminal_events.h"
+#include "session_manager.h"
 #include <memory>
 #include <utility>
 #include <vector>
@@ -10,7 +11,7 @@ class Terminal;
 namespace still {
 
 struct Pane {
-    std::shared_ptr<Terminal> terminal;
+    SessionBinding terminal;
     std::unique_ptr<Pane> first, second;
     RECT area{}, divider{};
     bool stacked = false;
@@ -91,7 +92,7 @@ public:
     void split(std::unique_ptr<Pane> first, std::unique_ptr<Pane> second, bool stacked);
     std::unique_ptr<Pane> removeFocusedPane();
     void focusPane(Pane* pane);
-    void replaceFocusedSession(std::shared_ptr<Terminal> replacement);
+    void replaceFocusedSession(SessionBinding replacement);
     bool refreshProgress(size_t index);
 
 private:

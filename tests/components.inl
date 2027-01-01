@@ -182,10 +182,11 @@ void testFrameScheduler() {
 
 void testWorkspace() {
     // No HWND, shell or session worker is needed to exercise the tree.
+    still::SessionManager sessions;
     still::Workspace workspace;
-    const auto pane = [](UINT_PTR id) {
+    const auto pane = [&](UINT_PTR id) {
         auto item = std::make_unique<still::Pane>();
-        item->terminal = std::make_shared<Terminal>(nullptr, id, Config{}, L"");
+        item->terminal = sessions.attach(std::make_shared<Terminal>(nullptr, id, Config{}, L""));
         require(item->terminal->valid(), "Initialize a windowless terminal");
         return item;
     };
@@ -194,6 +195,14 @@ void testWorkspace() {
     workspace.add(pane(3));
     workspace.select(1);
     const auto* original = workspace.focus();
+    require(sessions.find(2) == original->terminal.get(), "The manager resolves a pane by its stable ID");
+    bool rejected = false;
+    try {
+        sessions.attach(original->terminal.retain());
+    } catch (const std::logic_error&) {
+        rejected = true;
+    }
+    require(rejected && sessions.find(2) == original->terminal.get(), "A session cannot drive two panes");
     workspace.moveTab(0, 2);
     require(workspace.focus() == original && workspace.active() == 0,
             "Moving an inactive tab preserves the focused session");
@@ -225,7 +234,9 @@ void testWorkspace() {
     require(workspace.focus()->terminal->id() == 2, "Unsplit restores the original terminal");
     workspace.focus()->notificationPending = true;
     workspace.focus()->needsSnapshot = false;
-    workspace.replaceFocusedSession(pane(6)->terminal);
+    workspace.replaceFocusedSession(std::move(pane(6)->terminal));
+    require(!sessions.find(2) && sessions.find(6) == workspace.focus()->terminal.get(),
+            "Replacing a failed session removes its old binding");
     require(tab.labelDirty() && workspace.focus()->needsSnapshot && !workspace.focus()->notificationPending &&
             workspace.focus()->terminal->id() == 6, "A replacement session discards stale pane state");
     workspace.removeTab(1);
