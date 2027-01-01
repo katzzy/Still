@@ -1,0 +1,19 @@
+# Windows 11 architecture migration
+
+Use [the source map](ownership.md) for the current implementation. The contracts below guide changes during the migration.
+
+## Ownership and transitions
+
+* The application owns the message pump, shutdown deadline, window registry and session manager. The UI thread commits topology and configuration changes. Worker notifications identify a session and route through its current binding.
+* A window owns its HWND, chrome, input gestures and presenter. Closing may wait for a save or confirmation. Retirement rejects new input and ordinary draws while the HWND still receives cleanup messages. Detach the HWND only after teardown.
+* A workspace owns tab order, split topology and focus. Transfer a live session by preparing the destination, releasing input, rebinding notifications and DPI, then committing the layout. On failure retain the source. Only one pane drives a live session's grid.
+* Commands share availability and execution across menus, shortcuts and the palette. Configuration changes prepare resources for every target before committing. Legacy INI import requires explicit selection and confirmation. Never write the source file.
+* Keep live VT access inside the terminal. Render from published frames. Share device resources per adapter while retaining window-local presentation, software recovery and bounded caches.
+
+## Regression baseline
+
+The reference revision is `016b2de`. The local x64 Release run used Windows build 26300, MSVC 19.52.37032 and SDK 10.0.26100.0. Of 20 CTest entries, 18 passed and the optional inline video and Codex interaction tests skipped.
+
+Follow the [benchmark guide](development.md#measure-startup-and-rendering) on the same machine and monitor. Use ten runs of 60 updates at 160 × 44 on hardware and WARP, including SmallScroll. Keep raw reports and screenshots under `build/`. The reference UI run produced zero same-target redraws and hover snapshots, one snapshot for a single changed pane, and one layout for 40 divider moves.
+
+Investigate repeatable regressions exceeding 3% in first frame, shell readiness or throughput and 5% in P95 input latency or memory use. Check idle CPU separately. Repeat noisy samples without concurrent builds. Verify desktop behavior on Windows 11 directly, including Snap Layouts, contrast themes, keyboard input, multiline paste, split resizing and monitor changes.
