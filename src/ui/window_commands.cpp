@@ -185,7 +185,7 @@ bool Window::execute(ShortcutAction command, CommandArgs args) {
     case ShortcutAction::NewTab: newTab(); break;
     case ShortcutAction::ShellMenu: openShellMenu(); break;
     case ShortcutAction::NewWindow:
-        openWindow(sessions_, {.inheritedDirectory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory{}}, config_);
+        openWindow(manager_, {.inheritedDirectory = terminal() ? terminal()->inheritedDirectory() : StartingDirectory{}}, config_);
         break;
     case ShortcutAction::Close: closePane(); break;
     case ShortcutAction::SplitRight: split(false); break;

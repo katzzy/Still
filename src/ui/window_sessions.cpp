@@ -12,14 +12,14 @@ std::shared_ptr<Terminal> Window::newTerminal(StartingDirectory directory, Shell
         executable = availableShellPath(shell, config_, true);
         if (!executable) shell = Shell::PowerShell;
     }
-    return std::make_shared<Terminal>(window_, sessions_.nextId(), config_, std::move(directory), shell, profile,
+    return std::make_shared<Terminal>(window_, manager_.sessions.nextId(), config_, std::move(directory), shell, profile,
                                       std::move(executable));
 }
 
 std::unique_ptr<Pane> Window::pane(StartingDirectory directory, Shell shell, const LaunchProfile* profile,
                                    std::optional<std::wstring> executable) {
     auto result = std::make_unique<Pane>();
-    result->terminal = sessions_.attach(newTerminal(std::move(directory), shell, profile, std::move(executable)));
+    result->terminal = manager_.sessions.attach(newTerminal(std::move(directory), shell, profile, std::move(executable)));
     return result;
 }
 
@@ -130,7 +130,7 @@ void Window::selectTab(size_t index) {
 void Window::retire(std::unique_ptr<Pane> item) {
     if (reaper_.retire(std::move(item))) {
         reapFallback_ = !SetTimer(window_, ReapTimer, 40, nullptr);
-        timerFallback |= reapFallback_;
+        manager_.timerFallback |= reapFallback_;
     }
 }
 
@@ -167,7 +167,7 @@ void Window::closeTab(size_t index) {
 
 Window* Window::nextDestination() {
     for (auto* candidate : WindowManager::snapshot()) {
-        if (candidate != this && &candidate->sessions_ == &sessions_ && candidate->lifecycle_.active() &&
+        if (candidate != this && &candidate->manager_.sessions == &manager_.sessions && candidate->lifecycle_.active() &&
             candidate->graphicsReady_ && candidate->files_.idle() &&
             IsWindowEnabled(candidate->window_) && IsWindowVisible(candidate->window_)) return candidate;
     }
@@ -184,7 +184,7 @@ bool Window::canMoveTab() {
 }
 
 bool Window::transferTab(Window& destination) {
-    if (&destination == this || &sessions_ != &destination.sessions_ || !canMoveTab() ||
+    if (&destination == this || &manager_.sessions != &destination.manager_.sessions || !canMoveTab() ||
         !destination.lifecycle_.active() || !destination.graphicsReady_ ||
         !destination.files_.idle()) return false;
     const auto sourceId = id();
@@ -239,7 +239,7 @@ void Window::moveTabToWindow(WindowId destination) {
     const bool create = !destination.handle;
     const auto session = terminal()->id();
     const auto sender = id();
-    auto* target = create ? WindowManager::lookup(createWindow(sessions_, {}, config_, true, WindowStart::ReceiveTab))
+    auto* target = create ? WindowManager::lookup(createWindow(manager_, {}, config_, true, WindowStart::ReceiveTab))
                           : WindowManager::resolve(destination);
     if (!target) {
         MessageBeep(MB_ICONWARNING);
@@ -327,7 +327,7 @@ void Window::retry(std::wstring directory) {
     auto start = directory.empty() ? current.inheritedDirectory(true) : StartingDirectory(std::move(directory));
     auto replacement = newTerminal(std::move(start), current.shell(), current.profile());
     beginSessionSwitch();
-    workspace_.replaceFocusedSession(sessions_.attach(std::move(replacement)));
+    workspace_.replaceFocusedSession(manager_.sessions.attach(std::move(replacement)));
     layout();
     selected->terminal->start();
     finishSessionSwitch();
@@ -345,8 +345,7 @@ void Window::closeWindowSessions(bool waitForSave) {
     if (!lifecycle_.retire()) return;
     scheduleFrameDeadline({});
     finishOutputFrame();
-    ++closingWindows;
-    armShutdownDeadline();
+    manager_.retiring();
     beginSessionSwitch();
     ShowWindow(window_, SW_HIDE);
     while (!workspace_.tabs().empty()) retire(workspace_.removeTab(0));

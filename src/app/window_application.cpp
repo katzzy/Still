@@ -6,18 +6,6 @@
 #include <utility>
 
 namespace still {
-HINSTANCE instance;
-int windows = 0;
-int closingWindows = 0;
-bool timerFallback = false;
-
-// Only the foreground window uses the precise wakeup. Keep its WM_TIMER as a
-// fallback for modal message loops and systems without high-resolution timers.
-static WindowWakeTimers timers;
-#ifdef STILL_WINDOW_TESTS
-WindowWakeTimers& testWakeTimers() { return timers; }
-#endif
-
 static bool armWake(HANDLE timer, FrameScheduler::Clock::duration delay) {
     if (!timer) return false;
     using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
@@ -26,37 +14,34 @@ static bool armWake(HANDLE timer, FrameScheduler::Clock::duration delay) {
     return SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE) != FALSE;
 }
 
-void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay) {
-    if (armWake(timers.frameWake.get(), delay)) timers.frameOwner = window;
+void WindowWakeTimers::scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay) {
+    if (armWake(frameWake.get(), delay)) frameOwner = window;
 }
 
-void cancelAnimationWake(HWND window) {
-    if (timers.animationOwner != window) return;
-    timers.animationOwner = nullptr;
-    CancelWaitableTimer(timers.animationWake.get());
+void WindowWakeTimers::cancelAnimationWake(HWND window) {
+    if (animationOwner != window) return;
+    animationOwner = nullptr;
+    CancelWaitableTimer(animationWake.get());
 }
 
-void scheduleAnimationWake(HWND window, FrameScheduler::Clock::duration delay) {
-    if (armWake(timers.animationWake.get(), delay)) timers.animationOwner = window;
+void WindowWakeTimers::scheduleAnimationWake(HWND window, FrameScheduler::Clock::duration delay) {
+    if (armWake(animationWake.get(), delay)) animationOwner = window;
 }
 
-void dispatchAnimationWake() {
-    if (auto owner = std::exchange(timers.animationOwner, nullptr))
+void WindowWakeTimers::dispatchAnimationWake() {
+    if (auto owner = std::exchange(animationOwner, nullptr))
         SendMessageW(owner, WM_TIMER, FrameDeadlineTimer, 0);
 }
 
-void cancelFrameWake(HWND window) {
-    if (timers.frameOwner != window) return;
-    timers.frameOwner = nullptr;
-    CancelWaitableTimer(timers.frameWake.get());
+void WindowWakeTimers::cancelFrameWake(HWND window) {
+    if (frameOwner != window) return;
+    frameOwner = nullptr;
+    CancelWaitableTimer(frameWake.get());
 }
 
-void dispatchFrameWake() {
-    if (auto owner = std::exchange(timers.frameOwner, nullptr)) SendMessageW(owner, FrameProbe, 0, 0);
+void WindowWakeTimers::dispatchFrameWake() {
+    if (auto owner = std::exchange(frameOwner, nullptr)) SendMessageW(owner, FrameProbe, 0, 0);
 }
-
-static ULONGLONG shutdownDeadline = 0;
-static SRWLOCK shutdownLock = SRWLOCK_INIT;
 
 static void scheduleShutdownTimer(PTP_TIMER timer, ULONGLONG milliseconds) {
     const ULONGLONG relative = 0ull - milliseconds * 10000;
@@ -64,41 +49,63 @@ static void scheduleShutdownTimer(PTP_TIMER timer, ULONGLONG milliseconds) {
     SetThreadpoolTimer(timer, &due, 0, 0);
 }
 
-static PTP_TIMER shutdownTimer() {
-    static PTP_TIMER timer = CreateThreadpoolTimer([](PTP_CALLBACK_INSTANCE, void*, PTP_TIMER current) {
-        AcquireSRWLockExclusive(&shutdownLock);
-        if (shutdownDeadline) {
-            const auto now = GetTickCount64();
-            if (now >= shutdownDeadline) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
-            else scheduleShutdownTimer(current, shutdownDeadline - now);
-        }
-        ReleaseSRWLockExclusive(&shutdownLock);
-    }, nullptr, nullptr);
-    return timer;
+ShutdownCoordinator::ShutdownCoordinator() : timer_(CreateThreadpoolTimer(onTimer, this, nullptr)) {}
+
+ShutdownCoordinator::~ShutdownCoordinator() {
+    if (!timer_) return;
+    cancel();
+    WaitForThreadpoolTimerCallbacks(timer_, TRUE);
+    CloseThreadpoolTimer(timer_);
 }
 
-void armShutdownDeadline() {
-    if (!closingWindows || closingWindows != windows) return;
-    const auto timer = shutdownTimer();
-    AcquireSRWLockExclusive(&shutdownLock);
-    if (!shutdownDeadline) {
-        shutdownDeadline = GetTickCount64() + SessionShutdownGraceMs;
-        if (timer) scheduleShutdownTimer(timer, SessionShutdownGraceMs);
+void CALLBACK ShutdownCoordinator::onTimer(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER current) {
+    auto& self = *static_cast<ShutdownCoordinator*>(context);
+    AcquireSRWLockExclusive(&self.lock_);
+    if (self.deadline_) {
+        const auto now = GetTickCount64();
+        if (now >= self.deadline_) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
+        else scheduleShutdownTimer(current, self.deadline_ - now);
     }
-    ReleaseSRWLockExclusive(&shutdownLock);
+    ReleaseSRWLockExclusive(&self.lock_);
 }
 
-void cancelShutdownDeadline() {
-    AcquireSRWLockExclusive(&shutdownLock);
-    if (shutdownDeadline) {
-        shutdownDeadline = 0;
-        if (const auto timer = shutdownTimer()) SetThreadpoolTimer(timer, nullptr, 0, 0);
+void ShutdownCoordinator::arm() {
+    AcquireSRWLockExclusive(&lock_);
+    if (!deadline_) {
+        deadline_ = GetTickCount64() + SessionShutdownGraceMs;
+        if (timer_) scheduleShutdownTimer(timer_, SessionShutdownGraceMs);
     }
-    ReleaseSRWLockExclusive(&shutdownLock);
+    ReleaseSRWLockExclusive(&lock_);
 }
 
-bool shutdownDeadlineExpired() {
-    return shutdownDeadline && !shutdownTimer() && closingWindows == windows && GetTickCount64() >= shutdownDeadline;
+void ShutdownCoordinator::cancel() {
+    AcquireSRWLockExclusive(&lock_);
+    deadline_ = 0;
+    if (timer_) SetThreadpoolTimer(timer_, nullptr, 0, 0);
+    ReleaseSRWLockExclusive(&lock_);
+}
+
+bool ShutdownCoordinator::expired() const {
+    return !timer_ && deadline_ && GetTickCount64() >= deadline_;
+}
+
+void WindowManager::opened() {
+    shutdown_.cancel();
+    ++count_;
+}
+
+void WindowManager::retiring() {
+    if (++closing_ == count_) shutdown_.arm();
+}
+
+void WindowManager::destroyed(bool wasRetiring) {
+    if (wasRetiring) --closing_;
+    if (--count_ == 0) {
+        shutdown_.cancel();
+        PostQuitMessage(0);
+    } else if (closing_ == count_) {
+        shutdown_.arm();
+    }
 }
 
 Window* WindowManager::lookup(HWND handle) {
@@ -132,23 +139,8 @@ std::vector<Window*> WindowManager::snapshot() {
     return std::move(enumeration.windows);
 }
 
-int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError) {
-    if (!configError.empty()) {
-        Window::showConfigStatus(configError);
-        refreshSettings(configError + L" Still started with default settings.");
-    }
-    startConfigMonitor(config);
-    const bool automaticUpdateChecks = config.automaticUpdateChecks;
-    const auto updateChannel = config.updateChannel;
-    const SessionConfig shells = config;
-    SessionManager sessions;
-    openWindow(sessions, std::move(options), std::move(config));
-    if (!windows) {
-        stopConfigMonitor();
-        return 1;
-    }
-    publishJumpTasks(shells);
-    startUpdateChecks(automaticUpdateChecks, updateChannel);
+static int runMessageLoop(WindowManager& manager) {
+    auto& timers = manager.timers;
     const auto sessionUpdates = Terminal::updateFallbackEvent();
     timers.frameWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                            TIMER_MODIFY_STATE | SYNCHRONIZE));
@@ -164,14 +156,14 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
     int exitCode = 0;
     unsigned dispatched = 0;
     ULONGLONG nextMaintenance = 0;
-    const auto maintenanceNeeded = [&] { return timerFallback || closingWindows || !sessionUpdates; };
+    const auto maintenanceNeeded = [&] { return manager.timerFallback || manager.closingCount() || !sessionUpdates; };
     for (;;) {
         if (maintenanceNeeded()) {
             const auto now = GetTickCount64();
             if (now >= nextMaintenance) {
                 nextMaintenance = now + 100;
                 if (!sessionUpdates) Window::dispatchPendingSessionUpdates();
-                Window::maintainWindows();
+                Window::maintainWindows(manager);
             }
         }
         // Check the event periodically even if the message queue stays busy.
@@ -192,8 +184,8 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
             }
             if (sessionUpdates && result == WAIT_OBJECT_0) Window::dispatchPendingSessionUpdates();
             else if (result < WAIT_OBJECT_0 + handles) {
-                if (events[result - WAIT_OBJECT_0] == timers.animationWake.get()) dispatchAnimationWake();
-                else dispatchFrameWake();
+                if (events[result - WAIT_OBJECT_0] == timers.animationWake.get()) timers.dispatchAnimationWake();
+                else timers.dispatchFrameWake();
             }
             continue;
         }
@@ -209,6 +201,26 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
+    return exitCode;
+}
+
+int Application::run(LaunchOptions options, Config config, const std::wstring& configError) {
+    if (!configError.empty()) {
+        Window::showConfigStatus(configError);
+        refreshSettings(configError + L" Still started with default settings.");
+    }
+    startConfigMonitor(config);
+    const bool automaticUpdateChecks = config.automaticUpdateChecks;
+    const auto updateChannel = config.updateChannel;
+    const SessionConfig shells = config;
+    openWindow(manager_, std::move(options), std::move(config));
+    if (manager_.empty()) {
+        stopConfigMonitor();
+        return 1;
+    }
+    publishJumpTasks(shells);
+    startUpdateChecks(automaticUpdateChecks, updateChannel);
+    const int exitCode = runMessageLoop(manager_);
     stopUpdateChecks();
     stopConfigMonitor();
     return exitCode;

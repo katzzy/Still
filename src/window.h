@@ -28,27 +28,36 @@ inline constexpr UINT_PTR FileTimer = 11;
 inline constexpr UINT_PTR DesktopNotificationTimer = 12, TabHintTimer = 13, LeaderTimer = 14;
 inline constexpr UINT_PTR PaneFocusTimer = 15, SuccessTimer = 16;
 inline constexpr INT_PTR SearchInput = 101, SearchNext = 102, SearchClose = 103;
-extern HINSTANCE instance;
-extern int windows, closingWindows;
-extern bool timerFallback;
-void armShutdownDeadline();
-void cancelShutdownDeadline();
-bool shutdownDeadlineExpired();
-
+inline const HINSTANCE instance = GetModuleHandleW(nullptr);
 inline constexpr UINT FrameProbe = WM_APP + 12;
-void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay = FrameScheduler::QuietTime);
-void scheduleAnimationWake(HWND window, FrameScheduler::Clock::duration delay);
-void cancelFrameWake(HWND window);
-void cancelAnimationWake(HWND window);
 struct WindowWakeTimers {
     Win32Handle frameWake, animationWake;
     HWND frameOwner{}, animationOwner{};
+    void scheduleFrameWake(HWND window, FrameScheduler::Clock::duration delay = FrameScheduler::QuietTime);
+    void scheduleAnimationWake(HWND window, FrameScheduler::Clock::duration delay);
+    void cancelFrameWake(HWND window);
+    void cancelAnimationWake(HWND window);
+    void dispatchFrameWake();
+    void dispatchAnimationWake();
 };
-#ifdef STILL_WINDOW_TESTS
-WindowWakeTimers& testWakeTimers();
-void dispatchFrameWake();
-void dispatchAnimationWake();
-#endif
+
+class ShutdownCoordinator {
+public:
+    ShutdownCoordinator();
+    ~ShutdownCoordinator();
+    ShutdownCoordinator(const ShutdownCoordinator&) = delete;
+    ShutdownCoordinator& operator=(const ShutdownCoordinator&) = delete;
+
+    void arm();
+    void cancel();
+    bool expired() const;
+
+private:
+    static void CALLBACK onTimer(PTP_CALLBACK_INSTANCE, void* context, PTP_TIMER current);
+    SRWLOCK lock_ = SRWLOCK_INIT;
+    ULONGLONG deadline_ = 0;
+    PTP_TIMER timer_ = nullptr;
+};
 
 class Window;
 struct WindowId {
@@ -56,10 +65,37 @@ struct WindowId {
     uint64_t generation;
 };
 
-struct WindowManager {
+class WindowManager {
+public:
     static Window* lookup(HWND handle);
     static Window* resolve(WindowId id);
     static std::vector<Window*> snapshot();
+
+    uint64_t nextGeneration() { return ++generation_; }
+    void opened();
+    void retiring();
+    void destroyed(bool retiring);
+    bool empty() const { return count_ == 0; }
+    int closingCount() const { return closing_; }
+    bool shutdownExpired() const { return closing_ == count_ && shutdown_.expired(); }
+
+    SessionManager sessions;
+    WindowWakeTimers timers;
+    bool timerFallback = false;
+
+private:
+    uint64_t generation_ = 0;
+    int count_ = 0;
+    int closing_ = 0;
+    ShutdownCoordinator shutdown_;
+};
+
+class Application {
+public:
+    int run(LaunchOptions options, Config config, const std::wstring& configError);
+
+private:
+    WindowManager manager_;
 };
 
 struct ScrollbarLayout {
@@ -97,23 +133,22 @@ void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);
 const Config* activeConfig();
 enum class WindowStart { Launch, ReceiveTab };
-HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize = false,
+HWND createWindow(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize = false,
                   WindowStart start = WindowStart::Launch);
-void openWindow(SessionManager& sessions, LaunchOptions options, Config config);
+void openWindow(WindowManager& manager, LaunchOptions options, Config config);
 bool registerWindowClass(HINSTANCE module);
 int runHistoryPicker();
-int runWindowApplication(LaunchOptions options, Config config, const std::wstring& configError);
 #ifdef STILL_WINDOW_TESTS
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 #endif
 
 class Window {
 public:
-    Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize, WindowStart start);
+    Window(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize, WindowStart start);
     ~Window();
     WindowId id() const { return {window_, generation_}; }
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
-    static void maintainWindows();
+    static void maintainWindows(WindowManager& manager);
     static void dispatchPendingSessionUpdates();
     static bool applyConfig(const Config& config, Config* active = nullptr,
                             const std::vector<ShortcutBinding>* bindings = nullptr);
@@ -330,7 +365,7 @@ private:
     float zoomOffset_ = 0;
     LaunchOptions initialLaunch_;
     WindowStart start_;
-    SessionManager& sessions_;
+    WindowManager& manager_;
     Workspace workspace_;
     SessionReaper reaper_;
     bool reapFallback_ = false;

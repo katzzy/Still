@@ -1144,21 +1144,21 @@ void Window::zoomFont(int delta) {
 void Window::scheduleFrameDeadline(FrameScheduler::Clock::duration delay) {
     KillTimer(window_, FrameDeadlineTimer);
     scheduler_.setFallback(0);
-    cancelAnimationWake(window_);
+    manager_.timers.cancelAnimationWake(window_);
     if (delay <= FrameScheduler::Clock::duration::zero()) return;
     // The modal-loop fallback stays armed independently of the foreground wake.
-    if (activated_) scheduleAnimationWake(window_, delay);
+    if (activated_) manager_.timers.scheduleAnimationWake(window_, delay);
     const auto ms = static_cast<UINT>(std::chrono::ceil<std::chrono::milliseconds>(delay).count());
     if (!SetTimer(window_, FrameDeadlineTimer, ms, nullptr)) {
         scheduler_.setFallback(GetTickCount64() + ms);
-        timerFallback = true;
+        manager_.timerFallback = true;
     }
 }
 
 void Window::finishOutputFrame() {
     if (benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-fired");
     KillTimer(window_, FrameTimer);
-    cancelFrameWake(window_);
+    manager_.timers.cancelFrameWake(window_);
     scheduler_.finish();
     if (!workspace_.tabs().empty()) {
         visitLeaves(*workspace_.tabs()[workspace_.active()].root, [](Pane& pane) {
@@ -1469,7 +1469,7 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
             layout();
             queueAccessibility();
             KillTimer(window_, FrameTimer);
-            cancelFrameWake(window_);
+            manager_.timers.cancelFrameWake(window_);
             scheduleFrameDeadline({});
             scheduler_.reset();
             for (auto& tab : workspace_.tabs()) visitLeaves(*tab.root, [](Pane& pane) { pane.terminal->setVisible(false); });
@@ -1558,7 +1558,7 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
                     if (SetTimer(window_, FrameTimer, static_cast<UINT>(FrameScheduler::FallbackInterval.count()), nullptr)) {
                         if (const auto delay = scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
                                                               updated->bulkOutput(), graphics_.software()))
-                            scheduleFrameWake(window_, *delay);
+                            manager_.timers.scheduleFrameWake(window_, *delay);
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw(Refresh::ChangedPanes);
@@ -1589,7 +1589,7 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
         const auto now = std::chrono::steady_clock::now();
         const auto target = scheduler_.target(last);
         if (now < target) {
-            scheduleFrameWake(window_, target - now);
+            manager_.timers.scheduleFrameWake(window_, target - now);
             return 0;
         }
         finishOutputFrame();
@@ -1737,8 +1737,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
         applyStartupSize(initialLaunch_.windowGrid);
-        cancelShutdownDeadline();
-        ++windows;
+        manager_.opened();
         counted_ = true;
         lifecycle_.activate();
         if (start_ == WindowStart::ReceiveTab) return 0;
@@ -1853,17 +1852,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         closeWindowSessions();
         return 0;
     case WM_DESTROY:
-        cancelFrameWake(window_);
-        cancelAnimationWake(window_);
+        manager_.timers.cancelFrameWake(window_);
+        manager_.timers.cancelAnimationWake(window_);
         clearDesktopNotification(window_);
-        if (lifecycle_.retiring()) --closingWindows;
+        if (counted_) manager_.destroyed(lifecycle_.retiring());
         lifecycle_.destroying();
-        if (counted_ && --windows == 0) {
-            cancelShutdownDeadline();
-            PostQuitMessage(0);
-        } else if (counted_) {
-            armShutdownDeadline();
-        }
         return 0;
     }
     return DefWindowProcW(window_, message, wparam, lparam);
@@ -1879,8 +1872,7 @@ LRESULT CALLBACK Window::procedure(HWND window, UINT message, WPARAM wparam, LPA
         if (!SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self)) && GetLastError())
             return FALSE;
         owner.release();
-        static thread_local uint64_t nextGeneration = 0;
-        self->generation_ = ++nextGeneration;
+        self->generation_ = self->manager_.nextGeneration();
         self->window_ = window;
         self->accessibility_->window = window;
     }
@@ -1944,11 +1936,12 @@ BOOL CALLBACK Window::reportShutdownTimeouts(HWND window, LPARAM timedOut) {
     return TRUE;
 }
 
-void Window::maintainWindows() {
+void Window::maintainWindows(WindowManager& manager) {
+    auto& timerFallback = manager.timerFallback;
     const auto thread = GetCurrentThreadId();
     timerFallback = false;
     EnumThreadWindows(thread, maintainTimers, reinterpret_cast<LPARAM>(&timerFallback));
-    if (shutdownDeadlineExpired()) {
+    if (manager.shutdownExpired()) {
         bool timedOut = false;
         EnumThreadWindows(thread, reportShutdownTimeouts, reinterpret_cast<LPARAM>(&timedOut));
         if (timedOut) TerminateProcess(GetCurrentProcess(), ERROR_TIMEOUT);
@@ -1977,9 +1970,9 @@ void Window::dispatchPendingSessionUpdates() {
     EnumThreadWindows(GetCurrentThreadId(), dispatchPendingSessionUpdates, 0);
 }
 
-HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize, WindowStart start) {
+HWND createWindow(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize, WindowStart start) {
     if (start == WindowStart::Launch && !Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
-    auto state = std::make_unique<Window>(sessions, std::move(options), std::move(config), rememberSize, start);
+    auto state = std::make_unique<Window>(manager, std::move(options), std::move(config), rememberSize, start);
     UINT dpi = GetDpiForSystem();
     int width = pixels(940, dpi), height = pixels(580, dpi);
     POINT pointer{};
@@ -1999,8 +1992,8 @@ HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config
                            x, y, width, height, nullptr, nullptr, instance, &state);
 }
 
-void openWindow(SessionManager& sessions, LaunchOptions options, Config config) {
-    if (const HWND window = createWindow(sessions, std::move(options), std::move(config), true)) {
+void openWindow(WindowManager& manager, LaunchOptions options, Config config) {
+    if (const HWND window = createWindow(manager, std::move(options), std::move(config), true)) {
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
     }
@@ -2011,22 +2004,21 @@ void openWindow(SessionManager& sessions, LaunchOptions options, Config config) 
 #include "window_scenarios.inl"
 #endif
 
-Window::Window(SessionManager& sessions, LaunchOptions options, Config config, bool rememberSize, WindowStart start) :
+Window::Window(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize, WindowStart start) :
     config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
-    rememberSize_(rememberSize && !options.windowGrid), start_(start), sessions_(sessions) {
+    rememberSize_(rememberSize && !options.windowGrid), start_(start), manager_(manager) {
     initialLaunch_ = std::move(options);
 }
 
 Window::~Window() = default;
 
 bool registerWindowClass(HINSTANCE module) {
-    instance = module;
-    auto icon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_STILL));
+    auto icon = LoadIconW(module, MAKEINTRESOURCEW(IDI_STILL));
     WNDCLASSEXW window{};
     window.cbSize = sizeof(window);
     window.style = CS_DBLCLKS;
     window.lpfnWndProc = Window::procedure;
-    window.hInstance = instance;
+    window.hInstance = module;
     window.hIcon = window.hIconSm = icon;
     window.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     window.lpszClassName = ClassName;

@@ -8,7 +8,7 @@
 #include "update_selection.inl"
 
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
-    SessionManager sessionManager;
+    WindowManager manager;
     if (configReload) settingsStage("Initialize the primary window");
     APTTYPE apartment{};
     APTTYPEQUALIFIER qualifier{};
@@ -22,14 +22,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     Config config;
     config.directory = environment(L"SystemRoot");
     config.confirmCloseSurface = ConfirmCloseSurface::Never;
-    const auto hwnd = createWindow(sessionManager, options, config);
+    const auto hwnd = createWindow(manager, options, config);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
         return 1;
     }
     auto& window = *reinterpret_cast<Window*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
     if (simulateTimeout) {
-        const auto other = createWindow(sessionManager, options, config);
+        const auto other = createWindow(manager, options, config);
         if (!other) return 2;
         auto& last = *reinterpret_cast<Window*>(GetWindowLongPtrW(other, GWLP_USERDATA));
         const auto start = GetTickCount64() + 3000;
@@ -45,7 +45,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         window.reapFallback_ = true;
         const auto isolationDeadline = GetTickCount64() + SessionShutdownGraceMs + 250;
         while (IsWindow(hwnd) && IsWindow(other) && GetTickCount64() < isolationDeadline) {
-            Window::maintainWindows();
+            Window::maintainWindows(manager);
             Sleep(40);
         }
         if (!IsWindow(hwnd) || !IsWindow(other) || last.lifecycle_.retiring() || window.reaper_.pending().empty() ||
@@ -63,7 +63,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(other, WM_CLOSE, 0, 0);
         const auto completeBy = GetTickCount64() + 4000;
         while (IsWindow(other) && GetTickCount64() < completeBy) {
-            Window::maintainWindows();
+            Window::maintainWindows(manager);
             Sleep(40);
         }
         if (IsWindow(other)) return 4;
@@ -92,7 +92,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(window.graphicsReady_, "Initial DirectWrite resources")) return false;
         if (configReload) {
             settingsStage("Create the peer window");
-            const auto peerWindow = createWindow(sessionManager, options, config);
+            const auto peerWindow = createWindow(manager, options, config);
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             if (!require(GraphicsTestAccess::sharing(window.graphics_, peer.graphics_),
@@ -118,13 +118,13 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          "A shell selection queued before configuration reload must not launch a tab")) return false;
             settingsStage("Close the peer and dispatch late timer and paint messages");
             TerminalTestAccess::delayShutdown(*peer.terminal(), 150);
-            const auto previousClosing = closingWindows;
+            const auto previousClosing = manager.closingCount();
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             if (!require(IsWindow(peerWindow) && peer.workspace_.tabs().empty(),
                          "The closing peer should retain its HWND while sessions retire")) return false;
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             SendMessageW(peerWindow, ShellChosen, 0, configGeneration);
-            if (!require(closingWindows == previousClosing + 1 && peer.workspace_.tabs().empty(),
+            if (!require(manager.closingCount() == previousClosing + 1 && peer.workspace_.tabs().empty(),
                          "Repeated close and late shell selection must not restart or double-count retirement")) return false;
             const auto redraws = peer.uiCounters_.redraws;
             SendMessageW(peerWindow, WM_TIMER, FrameDeadlineTimer, 0);
@@ -137,11 +137,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          "A late paint should validate the closing window without drawing retired tabs")) return false;
             const auto deadline = GetTickCount64() + 3000;
             while (IsWindow(peerWindow) && GetTickCount64() < deadline) {
-                Window::maintainWindows();
+                Window::maintainWindows(manager);
                 Sleep(10);
             }
             if (!require(reloaded && !IsWindow(peerWindow) && !WindowManager::resolve(peerId) &&
-                         closingWindows == previousClosing,
+                         manager.closingCount() == previousClosing,
                          "Config reload preserves the current session, OSC colors, and previous valid settings")) return false;
             settingsStage("Reopen settings and verify the modeless dialog");
             const auto settingsDialog = openSettings(hwnd, window.config_);
@@ -163,7 +163,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         }
         const auto testCommandRouting = [&] {
             using Action = ShortcutAction;
-            const auto sender = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
+            const auto sender = createWindow(manager, {.shell = Shell::Cmd}, config);
             auto* source = WindowManager::lookup(sender);
             if (!source) return false;
             const auto original = source->id();
@@ -205,7 +205,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return false;
             source->leaderKey('Z', 0);
             if (source->workspace_.tabs()[0].maximized) return false;
-            const auto receiver = createWindow(sessionManager, {}, config, false, WindowStart::ReceiveTab);
+            const auto receiver = createWindow(manager, {}, config, false, WindowStart::ReceiveTab);
             if (!receiver) return false;
             ShowWindow(receiver, SW_SHOWNOACTIVATE);
             const auto pending = picker();
@@ -233,8 +233,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         if (!require(testCommandRouting(), "Commands must validate popup, pane and receiver identity across both moves"))
             return false;
         const auto testTabTransfer = [&] {
-            const auto source = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
-            const auto target = createWindow(sessionManager, {}, config, false, WindowStart::ReceiveTab);
+            const auto source = createWindow(manager, {.shell = Shell::Cmd}, config);
+            const auto target = createWindow(manager, {}, config, false, WindowStart::ReceiveTab);
             auto* from = WindowManager::lookup(source);
             auto* to = WindowManager::lookup(target);
             if (!from || !to || !to->graphicsReady_ || to->terminal()) return false;
@@ -249,7 +249,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             to->graphicsReady_ = true;
             if (!from->transferTab(*to)) return false;
             if (IsWindow(source) || to->terminal() != focused || to->workspace_.visibleRoot() != root ||
-                sessionManager.find(session) != focused || focused->finished()) return false;
+                manager.sessions.find(session) != focused || focused->finished()) return false;
             MSG update{};
             bool routed = false;
             while (PeekMessageW(&update, target, SessionUpdate, SessionUpdate, PM_REMOVE)) {
@@ -259,12 +259,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!routed || !to->transferTab(window) || IsWindow(target) || window.terminal() != focused ||
                 window.workspace_.visibleRoot() != root || focused->finished()) return false;
             window.closeTab(window.workspace_.active());
-            return window.terminal() == original && !sessionManager.find(session);
+            return window.terminal() == original && !manager.sessions.find(session);
         };
         if (!require(testTabTransfer(), "A live split tab retains its sessions and targets updates to each receiving window"))
             return false;
         const auto closeConfirmation = [&] {
-            const auto owner = createWindow(sessionManager, {.shell = Shell::Cmd}, config);
+            const auto owner = createWindow(manager, {.shell = Shell::Cmd}, config);
             if (!owner) return false;
             auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA));
             ShowWindow(owner, SW_SHOWNORMAL);
@@ -339,7 +339,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             }
             const auto deadline = GetTickCount64() + 3000;
             while (IsWindow(owner) && GetTickCount64() < deadline) {
-                Window::maintainWindows();
+                Window::maintainWindows(manager);
                 Sleep(10);
             }
             const bool splitPassed = require(split, "Split close confirmation preserves or removes only the focused pane");
@@ -366,7 +366,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             config.defaultProfile = L"Build Tools";
             config.profiles.push_back({.name = config.defaultProfile, .executable = shellPath(Shell::Cmd, config),
                                        .directory = config.directory});
-            const auto started = createWindow(sessionManager, std::move(launch), std::move(config));
+            const auto started = createWindow(manager, std::move(launch), std::move(config));
             if (!started) return false;
             auto& state = *reinterpret_cast<Window*>(GetWindowLongPtrW(started, GWLP_USERDATA));
             auto* terminal = state.terminal();
@@ -379,7 +379,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             SendMessageW(started, WM_CLOSE, 0, 0);
             const auto deadline = GetTickCount64() + 3000;
             while (IsWindow(started) && GetTickCount64() < deadline) {
-                Window::maintainWindows();
+                Window::maintainWindows(manager);
                 Sleep(10);
             }
             return first && next && !IsWindow(started);
@@ -753,18 +753,18 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
         if (!require(!GetUpdateRect(hwnd, nullptr, FALSE),
                      "A late fallback timer does not repaint an already dispatched frame")) return false;
-        auto& [frameWake, animationWake, frameOwner, animationOwner] = testWakeTimers();
+        auto& [frameWake, animationWake, frameOwner, animationOwner] = manager.timers;
         frameWake.reset(CreateWaitableTimerW(nullptr, FALSE, nullptr));
         window.scheduler_.simulatePending();
-        scheduleFrameWake(hwnd);
+        manager.timers.scheduleFrameWake(hwnd);
         if (!require(frameOwner == hwnd && WaitForSingleObject(frameWake.get(), 1000) == WAIT_OBJECT_0,
                      "The frame wake signals for the scheduled window")) return false;
-        dispatchFrameWake();
+        manager.timers.dispatchFrameWake();
         if (!require(!frameOwner && !window.scheduler_.pending() && GetUpdateRect(hwnd, nullptr, FALSE),
                      "The frame wake consumes the pending frame exactly once")) return false;
         ValidateRect(hwnd, nullptr);
         window.scheduler_.simulatePending();
-        scheduleFrameWake(hwnd);
+        manager.timers.scheduleFrameWake(hwnd);
         SendMessageW(hwnd, WM_TIMER, FrameTimer, 0);
         if (!require(!frameOwner && !window.scheduler_.pending(), "Fallback dispatch cancels the precise wake")) return false;
         ValidateRect(hwnd, nullptr);
@@ -781,7 +781,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          TerminalTestAccess::outputNotificationDeferred(session) && !GetUpdateRect(hwnd, nullptr, FALSE),
                          "Recent output reschedules the quiet check without releasing the batch")) return false;
             window.scheduler_.simulatePending(Clock::now());
-            dispatchFrameWake();
+            manager.timers.dispatchFrameWake();
             if (!require(!window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session) &&
                          GetUpdateRect(hwnd, nullptr, FALSE), "Continuous output cannot postpone the frame deadline"))
                 return false;
@@ -796,7 +796,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 return false;
             window.scheduler_.simulatePending();
             session.deferOutputNotification(true);
-            scheduleFrameWake(hwnd);
+            manager.timers.scheduleFrameWake(hwnd);
             UpdateWindow(hwnd);
             return require(!frameOwner && !window.scheduler_.pending() && !TerminalTestAccess::outputNotificationDeferred(session),
                            "An intervening paint consumes the pending batch and restores notifications");
@@ -808,7 +808,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         ValidateRect(hwnd, nullptr);
         if (!require(animationOwner == hwnd && WaitForSingleObject(animationWake.get(), 1000) == WAIT_OBJECT_0,
                      "Animation deadlines have their own precise wake")) return false;
-        dispatchAnimationWake();
+        manager.timers.dispatchAnimationWake();
         if (!require(!animationOwner && GetUpdateRect(hwnd, nullptr, FALSE),
                      "An animation wake requests a fresh frame")) return false;
         window.scheduleFrameDeadline(std::chrono::seconds(1));
@@ -881,7 +881,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             TerminalTestAccess::output(*source, "a中bXYZ\r\nc語dUVW\r\nthird row for the former recovery button");
             const auto peerPath = path + L".peer.stillsnapshot";
             const RemoveFixture peerCleanup{peerPath};
-            const auto peerWindow = createWindow(sessionManager, options, config);
+            const auto peerWindow = createWindow(manager, options, config);
             if (!peerWindow) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
             peer.config_.confirmCloseSurface = ConfirmCloseSurface::Never;
@@ -895,7 +895,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
             const auto peerDeadline = GetTickCount64() + 3000;
             while (IsWindow(peerWindow) && GetTickCount64() < peerDeadline) {
-                Window::maintainWindows();
+                Window::maintainWindows(manager);
                 Sleep(10);
             }
             if (!require(savedBoth && !IsWindow(peerWindow), "Two windows save snapshots independently")) return false;

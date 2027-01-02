@@ -420,7 +420,7 @@ void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPoli
     const auto deadline = GetTickCount64() + ClipboardReadTimeoutMs;
     const bool fallback = !SetTimer(window_, ClipboardTimer, 20, nullptr);
     clipboard_.start(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback, sequence});
-    timerFallback |= fallback;
+    manager_.timerFallback |= fallback;
 }
 
 void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {

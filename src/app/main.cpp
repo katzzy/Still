@@ -52,7 +52,6 @@ std::wstring resolveLaunchTarget(LaunchOptions& options, const Config& config) {
 }
 
 int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR arguments, _In_ int) try {
-    instance = module;
     OSVERSIONINFOEXW minimum{};
     minimum.dwOSVersionInfoSize = sizeof(minimum);
     minimum.dwBuildNumber = 26100;
@@ -150,7 +149,8 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
 #ifdef STILL_WINDOW_TESTS
     return runWindowTests(simulateTimeout, graphicsOnly, configReload);
 #else
-    return runWindowApplication(std::move(*options), std::move(config), configError);
+    Application application;
+    return application.run(std::move(*options), std::move(config), configError);
 #endif
 } catch (...) {
     diagnoseException(DiagnosticOperation::Startup);
