@@ -1,4 +1,5 @@
 #include "window.h"
+#include "windows_shell.h"
 #include "diagnostics.h"
 #include "updates.h"
 
@@ -139,12 +140,14 @@ int runWindowApplication(LaunchOptions options, Config config, const std::wstrin
     startConfigMonitor(config);
     const bool automaticUpdateChecks = config.automaticUpdateChecks;
     const auto updateChannel = config.updateChannel;
+    const SessionConfig shells = config;
     SessionManager sessions;
     openWindow(sessions, std::move(options), std::move(config));
     if (!windows) {
         stopConfigMonitor();
         return 1;
     }
+    publishJumpTasks(shells);
     startUpdateChecks(automaticUpdateChecks, updateChannel);
     const auto sessionUpdates = Terminal::updateFallbackEvent();
     timers.frameWake.reset(CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,

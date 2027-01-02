@@ -1,4 +1,5 @@
 #include "window.h"
+#include "windows_shell.h"
 #include "diagnostics.h"
 #include "inline_media.h"
 #include "terminal_runtime.h"
@@ -62,6 +63,13 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
         return ERROR_OLD_WIN_VERSION;
     }
     const std::wstring_view command(arguments);
+    if (command == L"--installer-remove-tasks") {
+        if (FAILED(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE))) return 1;
+        initializeShellIdentity();
+        const bool removed = removeJumpTasks();
+        CoUninitialize();
+        return removed ? 0 : 1;
+    }
     if (command == L"--history-picker") return runHistoryPicker();
     if (command.starts_with(ImageWorkerArgument)) return runImageWorker(command.substr(ImageWorkerArgument.size()));
     if (command == L"--installer-detect-shells") {
@@ -137,6 +145,7 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     if (FAILED(apartment.result))
         diagnose(DiagnosticOperation::Startup, DiagnosticDomain::HResult, static_cast<uint32_t>(apartment.result), 0,
                  L"Could not initialize COM on the window thread.");
+    if (SUCCEEDED(apartment.result)) initializeShellIdentity();
     if (!registerWindowClass(module)) return 1;
 #ifdef STILL_WINDOW_TESTS
     return runWindowTests(simulateTimeout, graphicsOnly, configReload);

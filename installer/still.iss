@@ -73,8 +73,8 @@ Root: HKCU; Subkey: "{#FolderVerb}"; Tasks: not explorercontext; Flags: deleteke
 Root: HKCU; Subkey: "{#BackgroundVerb}"; Tasks: not explorercontext; Flags: deletekey
 
 [Icons]
-Name: "{group}\Still Terminal"; Filename: "{app}\Still.exe"; WorkingDir: "{app}"
-Name: "{autodesktop}\Still Terminal"; Filename: "{app}\Still.exe"; WorkingDir: "{app}"; Tasks: desktopicon
+Name: "{group}\Still Terminal"; Filename: "{app}\Still.exe"; WorkingDir: "{app}"; AppUserModelID: "Still.Terminal.Desktop"; AppUserModelToastActivatorCLSID: "1940E726-833F-4228-BC23-46C56C895B41"
+Name: "{autodesktop}\Still Terminal"; Filename: "{app}\Still.exe"; WorkingDir: "{app}"; AppUserModelID: "Still.Terminal.Desktop"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\Still.exe"; Description: "{cm:LaunchProgram,Still Terminal}"; Flags: nowait postinstall skipifsilent
@@ -413,9 +413,16 @@ begin
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
+  begin
+    if not Exec(ExpandConstant('{app}\Still.exe'), '--installer-remove-tasks', ExpandConstant('{app}'),
+        SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+      Log('Could not remove Jump List tasks.');
     UpdateIdentity(ExpandConstant('{app}'), 'remove');
+  end;
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);

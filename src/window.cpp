@@ -1,4 +1,5 @@
 #include "window.h"
+#include "windows_shell.h"
 #include "diagnostics.h"
 #include "win32_resource.h"
 #include "resource.h"
@@ -182,6 +183,7 @@ static void clearDesktopNotification(HWND window) {
 }
 
 static void showDesktopNotification(HWND window, const Terminal::DesktopNotification& notice) {
+    if (deliverToast(notice.title, notice.body)) return;
     const auto copyText = [](auto& field, std::wstring_view text) {
         auto length = std::min(text.size(), std::size(field) - 1);
         if (length && IS_HIGH_SURROGATE(text[length - 1])) --length;
@@ -1515,7 +1517,9 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
                 headerDirty_ = true;
                 redraw(Refresh::ChangedPanes);
             }
-            for (const auto& notice : notices) showDesktopNotification(window_, notice);
+            if (!foreground) {
+                for (const auto& notice : notices) showDesktopNotification(window_, notice);
+            }
             updateTabProgress(i);
             const bool statusChanged = updated->takeProgramStatusChange();
             if (statusChanged && !updated->readOnly()) {

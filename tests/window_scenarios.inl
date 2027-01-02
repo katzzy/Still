@@ -1995,6 +1995,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return require(singleDialog, "Settings opens a single modeless dialog with save and cancel controls");
         }
         if (graphicsOnly) {
+            if (!require(testWindowsShell(), "Jump task arguments and literal notification content")) return false;
             if (GetEnvironmentVariableW(L"STILL_BENCHMARK_RENDER_THREAD", nullptr, 0) &&
                 !require(benchmarkRenderScheduling(config), "Compare rendering schedules")) return false;
             return require(testKittyCompositing(window.graphics_), "Kitty bitmap layers and clipping") &&

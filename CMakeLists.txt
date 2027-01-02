@@ -241,7 +241,7 @@ file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/still-compiler.txt" "${CMAKE_CXX_COMPILE
 
 function(add_still_window target)
   add_executable(${target} WIN32 "${CMAKE_CURRENT_BINARY_DIR}/still.rc")
-  add_still_variant(${target} app src/app/main.cpp src/app/updates.cpp src/app/window_application.cpp)
+  add_still_variant(${target} app src/app/windows_shell.cpp src/app/main.cpp src/app/updates.cpp src/app/window_application.cpp)
   add_still_variant(${target} render src/render/composition_layers.cpp src/render/graphics.cpp src/render/render_device.cpp src/render/text_atlas.cpp)
   add_still_variant(${target} ui
     src/ui/accessibility.cpp src/ui/accessibility_text.cpp src/window.cpp src/ui/window_layout.cpp
@@ -251,7 +251,7 @@ function(add_still_window target)
     src/ui/window_benchmark.cpp)
   configure_still_target(${target})
   target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi dcomp uxtheme
-    imm32 comctl32 comdlg32 shell32 advapi32 user32 gdi32 ole32 oleaut32 uiautomationcore winhttp)
+    imm32 comctl32 comdlg32 shell32 advapi32 user32 gdi32 ole32 oleaut32 uiautomationcore winhttp propsys uuid)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()
 
