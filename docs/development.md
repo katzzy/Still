@@ -78,7 +78,7 @@ Set `STILL_TEST_PALETTE_SCREENSHOT` to an absolute `.bmp` path under `build/` to
 
 Set `STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE` to an absolute local image path and `STILL_TEST_IMAGE_VIEWER_SCREENSHOT` to a `.bmp` path under `build/` to capture the image viewer in both themes during `window-regressions`.
 
-To capture settings and import previews, set `STILL_TEST_SETTINGS_SCREENSHOTS` to an existing absolute directory under `build/` and run `settings-reload`. The test saves `config-file.bmp`, `config-system.bmp`, `import-preview.bmp` and `import-system.bmp` alongside other settings views. The system-color captures simulate contrast mode inside the test process.
+To capture settings and import previews, set `STILL_TEST_SETTINGS_SCREENSHOTS` to an existing absolute directory under `build/` and run `settings-reload`. The test captures `font-conflict.bmp` with an unsaved draft and a concurrent file edit. It saves the Advanced page and import dialogs as `config-file.bmp`, `config-system.bmp`, `import-preview.bmp` and `import-system.bmp` alongside other settings views. Check Ctrl+F, Enter, Down, Esc, tab order and the shared preview on Appearance, Font and Workspace. Switching pages while a button command is queued must leave the new page untouched. The system-color captures simulate contrast mode inside the test process.
 
 ### Run static analysis and fuzz testing
 

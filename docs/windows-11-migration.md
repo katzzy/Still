@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 9, Settings.** Phase 8 unified Windows 11 chrome and enabled system backdrops. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at Phase 10, Rendering.** Phase 9 reorganized Settings and added search, draft markers and resets. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -25,6 +25,7 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 6. Commands | `acf27f2`, `0cd349b` | Hierarchical command registry, keymap and guide migration, shared command state and routing, stale selection and live transfer checks |
 | 7. Configuration | `46e2532`, `c1dc1ce`, `bcaea8d`, `250b586`, `47f38c7` | Pinned toml++, TOML v2, transactional reload, manual legacy import, separate data paths and edit tests |
 | 8. Windows 11 design and chrome | `3d58f79`, `b4e8391`, `72f0224` | Shared typography, dimensions and motion, native caption hit tests, Mica Alt and Mica with opaque terminal rendering |
+| 9. Settings | `09636d7`, `b98c27f`, `4cbd6d6` | Separate model, navigation, page host and preview, ten searchable pages, draft markers, reset and conflict handling |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
@@ -58,14 +59,14 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - Installer and portable builds share UTF-8 `%LOCALAPPDATA%\Still\config.toml`. The [example](../config.toml.example) uses `version = 2` and explicit tables. [toml_document.cpp](../src/config/toml_document.cpp) validates names, types, ranges and limits, records source locations and edits original byte ranges. The vendored toml++ 3.4.0 header and MIT license are SHA-256 checked by CMake.
 - [ConfigService](../src/ui/window_config.cpp) watches the file and preset directories. A newer reload supersedes pending results. The UI prepares fonts and bindings for every live target, preserves zoom offsets, releases keys using the previous encoder, commits and then notifies windows. Invalid reloads leave active settings in place.
 - [ConfigPaths](../src/config.h) separates `themes`, `keymaps`, `fonts`, `state`, `cache` and `logs`. Window geometry uses `state/window-size`. Cache and log directories are reserved for disk consumers. The application does not create empty directories on startup. Presets retain their INI format and inheritance. Copy custom resources manually and use hierarchical command IDs in keymap copies.
-- Only **Settings → Config file → Import legacy INI…** reads a selected legacy file such as `%LOCALAPPDATA%\Still Terminal\config.ini`. Review mapped fields, unsupported entries and conflicts before confirming. Duplicate mappings and invalid candidates block import. Source and destination changes invalidate the preview. Ordinary saves keep `config.toml.bak`, confirmed imports retain a unique `.import.bak` when replacing a file and concurrent replacements retain the displaced version. The original INI stays untouched.
+- Only **Settings → Advanced → Import legacy INI…** reads a selected legacy file such as `%LOCALAPPDATA%\Still Terminal\config.ini`. Review mapped fields, unsupported entries and conflicts before confirming. Duplicate mappings and invalid candidates block import. Source and destination changes invalidate the preview. Ordinary saves keep `config.toml.bak`, confirmed imports retain a unique `.import.bak` when replacing a file and concurrent replacements retain the displaced version. The original INI stays untouched.
 
 ### Phase 7 verification and handoff
 
 - Local x64 Release with warnings as errors passed 18 of 20 CTest entries with zero failures. Optional `inline-video` and `codex-interaction` skipped. Both window and settings suites passed three consecutive runs. Checks include clean startup with an old INI present, UTF-8 and long paths, typed errors and locations, comments, conflicting writes, cancelled and stale previews, failed preparation, backups, resource changes, stale generations and two-window zoom retention.
 - Each parser passed 200,000 fuzz cases with seed `127355`. The UI benchmark reported zero same-target redraws, zero hover snapshots, one changed-pane snapshot and one layout for 40 moves. A single hardware startup sample exercised the TOML benchmark fixture without establishing a performance baseline.
 - The first package probe caught setup loading Ghostty while only Still.exe was present. Installer preferences now validate typed TOML and setup choices without loading runtime dependencies. The local ZIP and Inno Setup package passed verification with a simulated legacy file. No Windows file signature or release was requested. Logs and screenshots under `build/phase7/` include dark and system-color settings and import dialogs.
-- Remaining checks require ARM64 and a disposable Windows profile for a real install, previous-version upgrade and uninstall. The automated dialog test exercises cancellation and direct confirmation of the import plan. Verify the native file picker, physical input, mixed DPI and OS-wide contrast switching on a desktop. Keep the existing import entry when reorganizing Settings in Phase 9.
+- Remaining checks require ARM64 and a disposable Windows profile for a real install, previous-version upgrade and uninstall. The automated dialog test exercises cancellation and direct confirmation of the import plan. Verify the native file picker, physical input, mixed DPI and OS-wide contrast switching on a desktop. Phase 9 moved the manual import entry to Advanced.
 
 ### Phase 8 — Windows 11 design and chrome
 
@@ -82,11 +83,20 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - WARP Sparse update P95 rose from 21.10 to 28.53 ms in the first comparison. Two reversed-order repeats did not reproduce it. With stage tracing the pair measured 20.66 and 18.36 ms, with most time in the frame timer. Without tracing it measured 19.94 and 17.02 ms. Three four-second idle samples per build showed median process CPU time of zero at timer resolution and median working sets of 54.40 and 54.43 MiB. These are local measurements.
 - Keep local captures, logs and raw measurements in `build/phase8/`. Outstanding desktop checks include the Shell Snap flyout, physical input, cross-monitor moves with different scale factors and OS-wide contrast and transparency changes. Repeat on Windows 11 24H2 and ARM64.
 
-## Remaining implementation sequence
-
 ### Phase 9 — Settings
 
-Separate navigation, page host, model, draft and preview controller. Organize General, Appearance, Profiles, Terminal, Font, Keybindings, Workspace, Privacy, Advanced and About. Validate page generation and control identity when deferring rebuilds. Add settings search, changed markers, field/page resets, conflict feedback and error locations. Retain the explicit import UI. Test rapid page switching, keyboard navigation, live preview, discard and external edits.
+- [Navigation and page host](../src/ui/settings_page.h) track the filtered page list, child controls and generation. Validate the generation, parent, ID and HWND before dispatching a deferred rebuild. Rebinding a profile, keyboard command or color role also invalidates stale work.
+- [SettingsModel](../src/settings_model.h) resolves launch profiles, pending values and reset scope. [SettingsDraft](../src/settings_draft.h) retains the original values for conflict checks. The [preview controller](../src/ui/settings_preview.h) shares one buffered preview across Appearance, Font and Workspace without changing running terminals.
+- The [page schema](../src/settings_schema.h) orders General, Appearance, Profiles, Terminal, Font, Keybindings, Workspace, Privacy, Advanced and About. Ctrl+F filters the navigation list. Enter opens a result and focuses a matching visible field. The command filter remains separate. Advanced retains the manual INI picker, preview and confirmation. About owns updates.
+- Mark unsaved fields and pages. Reset a field or a page in the draft. Profiles resets only arguments, working directory and clipboard overrides for the selected custom profile. Keep its name, executable and environment. Report numeric and color errors on their page with the original TOML position when available. Preserve unrelated external edits and review conflicts on Apply.
+
+### Phase 9 verification and handoff
+
+- Windows build 26300, local x64 Release with warnings as errors. 18 CTest entries passed, zero failed. Optional `inline-video` and `codex-interaction` skipped. Three additional `settings-reload` runs passed. UI benchmark counts matched baseline for redraws, hover snapshots, changed-pane snapshots and divider layouts.
+- Regression cases cover rapid switches with a recycled sender, search and keyboard selection, preview updates, inherited values, reset scope, error focus, reverting across visits, conflict location, cancelling and confirming discard, and preservation of external file contents. The stale sender test caught dispatch checking only the HWND and ID before the generation guard was connected.
+- Desktop captures under `build/phase9/` cover ten dark pages and selected light pages at 96 DPI. The window suite captured system colors, focus, disabled controls, navigation hover and an intentional file conflict using isolated configuration files. Remaining checks include physical keyboard and pointer input, screen readers, mixed-DPI moves, OS-wide contrast switching, Windows 11 24H2 and ARM64. No physical INI picker test was performed.
+
+## Remaining implementation sequence
 
 ### Phase 10 — Rendering
 

@@ -11,6 +11,7 @@ See the [migration plan and handoff](windows-11-migration.md) for progress and t
 * Commands share availability and execution across menus, shortcuts and the palette.
 * ConfigService watches UTF-8 `config.toml` v2 and preset resources. Only the latest reload may commit. Prepare resources for every target and release held keys with the previous encoder before committing and notifying windows. Preserve per-window zoom and keep the active configuration on preparation failure.
 * TOML edits preserve unrelated source text and check for concurrent writes before replacement. Legacy INI import requires explicit selection and confirmation. Never write the source file.
+* Settings navigation maps filtered rows to stable page identities. The host owns page controls and invalidates deferred work when bindings change. Keep previews and reset actions local to the draft until a successful save. External refreshes keep each pending edit's original comparison value.
 * Keep live VT access inside the terminal. Render from published frames. Share device resources per adapter while retaining window-local presentation, software recovery and bounded caches.
 
 ## Regression baseline
