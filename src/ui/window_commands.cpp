@@ -2,7 +2,7 @@
 #include "diagnostics.h"
 
 namespace still {
-Window::CommandState Window::commandState(ShortcutAction action, const CommandArgs& args) {
+CommandState Window::commandState(ShortcutAction action, const CommandArgs& args) {
     using enum ShortcutAction;
     if (!lifecycle_.active() || static_cast<size_t>(action) >= std::size(commandRegistry))
         return {L"Window unavailable"};
@@ -103,10 +103,10 @@ Window::CommandState Window::commandState(ShortcutAction action, const CommandAr
         if (recentDirectories_.empty()) return {L"No recent directories"};
         break;
     case Directory:
-        if (args.index >= menuDirectories_.size()) return {L"Directory unavailable"};
+        if (args.index >= menu_.directories.size()) return {L"Directory unavailable"};
         break;
     case ViewImage:
-        if (menuImage_.expired()) return {L"Image unavailable"};
+        if (menu_.image.expired()) return {L"Image unavailable"};
         break;
     case OpenSnapshot:
     case SaveSnapshot:
@@ -138,8 +138,7 @@ bool Window::execute(ShortcutAction command, CommandArgs args) {
     const auto state = commandState(command, args);
     if (!state.enabled()) return false;
     if (args.palette) {
-        std::erase(recentCommands_, command);
-        recentCommands_.insert(recentCommands_.begin(), command);
+        menu_.remember(command);
     }
     const auto source = args.source;
     switch (command) {

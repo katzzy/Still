@@ -43,6 +43,7 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 | Change | Owner | Contract |
 | --- | --- | --- |
 | Deferred window work | `WindowManager` and `WindowLifecycle` | Resolve the handle and generation again after nested message dispatch. A retiring HWND accepts cleanup work and validates paints without drawing. |
+| App menus | MenuController and MenuState | Construct popups from command state and validate tickets, availability, session and configuration generation before dispatch. |
 | Command state and execution | `Window::commandState` and `Window::execute` | Check availability again at dispatch. A popup choice belongs to one menu, configuration generation and focused session. Moving the final tab may destroy the sender synchronously. |
 | Tab order, focus or split structure | `Workspace` | Return detached panes for retirement. Recompute progress across leaves and invalidate the tab title when focus or topology changes. |
 | Live resize | `GridRequests` in `SessionRuntime` | Publish size and generation together. Allow an identical request after a failed resize. During snapshot loading, defer the resize in `SnapshotCodec`. |

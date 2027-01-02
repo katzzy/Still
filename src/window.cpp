@@ -708,9 +708,63 @@ static bool peerWindow(HWND handle) {
     return same;
 }
 
-void Window::collectSessions(PopupMenu& menu, bool local) {
+// A short-lived view of the menu inputs. The popup and its selection context
+// survive message dispatch in MenuState. No controller retains a Window.
+class MenuController {
+public:
+    using Query = std::function<CommandState(ShortcutAction, const CommandArgs&)>;
+    MenuController(MenuState& state, HWND owner, UINT dpi, const Config& config,
+                   const std::vector<ShortcutBinding>& bindings, const ConfigStatus& status,
+                   UINT_PTR& sequence, SessionId session, Query query) :
+        state_(state), window_(owner), dpi_(dpi), config_(config), bindings_(bindings),
+        status_(status), sequence_(sequence), session_(session), commandState(std::move(query)) {}
+
+    void prepareMenu(PopupMenu& menu);
+    void populateCommands(PopupMenu& menu);
+    void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7, bool hasCodex = false,
+                           bool hasClaude = false, bool hasPowerShell7Alias = false) const;
+    void openPicker(ShortcutAction mode, const std::function<void(PopupMenu&)>& collect);
+    void openShellMenu(POINT anchor, std::wstring_view version);
+    void openTerminalMenu(POINT screenPoint, const ViewerImage& image, bool output);
+    void openDirectories(const std::vector<std::wstring>& recent);
+    std::unique_ptr<PopupMenu> takeChoice(UINT message, WPARAM command, LPARAM ticket, bool active);
+    static void collectSessions(PopupMenu& menu, HWND owner, Workspace& workspace, bool local);
+    void reply(HWND requester, Workspace& workspace, const ChromePalette& palette);
+    bool receive(HWND peer, const COPYDATASTRUCT* data);
+
+private:
+    int scale(int dip) const { return pixels(dip, dpi_); }
+    MenuState& state_;
+    HWND window_;
+    UINT dpi_;
+    const Config& config_;
+    const std::vector<ShortcutBinding>& bindings_;
+    const ConfigStatus& status_;
+    UINT_PTR& sequence_;
+    SessionId session_;
+    Query commandState;
+};
+
+MenuController Window::menus() {
+    return {menu_, window_, dpi_, config_, bindings_, manager_.configStatus, manager_.menuSequence,
+            terminal() ? terminal()->id() : 0,
+            [this](ShortcutAction action, const CommandArgs& args) { return commandState(action, args); }};
+}
+
+std::unique_ptr<PopupMenu> MenuController::takeChoice(UINT message, WPARAM command, LPARAM ticket, bool active) {
+    auto& popup = state_.popup;
+    if (!popup || popup->commandMessage != message || popup->ticket != ticket || popup->window) return {};
+    auto choice = std::move(popup);
+    if (!active || choice->generation != status_.generation || !session_ || session_ != choice->session ||
+        !std::ranges::any_of(choice->items, [&](const auto& item) {
+            return item.enabled && item.command == command;
+        })) return {};
+    return choice;
+}
+
+void MenuController::collectSessions(PopupMenu& menu, HWND owner, Workspace& workspace, bool local) {
     size_t number = 0;
-    for (auto& tab : workspace_.tabs()) {
+    for (auto& tab : workspace.tabs()) {
         ++number;
         size_t paneIndex = 0;
         visitLeaves(*tab.root, [&](Pane& pane) {
@@ -721,11 +775,11 @@ void Window::collectSessions(PopupMenu& menu, bool local) {
             if (title != shellName(term.shell())) label += std::wstring(L"   ·   ") + shellName(term.shell());
             label += L"   " +
                 (!dir.path.empty() ? dir.path : !dir.previous.empty() ? dir.previous : dir.fallback.value_or(L""));
-            menu.sessions.emplace_back(window_, term.id());
+            menu.sessions.emplace_back(owner, term.id());
             const bool attention = pane.notificationPending ||
                 term.programSummary().command == ProgramStatus::CommandState::Failed;
             menu.options.push_back({std::move(label), menu.sessions.size(), true,
-                                    attention ? L"Attention" : local && &pane == focus() ? L"Current" : L"", pane.lastFocused});
+                                    attention ? L"Attention" : local && &pane == workspace.focus() ? L"Current" : L"", pane.lastFocused});
         });
     }
 }
@@ -745,15 +799,15 @@ void Window::activateSession(UINT_PTR id) {
     }
 }
 
-void Window::prepareMenu(PopupMenu& menu) {
+void MenuController::prepareMenu(PopupMenu& menu) {
     // UI thread only. A second popup can replace a closed one before its posted choice arrives.
-    menu.generation = manager_.configStatus.generation;
-    menu.ticket = static_cast<LPARAM>(++manager_.menuSequence);
-    menu.session = terminal() ? terminal()->id() : 0;
+    menu.generation = status_.generation;
+    menu.ticket = static_cast<LPARAM>(++sequence_);
+    menu.session = session_;
 }
 
-void Window::populateCommands(PopupMenu& menu) {
-    auto order = recentCommands_;
+void MenuController::populateCommands(PopupMenu& menu) {
+    auto order = state_.recent;
     for (const auto& entry : commandRegistry) {
         if (entry.context != CommandContext::Menu && entry.action != ShortcutAction::Palette &&
             std::ranges::find(order, entry.action) == order.end()) order.push_back(entry.action);
@@ -770,7 +824,15 @@ void Window::populateCommands(PopupMenu& menu) {
 
 void Window::openPicker(ShortcutAction mode) {
     if (!focus()) return;
-    if (popup_ && popup_->window) popup_->close(false);
+    menus().openPicker(mode, [this](PopupMenu& menu) {
+        for (auto* owner : WindowManager::snapshot())
+            if (!owner->lifecycle_.retiring())
+                MenuController::collectSessions(menu, owner->window_, owner->workspace_, owner == this);
+    });
+}
+
+void MenuController::openPicker(ShortcutAction mode, const std::function<void(PopupMenu&)>& collect) {
+    if (state_.popup && state_.popup->window) state_.popup->close(false);
     auto menu = std::make_unique<PopupMenu>(dpi_, config_, PickerChosen, static_cast<LPARAM>(mode));
     prepareMenu(*menu);
     menu->history = true;
@@ -779,8 +841,7 @@ void Window::openPicker(ShortcutAction mode) {
     const auto title = sessions ? L"Switch session" : rename ? L"Rename tab" : L"Command palette";
     menu->prompt = std::wstring(title) + L"   ›   ";
     if (sessions) {
-        for (auto* owner : WindowManager::snapshot())
-            if (!owner->lifecycle_.retiring()) owner->collectSessions(*menu, owner == this);
+        collect(*menu);
         menu->rankSessions();
     } else if (!rename) {
         populateCommands(*menu);
@@ -788,10 +849,10 @@ void Window::openPicker(ShortcutAction mode) {
     menu->filterHistory();
     RECT client{};
     GetClientRect(window_, &client);
-    POINT anchor{(client.right - menu->width(window_)) / 2, header() + scale(12)};
+    POINT anchor{(client.right - menu->width(window_)) / 2, scale(ChromeMetrics::captionHeight) + scale(12)};
     ClientToScreen(window_, &anchor);
     if (!menu->show(window_, anchor, title)) return;
-    popup_ = std::move(menu);
+    state_.popup = std::move(menu);
     if (sessions) {
         EnumWindows([](HWND peer, LPARAM request) -> BOOL {
             if (peerWindow(peer)) PostMessageW(peer, QuerySessions, static_cast<WPARAM>(request), 0);
@@ -801,12 +862,16 @@ void Window::openPicker(ShortcutAction mode) {
 }
 
 void Window::openShellMenu() {
-    if (popup_ && popup_->window) {
-        const bool shellMenu = popup_->commandMessage == ShellChosen;
-        popup_->close(true);
+    menus().openShellMenu({chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)}, manager_.availableUpdate());
+}
+
+void MenuController::openShellMenu(POINT anchor, std::wstring_view version) {
+    if (state_.popup && state_.popup->window) {
+        const bool shellMenu = state_.popup->commandMessage == ShellChosen;
+        state_.popup->close(true);
         if (shellMenu) return;
     }
-    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, manager_.configStatus.generation);
+    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, status_.generation);
     prepareMenu(*popup);
     const bool powerShell7 = !shellPath(Shell::PowerShell7, config_).empty();
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), powerShell7,
@@ -819,9 +884,9 @@ void Window::openShellMenu() {
         popup->append(std::move(label), item);
     };
     append(ManageProfiles);
-    append(ShowSettings, !manager_.configStatus.warning ? L"Settings…" : L"Settings…  ·  Config error");
+    append(ShowSettings, !status_.warning ? L"Settings…" : L"Settings…  ·  Config error");
     popup->dividers.push_back(popup->items.size());
-    if (const auto version = manager_.availableUpdate(); !version.empty())
+    if (!version.empty())
         append(OpenUpdate, std::wstring(commandDefinition(ShortcutAction::Release).label) + L" · " + std::wstring(version));
     else append(CheckUpdates);
     append(ShowAbout);
@@ -832,12 +897,11 @@ void Window::openShellMenu() {
         if (!item.enabled && action == ShortcutAction::Updates) item.label = state.reason;
         else item.shortcut = item.enabled ? actionHint(config_.shortcutStyle, bindings_, action) : std::wstring(state.reason);
     }
-    POINT anchor{chrome_.plus.left, chrome_.shellMenu.bottom + scale(3)};
     ClientToScreen(window_, &anchor);
-    if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) popup_ = std::move(popup);
+    if (popup->show(window_, anchor, L"Choose Launch Profile", scale(32))) state_.popup = std::move(popup);
 }
 
-void Window::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7, bool hasCodex,
+void MenuController::populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7, bool hasCodex,
                                bool hasClaude, bool hasPowerShell7Alias) const {
     hasCodex = hasCodex && !findLaunchProfile(config_, CodexProfileName);
     hasClaude = hasClaude && !findLaunchProfile(config_, ClaudeProfileName);
@@ -888,14 +952,18 @@ void Window::openTerminalMenu(POINT screenPoint) {
         }
     }
     if (!pane || !pane->terminal) return;
-    if (popup_ && popup_->window) popup_->close(false);
+    if (menu_.popup && menu_.popup->window) menu_.popup->close(false);
     focusPane(pane);
     SetFocus(window_);
 
-    auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(pane->terminal->id()));
+    menus().openTerminalMenu(screenPoint, targetImage, pane->terminal->trackCommandOutput(cell));
+}
+
+void MenuController::openTerminalMenu(POINT screenPoint, const ViewerImage& targetImage, bool output) {
+    auto popup = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, static_cast<LPARAM>(session_));
     prepareMenu(*popup);
-    menuImage_ = targetImage;
-    popup->output = pane->terminal->trackCommandOutput(cell);
+    state_.image = targetImage;
+    popup->output = output;
     const auto append = [&](ShortcutAction action) {
         const auto state = commandState(action, {.output = popup->output});
         auto hint = state.enabled() ? actionHint(config_.shortcutStyle, bindings_, action) : std::wstring(state.reason);
@@ -912,7 +980,54 @@ void Window::openTerminalMenu(POINT screenPoint) {
         append(ShortcutAction::SaveSnapshot);
         append(ShortcutAction::OpenSnapshot);
     }
-    if (popup->show(window_, screenPoint, L"Terminal Context Menu")) popup_ = std::move(popup);
+    if (popup->show(window_, screenPoint, L"Terminal Context Menu")) state_.popup = std::move(popup);
+}
+
+void MenuController::reply(HWND requester, Workspace& workspace, const ChromePalette& palette) {
+    PopupMenu list(dpi_, palette, PickerChosen);
+    collectSessions(list, window_, workspace, false);
+    if (list.options.empty()) return;
+    std::vector<SessionEntry> entries(list.options.size());
+    for (size_t i = 0; i < entries.size(); ++i) {
+        auto& entry = entries[i];
+        entry.id = list.sessions[i].second;
+        entry.lastFocused = list.options[i].lastFocused;
+        entry.attention = list.options[i].shortcut == L"Attention";
+        wcsncpy_s(entry.label, list.options[i].label.c_str(), _TRUNCATE);
+    }
+    COPYDATASTRUCT data{SessionListVersion, static_cast<DWORD>(entries.size() * sizeof(SessionEntry)), entries.data()};
+    SendMessageTimeoutW(requester, WM_COPYDATA, reinterpret_cast<WPARAM>(window_), reinterpret_cast<LPARAM>(&data),
+                        SMTO_ABORTIFHUNG | SMTO_BLOCK, 75, nullptr);
+}
+
+bool MenuController::receive(HWND peer, const COPYDATASTRUCT* data) {
+    if (!state_.popup || !state_.popup->list || state_.popup->commandMessage != PickerChosen ||
+        state_.popup->commandContext != static_cast<LPARAM>(ShortcutAction::Sessions) ||
+        !data || data->dwData != SessionListVersion || !data->lpData || data->cbData % sizeof(SessionEntry) ||
+        data->cbData > SessionLimit * sizeof(SessionEntry) || !peerWindow(peer) ||
+        std::ranges::any_of(state_.popup->sessions, [peer](auto session) { return session.first == peer; })) return false;
+    const auto* entries = static_cast<const SessionEntry*>(data->lpData);
+    for (size_t i = 0; i < data->cbData / sizeof(SessionEntry); ++i) {
+        const auto& entry = entries[i];
+        if (!entry.id || entry.label[std::size(entry.label) - 1]) continue;
+        state_.popup->sessions.emplace_back(peer, entry.id);
+        state_.popup->options.push_back({entry.label, state_.popup->sessions.size(), true,
+                                   entry.attention ? L"Attention" : L"Other window", entry.lastFocused});
+    }
+    state_.popup->rankSessions();
+    state_.popup->filterHistory();
+    return true;
+}
+
+void MenuController::openDirectories(const std::vector<std::wstring>& recent) {
+    state_.directories = recent;
+    auto menu = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, session_);
+    prepareMenu(*menu);
+    for (size_t i = 0; i < state_.directories.size(); ++i)
+        menu->append(state_.directories[i], DirectoryBase + i);
+    POINT anchor{};
+    GetCursorPos(&anchor);
+    if (menu->show(window_, anchor, L"Open Directory in New Tab")) state_.popup = std::move(menu);
 }
 
 void Window::recover() {
@@ -1115,7 +1230,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         if (!current(update)) continue;
         try {
             auto& window = *update.window;
-            if (window.popup_ && window.popup_->window) window.popup_->close(false);
+            if (window.menu_.popup && window.menu_.popup->window) window.menu_.popup->close(false);
             if (!current(update)) continue;
             if (update.colorsChanged) window.updateCaption();
             if (update.colorsChanged && window.searchBar_.input()) InvalidateRect(window.searchBar_.input(), nullptr, TRUE);
@@ -1195,13 +1310,8 @@ void Window::updateTabTips() {
 std::optional<LRESULT> Window::menuMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     std::unique_ptr<PopupMenu> choice;
     if (message == ShellChosen || message == PickerChosen || message == TerminalMenuChosen) {
-        if (!popup_ || popup_->commandMessage != message || popup_->ticket != lparam || popup_->window) return 0;
-        choice = std::move(popup_);
-        if (!lifecycle_.active() || choice->generation != manager_.configStatus.generation || !terminal() ||
-            terminal()->id() != choice->session ||
-            !std::ranges::any_of(choice->items, [&](const auto& item) {
-                return item.enabled && item.command == wparam;
-            })) return 0;
+        choice = menus().takeChoice(message, wparam, lparam, lifecycle_.active());
+        if (!choice) return 0;
         lparam = choice->commandContext;
     }
     switch (message) {
@@ -1233,41 +1343,13 @@ std::optional<LRESULT> Window::menuMessage(UINT message, WPARAM wparam, LPARAM l
         const auto requester = reinterpret_cast<HWND>(wparam);
         if (lifecycle_.retiring() || !peerWindow(requester) ||
             GetAncestor(GetForegroundWindow(), GA_ROOTOWNER) != requester) return 0;
-        PopupMenu list(dpi_, palette_, PickerChosen);
-        collectSessions(list, false);
-        if (list.options.empty()) return 0;
-        std::vector<SessionEntry> entries(list.options.size());
-        for (size_t i = 0; i < entries.size(); ++i) {
-            auto& entry = entries[i];
-            entry.id = list.sessions[i].second;
-            entry.lastFocused = list.options[i].lastFocused;
-            entry.attention = list.options[i].shortcut == L"Attention";
-            wcsncpy_s(entry.label, list.options[i].label.c_str(), _TRUNCATE);
-        }
-        COPYDATASTRUCT data{SessionListVersion, static_cast<DWORD>(entries.size() * sizeof(SessionEntry)), entries.data()};
-        SendMessageTimeoutW(requester, WM_COPYDATA, reinterpret_cast<WPARAM>(window_), reinterpret_cast<LPARAM>(&data),
-                            SMTO_ABORTIFHUNG | SMTO_BLOCK, 75, nullptr);
+        menus().reply(requester, workspace_, palette_);
         return 0;
     }
     case WM_COPYDATA: {
         const auto peer = reinterpret_cast<HWND>(wparam);
         const auto* data = reinterpret_cast<const COPYDATASTRUCT*>(lparam);
-        if (!popup_ || !popup_->list || popup_->commandMessage != PickerChosen ||
-            popup_->commandContext != static_cast<LPARAM>(ShortcutAction::Sessions) ||
-            !data || data->dwData != SessionListVersion || !data->lpData || data->cbData % sizeof(SessionEntry) ||
-            data->cbData > SessionLimit * sizeof(SessionEntry) || !peerWindow(peer) ||
-            std::ranges::any_of(popup_->sessions, [peer](auto session) { return session.first == peer; })) return FALSE;
-        const auto* entries = static_cast<const SessionEntry*>(data->lpData);
-        for (size_t i = 0; i < data->cbData / sizeof(SessionEntry); ++i) {
-            const auto& entry = entries[i];
-            if (!entry.id || entry.label[std::size(entry.label) - 1]) continue;
-            popup_->sessions.emplace_back(peer, entry.id);
-            popup_->options.push_back({entry.label, popup_->sessions.size(), true,
-                                       entry.attention ? L"Attention" : L"Other window", entry.lastFocused});
-        }
-        popup_->rankSessions();
-        popup_->filterHistory();
-        return TRUE;
+        return menus().receive(peer, data);
     }
     case ActivateSession:
         if (GetForegroundWindow() == window_) activateSession(wparam);
@@ -1330,16 +1412,9 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
                 newTab({}, std::nullopt, &config_.profiles[index]);
         }
         break;
-    case ShortcutAction::Directory: newTab(menuDirectories_[args.index]); break;
+    case ShortcutAction::Directory: newTab(menu_.directories[args.index]); break;
     case ShortcutAction::RecentDirectories: {
-        menuDirectories_ = recentDirectories_;
-        auto menu = std::make_unique<PopupMenu>(dpi_, config_, TerminalMenuChosen, session);
-        prepareMenu(*menu);
-        for (size_t i = 0; i < menuDirectories_.size(); ++i)
-            menu->append(menuDirectories_[i], DirectoryBase + i);
-        POINT anchor{};
-        GetCursorPos(&anchor);
-        if (menu->show(window_, anchor, L"Open Directory in New Tab")) popup_ = std::move(menu);
+        menus().openDirectories(recentDirectories_);
         break;
     }
     case ShortcutAction::OpenDirectory: {
@@ -1377,7 +1452,7 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
     case ShortcutAction::SaveHistory: saveTerminalOutput(OutputRange::History); break;
     case ShortcutAction::SaveSnapshot: saveTerminalSnapshot(); break;
     case ShortcutAction::OpenSnapshot: openTerminalSnapshot(); break;
-    case ShortcutAction::ViewImage: openImage(menuImage_.lock()); break;
+    case ShortcutAction::ViewImage: openImage(menu_.image.lock()); break;
     case ShortcutAction::ClearScreen:
         resetSearch();
         terminal()->clearScreen();
@@ -1823,7 +1898,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_SYSCOLORCHANGE:
     case WM_DWMCOMPOSITIONCHANGED:
     case WM_THEMECHANGED: {
-        if (popup_ && popup_->window) popup_->close(false);
+        if (menu_.popup && menu_.popup->window) menu_.popup->close(false);
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
         animateProgress_ = chromeAnimationsEnabled(palette_);
@@ -1859,7 +1934,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (LOWORD(wparam) == SearchClose) toggleSearch(false);
         return 0;
     case WM_CLOSE:
-        if (!lifecycle_.retiring() && popup_) popup_->close(false);
+        if (!lifecycle_.retiring() && menu_.popup) menu_.popup->close(false);
         closeWindowSessions();
         return 0;
     case WM_DESTROY:

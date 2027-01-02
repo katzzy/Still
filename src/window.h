@@ -200,6 +200,35 @@ int runHistoryPicker();
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload);
 #endif
 
+struct CommandArgs {
+    HWND source = nullptr;
+    POINT point{-1, -1};
+    WindowId destination{};
+    size_t index = SIZE_MAX;
+    bool output = false;
+    bool palette = false;
+};
+struct CommandState {
+    std::wstring_view reason{};
+    bool checked = false;
+    WindowId destination{};
+    bool enabled() const { return reason.empty(); }
+};
+
+struct MenuState {
+    std::unique_ptr<PopupMenu> popup;
+    std::weak_ptr<const RasterImage> image;
+    std::vector<std::wstring> directories;
+    std::vector<ShortcutAction> recent;
+
+    void remember(ShortcutAction action) {
+        std::erase(recent, action);
+        recent.insert(recent.begin(), action);
+    }
+};
+
+class MenuController;
+
 class Window {
 public:
     Window(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize, WindowStart start);
@@ -245,8 +274,6 @@ private:
     void newTab(StartingDirectory directory = {}, std::optional<Shell> shell = std::nullopt,
                 const LaunchProfile* profile = nullptr, std::optional<std::wstring> executable = std::nullopt);
     void openShellMenu();
-    void populateShellMenu(PopupMenu& popup, bool hasBash, bool hasPowerShell7,
-                           bool hasCodex = false, bool hasClaude = false, bool hasPowerShell7Alias = false) const;
     void selectTab(size_t index);
     void closeTab(size_t index);
     Window* nextDestination();
@@ -259,30 +286,13 @@ private:
     void split(bool stacked);
     void closePane();
     void retire(std::unique_ptr<Pane> pane);
-    struct CommandArgs {
-        HWND source = nullptr;
-        POINT point{-1, -1};
-        WindowId destination{};
-        size_t index = SIZE_MAX;
-        bool output = false;
-        bool palette = false;
-    };
-    struct CommandState {
-        std::wstring_view reason{};
-        bool checked = false;
-        WindowId destination{};
-        bool enabled() const { return reason.empty(); }
-    };
     CommandState commandState(ShortcutAction action, const CommandArgs& args);
     bool execute(ShortcutAction action, CommandArgs args);
     bool execute(ShortcutAction action) { return execute(action, {}); }
     bool executeMenu(ShortcutAction action, const CommandArgs& args);
-    void prepareMenu(PopupMenu& menu);
-    void populateCommands(PopupMenu& menu);
+    MenuController menus();
     void openPicker(ShortcutAction mode);
-    void collectSessions(PopupMenu& menu, bool local);
     void activateSession(UINT_PTR id);
-    std::vector<ShortcutAction> recentCommands_;
     void cyclePane(int direction);
     void focusPane(Pane* pane);
     void layout();
@@ -447,9 +457,8 @@ private:
     WindowClipboardController clipboard_;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
-    std::unique_ptr<PopupMenu> popup_;
-    std::weak_ptr<const RasterImage> menuImage_;
-    std::vector<std::wstring> recentDirectories_, menuDirectories_;
+    MenuState menu_;
+    std::vector<std::wstring> recentDirectories_;
     int benchmarkFrame_ = -1;
 };
 }

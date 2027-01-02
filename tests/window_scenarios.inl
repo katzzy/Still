@@ -6,6 +6,31 @@
 #include "settings_controls.inl"
 #include "settings_reload.inl"
 
+bool testMenuChoiceLifetime(const Config& config) {
+    MenuState state;
+    ConfigStatus status;
+    UINT_PTR sequence = 0;
+    const std::vector<ShortcutBinding> bindings;
+    MenuController controller(state, nullptr, 96, config, bindings, status, sequence, 12,
+                              [](ShortcutAction, const CommandArgs&) { return CommandState{}; });
+    const auto prepare = [&] {
+        state.popup = std::make_unique<PopupMenu>(96, config, ShellChosen);
+        controller.prepareMenu(*state.popup);
+        state.popup->append(L"Enabled", 1);
+        state.popup->append(L"Disabled", 2, false, false);
+        return state.popup->ticket;
+    };
+    const auto old = prepare();
+    const auto current = prepare();
+    if (controller.takeChoice(ShellChosen, 1, old, true) || !state.popup ||
+        controller.takeChoice(ShellChosen, 2, current, true)) return false;
+    const auto stale = prepare();
+    ++status.generation;
+    if (controller.takeChoice(ShellChosen, 1, stale, true)) return false;
+    const auto valid = prepare();
+    return controller.takeChoice(ShellChosen, 1, valid, true) && !state.popup;
+}
+
 int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     WindowManager manager;
     if (configReload) settingsStage("Initialize the primary window");
@@ -20,6 +45,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     Config config;
     config.directory = environment(L"SystemRoot");
     config.confirmCloseSurface = ConfirmCloseSurface::Never;
+    if (!testMenuChoiceLifetime(config)) {
+        std::fputs("Menu selection must reject disabled, replaced and stale choices.\n", stderr);
+        return 1;
+    }
     const auto hwnd = createWindow(manager, options, config);
     if (!hwnd) {
         std::fputs("Could not create the test window.\n", stderr);
@@ -107,11 +136,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(WindowManager::resolve(peerId) == &peer &&
                          !WindowManager::resolve({peerWindow, peerId.generation + 1}),
                          "Window lookup rejects another generation of the same handle")) return false;
-            peer.popup_ = std::make_unique<PopupMenu>(96, config, ShellChosen);
-            peer.prepareMenu(*peer.popup_);
-            peer.popup_->append(L"Launch", 0);
-            --peer.popup_->generation;
-            SendMessageW(peerWindow, ShellChosen, 0, peer.popup_->ticket);
+            peer.menu_.popup = std::make_unique<PopupMenu>(96, config, ShellChosen);
+            peer.menus().prepareMenu(*peer.menu_.popup);
+            peer.menu_.popup->append(L"Launch", 0);
+            --peer.menu_.popup->generation;
+            SendMessageW(peerWindow, ShellChosen, 0, peer.menu_.popup->ticket);
             if (!require(peer.workspace_.tabs().size() == tabs,
                          "A shell selection queued before configuration reload must not launch a tab")) return false;
             settingsStage("Close the peer and dispatch late timer and paint messages");
@@ -166,11 +195,11 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const auto original = source->id();
             const auto picker = [&] {
                 auto menu = std::make_unique<PopupMenu>(96, config, PickerChosen, static_cast<LPARAM>(Action::Palette));
-                source->prepareMenu(*menu);
-                source->populateCommands(*menu);
+                source->menus().prepareMenu(*menu);
+                source->menus().populateCommands(*menu);
                 menu->filterHistory();
-                source->popup_ = std::move(menu);
-                return source->popup_->ticket;
+                source->menu_.popup = std::move(menu);
+                return source->menu_.popup->ticket;
             };
             const auto choose = [&](LPARAM ticket, Action action) {
                 SendMessageW(sender, PickerChosen, static_cast<WPARAM>(action), ticket);
@@ -178,9 +207,9 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const auto stale = picker();
             const auto current = picker();
             choose(stale, Action::SplitRight);
-            if (!source->popup_ || source->popup_->ticket != current || source->execute(Action::MaximizePane))
+            if (!source->menu_.popup || source->menu_.popup->ticket != current || source->execute(Action::MaximizePane))
                 return false;
-            auto& menu = *source->popup_;
+            auto& menu = *source->menu_.popup;
             for (const auto& item : menu.options) {
                 const auto action = static_cast<Action>(item.command);
                 const auto state = source->commandState(action, {});
@@ -191,7 +220,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             menu.filterHistory();
             if (menu.items.size() != 2 || menu.items[1].label != L"Split Right") return false;
             choose(current, Action::SplitRight);
-            if (source->recentCommands_ != std::vector{Action::SplitRight}) return false;
+            if (source->menu_.recent != std::vector{Action::SplitRight}) return false;
             const auto otherPane = source->workspace_.visibleRoot()->first.get();
             if (!otherPane) return false;
             const auto beforeFocus = picker();
@@ -206,12 +235,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!receiver) return false;
             ShowWindow(receiver, SW_SHOWNOACTIVATE);
             const auto pending = picker();
-            if (source->popup_->destination.handle != receiver) return false;
+            if (source->menu_.popup->destination.handle != receiver) return false;
             DestroyWindow(receiver);
             const bool visible = IsWindowVisible(hwnd) != FALSE;
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             choose(pending, Action::MoveTabNextWindow);
-            if (WindowManager::resolve(original) != source || source->recentCommands_.size() != 1) return false;
+            if (WindowManager::resolve(original) != source || source->menu_.recent.size() != 1) return false;
             auto* session = source->terminal();
             source->bindings_.push_back({Action::MoveTabNewWindow, VK_F11});
             if (!source->pretranslate(MSG{sender, WM_KEYDOWN, VK_F11, 1}) || WindowManager::resolve(original))
@@ -413,7 +442,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 picker.history = true;
                 picker.prompt = L"Command palette   ›   ";
                 picker.query = tabs ? L"tab.select" : L"move tab";
-                window.populateCommands(picker);
+                window.menus().populateCommands(picker);
                 picker.filterHistory();
                 if (!require(picker.create(hwnd, {40, 40}, L"Command palette"), "Create the filtered command palette"))
                     return false;
@@ -535,7 +564,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         });
         if (!require(conflict && choice == IDCANCEL, "Escape cancels the three-way settings conflict dialog")) return false;
         window.openShellMenu();
-        const auto* launchMenu = window.popup_.get();
+        const auto* launchMenu = window.menu_.popup.get();
         if (!launchMenu || !launchMenu->list || launchMenu->items.empty() ||
             launchMenu->items.back().label != L"About Still Terminal…" || !launchMenu->items.back().enabled)
             return require(false, "The launch menu offers About Still Terminal");
@@ -655,12 +684,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             auto saved = std::exchange(window.config_, legacy);
             window.config_.defaultProfile.clear();
             PopupMenu missing(96, window.config_, ShellChosen), installed(96, window.config_, ShellChosen);
-            window.populateShellMenu(missing, false, false);
-            window.populateShellMenu(installed, true, true);
+            window.menus().populateShellMenu(missing, false, false);
+            window.menus().populateShellMenu(installed, true, true);
             window.config_.shell = Shell::PowerShell7;
             PopupMenu aliasOnly(96, window.config_, ShellChosen), binary(96, window.config_, ShellChosen);
-            window.populateShellMenu(aliasOnly, true, false, false, false, true);
-            window.populateShellMenu(binary, true, true);
+            window.menus().populateShellMenu(aliasOnly, true, false, false, false, true);
+            window.menus().populateShellMenu(binary, true, true);
             if (!require(aliasOnly.items[3].command == 3 && aliasOnly.defaultIndex == 3 && binary.defaultIndex == 3,
                          "A configured PowerShell 7 default can use the installed app execution alias")) return false;
             if (shellPath(window.config_.shell, window.config_).empty() && !powerShell7Alias().empty() &&
@@ -668,15 +697,15 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                          "A Store-only PowerShell 7 installation is used for the configured default session")) return false;
             window.config_.shell = Shell::Bash;
             PopupMenu codex(96, window.config_, ShellChosen), claude(96, window.config_, ShellChosen);
-            window.populateShellMenu(codex, true, true, true, false);
-            window.populateShellMenu(claude, true, true, false, true);
+            window.menus().populateShellMenu(codex, true, true, true, false);
+            window.menus().populateShellMenu(claude, true, true, false, true);
             window.config_.defaultProfile = ClaudeProfileName;
             PopupMenu both(96, window.config_, ShellChosen);
-            window.populateShellMenu(both, true, true, true, true);
+            window.menus().populateShellMenu(both, true, true, true, true);
             window.config_.profiles.push_back({.name = L"Codex", .executable = L"codex.exe"});
             window.config_.defaultProfile = CodexProfileName;
             PopupMenu customized(96, window.config_, ShellChosen);
-            window.populateShellMenu(customized, true, true, true, true);
+            window.menus().populateShellMenu(customized, true, true, true, true);
             window.config_ = std::move(saved);
             if (!require(missing.items.size() == 3 && missing.items[0].command == 1 &&
                          missing.items[1].command == 2 && missing.defaultIndex == 1 &&
@@ -1717,7 +1746,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      "Pressing and releasing the link modifier repaints under a stationary pointer")) return false;
         window.terminal()->select(4 * window.graphics_.cellWidth(), 4 * window.graphics_.cellHeight(), true, true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
-        auto* context = window.popup_.get();
+        auto* context = window.menu_.popup.get();
         const PopupMenu shellStyle(window.dpi_, window.config_, ShellChosen);
         for (const bool contrast : {false, true}) {
             PopupMenu history(window.dpi_, ChromePalette(window.config_, contrast), 0);
@@ -1741,7 +1770,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         SendMessageW(context->list, WM_KEYDOWN, VK_ESCAPE, 0);
         window.terminal()->select(4 * window.graphics_.cellWidth(), 4 * window.graphics_.cellHeight(), true);
         SendMessageW(hwnd, WM_CONTEXTMENU, reinterpret_cast<WPARAM>(hwnd), -1);
-        context = window.popup_.get();
+        context = window.menu_.popup.get();
         if (!context || !context->window || !context->list || context->items.size() < 8)
             return require(false, "The terminal context menu reopens after the selection is cleared");
         if (!require(!context->items[1].enabled,
