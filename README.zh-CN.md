@@ -17,6 +17,8 @@ Still 是原生 Windows 终端。你可以用不同标签页运行 PowerShell、
 
 同一 Windows 账户下，两个版本共用 `%LOCALAPPDATA%\Still\config.toml`。全新安装时，安装程序会优先选择检测到的 PowerShell 7。没有保存过偏好时，Still 默认使用 Windows PowerShell。[安装偏好](docs/user-guide.zh-CN.md#在安装时选择偏好) · [更新](docs/user-guide.zh-CN.md#更新)
 
+**从 INI 升级** — Still 默认使用新配置。需要沿用旧设置时，在 **Settings → Advanced → Import legacy INI…** 中选择原文件，查看变更预览后再确认导入。[迁移说明](docs/user-guide.zh-CN.md#配置文件)
+
 ## 试试分屏
 
 1. 点击 **+** 旁的箭头选择 Shell。菜单也会列出检测到的 Windows 版 Codex CLI 和 Claude Code。

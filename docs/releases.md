@@ -4,6 +4,15 @@
 
 Run commands in PowerShell 7 from the repository root. Local packaging produces files under `dist/`. Only pushing a signed release tag requests publication. Git signs the tag with OpenPGP. Windows file signing is a separate option.
 
+## Unreleased Windows 11 migration notes
+
+Still now requires Windows 11 24H2 (build 26100) or newer on x64 or ARM64. Existing users should read the [English guide](user-guide.md#configuration-file) or [中文指南](user-guide.zh-CN.md#配置文件) before upgrading.
+
+- **Configuration change.** The installer and portable app share UTF-8 TOML v2 at `%LOCALAPPDATA%\Still\config.toml`. Still leaves the old INI untouched. Use **Settings → Advanced → Import legacy INI…** to preview and confirm a merge. Copy custom presets yourself and update old keymap command IDs. Keep the original files until you have checked the result.
+- **Workspaces.** Move running tabs and their splits between windows in one process. Find commands by name or hierarchical ID in the command palette. Settings now supports search, field and page resets, and review of conflicting edits.
+- **Rendering.** Windows on one adapter share graphics devices and recover independently. UI-thread rendering remains the default. Additional composition layers remain experimental.
+- **Windows integration.** Installed copies add taskbar launch tasks and background notifications. Setup keeps the classic Explorer command available when optional package registration fails. The portable copy leaves shell registration to the installer. Still leaves your default terminal selection unchanged.
+
 ## Test the workflow locally
 
 With Git and GnuPG installed, run the [release tests](../tests/release.ps1). They create a temporary signing key and a local Git remote under `build/`. They do not publish to GitHub.

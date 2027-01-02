@@ -32,7 +32,9 @@ Custom key bindings override the preset. A folder supplied by the command line o
 
 - Click **+** to open the default session. Use the adjacent arrow to choose another shell or a saved launch profile. Drag tabs to reorder them.
 - Press **Left Alt+D** to split right or **Left Alt+Shift+D** to split down with the default shortcuts. Each pane runs a separate session using the active pane's shell or profile. Drag the divider to resize the panes.
-- Open a folder in File Explorer and choose **Open Still here** if you enabled the option during installation. On Windows 11, look under **Show more options**.
+- If you enabled **Open Still here**, right-click a folder or the background of an open folder. Installers with a registered Explorer extension can show the command directly. Look under **Show more options** for the classic command.
+- Right-click the installed app on the taskbar to open a new window with your default profile or an available built-in shell. These tasks omit recent directories and custom profile names. Portable copies leave the installed app’s tasks alone.
+- To move a tab with all its running panes, use **Move Tab to New Window** or **Move Tab to Another Window** in the command palette. The receiving window must belong to the same Still process. Finish pending file operations before moving.
 
 [Launch menu screenshot on GitHub](https://github.com/katzzy/Still/blob/main/docs/launch-menu.png)
 
@@ -69,6 +71,8 @@ Right-click marked output to **Copy Command** or **Insert Command** at a shell p
 In PowerShell 7, type a child folder name such as `src` to enter it. Commands take precedence. Use `..` to go up one level and `...` to go up two. Use `cd` for paths containing spaces. With zoxide installed, enable `pwsh-zoxide` and open a new session to jump to a visited folder with `z project`. Existing `z` commands take precedence.
 
 The tab icon shows a triangle while a command runs, a check mark on success, or a cross on failure. Background command notifications omit command text.
+
+The installed app uses Windows notifications for background messages. Check **Settings → System → Notifications** in Windows if alerts are missing. Set `long-command-notifications = false` under `[terminal]` to silence automatic completion messages. Programs can still request attention with OSC messages. The portable copy uses the notification area.
 
 ### Close a session
 

@@ -17,6 +17,8 @@ Choose your architecture on [GitHub Releases](https://github.com/katzzy/Still/re
 
 Both packages share `%LOCALAPPDATA%\Still\config.toml` for your Windows account. On a fresh install, setup selects PowerShell 7 if available. Without a saved preference, Still defaults to Windows PowerShell. [Installer preferences](docs/user-guide.md#choose-settings-at-installation) · [Updates](docs/user-guide.md#updates)
 
+**Upgrading from INI** — Still starts with the new defaults. To bring over settings, open **Settings → Advanced → Import legacy INI…**, select your old file and review the proposed changes before confirming. [Migration instructions](docs/user-guide.md#configuration-file)
+
 ## Try a split workspace
 
 1. Open the arrow menu beside **+** and choose a shell. Still also lists detected Windows installations of Codex CLI and Claude Code.
