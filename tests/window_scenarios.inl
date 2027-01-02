@@ -64,7 +64,14 @@ bool testDialogCaption(HWND dialog, HWND content) {
         !GetWindowRect(content, &body) || body.top < button.bottom)
         return false;
     const int y = (button.top + button.bottom) / 2;
-    const int drag = button.left - MulDiv(65, GetDpiForWindow(dialog), 96);
+    if (const auto maximize = FindWindowExW(dialog, nullptr, L"Button", L"Maximize")) {
+        RECT bounds{};
+        if (!GetWindowRect(maximize, &bounds)) return false;
+        const auto center = MAKELPARAM((bounds.left + bounds.right) / 2, y);
+        if (SendMessageW(maximize, WM_NCHITTEST, 0, center) != HTTRANSPARENT ||
+            SendMessageW(dialog, WM_NCHITTEST, 0, center) != HTMAXBUTTON) return false;
+    }
+    const int drag = button.left - pixels(65, GetDpiForWindow(dialog));
     return SendMessageW(dialog, WM_NCHITTEST, 0, MAKELPARAM(drag, y)) == HTCAPTION &&
            SendMessageW(dialog, WM_NCHITTEST, 0, MAKELPARAM((button.left + button.right) / 2, y)) == HTCLIENT;
 }
@@ -2197,6 +2204,16 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                 ClientToScreen(hwnd, &center);
                 return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTCLIENT;
             };
+            const auto hit = [&](int x, int y) {
+                POINT point{x, y};
+                ClientToScreen(hwnd, &point);
+                return SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(point.x, point.y));
+            };
+            const auto& caption = window.chrome_.caption;
+            if (hit(caption[1].left + window.scale(12), window.header() / 2) != HTMAXBUTTON ||
+                hit(caption[0].left - window.scale(8), window.header() / 2) != HTCAPTION ||
+                hit(caption[0].left - window.scale(8), window.header()) != HTCLIENT ||
+                (!IsZoomed(hwnd) && hit(0, 0) != HTTOPLEFT)) return false;
             const auto& tabLabel = window.workspace_.tabs()[0].displayTitle;
             return !IsRectEmpty(&tab.hit) && IsRectEmpty(&tab.close) && tab.hit.right < window.chrome_.plus.left &&
                    tab.hit.right - tab.hit.left - window.scale(37) >= std::min(window.scale(200), window.graphics_.labelWidth(tabLabel)) &&

@@ -42,7 +42,7 @@ private:
                                         UINT_PTR id, DWORD_PTR data);
     HWND dialog_{}, caption_{}, maximize_{}, close_{};
     ChromePalette palette_;
-    bool active_ = false, maximized_ = false;
+    bool active_ = false, maximized_ = false, maximizeHot_ = false;
 };
 
 inline constexpr UINT ThemeChanged = WM_APP + 41;
@@ -58,7 +58,8 @@ void styleChromeScroll(HWND control, const ChromePalette& palette, ScrollControl
 void setDialogIcon(HWND dialog);
 void styleWindowFrame(HWND window, const ChromePalette& palette);
 void paintWindowFrame(HWND window, const ChromePalette& palette);
-int frameHitTest(HWND window, POINT point);
+void adjustChromeClient(HWND window, WPARAM wparam, LPARAM lparam);
+int chromeHitTest(HWND window, POINT point, int height, int target);
 void drawDialogButton(const DRAWITEMSTRUCT& button, const ChromePalette& palette, bool primary);
 bool chromeButtonHovered(HWND button);
 void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF fill, COLORREF edge, COLORREF ink);

@@ -1330,13 +1330,9 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
 
 std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
-    case WM_NCCALCSIZE: {
-        if (IsZoomed(window_)) return 0;
-        RECT& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0]
-                              : *reinterpret_cast<RECT*>(lparam);
-        InflateRect(&client, -1, -1);
+    case WM_NCCALCSIZE:
+        adjustChromeClient(window_, wparam, lparam);
         return 0;
-    }
     case WM_NCPAINT:
         paintWindowFrame(window_, palette_);
         return 0;
@@ -1345,11 +1341,9 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
     case WM_NCHITTEST: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
-        if (const auto hit = frameHitTest(window_, point); hit != HTCLIENT) return hit;
-        if (int caption = chrome_.captionAt(point); caption >= 0) return CaptionHit[caption];
-        if (point.y >= header()) return HTCLIENT;
-        if (chrome_.containsTabControl(point)) return HTCLIENT;
-        return HTCAPTION;
+        const auto caption = chrome_.captionAt(point);
+        const int target = caption >= 0 ? CaptionHit[caption] : chrome_.containsTabControl(point) ? HTCLIENT : HTCAPTION;
+        return chromeHitTest(window_, point, header(), target);
     }
     case WM_NCMOUSEMOVE: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};

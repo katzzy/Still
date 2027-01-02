@@ -468,6 +468,8 @@ void styleWindowFrame(HWND dialog, const ChromePalette& palette) {
     const BOOL immersiveDark = !palette.highContrast &&
         299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255) < 128000;
     DwmSetWindowAttribute(dialog, DWMWA_USE_IMMERSIVE_DARK_MODE, &immersiveDark, sizeof(immersiveDark));
+    const auto corners = palette.highContrast ? DWMWCP_DEFAULT : DWMWCP_ROUND;
+    DwmSetWindowAttribute(dialog, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
     const COLORREF border = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &border, sizeof(border));
     paintWindowFrame(dialog, palette);
@@ -489,15 +491,28 @@ void paintWindowFrame(HWND window, const ChromePalette& palette) {
     }
 }
 
-int frameHitTest(HWND window, POINT point) {
-    if (IsZoomed(window) || !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME)) return HTCLIENT;
+void adjustChromeClient(HWND window, WPARAM wparam, LPARAM lparam) {
+    auto& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] : *reinterpret_cast<RECT*>(lparam);
+    if (!IsZoomed(window)) {
+        InflateRect(&client, -1, -1);
+    } else if (GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) {
+        // Native dialog maximization includes the invisible resize frame. The main window uses rcWork.
+        const auto dpi = GetDpiForWindow(window);
+        const int margin = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+        InflateRect(&client, -margin, -margin);
+    }
+}
+
+int chromeHitTest(HWND window, POINT point, int height, int target) {
+    const int hit = point.y >= 0 && point.y < height ? target : HTCLIENT;
+    if (IsZoomed(window) || !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME)) return hit;
     RECT client{};
     GetClientRect(window, &client);
     const int edge = pixels(4, GetDpiForWindow(window));
     const bool left = point.x < edge, right = point.x >= client.right - edge;
     if (point.y < edge) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
     if (point.y >= client.bottom - edge) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
-    return left ? HTLEFT : right ? HTRIGHT : HTCLIENT;
+    return left ? HTLEFT : right ? HTRIGHT : hit;
 }
 
 void styleChromeButton(HWND button) {
@@ -627,6 +642,7 @@ void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContra
     close_ = button(L"Close window", CaptionClose);
     if (style & WS_MAXIMIZEBOX) maximize_ = button(L"Maximize", CaptionMaximize);
     if (!caption_ || !close_ || ((style & WS_MAXIMIZEBOX) && !maximize_) ||
+        (maximize_ && !SetWindowSubclass(maximize_, controlProc, 1, reinterpret_cast<DWORD_PTR>(this))) ||
         !SetWindowSubclass(caption_, controlProc, 1, reinterpret_cast<DWORD_PTR>(this)) ||
         !SetWindowSubclass(dialog, dispatch, 1, reinterpret_cast<DWORD_PTR>(this))) {
         for (const auto child : {caption_, maximize_, close_}) if (child) DestroyWindow(child);
@@ -684,7 +700,7 @@ void DialogChrome::paint(HWND control, HDC dc) {
     const auto scale = [dpi](int value) { return pixels(value, dpi); };
     const bool isCaption = control == caption_, isClose = control == close_;
     const bool pressed = !isCaption && (SendMessageW(control, BM_GETSTATE, 0, 0) & BST_PUSHED);
-    const bool hot = !isCaption && (pressed || chromeButtonHovered(control));
+    const bool hot = !isCaption && (pressed || (isClose ? chromeButtonHovered(control) : maximizeHot_));
     const bool focused = !isCaption && GetFocus() == control;
     const auto colors = palette_.caption(isClose, hot, pressed, active_);
     const auto ink = colors.ink;
@@ -726,7 +742,9 @@ void DialogChrome::paint(HWND control, HDC dc) {
 LRESULT CALLBACK DialogChrome::controlProc(HWND control, UINT message, WPARAM wparam, LPARAM lparam,
                                            UINT_PTR id, DWORD_PTR data) {
     auto& self = *reinterpret_cast<DialogChrome*>(data);
+    if (message == WM_NCHITTEST) return HTTRANSPARENT;
     if (message == WM_NCDESTROY) RemoveWindowSubclass(control, controlProc, id);
+    if (control == self.maximize_) return DefSubclassProc(control, message, wparam, lparam);
     if (message == WM_ERASEBKGND) return TRUE;
     if (message == WM_PAINT || message == WM_PRINTCLIENT)
         return paintClient(control, message, wparam, [&](HDC dc) { self.paint(control, dc); });
@@ -737,25 +755,31 @@ LRESULT CALLBACK DialogChrome::dispatch(HWND window, UINT message, WPARAM wparam
                                          UINT_PTR id, DWORD_PTR data) {
     auto& self = *reinterpret_cast<DialogChrome*>(data);
     switch (message) {
-    case WM_NCCALCSIZE: {
-        auto& client = wparam ? reinterpret_cast<NCCALCSIZE_PARAMS*>(lparam)->rgrc[0] : *reinterpret_cast<RECT*>(lparam);
-        if (IsZoomed(window)) {
-            const auto dpi = GetDpiForWindow(window);
-            const int margin = GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
-                               GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-            InflateRect(&client, -margin, -margin);
-        } else InflateRect(&client, -1, -1);
+    case WM_NCCALCSIZE:
+        adjustChromeClient(window, wparam, lparam);
         return 0;
-    }
     case WM_NCPAINT:
         paintWindowFrame(window, self.palette_);
         return 0;
     case WM_NCHITTEST: {
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window, &point);
-        if (const auto hit = frameHitTest(window, point); hit != HTCLIENT) return hit;
-        if (point.y < 0 || point.y >= self.height()) return HTCLIENT;
-        return ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE) == self.caption_ ? HTCAPTION : HTCLIENT;
+        const auto child = ChildWindowFromPointEx(window, point, CWP_SKIPINVISIBLE);
+        const int target = child == self.caption_ ? HTCAPTION :
+            self.maximize_ && child == self.maximize_ ? HTMAXBUTTON : HTCLIENT;
+        return chromeHitTest(window, point, self.height(), target);
+    }
+    case WM_NCMOUSEMOVE: case WM_NCMOUSELEAVE: {
+        const bool hot = message == WM_NCMOUSEMOVE && wparam == HTMAXBUTTON;
+        if (self.maximize_ && self.maximizeHot_ != hot) {
+            self.maximizeHot_ = hot;
+            if (hot) {
+                TRACKMOUSEEVENT tracking{sizeof(tracking), TME_LEAVE | TME_NONCLIENT, window, 0};
+                TrackMouseEvent(&tracking);
+            }
+            InvalidateRect(self.maximize_, nullptr, FALSE);
+        }
+        break; // Keep native maximize tracking and Snap Layouts.
     }
     case WM_COMMAND:
         if (HIWORD(wparam) == BN_CLICKED && LOWORD(wparam) == CaptionClose) {
