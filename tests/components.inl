@@ -65,6 +65,16 @@ void testInstallerContract(const std::filesystem::path& path) {
     std::ifstream file(path);
     require(file.good(), "Read the Inno Setup definition");
     const std::string script(std::istreambuf_iterator<char>(file), {});
+    std::ifstream xml(path.parent_path() / "identity.xml.in");
+    const std::string identity(std::istreambuf_iterator<char>(xml), {});
+    require(identity.contains("Type=\"Directory\"") && identity.contains("Type=\"Directory\\Background\"") &&
+            identity.contains("<com:SurrogateServer") && identity.contains("Path=\"StillExplorer.dll\"") &&
+            identity.contains("ProcessorArchitecture=\"@STILL_ARCH@\""), "Both folder verbs use the architecture-specific surrogate");
+    require(script.contains("UpdateIdentity(PreviousInstallDir, 'remove')") &&
+            script.contains("UpdateIdentity(ExpandConstant('{app}'), 'remove')") &&
+            script.contains("WizardIsTaskSelected('explorercontext')") && script.contains("#ifdef IdentityDir") &&
+            script.contains("Still.exe\"\" --working-directory \"\"%V") &&
+            script.contains("Still.exe\"\" --working-directory \"\"%1"), "Optional registration retains both classic verbs");
     const auto minimum = script.find("MinVersion=");
     require(minimum < script.find("#if StillArch") && minimum == script.rfind("MinVersion=") &&
             script.substr(minimum).starts_with("MinVersion=10.0.26100\n"),

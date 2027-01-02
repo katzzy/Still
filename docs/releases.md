@@ -25,6 +25,10 @@ Build into a fresh output directory under `dist\`. Without `-OutputDirectory`, t
 
 The build script tests the application, produces the installer, portable ZIP, checksum manifest, and provenance file, and verifies the packages before making them available in the output directory. The ZIP and installer use the same [payload manifest](../installer/payload.txt), which includes the configuration example, both user guides, and third-party notices.
 
+For optional Windows 11 Explorer integration, add `-PackageIdentity` to a signed package build with `-SigningThumbprint`, `-SignTool` and `-TimestampUrl`. Use a certificate in the current user's personal store and the SDK SignTool beside MakeAppx. The certificate subject supplies both manifest publishers. The installer alone carries the signed identity MSIX, deployment helper and native Explorer DLL. The portable ZIP never registers them.
+
+The Explorer task controls both registrations. Setup retains the classic commands if deployment fails. Check the setup log for the deployment result. Test each architecture with `-InstallLifecycle` on a disposable desktop that trusts the signer. When running `verify-package.ps1` directly on this variant, include `-ExpectIdentity`. Verify both folder and background commands, reinstall, task deselection and uninstall. Check an untrusted package separately for classic fallback.
+
 The package provenance records the Release CTest run as `passed` or `skipped`. A local build can use `-Package -SkipTests` to produce packages for inspection. Publishing requires `passed` provenance from the packaged commit.
 
 On a disposable runner, CI uses `build.ps1 -Package -InstallLifecycle` to run the lifecycle checks during package verification. To check Explorer integration, configuration preservation, and uninstall cleanup, run the installer lifecycle test in a disposable Windows user profile. Add `-PreviousInstaller <path>` to check upgrades from an earlier installer. The default lifecycle check reinstalls the current package. When changing migration or cleanup rules, verify the prior installer and confirm the legacy files or settings exist before testing the upgrade.

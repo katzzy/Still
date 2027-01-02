@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory)][string]$Directory,
     [switch]$RequireSigned,
     [switch]$InstallLifecycle,
+    [switch]$ExpectIdentity,
     [string]$PreviousInstaller
 )
 
@@ -169,6 +170,11 @@ try {
     foreach ($existing in @($uninstallKey, $config) + $verbs) {
         if (Test-Path -LiteralPath $existing) { throw 'The installer test requires a disposable profile without Still Terminal.' }
     }
+    function Assert-NoIdentity {
+        & "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command 'if (Get-AppxPackage -Name Still.Terminal.Desktop -ErrorAction Stop) { exit 1 }'
+        if ($LASTEXITCODE) { throw 'Expected a disposable profile without a Still package registration.' }
+    }
+    if ($ExpectIdentity) { Assert-NoIdentity }
     $install = Join-Path $work '安装 应用'
     $setupArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=explorercontext', ('/DIR="{0}"' -f $install))
     $sentinel = 'padding=23'
@@ -177,11 +183,22 @@ try {
     try {
         $firstInstall = if ($PreviousInstaller) { (Resolve-Path -LiteralPath $PreviousInstaller).Path } else { $packages['.exe'] }
         Invoke-Inno $firstInstall $setupArgs (Join-Path $work 'install.log')
+        if ($ExpectIdentity -and !$PreviousInstaller) {
+            Invoke-Checked (Join-Path $install 'StillIdentity.exe') @('check') $install
+        }
         New-Item -ItemType Directory -Path $configFolder -Force | Out-Null
         Set-Content -LiteralPath $config -Value @('version = 2', '[window]', $sentinel) -Encoding utf8NoBOM
         Invoke-Inno $packages['.exe'] $setupArgs (Join-Path $work 'reinstall.log')
         $installedApp = Join-Path $install 'Still.exe'
         Invoke-Checked $installedApp @('--check-dependencies') $install
+        $extras = @('StillIdentity.exe', 'StillExplorer.dll', 'Still.Identity.msix') | ForEach-Object { Join-Path $install $_ }
+        if ($ExpectIdentity) {
+            Assert-PayloadArchitecture $extras[0]
+            Assert-PayloadArchitecture $extras[1]
+            Invoke-Checked $extras[0] @('check') $install
+        } elseif ($extras | Where-Object { Test-Path -LiteralPath $_ }) {
+            throw 'Unexpected identity payload in a classic installation.'
+        }
         foreach ($file in $payload) {
             $installedFile = Join-Path $install $file
             if (!(Test-Path -LiteralPath $installedFile -PathType Leaf)) { throw "Missing installed payload: $file" }
@@ -202,7 +219,8 @@ try {
         if ((Get-Content -LiteralPath $config)[2] -ne $sentinel) { throw 'Install replaced user configuration.' }
         $uninstallStarted = $true
         Invoke-Uninstall $uninstall (Join-Path $work 'uninstall.log')
-        foreach ($removed in @($installedApp, $uninstallKey) + $verbs) {
+        if ($ExpectIdentity) { Assert-NoIdentity }
+        foreach ($removed in @($installedApp, $uninstallKey) + $verbs + $extras) {
             if (Test-Path -LiteralPath $removed) { throw "Uninstall did not remove: $removed" }
         }
         if ((Get-Content -LiteralPath $config)[2] -ne $sentinel) { throw 'Uninstall removed user configuration.' }

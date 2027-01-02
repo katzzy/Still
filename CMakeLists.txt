@@ -214,6 +214,15 @@ add_custom_target(still-shell-integration COMMAND "${CMAKE_COMMAND}" -E make_dir
   "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>" COMMAND "${CMAKE_COMMAND}" -E copy_if_different
   ${SHELL_INTEGRATION_SCRIPTS} "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>" VERBATIM)
 
+set(STILL_PUBLISHER "" CACHE STRING "Subject of the optional external-location package signer")
+set(STILL_MSIX "")
+if(STILL_PUBLISHER)
+  string(REPLACE "&" "&amp;" STILL_IDENTITY_PUBLISHER "${STILL_PUBLISHER}")
+  string(REPLACE "\"" "&quot;" STILL_IDENTITY_PUBLISHER "${STILL_IDENTITY_PUBLISHER}")
+  string(REPLACE "<" "&lt;" STILL_IDENTITY_PUBLISHER "${STILL_IDENTITY_PUBLISHER}")
+  set(STILL_MSIX "<msix xmlns=\"urn:schemas-microsoft-com:msix.v1\" publisher=\"${STILL_IDENTITY_PUBLISHER}\" packageName=\"Still.Terminal.Desktop\" applicationId=\"Still\"/>")
+  configure_file(installer/identity.xml.in identity/AppxManifest.xml @ONLY)
+endif()
 configure_file(src/still.manifest.in still.manifest @ONLY)
 configure_file(config.toml.example still-default.toml @ONLY NEWLINE_STYLE CRLF)
 file(GLOB_RECURSE font_files CONFIGURE_DEPENDS "src/fonts/*.ttf" "src/fonts/*.otf")
@@ -251,6 +260,11 @@ function(add_still_runtime target output)
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
       "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "${output}" VERBATIM)
 endfunction()
+
+add_executable(StillIdentity src/shell/identity.cpp)
+configure_still_compiler(StillIdentity)
+target_compile_definitions(StillIdentity PRIVATE STILL_PUBLISHER=L"${STILL_PUBLISHER}")
+target_link_libraries(StillIdentity PRIVATE windowsapp shlwapi)
 
 add_library(StillExplorer SHARED src/shell/explorer.cpp src/shell/explorer.def)
 configure_still_compiler(StillExplorer)

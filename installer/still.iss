@@ -35,8 +35,16 @@ VersionInfoProductTextVersion={#PortableSha256}
 [Files]
 Source: "..\src\fonts\JetBrainsMono-Regular.ttf"; Flags: dontcopy
 #include PayloadFiles
+#ifdef IdentityDir
+Source: "{#IdentityDir}\Still.Identity.msix"; DestDir: "{app}"; Tasks: explorercontext; Flags: ignoreversion
+Source: "{#IdentityDir}\StillExplorer.dll"; DestDir: "{app}"; Tasks: explorercontext; Flags: ignoreversion
+Source: "{#IdentityDir}\StillIdentity.exe"; DestDir: "{app}"; Tasks: explorercontext; Flags: ignoreversion
+#endif
 
 [InstallDelete]
+Type: files; Name: "{app}\Still.Identity.msix"
+Type: files; Name: "{app}\StillExplorer.dll"
+Type: files; Name: "{app}\StillIdentity.exe"
 Type: files; Name: "{app}\show-image.ps1"
 Type: files; Name: "{app}\licenses\maple-mono\OFL.txt"
 Type: dirifempty; Name: "{app}\licenses\maple-mono"
@@ -392,13 +400,37 @@ begin
   end;
 end;
 
+procedure UpdateIdentity(const Directory, Action: String);
+var
+  Helper: String;
+  ResultCode: Integer;
+begin
+  if Directory = '' then Exit;
+  Helper := AddBackslash(Directory) + 'StillIdentity.exe';
+  if not FileExists(Helper) then Exit;
+  if not Exec(Helper, Action, Directory, SW_HIDE, ewWaitUntilTerminated, ResultCode) or (ResultCode <> 0) then
+    Log('Optional package identity ' + Action + ' failed, code ' + IntToStr(ResultCode));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    UpdateIdentity(ExpandConstant('{app}'), 'remove');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 var
   ShellKey, ShortcutKey, Points, Folder: String;
   ShortcutIndex: Integer;
 begin
+  if CurStep = ssInstall then
+    UpdateIdentity(PreviousInstallDir, 'remove');
   if CurStep <> ssPostInstall then
     Exit;
+#ifdef IdentityDir
+  if WizardIsTaskSelected('explorercontext') then
+    UpdateIdentity(ExpandConstant('{app}'), 'add');
+#endif
 
   if WizardSilent then
   begin

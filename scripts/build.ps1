@@ -1,6 +1,7 @@
 param(
     [ValidateSet('x64', 'arm64')][string]$Architecture = 'x64',
     [switch]$Package,
+    [switch]$PackageIdentity,
     [switch]$InstallLifecycle,
     [switch]$SkipTests,
     [switch]$WarningsAsErrors,
@@ -21,6 +22,16 @@ param(
 
 $ErrorActionPreference = 'Stop'
 if ($InstallLifecycle -and !$Package) { throw '-InstallLifecycle requires -Package.' }
+$Publisher = ''
+if ($PackageIdentity) {
+    if (!$Package -or !$SigningThumbprint -or !$SignTool -or !$TimestampUrl) {
+        throw '-PackageIdentity requires -Package, -SigningThumbprint, -SignTool and -TimestampUrl.'
+    }
+    $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$SigningThumbprint"
+    $Publisher = $cert.Subject
+    $MakeAppx = Join-Path (Split-Path (Get-Command $SignTool).Source) 'makeappx.exe'
+    if (!(Test-Path -LiteralPath $MakeAppx -PathType Leaf)) { throw 'MakeAppx must be beside SignTool.' }
+}
 $Project = Split-Path -Parent $PSScriptRoot
 
 function Read-DependencyPin([string]$Manifest, [switch]$OpenConsole) {
@@ -231,6 +242,7 @@ Invoke-CMake @('-S', $Project, '-B', $Build, '-G', $Generator, '-A', $Platform,
     "-DGHOSTTY_ARCHIVE=$Archive", "-DCONPTY_ROOT=$ConptyRoot", '-DBUILD_TESTING=ON',
     "-DCMAKE_COMPILE_WARNING_AS_ERROR=$WarningMode",
     "-DSTILL_ENABLE_ANALYSIS=$AnalysisMode", "-DSTILL_FUZZ_ASAN=$FuzzAsanMode",
+    "-DSTILL_PUBLISHER=$Publisher",
     "-DSTILL_MSVC_COMPILE_JOBS=$CompilerJobs")
 Write-Host ('Configure took {0:F1}s' -f $Phase.Elapsed.TotalSeconds)
 if ($Package) {
@@ -313,13 +325,26 @@ try {
     ))
     $InstallerScript = Join-Path $Project 'installer\still.iss'
     $PayloadFiles = Join-Path $Build 'installer-files.iss'
-    & $InnoCompiler /Qp "/DStillVersion=$AppVersion" "/DStillNumericVersion=$NumericVersion" `
+    $identityArgs = @()
+    $identityFiles = @()
+    if ($PackageIdentity) {
+        $identity = Join-Path $Staging 'identity'
+        & (Join-Path $PSScriptRoot 'pack-identity.ps1') -Build $Build -Output $identity -MakeAppx $MakeAppx
+        $identityArgs = @("/DIdentityDir=$identity")
+        foreach ($name in 'StillExplorer.dll', 'StillIdentity.exe', 'Still.Identity.msix') {
+            $path = Join-Path $identity $name
+            Sign-Binary $path
+            $identityFiles += $path
+        }
+    }
+    & $InnoCompiler @identityArgs /Qp "/DStillVersion=$AppVersion" "/DStillNumericVersion=$NumericVersion" `
         "/DStillArch=$Architecture" "/DPayloadDir=$Staging" "/DPayloadFiles=$PayloadFiles" `
         "/DPortableSha256=$PortableDigest" "/O$PublishStage" "/F$BaseName-setup" $InstallerScript
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed ($LASTEXITCODE)." }
     Sign-Binary $Installer
     $provenance = [ordered]@{
         architecture = $Architecture
+        packageIdentity = [bool]$PackageIdentity
         version = $AppVersion
         sourceCommit = $Source.Commit
         sourceDirty = $Source.Dirty
@@ -337,9 +362,10 @@ try {
     }
     foreach ($file in (Get-ChildItem -LiteralPath $Staging -Recurse -File | Sort-Object FullName)) {
         $relative = $file.FullName.Substring($Staging.Length + 1).Replace('\', '/')
+        if ($relative.StartsWith('identity/')) { continue }
         $provenance.payloadSha256[$relative] = (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant()
     }
-    foreach ($file in @((Join-Path $Staging 'Still.exe'), $Installer)) {
+    foreach ($file in @((Join-Path $Staging 'Still.exe'), $Installer) + $identityFiles) {
         $signature = Get-AuthenticodeSignature -LiteralPath $file
         $provenance.signatures[(Split-Path -Leaf $file)] = @{
             status = [string]$signature.Status
@@ -353,7 +379,7 @@ try {
         "$Hash  $(Split-Path -Leaf $_)"
     } | Set-Content -LiteralPath $Checksums -Encoding ascii
     & (Join-Path $PSScriptRoot 'verify-package.ps1') -Directory $PublishStage `
-        -RequireSigned:$RequireSigned -InstallLifecycle:$InstallLifecycle
+        -RequireSigned:$RequireSigned -InstallLifecycle:$InstallLifecycle -ExpectIdentity:$PackageIdentity
     $SourceAfter = Get-PackageSource $PublishStage
     if (($Source | ConvertTo-Json -Depth 3 -Compress) -cne ($SourceAfter | ConvertTo-Json -Depth 3 -Compress)) {
         throw 'Source changed during the build or packaging. Rebuild from a stable checkout.'
