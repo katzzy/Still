@@ -230,8 +230,7 @@ private:
 bool Graphics::initialize(HWND window, const Config& config, bool allowFontFallback) {
     window_ = window;
     forceSoftware_ |= GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
-    return prepareFont(config, GetDpiForWindow(window), allowFontFallback) &&
-           SUCCEEDED(D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, factory_.ReleaseAndGetAddressOf()));
+    return prepareFont(config, GetDpiForWindow(window), allowFontFallback);
 }
 
 bool Graphics::createTypography(IDWriteTypography** typography, bool ligatures) {
@@ -287,12 +286,15 @@ bool Graphics::prepareFont(const Config& config, UINT dpi, bool allowFontFallbac
         diagnose(DiagnosticOperation::TerminalFont, DiagnosticDomain::HResult, static_cast<uint32_t>(hr), 0,
                  L"\"" + config.font.substr(0, 72) + L"\"" + reason + L". Using " + font_ + L".");
     }
+    fontScale_ = {};
     return setFont(config.points, dpi);
 }
 
 bool Graphics::setFont(float points, UINT dpi) {
     const float size = points * dpi / 72.f;
     if (!write_ || !std::isfinite(size) || size <= 0) return false;
+    const FontScale scale{points, dpi};
+    if (fontScale_ == scale) return true;
     decltype(mono_) mono;
     ComPtr<IDWriteTextFormat> ui, icons;
     for (unsigned i = 0; i != mono.size(); ++i) {
@@ -325,6 +327,7 @@ bool Graphics::setFont(float points, UINT dpi) {
     constexpr auto limit = std::numeric_limits<int>::max();
     if (!(width >= 0 && width <= limit && height >= 0 && height <= limit)) return false;
 
+    fontScale_ = scale;
     mono_ = std::move(mono);
     ui_ = std::move(ui);
     icons_ = std::move(icons);
@@ -336,6 +339,7 @@ bool Graphics::setFont(float points, UINT dpi) {
 }
 
 void Graphics::adoptFont(Graphics& prepared) noexcept {
+    fontScale_ = std::exchange(prepared.fontScale_, {});
     font_ = std::move(prepared.font_);
     fontAdvance_ = prepared.fontAdvance_;
     dpi_ = prepared.dpi_;
@@ -411,7 +415,7 @@ void Graphics::resetDevice() {
     compositionTarget_.Reset();
     composition_.Reset();
     swap_.Reset();
-    d3d_.Reset();
+    device_.reset();
     width_ = height_ = 0;
 }
 
@@ -439,41 +443,39 @@ HRESULT Graphics::createSwapChain(IDXGIFactory2* factory, IDXGIDevice* dxgi) {
         if (SUCCEEDED(DCompositionCreateDevice(dxgi, IID_PPV_ARGS(&composition_))) &&
             SUCCEEDED(composition_->CreateTargetForHwnd(window_, FALSE, &compositionTarget_)) &&
             SUCCEEDED(composition_->CreateVisual(&visual)) &&
-            SUCCEEDED(factory->CreateSwapChainForComposition(d3d_.Get(), &alpha, nullptr, &swap_)) &&
+            SUCCEEDED(factory->CreateSwapChainForComposition(device_->d3d.Get(), &alpha, nullptr, &swap_)) &&
             SUCCEEDED(visual->SetContent(swap_.Get())) && SUCCEEDED(compositionTarget_->SetRoot(visual.Get())) &&
             SUCCEEDED(composition_->Commit())) return S_OK;
         compositionTarget_.Reset();
         composition_.Reset();
         swap_.Reset();
     }
-    return factory->CreateSwapChainForHwnd(d3d_.Get(), window_, &desc, nullptr, nullptr, &swap_);
+    return factory->CreateSwapChainForHwnd(device_->d3d.Get(), window_, &desc, nullptr, nullptr, &swap_);
+}
+
+void Graphics::displayChanged(bool topology) {
+    const auto monitor = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+    if (topology || monitor != monitor_) recheckAdapter_ = true;
 }
 
 bool Graphics::createDevice() {
-    auto create = [&](D3D_DRIVER_TYPE driver) {
-        ComPtr<IDXGIDevice> dxgi;
-        ComPtr<IDXGIAdapter> adapter;
-        ComPtr<IDXGIFactory2> factory;
-        ComPtr<ID2D1Device> d2d;
+    monitor_ = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+    const auto create = [&](bool software) {
         HRESULT result;
-        if (FAILED(result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                                              nullptr, 0, D3D11_SDK_VERSION, &d3d_, nullptr, nullptr)) ||
-            FAILED(result = d3d_.As(&dxgi)) || FAILED(result = dxgi->GetAdapter(&adapter)) ||
-            FAILED(result = adapter->GetParent(IID_PPV_ARGS(&factory))) ||
-            FAILED(result = factory_->CreateDevice(dxgi.Get(), &d2d)) ||
-            FAILED(result = d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context_)) ||
-            FAILED(result = createSwapChain(factory.Get(), dxgi.Get())) ||
+        if (FAILED(result = still::RenderDevice::acquire(monitor_, software, device_)) ||
+            FAILED(result = device_->d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context_)) ||
+            FAILED(result = createSwapChain(device_->factory.Get(), device_->dxgi.Get())) ||
             FAILED(result = context_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
             diagnose(DiagnosticOperation::GraphicsDevice, DiagnosticDomain::HResult, result);
             resetDevice();
             return false;
         }
-        factory->MakeWindowAssociation(window_, DXGI_MWA_NO_ALT_ENTER);
+        device_->factory->MakeWindowAssociation(window_, DXGI_MWA_NO_ALT_ENTER);
         context_->SetDpi(96, 96);
         return true;
     };
-    software_ = forceSoftware_ || !create(D3D_DRIVER_TYPE_HARDWARE);
-    return !software_ || create(D3D_DRIVER_TYPE_WARP);
+    software_ = forceSoftware_ || !create(false);
+    return !software_ || create(true);
 }
 
 bool Graphics::begin(UINT width, UINT height, uint32_t background) {
@@ -482,7 +484,13 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
 #ifdef STILL_WINDOW_TESTS
     if (std::exchange(failBegin_, false)) return false;
 #endif
-    if (!width || !height || !factory_ || (!swap_ && !createDevice())) return false;
+    if (!width || !height || !window_) return false;
+    std::shared_ptr<still::RenderDevice> next;
+    if (std::exchange(recheckAdapter_, false) && device_) {
+        monitor_ = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
+        if (FAILED(still::RenderDevice::acquire(monitor_, forceSoftware_, next)) || next != device_) resetDevice();
+    }
+    if (!swap_ && !createDevice()) return false;
     if (width_ != width || height_ != height || !target_) {
         context_->SetTarget(nullptr);
         target_.Reset();
@@ -529,7 +537,7 @@ bool Graphics::end(LONGLONG* presentStart) {
     if (FAILED(result)) {
         diagnose(FAILED(drawn) || lost ? DiagnosticOperation::Draw : DiagnosticOperation::Present,
                  DiagnosticDomain::HResult, result);
-        const auto removed = d3d_->GetDeviceRemovedReason();
+        const auto removed = device_->d3d->GetDeviceRemovedReason();
         if (FAILED(removed) && removed != result)
             diagnose(DiagnosticOperation::GraphicsDevice, DiagnosticDomain::HResult, removed);
         resetDevice();

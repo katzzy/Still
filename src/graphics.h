@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "frame.h"
+#include "render/render_device.h"
 #include "text_atlas.h"
 #include <d2d1_1.h>
 #include <d3d11.h>
@@ -27,6 +28,7 @@ public:
     bool begin(UINT width, UINT height, uint32_t background);
     bool end(LONGLONG* presentStart = nullptr);
     void resetDevice();
+    void displayChanged(bool topology = false);
     void preferSoftware() { forceSoftware_ = true; }
     bool software() const { return software_; }
     size_t paintedRows() const { return paintedRows_; }
@@ -130,6 +132,13 @@ private:
     HWND window_{};
     std::wstring font_;
     double fontAdvance_ = 0;
+    // Each resolved face, collection and ligature policy starts a new cache scope.
+    struct FontScale {
+        float points;
+        UINT dpi;
+        bool operator==(const FontScale&) const = default;
+    };
+    FontScale fontScale_{};
     UINT dpi_ = 96, width_ = 0, height_ = 0;
     int cellWidth_ = 10, cellHeight_ = 20;
     bool software_ = false;
@@ -143,7 +152,9 @@ private:
     std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4> mono_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> previewTarget_;
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d_;
+    std::shared_ptr<still::RenderDevice> device_;
+    HMONITOR monitor_{};
+    bool recheckAdapter_ = false;
     Microsoft::WRL::ComPtr<ID2D1DeviceContext> context_;
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_;
     Microsoft::WRL::ComPtr<ID2D1Bitmap1> target_, header_;

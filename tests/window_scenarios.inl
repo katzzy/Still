@@ -1938,6 +1938,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             const auto peerWindow = createWindow(sessionManager, options, config);
             if (!require(peerWindow != nullptr, "Open a second window for config reload")) return false;
             auto& peer = *reinterpret_cast<Window*>(GetWindowLongPtrW(peerWindow, GWLP_USERDATA));
+            if (!require(GraphicsTestAccess::sharing(window.graphics_, peer.graphics_),
+                         "Share devices but isolate presenters, recovery and WARP")) return false;
             peer.zoomFont(2);
             const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
             if (!require(peer.points_ == window.points_ + 2 && peer.zoomOffset_ == 2,

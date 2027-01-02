@@ -42,6 +42,24 @@ struct GraphicsTestAccess {
         const auto pane = graphics.paneSurfaces_.find(session);
         return pane != graphics.paneSurfaces_.end() && pane->second.valid;
     }
+    static bool sharing(Graphics& a, Graphics& b) {
+        const auto draw = [](Graphics& g) { return g.begin(160, 96, 0) && g.end(); };
+        if (!draw(a) || !draw(b)) return false;
+        const auto device = a.device_;
+        const auto swap = a.swap_;
+        if ((a.monitor_ == b.monitor_ && device != b.device_) || a.context_ == b.context_ ||
+            swap == b.swap_ || a.target_ == b.target_ || a.brush_ == b.brush_) return false;
+        failPresent(b);
+        if (draw(b) || b.device_ || !draw(a) || device != a.device_ || swap != a.swap_ || !draw(b)) return false;
+        const auto forced = b.forceSoftware_;
+        b.resetDevice();
+        b.preferSoftware();
+        if (!draw(b) || !b.device_->software || (!device->software && device == b.device_)) return false;
+        b.resetDevice();
+        b.forceSoftware_ = forced;
+        return draw(b) && draw(a) && swap == a.swap_;
+    }
+
     static bool labelCache(Graphics& graphics) {
         Microsoft::WRL::ComPtr<IDWriteTextLayout> hot = graphics.labelLayout(L"Hot", 120, 24, false);
         if (!hot || graphics.labelLayout(L"Hot", 120, 24, true) == hot.Get() ||
@@ -51,8 +69,11 @@ struct GraphicsTestAccess {
                 graphics.labelLayout(L"Hot", 120, 24, false) != hot.Get()) return false;
         }
         if (graphics.labels_.size() != 128) return false;
-        graphics.clearFontCaches();
-        return graphics.labels_.empty();
+        const auto scale = graphics.fontScale_;
+        if (!graphics.setFont(scale.points, scale.dpi) ||
+            graphics.labelLayout(L"Hot", 120, 24, false) != hot.Get()) return false;
+        return graphics.setFont(scale.points, scale.dpi + 24) && graphics.labels_.empty() &&
+               graphics.setFont(scale.points, scale.dpi);
     }
 
     static bool lru(Graphics& graphics) {
@@ -71,13 +92,13 @@ struct GraphicsTestAccess {
         Microsoft::WRL::ComPtr<ID3D11Texture2D> buffer, staging;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> d3dContext;
         if (FAILED(graphics.swap_->GetBuffer(0, IID_PPV_ARGS(&buffer)))) return {};
-        graphics.d3d_->GetImmediateContext(&d3dContext);
+        graphics.device_->d3d->GetImmediateContext(&d3dContext);
         D3D11_TEXTURE2D_DESC description{};
         buffer->GetDesc(&description);
         description.Usage = D3D11_USAGE_STAGING;
         description.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         description.BindFlags = description.MiscFlags = 0;
-        if (FAILED(graphics.d3d_->CreateTexture2D(&description, nullptr, &staging))) return {};
+        if (FAILED(graphics.device_->d3d->CreateTexture2D(&description, nullptr, &staging))) return {};
         std::vector<uint32_t> pixels(static_cast<size_t>(description.Width) * description.Height);
         d3dContext->CopyResource(staging.Get(), buffer.Get());
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1429,11 +1450,13 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
         }
         return 0;
     case WM_DISPLAYCHANGE:
+        graphics_.displayChanged(true);
         updateCaption();
         updateRefreshRate(true);
         redraw(Refresh::Visual);
         break;
     case WM_MOVE:
+        graphics_.displayChanged();
         updateRefreshRate(false);
         queueAccessibility();
         break;
