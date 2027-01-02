@@ -70,7 +70,20 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 
 ## Dependency boundaries
 
-* UI code consumes sessions through `Terminal`. Only `window.h` includes that facade from another header. Workspace operations that need the complete type live in `workspace.cpp`.
+[Module rules](../tests/modules.cmake) assign root headers explicitly and treat headers under module directories as private. Each allowed dependency is direct. The ownership test normalizes local includes and checks the declared graph for cycles. The module-rules fixtures exercise permitted edges, forbidden edges, private headers and cycles. These checks cover literal includes under src. Generated headers and external libraries remain build dependencies.
+
+| Layer | Build and header ownership |
+|---|---|
+| Contracts | Shared data, theme and resource declarations, diagnostics, VT and Win32 types |
+| Commands, config, base | Keymaps use resource declarations. Config uses commands. Benchmark implementation consumes config. |
+| Codecs, platform, runtime | The codecs target owns keyboard and image sources under terminal. The session target builds both lower-level runtime and higher-level session management. |
+| Terminal, session, workspace | Terminal consumes runtime and publishes frames. SessionManager owns terminals. Workspace can reference both. |
+| Render | Frame contracts, configuration, diagnostics, codecs and measurement only |
+| UI, app | UI coordinates presentation and active sessions. App owns startup and the event loop. |
+
+Temporary reverse includes for 13.3 are limited to updates.h in window.cpp, window_settings.cpp, window_view.cpp and window_commands.cpp, plus windows_shell.h in window.cpp. Remove them as controllers receive narrower service contracts. No other UI source may import app headers.
+
+* UI code consumes sessions through `Terminal`. Only `window.h` includes that facade from another header. Workspace operations that need the complete type live in `session_state.cpp`.
 * Graphics and text shaping consume `frame.h`. They need neither a live VT nor access to session workers. Keep borrowed VT handles in `terminal_surface.h`.
 * Use the existing event interfaces for callbacks. The `ownership-boundaries` CTest checks direct facade includes and friend declarations in both facades. Review any new exception in `tests/ownership.cmake` alongside its caller. This source check does not analyze C++ expressions or runtime ownership.
 
