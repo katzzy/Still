@@ -1404,6 +1404,17 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             DispatchMessageW(&pending);
             return true;
         };
+        // A recycled HWND and ID must not authorize a command from a previous page.
+        SendMessageW(customize, BM_CLICK, 0, 0);
+        MSG stale{};
+        if (!PeekMessageW(&stale, dialog, SettingsPageCommand, SettingsPageCommand, PM_REMOVE)) return false;
+        for (int index : {3, 1, 2, 1}) {
+            SendMessageW(navigation, LB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        }
+        stale.lParam = reinterpret_cast<LPARAM>(GetDlgItem(dialog, 116));
+        DispatchMessageW(&stale);
+        effectiveSettings &= !GetDlgItem(dialog, 117);
         effectiveSettings &= clickPageButton(116);
         const auto role = GetDlgItem(dialog, 117);
         COMBOBOXINFO info{sizeof(info)};

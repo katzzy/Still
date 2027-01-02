@@ -1,7 +1,9 @@
 #include "window.h"
 #include "resource.h"
 #include "updates.h"
-#include "settings_draft.h"
+#include "settings_model.h"
+#include "settings_page.h"
+#include "settings_preview.h"
 #include "settings_schema.h"
 #include "setting_limits.h"
 
@@ -42,21 +44,14 @@ bool profileNameValid(const Text& name) {
            name.front() != L' ' && name.front() != L'\t' && name.back() != L' ' && name.back() != L'\t';
 }
 
-struct Control {
-    HWND window;
-    RECT position;
-};
-
-class SettingsWindow : private SettingsDraft {
+class SettingsWindow : private SettingsModel {
 public:
-    SettingsWindow(HWND owner, const Config& config) : owner(owner), theme(config) {}
+    SettingsWindow(HWND owner, const Config& config) : SettingsModel(config), owner(owner) {}
     ~SettingsWindow() {
         if (brush) DeleteObject(brush);
         if (fieldBrush) DeleteObject(fieldBrush);
         if (activeFieldBrush) DeleteObject(activeFieldBrush);
         if (headingFont) DeleteObject(headingFont);
-        if (previewDc) DeleteDC(previewDc);
-        if (previewBitmap) DeleteObject(previewBitmap);
     }
 
     HWND window = nullptr;
@@ -65,7 +60,7 @@ public:
     void navigate(SettingsTarget target) {
         if (target == SettingsTarget::Default) return;
         const auto next = target == SettingsTarget::Profiles ? Page::Profiles : Page::File;
-        SendMessageW(navigation, LB_SETCURSEL, static_cast<WPARAM>(next), 0);
+        SendMessageW(nav.list, LB_SETCURSEL, static_cast<WPARAM>(next), 0);
         command(Navigation, LBN_SELCHANGE);
     }
 
@@ -81,12 +76,12 @@ public:
         updateTheme();
         chrome.attach(window, theme, highContrast, FrameMaterial::Mica);
 
-        navigation = control(L"ListBox", L"", Navigation,
+        nav.list = control(L"ListBox", L"", Navigation,
             WS_TABSTOP | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, 11, 16, 107, 248);
-        SetWindowSubclass(navigation, navigationProcedure, 1, reinterpret_cast<DWORD_PTR>(this));
-        SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
-        for (const auto* label : pages) SendMessageW(navigation, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
-        SendMessageW(navigation, LB_SETCURSEL, 0, 0);
+        nav.attach(nav.list);
+        SendMessageW(nav.list, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
+        for (const auto* label : pages) SendMessageW(nav.list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
+        SendMessageW(nav.list, LB_SETCURSEL, 0, 0);
         status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 13);
         control(L"Static", L"↺  Reset to default", -1, 0, 14, 290, 112, 14);
         button(L"&Apply", Apply, 245, 287, 60);
@@ -115,7 +110,7 @@ public:
         updateBrush(fieldBrush, field);
         updateBrush(activeFieldBrush, winColor(palette.editor(true, true, false).fill));
         chrome.update(theme, highContrast);
-        previewDirty = true;
+        previewController.invalidate();
         RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
@@ -147,8 +142,8 @@ public:
         }
         if (auto chord = shortcutChord(message.wParam, modifiers()); !chord.empty()) {
             recording = false;
-            SetWindowTextW(fields[1], chord.c_str());
-            SetFocus(fields[1]);
+            SetWindowTextW(host.fields[1], chord.c_str());
+            SetFocus(host.fields[1]);
         }
         return true;
     }
@@ -159,7 +154,7 @@ public:
             // The native button still uses its HWND after BN_CLICKED returns (including during BM_CLICK).
             // Let it finish before rebuilding the page destroys the sending control.
             if (lparam && HIWORD(wparam) == BN_CLICKED && rebuildsPage(LOWORD(wparam))) {
-                if (!loading && !PostMessageW(window, SettingsPageCommand, wparam, lparam))
+                if (!loading && !PostMessageW(window, SettingsPageCommand, (host.generation << 16) | LOWORD(wparam), lparam))
                     setStatus(L"Could not queue the settings action. Try again.");
                 return TRUE;
             }
@@ -169,7 +164,8 @@ public:
             return TRUE;
         case SettingsPageCommand:
             // A page change can replace the button with another control using the same ID.
-            if (lparam && GetDlgItem(window, LOWORD(wparam)) == reinterpret_cast<HWND>(lparam))
+            if (host.current(window, reinterpret_cast<HWND>(lparam), wparam >> 16) &&
+                GetDlgCtrlID(reinterpret_cast<HWND>(lparam)) == LOWORD(wparam))
                 command(LOWORD(wparam), BN_CLICKED);
             return TRUE;
         case WM_CLOSE: close(); return TRUE;
@@ -189,21 +185,22 @@ public:
             PostMessageW(window, WM_APP + 1, 0, 0);
             break;
         case WM_APP + 2: {
+            if (!host.current(window, reinterpret_cast<HWND>(lparam), wparam)) return TRUE;
             const auto picker = GetDlgItem(window, FontList);
             COMBOBOXINFO info{sizeof(info)};
             RECT fieldRect{}, listRect{};
             if (picker && SendMessageW(picker, CB_GETDROPPEDSTATE, 0, 0) && GetComboBoxInfo(picker, &info) &&
-                info.hwndList && GetWindowRect(fields.front(), &fieldRect) && GetWindowRect(info.hwndList, &listRect))
+                info.hwndList && GetWindowRect(host.fields.front(), &fieldRect) && GetWindowRect(info.hwndList, &listRect))
                 SetWindowPos(info.hwndList, nullptr, fieldRect.left, listRect.top, 0, 0,
                              SWP_NOACTIVATE | SWP_NOSIZE | SWP_NOZORDER);
             return TRUE;
         }
         case WM_APP + 1:
             setDialogIcon(window);
-            SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
+            SendMessageW(nav.list, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
             updateHeading();
-            for (const auto& child : fixed) place(child);
-            for (const auto& child : pageControls) place(child);
+            for (const auto& child : host.fixed) place(child);
+            for (const auto& child : host.pageControls) place(child);
             updatePreview();
             break;
         case WM_PAINT: {
@@ -211,7 +208,7 @@ public:
             const auto dc = BeginPaint(window, &paint);
             const auto preview = previewRect();
             RECT clipped{};
-            if (dc && IntersectRect(&clipped, &preview, &paint.rcPaint)) drawPreview(dc, preview);
+            if (dc && IntersectRect(&clipped, &preview, &paint.rcPaint)) previewController.draw(window, highContrast, dc, preview);
             EndPaint(window, &paint);
             return TRUE;
         }
@@ -241,7 +238,7 @@ public:
                 return reinterpret_cast<INT_PTR>(colors.fill == palette.field ? fieldBrush : activeFieldBrush);
             }
             auto dc = reinterpret_cast<HDC>(wparam);
-            const bool editable = message == WM_CTLCOLOREDIT || (message == WM_CTLCOLORLISTBOX && child != navigation) ||
+            const bool editable = message == WM_CTLCOLOREDIT || (message == WM_CTLCOLORLISTBOX && child != nav.list) ||
                                   isEdit(reinterpret_cast<HWND>(lparam));
             SetTextColor(dc, ink);
             SetBkColor(dc, editable ? field : paper);
@@ -249,7 +246,7 @@ public:
         }
         case WM_DRAWITEM: {
             const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lparam);
-            if (item.CtlID == Preview) drawPreview(item.hDC, item.rcItem);
+            if (item.CtlID == Preview) previewController.draw(window, highContrast, item.hDC, item.rcItem);
             else if (item.CtlType == ODT_COMBOBOX && (item.itemState & ODS_COMBOBOXEDIT))
                 drawSelector(item.hwndItem, item.hDC);
             else if (item.CtlType == ODT_COMBOBOX || item.CtlType == ODT_LISTBOX) drawChoice(item);
@@ -319,7 +316,7 @@ private:
         } else if (_wcsicmp(klass, L"Static") == 0) {
             styleChromeLabel(child);
         }
-        auto& controls = dynamic ? pageControls : fixed;
+        auto& controls = dynamic ? host.pageControls : host.fixed;
         controls.push_back({child, {x, y, x + w, y + h}});
         place(controls.back());
         return child;
@@ -340,34 +337,6 @@ private:
         COMBOBOXINFO info{sizeof(info)};
         if (GetComboBoxInfo(child, &info)) styleChromeScroll(info.hwndList, palette, ScrollControl::Dropdown);
         return child;
-    }
-
-    static LRESULT CALLBACK navigationProcedure(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
-                                                 UINT_PTR id, DWORD_PTR data) {
-        auto& settings = *reinterpret_cast<SettingsWindow*>(data);
-        if (message == WM_MOUSEMOVE || message == WM_MOUSELEAVE) {
-            int next = LB_ERR;
-            if (message == WM_MOUSEMOVE) {
-                const auto hit = SendMessageW(list, LB_ITEMFROMPOINT, 0, lparam);
-                RECT row{};
-                if (!HIWORD(hit) && SendMessageW(list, LB_GETITEMRECT, LOWORD(hit), reinterpret_cast<LPARAM>(&row)) != LB_ERR &&
-                    PtInRect(&row, {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)})) next = LOWORD(hit);
-            }
-            if (next != settings.hotPage) {
-                if (settings.hotPage == LB_ERR) {
-                    TRACKMOUSEEVENT leave{sizeof(leave), TME_LEAVE, list, 0};
-                    TrackMouseEvent(&leave);
-                }
-                for (int index : {settings.hotPage, next}) {
-                    RECT row{};
-                    if (index != LB_ERR && SendMessageW(list, LB_GETITEMRECT, index, reinterpret_cast<LPARAM>(&row)) != LB_ERR)
-                        InvalidateRect(list, &row, FALSE);
-                }
-                settings.hotPage = next;
-            }
-        }
-        if (message == WM_NCDESTROY) RemoveWindowSubclass(list, navigationProcedure, id);
-        return DefSubclassProc(list, message, wparam, lparam);
     }
 
     static LRESULT CALLBACK selectorProcedure(HWND combo, UINT message, WPARAM wparam, LPARAM lparam,
@@ -476,7 +445,7 @@ private:
         const auto saved = SaveDC(dc);
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
-        SetDCBrushColor(dc, winColor(themeColorAt(previewStyle, index)));
+        SetDCBrushColor(dc, winColor(themeColorAt(previewController.style(), index)));
         SetDCPenColor(dc, winColor(palette.edge));
         RoundRect(dc, label.left, top, label.left + side, top + side, scale(4), scale(4));
         RestoreDC(dc, saved);
@@ -523,7 +492,7 @@ private:
         auto rect = item.rcItem;
         FillRect(dc, &rect, navigationItem ? brush : fieldBrush);
         const int saved = SaveDC(dc);
-        const bool hot = navigationItem && hotPage >= 0 && item.itemID == static_cast<UINT>(hotPage);
+        const bool hot = navigationItem && nav.hotPage >= 0 && item.itemID == static_cast<UINT>(nav.hotPage);
         if (selected || hot) {
             InflateRect(&rect, -scale(3), -scale(2));
             SelectObject(dc, GetStockObject(DC_BRUSH));
@@ -563,30 +532,6 @@ private:
         RestoreDC(dc, saved);
     }
 
-    std::vector<Text> profileNames() const {
-        std::vector<Text> names;
-        for (const auto& item : theme.profiles) {
-            const auto* edit = findEdit(L"profile:" + item.name, L"executable");
-            if (!edit || edit->after) names.push_back(item.name);
-        }
-        for (const auto& edit : edits) {
-            if (edit.section.size() <= 8 || _wcsnicmp(edit.section.c_str(), L"profile:", 8) != 0 ||
-                !same(edit.key, L"executable") || !edit.after) continue;
-            auto name = edit.section.substr(8);
-            if (std::ranges::none_of(names, [&](const auto& existing) { return same(name, existing); }))
-                names.push_back(std::move(name));
-        }
-        return names;
-    }
-
-    std::vector<Text> availableProfiles() const {
-        auto names = profileNames();
-        for (const auto& detected : detectedProfiles)
-            if (std::ranges::none_of(names, [&](const auto& name) { return same(name, detected.name); }))
-                names.push_back(detected.name);
-        return names;
-    }
-
     bool populateResource(HWND entry, const Field& spec, const Text& value) const {
         if (spec.choices == Choices::Static) return false;
         SendMessageW(entry, CB_RESETCONTENT, 0, 0);
@@ -600,12 +545,6 @@ private:
         if (spec.choices == Choices::Keymaps) populate(theme.keymaps->entries);
         else populate(theme.themes->entries);
         return true;
-    }
-
-    Text selectedFontProfile() const {
-        if (const auto* edit = findEdit(Text(TerminalSection), L"font-profile"))
-            return edit->after.value_or(L"default");
-        return theme.fontProfile;
     }
 
     void populateFonts() {
@@ -625,21 +564,22 @@ private:
     }
 
     void refreshFields() {
+        ++host.generation;
         loading = true;
-        if (page == Page::Appearance) populateFonts();
-        for (size_t i = 0; i < fields.size(); ++i) {
-            if (!fields[i]) continue;
-            initial[i] = fieldValue(i);
-            if (populateResource(fields[i], specs[i], initial[i])) continue;
-            if (initial[i] == readField(i)) continue;
-            if (specs[i].options == toggle) {
-                SendMessageW(fields[i], BM_SETCHECK, initial[i] == L"on" ? BST_CHECKED : BST_UNCHECKED, 0);
-            } else if (const auto options = specs[i].options) {
+        if (nav.page == Page::Appearance) populateFonts();
+        for (size_t i = 0; i < host.fields.size(); ++i) {
+            if (!host.fields[i]) continue;
+            host.initial[i] = fieldValue(i);
+            if (populateResource(host.fields[i], host.specs[i], host.initial[i])) continue;
+            if (host.initial[i] == readField(i)) continue;
+            if (host.specs[i].options == toggle) {
+                SendMessageW(host.fields[i], BM_SETCHECK, host.initial[i] == L"on" ? BST_CHECKED : BST_UNCHECKED, 0);
+            } else if (const auto options = host.specs[i].options) {
                 for (int index = 0; options[index]; ++index) {
-                    if (same(initial[i], options[index])) SendMessageW(fields[i], CB_SETCURSEL, index, 0);
+                    if (same(host.initial[i], options[index])) SendMessageW(host.fields[i], CB_SETCURSEL, index, 0);
                 }
             } else {
-                SetWindowTextW(fields[i], initial[i].c_str());
+                SetWindowTextW(host.fields[i], host.initial[i].c_str());
             }
         }
         loading = false;
@@ -649,7 +589,7 @@ private:
 
     void rebuild() {
         // Reset, save and external reload keep the same Appearance controls and focus.
-        if (page == Page::Appearance && fields.size() == std::size(appearance) + (customizeColors ? 1 : 0)) {
+        if (nav.page == Page::Appearance && host.fields.size() == std::size(appearance) + (customizeColors ? 1 : 0)) {
             refreshFields();
             return;
         }
@@ -657,7 +597,7 @@ private:
         const int id = focus && IsChild(window, focus) ? GetDlgCtrlID(focus) : 0;
         createPage();
         if (auto restored = GetDlgItem(window, id); id && restored && IsWindowEnabled(restored)) SetFocus(restored);
-        else if (id) SetFocus(navigation);
+        else if (id) SetFocus(nav.list);
     }
 
     void createPage() {
@@ -666,17 +606,13 @@ private:
         recording = false;
         const auto oldPreview = previewRect();
         if (!IsRectEmpty(&oldPreview)) InvalidateRect(window, &oldPreview, TRUE);
-        for (const auto& child : pageControls) DestroyWindow(child.window);
-        pageControls.clear();
-        fields.clear();
-        initial.clear();
-        specs = {};
+        host.clear();
         dynamic = true;
-        heading = control(L"Static", pages[static_cast<size_t>(page)], -1, 0, ContentLeft, 13, 300, 23);
+        heading = control(L"Static", pages[static_cast<size_t>(nav.page)], -1, 0, ContentLeft, 13, 300, 23);
         if (headingFont) SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(headingFont), TRUE);
         else updateHeading();
-        if (page == Page::Appearance) {
-            specs = appearance;
+        if (nav.page == Page::Appearance) {
+            host.specs = appearance;
             buildFields(43, 0, 4);
             button(customizeColors ? L"Back to &appearance" : L"&Customize colors…", CustomizeColors, ContentLeft, 64, 100);
             if (!customizeColors) {
@@ -699,7 +635,7 @@ private:
                 }
                 SendMessageW(role, CB_SETCURSEL, colorRole, 0);
                 std::ranges::copy(appearance, colorSpecs.begin());
-                specs = colorSpecs;
+                host.specs = colorSpecs;
                 updateColorSpec();
                 buildFields(117, 0, std::size(appearance));
                 button(L"Reset all &colors", ResetColors, ContentLeft, 146, 100);
@@ -708,35 +644,35 @@ private:
                     0, customizeColors ? FieldLeft : ContentLeft, customizeColors ? 149 : 197, 197, 13);
             control(L"Static", L"", Preview, SS_OWNERDRAW, ContentLeft, 213, 302, 51);
             updatePreview();
-        } else if (page == Page::General) {
+        } else if (nav.page == Page::General) {
             detectProfiles();
-            specs = general;
+            host.specs = general;
             buildFields(43);
             button(L"&Browse…", Browse, 377, 64, 60);
             control(L"Static", L"New tabs inherit the active folder when the shell reports it. "
                     L"A profile can specify its own starting folder.", -1, 0, ContentLeft, 144, 300, 32);
             control(L"Static", L"Automatic titles follow the focused pane. Renaming a tab overrides this setting.",
                     -1, 0, ContentLeft, 183, 300, 32);
-        } else if (page == Page::Updates) {
-            specs = updates;
+        } else if (nav.page == Page::Updates) {
+            host.specs = updates;
             buildFields(43);
             control(L"Static", L"Still Terminal  " STILL_VERSION, -1, 0, ContentLeft, 108, 300, 15);
             button(L"Check for &updates…", CheckNow, ContentLeft, 130, 125);
             control(L"Static", L"Manual checks use the saved update channel.", -1, 0, ContentLeft, 157, 302, 22);
-        } else if (page == Page::Interaction) {
-            specs = interaction;
+        } else if (nav.page == Page::Interaction) {
+            host.specs = interaction;
             buildFields(43);
             control(L"Static", L"Clipboard permissions apply to programs in new sessions. "
                     L"Individual profiles can override them.", -1, 0, ContentLeft, 122, 302, 32);
-        } else if (page == Page::Terminal) {
-            specs = terminal;
+        } else if (nav.page == Page::Terminal) {
+            host.specs = terminal;
             buildFields(43);
             control(L"Static", L"Scrollback, shell integration and image previews apply to new sessions.",
                     -1, 0, ContentLeft, 165, 302, 26);
-        } else if (page == Page::Profiles) {
+        } else if (nav.page == Page::Profiles) {
             buildProfiles();
-        } else if (page == Page::Shortcuts) {
-            specs = shortcut;
+        } else if (nav.page == Page::Shortcuts) {
+            host.specs = shortcut;
             buildFields(43, 0, 0, 1);
             const auto filter = control(L"Edit", L"", Filter, WS_TABSTOP | ES_AUTOHSCROLL, ContentLeft, 65, 302, FieldHeight);
             SendMessageW(filter, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(L"Search actions or shortcuts"));
@@ -760,8 +696,8 @@ private:
         dynamic = false;
         updateActions();
         // Show the page after its controls are styled, populated, and positioned.
-        auto after = first ? pageControls[first - 1].window : navigation;
-        for (const auto& child : std::span(pageControls).subspan(first)) {
+        auto after = first ? host.pageControls[first - 1].window : nav.list;
+        for (const auto& child : std::span(host.pageControls).subspan(first)) {
             if (GetDlgCtrlID(child.window) == Preview) continue;
             SetWindowPos(child.window, after, 0, 0, 0, 0,
                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_NOREDRAW);
@@ -772,20 +708,21 @@ private:
     }
 
     void loadAction(size_t next) {
+        ++host.generation;
         action = next;
         recording = false;
-        initial[1] = fieldValue(1);
+        host.initial[1] = fieldValue(1);
         const auto cue = fieldCue(1);
         const auto previous = std::exchange(loading, true);
-        SetWindowTextW(fields[1], initial[1].c_str());
-        SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+        SetWindowTextW(host.fields[1], host.initial[1].c_str());
+        SendMessageW(host.fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
         loading = previous;
         updateActions();
     }
 
     void filterActions() {
         const auto list = GetDlgItem(window, ShortcutList);
-        if (!list || fields.size() != 2) return;
+        if (!list || host.fields.size() != 2) return;
         const auto query = getText(GetDlgItem(window, Filter));
         const auto* style = theme.keymaps->find(readField(0));
         if (!style) return;
@@ -861,25 +798,6 @@ private:
         }
     }
 
-    Text defaultLaunch() const {
-        auto value = draftValue(Text(TerminalSection), L"default-profile").value_or(L"");
-        return value.empty() ? draftValue(Text(TerminalSection), L"shell").value_or(shellKey(defaults.shell)) : value;
-    }
-
-    void setLaunch(const Text& value) {
-        if (auto shell = parseShell(value); shell && !draftValue(L"profile:" + value, L"executable")) {
-            editValue(Text(TerminalSection), L"shell", shellKey(*shell));
-            editValue(Text(TerminalSection), L"default-profile", std::nullopt);
-        } else editValue(Text(TerminalSection), L"default-profile", value);
-    }
-
-    Text profileKey(const Text& name) const {
-        if (std::ranges::any_of(profileNames(), [&](const auto& entry) { return same(entry, name); })) return name;
-        for (const auto& item : detectedProfiles)
-            if (item.shell && same(item.name, name)) return shellKey(*item.shell);
-        return name;
-    }
-
     void buildProfiles() {
         detectProfiles();
         const auto names = availableProfiles();
@@ -901,7 +819,7 @@ private:
         EnableWindow(button(L"&Copy", CopyProfile, 389, 39, 48), !selectedProfile.empty());
         button(L"Set as &default", SetDefault, 337, 61, 100);
         button(L"Locate Git Bash…", BrowseBash, 337, 83, 100);
-        profileBody = pageControls.size();
+        profileBody = host.pageControls.size();
         buildProfileBody(customProfile());
     }
 
@@ -913,7 +831,7 @@ private:
         EnableWindow(GetDlgItem(window, SetDefault), !selectedProfile.empty() &&
                      !same(defaultLaunch(), profileKey(selectedProfile)));
         if (custom) {
-            specs = profileFields;
+            host.specs = profileFields;
             buildFields(109, 0, 0, 4);
             if (permissions) buildFields(193, 0, 4, ProfileEnvironment);
             else buildFields(193, 0, ProfileEnvironment);
@@ -934,14 +852,10 @@ private:
         }
     }
 
-    Settings effectiveEnvironment() const {
-        return draftSection(L"environment:" + selectedProfile);
-    }
-
     Text fieldValue(size_t index) const {
-        const auto& spec = specs[index];
-        if (page == Page::General && index == 0) return defaultLaunch();
-        if (page == Page::Profiles) {
+        const auto& spec = host.specs[index];
+        if (nav.page == Page::General && index == 0) return defaultLaunch();
+        if (nav.page == Page::Profiles) {
             if (index == 0) return selectedProfile;
             const auto* current = findLaunchProfile(theme, selectedProfile);
             if (index == ProfileEnvironment) {
@@ -960,7 +874,7 @@ private:
             if (index == 5 && current->clipboardRead) return clipboardPolicyName(*current->clipboardRead);
             return spec.fallback;
         }
-        if (page == Page::Shortcuts && index == 1) {
+        if (nav.page == Page::Shortcuts && index == 1) {
             const auto name = Text(shortcutName(action));
             if (const auto* edit = findEdit(L"shortcuts", name)) return edit->after.value_or(L"");
             for (const auto& binding : readBindings(theme.shortcuts))
@@ -968,7 +882,7 @@ private:
                     return binding.key ? shortcutChord(binding.key, binding.mods) : L"none";
             return {};
         }
-        if (page == Page::Appearance && index < 3) {
+        if (nav.page == Page::Appearance && index < 3) {
             const auto* edit = findEdit(Text(TerminalSection), spec.key);
             if (edit && edit->after && !edit->after->empty()) return *edit->after;
             if (!edit && !findEdit(Text(TerminalSection), L"font-profile")) return terminalValue(theme, spec.key);
@@ -978,7 +892,7 @@ private:
                 return profile->ligatures ? L"on" : L"off";
             }
         }
-        if (page == Page::Appearance && isThemeColorKey(spec.key)) {
+        if (nav.page == Page::Appearance && isThemeColorKey(spec.key)) {
             if (const auto* edit = findEdit(Text(TerminalSection), spec.key)) return edit->after.value_or(L"");
             const auto override = std::ranges::find_if(theme.colorOverrides,
                 [&](const auto& entry) { return same(entry.first, spec.key); });
@@ -991,13 +905,13 @@ private:
     }
 
     Text fieldCue(size_t index) const {
-        if (page == Page::Profiles) {
+        if (nav.page == Page::Profiles) {
             if (index == 1) return L"Required";
             if (index == 2) return L"No arguments";
             if (index == 3) return L"Inherit the terminal’s starting folder";
         }
-        if (page == Page::Shortcuts && index == 1) {
-            const auto preset = fields.empty() || !fields[0] ? fieldValue(0) : readField(0);
+        if (nav.page == Page::Shortcuts && index == 1) {
+            const auto preset = host.fields.empty() || !host.fields[0] ? fieldValue(0) : readField(0);
             const auto* style = theme.keymaps->find(preset);
             if (!style) return {};
             auto overrides = draftSection(L"shortcuts");
@@ -1015,20 +929,20 @@ private:
     }
 
     void buildFields(int y, int gap = 0, size_t first = 0, size_t end = SIZE_MAX) {
-        fields.resize(specs.size());
-        initial.resize(specs.size());
-        for (size_t index = first; index < std::min(end, specs.size()); ++index) {
-            const auto& spec = specs[index];
+        host.fields.resize(host.specs.size());
+        host.initial.resize(host.specs.size());
+        for (size_t index = first; index < std::min(end, host.specs.size()); ++index) {
+            const auto& spec = host.specs[index];
             if (index == 1) y += gap;
             const auto value = fieldValue(index);
-            initial[index] = value;
+            host.initial[index] = value;
             const int id = FirstField + static_cast<int>(index);
-            const bool reset = page != Page::Profiles || (index >= 2 && index < ProfileEnvironment);
+            const bool reset = nav.page != Page::Profiles || (index >= 2 && index < ProfileEnvironment);
             control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, reset ? 84 : LabelWidth, 13);
-            const bool multiline = page == Page::Profiles && index == ProfileEnvironment;
-            const bool browse = page == Page::General && index == 1;
+            const bool multiline = nav.page == Page::Profiles && index == ProfileEnvironment;
+            const bool browse = nav.page == Page::General && index == 1;
             HWND entry;
-            if (page == Page::General && index == 0) {
+            if (nav.page == Page::General && index == 0) {
                 entry = selector(id, FieldLeft, y);
                 launchValues.clear();
                 const auto add = [&](const Text& key, const Text& label) {
@@ -1068,7 +982,7 @@ private:
                 const auto cue = fieldCue(index);
                 if (!cue.empty()) SendMessageW(entry, EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
-            fields[index] = entry;
+            host.fields[index] = entry;
             if (settingRange(spec.key)) {
                 const int step = StepBase + 2 * static_cast<int>(index);
                 button(L"−", step, FieldLeft + 160, y, 17);
@@ -1080,52 +994,52 @@ private:
     }
 
     Text readField(size_t index) const {
-        if (!fields[index]) return fieldValue(index);
-        if (page == Page::General && index == 0) {
-            const auto row = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
-            return row < launchValues.size() ? launchValues[row] : initial[index];
+        if (!host.fields[index]) return fieldValue(index);
+        if (nav.page == Page::General && index == 0) {
+            const auto row = static_cast<size_t>(SendMessageW(host.fields[index], CB_GETCURSEL, 0, 0));
+            return row < launchValues.size() ? launchValues[row] : host.initial[index];
         }
-        if (specs[index].options == toggle)
-            return SendMessageW(fields[index], BM_GETCHECK, 0, 0) == BST_CHECKED ? L"on" : L"off";
-        if (specs[index].choices == Choices::Keymaps) {
-            const auto selected = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
-            return selected < theme.keymaps->entries.size() ? theme.keymaps->entries[selected].key : initial[index];
+        if (host.specs[index].options == toggle)
+            return SendMessageW(host.fields[index], BM_GETCHECK, 0, 0) == BST_CHECKED ? L"on" : L"off";
+        if (host.specs[index].choices == Choices::Keymaps) {
+            const auto selected = static_cast<size_t>(SendMessageW(host.fields[index], CB_GETCURSEL, 0, 0));
+            return selected < theme.keymaps->entries.size() ? theme.keymaps->entries[selected].key : host.initial[index];
         }
-        if (specs[index].choices == Choices::Themes) {
-            const auto selected = static_cast<size_t>(SendMessageW(fields[index], CB_GETCURSEL, 0, 0));
-            return selected < theme.themes->entries.size() ? theme.themes->entries[selected].key : initial[index];
+        if (host.specs[index].choices == Choices::Themes) {
+            const auto selected = static_cast<size_t>(SendMessageW(host.fields[index], CB_GETCURSEL, 0, 0));
+            return selected < theme.themes->entries.size() ? theme.themes->entries[selected].key : host.initial[index];
         }
-        if (const auto* options = specs[index].options) {
-            const auto selected = SendMessageW(fields[index], CB_GETCURSEL, 0, 0);
-            return selected == CB_ERR ? initial[index] : Text(options[selected]);
+        if (const auto* options = host.specs[index].options) {
+            const auto selected = SendMessageW(host.fields[index], CB_GETCURSEL, 0, 0);
+            return selected == CB_ERR ? host.initial[index] : Text(options[selected]);
         }
-        return getText(fields[index]);
+        return getText(host.fields[index]);
     }
 
     void updateActions() const {
         bool dirty = !edits.empty();
-        for (size_t index = 0; !dirty && index < fields.size(); ++index)
-            dirty = fields[index] && readField(index) != initial[index];
+        for (size_t index = 0; !dirty && index < host.fields.size(); ++index)
+            dirty = host.fields[index] && readField(index) != host.initial[index];
         EnableWindow(GetDlgItem(window, Apply), dirty);
     }
 
     void captureField(size_t index) {
-        if (!fields[index]) return;
+        if (!host.fields[index]) return;
         const auto value = readField(index);
-        if (value == initial[index]) return;
-        const auto* key = specs[index].key;
-        if (page == Page::General && index == 0) setLaunch(value);
-        else if (page == Page::Shortcuts && index == 1)
+        if (value == host.initial[index]) return;
+        const auto* key = host.specs[index].key;
+        if (nav.page == Page::General && index == 0) setLaunch(value);
+        else if (nav.page == Page::Shortcuts && index == 1)
             editValue(L"shortcuts", Text(shortcutName(action)), value.empty() ? std::nullopt : std::optional(value));
-        else if (value.empty() && (same(key, L"font") || (page == Page::Appearance && isThemeColorKey(key))))
+        else if (value.empty() && (same(key, L"font") || (nav.page == Page::Appearance && isThemeColorKey(key))))
             editValue(Text(TerminalSection), key, std::nullopt);
         else editValue(Text(TerminalSection), key, value);
-        initial[index] = value;
+        host.initial[index] = value;
     }
 
     bool capture() {
-        if (fields.empty()) return true;
-        if (page == Page::Profiles) {
+        if (host.fields.empty()) return true;
+        if (nav.page == Page::Profiles) {
             const auto name = readField(0);
             if (!same(name, selectedProfile) && (!profileNameValid(name) ||
                 std::ranges::any_of(profileNames(), [&](const auto& existing) { return same(existing, name); }))) {
@@ -1134,7 +1048,7 @@ private:
             }
             const auto environment = readField(ProfileEnvironment);
             Settings variables;
-            if (fields[ProfileEnvironment] && environment != initial[ProfileEnvironment]) {
+            if (host.fields[ProfileEnvironment] && environment != host.initial[ProfileEnvironment]) {
                 for (size_t offset = 0; offset < environment.size();) {
                     const auto end = environment.find(L'\n', offset);
                     auto line = environment.substr(offset, end == Text::npos ? Text::npos : end - offset);
@@ -1165,11 +1079,11 @@ private:
                 selectedProfile = name;
             }
             for (size_t index = 1; index < ProfileEnvironment; ++index) {
-                if (!fields[index]) continue;
+                if (!host.fields[index]) continue;
                 auto value = readField(index);
-                if (value != initial[index]) editValue(L"profile:" + selectedProfile, specs[index].key, std::move(value));
+                if (value != host.initial[index]) editValue(L"profile:" + selectedProfile, host.specs[index].key, std::move(value));
             }
-            if (fields[ProfileEnvironment] && environment != initial[ProfileEnvironment]) {
+            if (host.fields[ProfileEnvironment] && environment != host.initial[ProfileEnvironment]) {
                 const auto environmentSection = L"environment:" + selectedProfile;
                 const auto previous = effectiveEnvironment();
                 for (const auto& [key, value] : previous)
@@ -1181,19 +1095,9 @@ private:
                         })) editValue(environmentSection, key, value);
             }
         } else {
-            for (size_t index = 0; index < fields.size(); ++index) captureField(index);
+            for (size_t index = 0; index < host.fields.size(); ++index) captureField(index);
         }
         return true;
-    }
-
-    void transferProfile(const Text& old, const Text& name, bool remove) {
-        for (const Text& prefix : {Text(L"profile:"), Text(L"environment:")}) {
-            const auto previous = prefix + old;
-            for (const auto& [key, value] : draftSection(previous)) {
-                if (!name.empty()) editValue(prefix + name, key, value);
-                if (remove) editValue(previous, key, std::nullopt);
-            }
-        }
     }
 
     void createProfile(bool copy) {
@@ -1225,8 +1129,8 @@ private:
         selectedProfile = name;
         permissions = false;
         rebuild();
-        SetFocus(fields.front());
-        SendMessageW(fields.front(), EM_SETSEL, 0, -1);
+        SetFocus(host.fields.front());
+        SendMessageW(host.fields.front(), EM_SETSEL, 0, -1);
     }
 
     void removeProfile() {
@@ -1245,23 +1149,23 @@ private:
     }
 
     void resetField() {
-        if (lastField < 0 || static_cast<size_t>(lastField) >= fields.size() || !fields[lastField] || !capture()) {
+        if (lastField < 0 || static_cast<size_t>(lastField) >= host.fields.size() || !host.fields[lastField] || !capture()) {
             setStatus(L"Focus a field first, then choose Reset field.");
             return;
         }
         const auto index = static_cast<size_t>(lastField);
-        if (page == Page::Profiles) {
+        if (nav.page == Page::Profiles) {
             if (index < 2 || index == ProfileEnvironment) return;
-            editValue(L"profile:" + selectedProfile, specs[index].key, std::nullopt);
-        } else if (page == Page::Shortcuts && index == 1) {
+            editValue(L"profile:" + selectedProfile, host.specs[index].key, std::nullopt);
+        } else if (nav.page == Page::Shortcuts && index == 1) {
             editValue(L"shortcuts", Text(shortcutName(action)), std::nullopt);
             loadAction(action);
             checkBinding();
             filterActions();
             return;
         } else {
-            if (page == Page::General && index == 0) editValue(Text(TerminalSection), L"shell", std::nullopt);
-            editValue(Text(TerminalSection), specs[index].key, std::nullopt);
+            if (nav.page == Page::General && index == 0) editValue(Text(TerminalSection), L"shell", std::nullopt);
+            editValue(Text(TerminalSection), host.specs[index].key, std::nullopt);
         }
         rebuild();
     }
@@ -1291,7 +1195,7 @@ private:
             return;
         }
         if (!showNotice(dialog, L"Review legacy settings", preview->report.c_str(), L"&Import") ||
-            !IsWindow(dialog) || page != Page::File || !edits.empty()) return;
+            !IsWindow(dialog) || nav.page != Page::File || !edits.empty()) return;
         if (!confirmConfigImport(*preview, error, Window::configSaveError)) {
             showNotice(dialog, L"Import failed", error.c_str());
             return;
@@ -1360,56 +1264,56 @@ private:
 
     void command(int id, int event) {
         if (loading) return;
-        if (id >= StepBase && id < StepBase + 2 * static_cast<int>(fields.size())) {
+        if (id >= StepBase && id < StepBase + 2 * static_cast<int>(host.fields.size())) {
             const auto index = (id - StepBase) / 2;
-            if (const auto range = settingRange(specs[index].key)) {
+            if (const auto range = settingRange(host.specs[index].key)) {
                 const auto number = _wtoi(readField(index).c_str());
                 const int current = std::clamp(number, range->minimum, range->maximum);
                 const int step = (id - StepBase) % 2 == 0 ? -1 : 1;
                 const int next = std::clamp(current + step, range->minimum, range->maximum);
-                SetWindowTextW(fields[index], std::to_wstring(next).c_str());
+                SetWindowTextW(host.fields[index], std::to_wstring(next).c_str());
             }
             return;
         }
-        if (id >= ResetBase && id < ResetBase + static_cast<int>(fields.size())) {
+        if (id >= ResetBase && id < ResetBase + static_cast<int>(host.fields.size())) {
             lastField = id - ResetBase;
             resetField();
             return;
         }
-        if (id >= FirstField && id < FirstField + static_cast<int>(fields.size())) {
+        if (id >= FirstField && id < FirstField + static_cast<int>(host.fields.size())) {
             if (event == EN_SETFOCUS || event == CBN_SETFOCUS) {
                 lastField = id - FirstField;
                 updateActions();
             }
-            if (event == BN_CLICKED && specs[id - FirstField].options == toggle) {
+            if (event == BN_CLICKED && host.specs[id - FirstField].options == toggle) {
                 updateActions();
                 updatePreview();
                 return;
             }
             if (event == EN_CHANGE || event == CBN_SELCHANGE) updateActions();
-            if (page == Page::Shortcuts && id == FirstField + 1 && event == EN_KILLFOCUS)
+            if (nav.page == Page::Shortcuts && id == FirstField + 1 && event == EN_KILLFOCUS)
                 filterActions();
-            if (page == Page::Shortcuts && id == FirstField + 1 && event == EN_CHANGE) {
+            if (nav.page == Page::Shortcuts && id == FirstField + 1 && event == EN_CHANGE) {
                 checkBinding();
                 if (getText(GetDlgItem(window, Filter)).empty()) filterActions();
             }
-            if (page == Page::Shortcuts && id == FirstField && event == CBN_SELCHANGE) {
+            if (nav.page == Page::Shortcuts && id == FirstField && event == CBN_SELCHANGE) {
                 filterActions();
                 const auto cue = fieldCue(1);
-                SendMessageW(fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
+                SendMessageW(host.fields[1], EM_SETCUEBANNER, TRUE, reinterpret_cast<LPARAM>(cue.c_str()));
             }
-            if (page == Page::Appearance && (event == EN_CHANGE || event == CBN_SELCHANGE)) {
+            if (nav.page == Page::Appearance && (event == EN_CHANGE || event == CBN_SELCHANGE)) {
                 // Font discovery is expensive while a family name is still being typed.
                 if (event == EN_CHANGE && id == FirstField && SetTimer(window, PreviewTimer, 120, nullptr)) return;
                 if (event == EN_CHANGE && id != FirstField) {
                     const auto index = static_cast<size_t>(id - FirstField);
                     const auto value = readField(index);
-                    if (isThemeColorKey(specs[index].key)) {
+                    if (isThemeColorKey(host.specs[index].key)) {
                         if (!value.empty() && parseThemeColor(value) == DefaultThemeColor) return;
                     } else {
                         wchar_t* end = nullptr;
                         const auto number = std::wcstol(value.c_str(), &end, 10);
-                        const auto* range = settingRange(specs[index].key);
+                        const auto* range = settingRange(host.specs[index].key);
                         if (end == value.c_str() || *end || !range || !range->contains(number)) return;
                     }
                 }
@@ -1422,16 +1326,16 @@ private:
             filterActions();
         } else if (id == DisableBinding) {
             recording = false;
-            SetWindowTextW(fields[1], L"none");
+            SetWindowTextW(host.fields[1], L"none");
             filterActions();
         } else if (id == Navigation && event == LBN_SELCHANGE) {
-            const auto index = SendMessageW(navigation, LB_GETCURSEL, 0, 0);
-            if (index == LB_ERR || static_cast<Page>(index) == page) return;
+            const auto index = SendMessageW(nav.list, LB_GETCURSEL, 0, 0);
+            if (index == LB_ERR || static_cast<Page>(index) == nav.page) return;
             if (!capture()) {
-                SendMessageW(navigation, LB_SETCURSEL, static_cast<WPARAM>(page), 0);
+                SendMessageW(nav.list, LB_SETCURSEL, static_cast<WPARAM>(nav.page), 0);
                 return;
             }
-            page = static_cast<Page>(index);
+            nav.page = static_cast<Page>(index);
             lastField = -1;
             createPage();
         } else if (id == FontScheme && event == CBN_SELCHANGE) {
@@ -1443,10 +1347,10 @@ private:
             refreshFields();
         } else if (id == FontList && event == CBN_DROPDOWN) {
             const auto list = GetDlgItem(window, FontList);
-            PostMessageW(window, WM_APP + 2, 0, 0);
+            PostMessageW(window, WM_APP + 2, host.generation, reinterpret_cast<LPARAM>(list));
             if (families.empty()) families = terminalFamilies(*theme.fonts);
             SendMessageW(list, CB_RESETCONTENT, 0, 0);
-            const auto query = getText(fields.front());
+            const auto query = getText(host.fields.front());
             const bool exact = std::ranges::any_of(families, [&](const auto& name) { return same(name, query); });
             for (const auto& name : families) {
                 if (!exact && !query.empty() && FindStringOrdinal(FIND_FROMSTART, name.c_str(), -1,
@@ -1456,7 +1360,7 @@ private:
         } else if (id == FontList && event == CBN_SELCHANGE) {
             const auto list = GetDlgItem(window, FontList);
             const auto index = static_cast<int>(SendMessageW(list, CB_GETCURSEL, 0, 0));
-            if (index >= 0) SetWindowTextW(fields.front(), itemText(list, index, CB_GETLBTEXTLEN, CB_GETLBTEXT).c_str());
+            if (index >= 0) SetWindowTextW(host.fields.front(), itemText(list, index, CB_GETLBTEXTLEN, CB_GETLBTEXT).c_str());
         } else if (id == ExportTheme && event == BN_CLICKED) {
             updatePreview();
             const auto folder = configPaths().themes();
@@ -1465,14 +1369,14 @@ private:
             const auto idText = L"copy-" + std::to_wstring(GetTickCount64());
             const auto path = folder / (idText + L".ini");
             std::wstring data = L"\ufeff[theme]\r\nversion = 1\r\nid = " + idText +
-                L"\r\nname = " + previewStyle.preset().label + L" (" + idText + L")\r\n\r\n[terminal]\r\n";
+                L"\r\nname = " + previewController.style().preset().label + L" (" + idText + L")\r\n\r\n[terminal]\r\n";
             const auto append = [&](const Text& key, uint32_t rgb) {
                 wchar_t hex[12]{};
                 swprintf_s(hex, L"#%06X", rgb);
                 data += key + L" = " + hex + L"\r\n";
             };
-            for (size_t i = 0; i < ThemeColorCount; ++i) append(themeColorKey(i), themeColorAt(previewStyle, i));
-            const auto colors = ChromePalette(previewStyle, false).semantic;
+            for (size_t i = 0; i < ThemeColorCount; ++i) append(themeColorKey(i), themeColorAt(previewController.style(), i));
+            const auto colors = ChromePalette(previewController.style(), false).semantic;
             data += L"\r\n[semantic]\r\n";
             append(L"error", colors.error);
             append(L"warning", colors.warning);
@@ -1494,13 +1398,14 @@ private:
             const auto selected = SendDlgItemMessageW(window, ColorRole, CB_GETCURSEL, 0, 0);
             if (selected == CB_ERR) return;
             // Only the override control is being rebound. Leave the other live fields alone.
-            captureField(fields.size() - 1);
-            lastField = static_cast<int>(fields.size()) - 1;
+            captureField(host.fields.size() - 1);
+            lastField = static_cast<int>(host.fields.size()) - 1;
+            ++host.generation;
             colorRole = static_cast<size_t>(selected);
             updateColorSpec();
-            initial.back() = fieldValue(fields.size() - 1);
+            host.initial.back() = fieldValue(host.fields.size() - 1);
             loading = true;
-            SetWindowTextW(fields.back(), initial.back().c_str());
+            SetWindowTextW(host.fields.back(), host.initial.back().c_str());
             loading = false;
             updatePreview();
             updateActions();
@@ -1524,20 +1429,14 @@ private:
             lastField = -1;
             const bool custom = customProfile();
             if (renamed) rebuild();
-            else if (custom && !fields.empty()) {
+            else if (custom && !host.fields.empty()) {
                 EnableWindow(GetDlgItem(window, SetDefault), !same(defaultLaunch(), selectedProfile));
                 refreshFields();
             }
             else {
                 // Only the body changes between detected and editable profiles.
                 loading = dynamic = true;
-                while (pageControls.size() > profileBody) {
-                    DestroyWindow(pageControls.back().window);
-                    pageControls.pop_back();
-                }
-                fields.clear();
-                initial.clear();
-                specs = {};
+                host.clear(profileBody);
                 buildProfileBody(custom);
                 showPageControls(profileBody);
             }
@@ -1552,7 +1451,7 @@ private:
             filterActions();
         } else if (id == Browse) {
             const auto path = chooseFolder(window);
-            if (!path.empty() && IsWindow(window) && page == Page::General) SetWindowTextW(fields[1], path.c_str());
+            if (!path.empty() && IsWindow(window) && nav.page == Page::General) SetWindowTextW(host.fields[1], path.c_str());
         } else if (id == BrowseBash) {
             std::wstring path(32768, L'\0');
             OPENFILENAMEW picker{sizeof(picker)};
@@ -1562,7 +1461,7 @@ private:
             picker.lpstrTitle = L"Locate Git for Windows bin\\bash.exe";
             picker.lpstrFilter = L"Git Bash (bash.exe)\0bash.exe\0\0";
             picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
-            if (GetOpenFileNameW(&picker) && IsWindow(window) && page == Page::Profiles && capture()) {
+            if (GetOpenFileNameW(&picker) && IsWindow(window) && nav.page == Page::Profiles && capture()) {
                 path.resize(std::wcslen(path.c_str()));
                 editValue(Text(TerminalSection), L"bash", path);
                 updateActions();
@@ -1584,7 +1483,7 @@ private:
         else if (id == Record) { recording = true; setStatus(L"Press the key combination. Press Esc to cancel."); }
         else if (id == CheckNow) checkForUpdates(window);
         else if (id == OpenFile) openConfigFile(window);
-        else if (id == ImportFile && page == Page::File) importSettings();
+        else if (id == ImportFile && nav.page == Page::File) importSettings();
         else if (id == ReloadFile) {
             if (!requestConfigReload()) setStatus(L"Reload unavailable. Restart Still Terminal to reload settings.");
         }
@@ -1601,15 +1500,15 @@ private:
 
     void updatePreview() {
         KillTimer(window, PreviewTimer);
-        if (page != Page::Appearance || fields.size() != specs.size()) return;
+        if (nav.page != Page::Appearance || host.fields.size() != host.specs.size()) return;
         auto values = theme.colorOverrides;
         for (const auto& edit : edits) {
             if (!same(edit.section, Text(TerminalSection)) || !isThemeColorKey(edit.key)) continue;
             std::erase_if(values, [&](const auto& value) { return same(value.first, edit.key); });
             if (edit.after) values.emplace_back(edit.key, *edit.after);
         }
-        for (size_t index = 0; index < fields.size(); ++index) {
-            const auto* key = specs[index].key;
+        for (size_t index = 0; index < host.fields.size(); ++index) {
+            const auto* key = host.specs[index].key;
             std::erase_if(values, [&](const auto& value) { return same(value.first, key); });
             values.emplace_back(key, readField(index));
         }
@@ -1621,7 +1520,7 @@ private:
         if (customizeColors) {
             const auto inherited = themeColorAt(draft.preset().colors, colorRole);
             wchar_t label[48]{};
-            swprintf_s(label, L"Preset #%06X%s", inherited, readField(fields.size() - 1).empty() ? L"" : L"  ·  Override");
+            swprintf_s(label, L"Preset #%06X%s", inherited, readField(host.fields.size() - 1).empty() ? L"" : L"  ·  Override");
             SetDlgItemTextW(window, PresetColor, label);
             const bool hasOverrides = std::ranges::any_of(values, [](const auto& entry) {
                 return isThemeColorKey(entry.first) && !entry.second.empty();
@@ -1629,15 +1528,7 @@ private:
             EnableWindow(GetDlgItem(window, ResetColors), hasOverrides);
         }
         const auto dpi = GetDpiForWindow(window);
-        const ConfigDiff changes(previewStyle, draft);
-        const bool fontChanged = !previewText || previewDpi != dpi || changes.typography;
-        if (!fontChanged && !changes.layout && !changes.colors && previewStyle.themeId == draft.themeId) return;
-        if (fontChanged) {
-            Graphics prepared;
-            const bool ready = prepared.prepareFont(draft, dpi, true);
-            if (ready) previewText = prepared.previewLayout(L"PS>  x => y   x != y");
-        }
-        previewStyle = std::move(draft);
+        if (!previewController.prepare(std::move(draft), dpi)) return;
         if (customizeColors) {
             const auto role = GetDlgItem(window, ColorRole);
             COMBOBOXINFO info{sizeof(info)};
@@ -1645,8 +1536,6 @@ private:
             if (role && GetComboBoxInfo(role, &info) && info.hwndList && IsWindowVisible(info.hwndList))
                 InvalidateRect(info.hwndList, nullptr, FALSE);
         }
-        previewDpi = dpi;
-        previewDirty = true;
         const auto preview = previewRect();
         if (!IsRectEmpty(&preview)) InvalidateRect(window, &preview, FALSE);
     }
@@ -1658,132 +1547,32 @@ private:
         return area;
     }
 
-    void drawPreview(HDC target, const RECT& rect) {
-        const SIZE size{rect.right - rect.left, rect.bottom - rect.top};
-        if (size.cx <= 0 || size.cy <= 0) return;
-        if (!previewDc) previewDc = CreateCompatibleDC(target);
-        if (previewDc && (previewSize.cx != size.cx || previewSize.cy != size.cy)) {
-            BITMAPINFO info{{sizeof(BITMAPINFOHEADER), size.cx, -size.cy, 1, 32, BI_RGB}};
-            void* pixels = nullptr;
-            const auto bitmap = CreateDIBSection(target, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
-            if (bitmap) {
-                SelectObject(previewDc, bitmap);
-                if (previewBitmap) DeleteObject(previewBitmap);
-                previewBitmap = bitmap;
-                previewSize = size;
-                previewDirty = true;
-            }
-        }
-        if (!previewBitmap || previewSize.cx != size.cx || previewSize.cy != size.cy) {
-            drawPreviewSurface(target, rect);
-            return;
-        }
-        if (previewDirty) {
-            drawPreviewSurface(previewDc, {0, 0, size.cx, size.cy});
-            previewDirty = false;
-        }
-        if (!BitBlt(target, rect.left, rect.top, size.cx, size.cy, previewDc, 0, 0, SRCCOPY))
-            drawPreviewSurface(target, rect);
-    }
-
-    void drawPreviewSurface(HDC dc, const RECT& rect) {
-        const ChromePalette colors(previewStyle, highContrast);
-        const auto saved = SaveDC(dc);
-        if (!saved) return;
-        const auto fill = [&](RECT area, uint32_t color) {
-            SetDCBrushColor(dc, winColor(color));
-            FillRect(dc, &area, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-        };
-        const auto label = [&](const wchar_t* text, RECT area, uint32_t color) {
-            SetTextColor(dc, winColor(color));
-            DrawTextW(dc, text, -1, &area, DT_SINGLELINE | DT_VCENTER | DT_CENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
-        };
-        SelectObject(dc, reinterpret_cast<HFONT>(SendMessageW(window, WM_GETFONT, 0, 0)));
-        SetBkMode(dc, TRANSPARENT);
-        const int width = rect.right - rect.left, height = rect.bottom - rect.top;
-        const int margin = std::min(scale(ChromeMetrics::margin), height / 6);
-        const int gap = std::max(1, margin / 3);
-        const int top = rect.top + std::min(scale(ChromeMetrics::tabHeight), height / 3);
-        const int bottom = rect.bottom - 2 * margin - gap;
-        const int split = rect.left + width * 3 / 5;
-        const auto background = highContrast ? colors.window : previewStyle.background;
-        const auto foreground = highContrast ? colors.ink : previewStyle.foreground;
-        fill(rect, background);
-        fill({rect.left, rect.top, rect.right, top}, colors.window);
-        const int tab = std::min(width / 3, scale(96));
-        RECT active{rect.left + gap, rect.top + gap, rect.left + tab, top - 1};
-        const auto selected = colors.tab(true, false);
-        fill(active, selected.fill);
-        label(L"Terminal", active, selected.ink);
-        fill({active.left, top - scale(ChromeMetrics::indicator), active.right, top}, colors.focus);
-        label(L"Shell", {active.right, rect.top, active.right + tab, top}, colors.tab(false, false).ink);
-        label(L"+", {rect.right - 2 * margin, rect.top, rect.right, top}, colors.ink);
-        fill({rect.left, top, rect.right, top + 1}, colors.edge);
-        fill({split, top + 1, split + gap, bottom}, colors.divider);
-        const RECT pane{split + gap, top + 1, rect.right, bottom};
-        RECT content = pane;
-        content.right -= scale(ChromeMetrics::indicator);
-        fill(paneIndicator(pane, content, previewDpi, scale(previewStyle.padding)), colors.activePane);
-        const RECT textArea{rect.left, top + 1, split, bottom};
-        previewGraphics.drawPreview(dc, textArea, scale(previewStyle.padding), background, foreground, previewText.Get());
-        const int center = (top + bottom) / 2;
-        const int half = std::min(margin, std::max(1, (bottom - top) / 3));
-        const int middle = split + (rect.right - split) / 2;
-        const RECT selection{split + 2 * gap, center - half, middle, center + half};
-        const RECT cursor{middle + gap, center - half, rect.right - gap, center + half};
-        fill(selection, highContrast ? colors.selected : previewStyle.selectionBackground);
-        label(L"Selected", selection, highContrast ? colors.selectedInk : previewStyle.selectionForeground);
-        fill(cursor, highContrast ? colors.ink : previewStyle.cursor);
-        label(L"Cursor", cursor, highContrast ? colors.window : previewStyle.cursorText);
-        const int left = rect.left + margin, right = rect.right - margin;
-        for (int index = 0; index < 16; ++index) {
-            const RECT tile{left + (right - left) * index / 16, rect.bottom - 2 * margin,
-                            left + (right - left) * (index + 1) / 16 - 1, rect.bottom - margin};
-            fill(tile, highContrast ? (index < 8 ? colors.ink : colors.focus) : previewStyle.ansi[index]);
-        }
-        RestoreDC(dc, saved);
-    }
-
     void setStatus(const Text& message, bool validationError = false) {
         profileError = validationError;
         if (status) SetWindowTextW(status, message.c_str());
     }
 
+    SettingsPageHost host;
+    SettingsNavigation nav;
+    SettingsPreview previewController;
     HWND owner;
-    Config theme;
     ChromePalette palette;
     DialogChrome chrome;
-    Config defaults;
     std::vector<Text> families;
     std::vector<FontCatalog::File> fontFiles;
-    Config previewStyle;
     bool customizeColors = false;
     size_t colorRole = 0;
     Text colorKey;
     std::array<Field, std::size(appearance) + 1> colorSpecs{};
-    UINT previewDpi = 96;
-    Graphics previewGraphics;
-    Microsoft::WRL::ComPtr<IDWriteTextLayout> previewText;
-    HDC previewDc{};
-    HBITMAP previewBitmap{};
-    SIZE previewSize{};
-    bool previewDirty = true;
-    std::vector<LaunchProfile> detectedProfiles;
-    std::vector<Control> fixed, pageControls;
-    std::vector<HWND> fields;
-    std::vector<Text> initial;
-    std::span<const Field> specs;
-    Text selectedProfile;
     bool permissions = false;
-    Page page = Page::General;
     std::vector<Text> launchValues;
     size_t action = 0, profileBody = 0;
-    int lastField = -1, hotPage = LB_ERR;
-    HWND navigation = nullptr, status = nullptr, heading = nullptr;
+    int lastField = -1;
+    HWND status = nullptr, heading = nullptr;
     HFONT headingFont = nullptr;
     HBRUSH brush = nullptr, fieldBrush = nullptr, activeFieldBrush = nullptr;
     COLORREF paper{}, field{}, ink{};
-    bool dynamic = false, loading = false, highContrast = false, profilesDetected = false, missingFile = false;
+    bool dynamic = false, loading = false, highContrast = false;
     bool profileError = false;
 };
 
