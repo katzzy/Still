@@ -167,7 +167,8 @@ try {
                'HKCU:\Software\Classes\Directory\Background\shell\StillTerminal.OpenHere')
     $configFolder = Join-Path $env:LOCALAPPDATA 'Still'
     $config = Join-Path $configFolder 'config.toml'
-    foreach ($existing in @($uninstallKey, $config) + $verbs) {
+    $legacyConfig = Join-Path $env:LOCALAPPDATA 'Still Terminal\config.ini'
+    foreach ($existing in @($uninstallKey, $config, $legacyConfig) + $verbs) {
         if (Test-Path -LiteralPath $existing) { throw 'The installer test requires a disposable profile without Still Terminal.' }
     }
     function Assert-NoIdentity {
@@ -181,14 +182,28 @@ try {
     $uninstall = Join-Path $install 'unins000.exe'
     $uninstallStarted = $false
     try {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $legacyConfig) -Force | Out-Null
+        Set-Content -LiteralPath $legacyConfig -Value @('[terminal]', 'padding=19') -Encoding Unicode
+        $legacyHash = (Get-FileHash -LiteralPath $legacyConfig).Hash
         $firstInstall = if ($PreviousInstaller) { (Resolve-Path -LiteralPath $PreviousInstaller).Path } else { $packages['.exe'] }
         Invoke-Inno $firstInstall $setupArgs (Join-Path $work 'install.log')
+        if ((Test-Path -LiteralPath $config) -and (Select-String -LiteralPath $config -Pattern 'padding\s*=\s*19')) {
+            throw 'Setup imported the legacy INI without confirmation.'
+        }
+        $example = Join-Path $install 'config.ini.example'
+        if (!$PreviousInstaller) {
+            Set-Content -LiteralPath $example -Value '; locally edited example' -Encoding ascii
+            $exampleHash = (Get-FileHash -LiteralPath $example).Hash
+        }
         if ($ExpectIdentity -and !$PreviousInstaller) {
             Invoke-Checked (Join-Path $install 'StillIdentity.exe') @('check') $install
         }
         New-Item -ItemType Directory -Path $configFolder -Force | Out-Null
         Set-Content -LiteralPath $config -Value @('version = 2', '[window]', $sentinel) -Encoding utf8NoBOM
         Invoke-Inno $packages['.exe'] $setupArgs (Join-Path $work 'reinstall.log')
+        if (!$PreviousInstaller -and (Get-FileHash -LiteralPath $example).Hash -ne $exampleHash) {
+            throw 'Setup changed a locally edited INI example.'
+        }
         $installedApp = Join-Path $install 'Still.exe'
         Invoke-Checked $installedApp @('--check-dependencies') $install
         $extras = @('StillIdentity.exe', 'StillExplorer.dll', 'Still.Identity.msix') | ForEach-Object { Join-Path $install $_ }
@@ -224,6 +239,7 @@ try {
             if (Test-Path -LiteralPath $removed) { throw "Uninstall did not remove: $removed" }
         }
         if ((Get-Content -LiteralPath $config)[2] -ne $sentinel) { throw 'Uninstall removed user configuration.' }
+        if ((Get-FileHash -LiteralPath $legacyConfig).Hash -ne $legacyHash) { throw 'Setup changed the legacy INI.' }
         Write-Output 'Install, reinstall or upgrade, uninstall, and configuration preservation passed.'
         $verified = $true
     } finally {
@@ -235,6 +251,10 @@ try {
             }
         }
         if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config }
+        if ($legacyHash -and (Test-Path -LiteralPath $legacyConfig) -and
+            (Get-FileHash -LiteralPath $legacyConfig).Hash -eq $legacyHash) {
+            Remove-Item -LiteralPath $legacyConfig
+        }
     }
 } finally {
     $resolvedWork = (Resolve-Path -LiteralPath $work).Path

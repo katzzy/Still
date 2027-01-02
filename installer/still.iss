@@ -42,6 +42,7 @@ Source: "{#IdentityDir}\StillIdentity.exe"; DestDir: "{app}"; Tasks: explorercon
 #endif
 
 [InstallDelete]
+Type: files; Name: "{app}\config.ini.example"; Check: IsOriginalIniExample
 Type: files; Name: "{app}\Still.Identity.msix"
 Type: files; Name: "{app}\StillExplorer.dll"
 Type: files; Name: "{app}\StillIdentity.exe"
@@ -108,6 +109,25 @@ begin
     'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{#SetupId}}_is1',
     'InstallLocation', PreviousInstallDir);
   Result := True;
+end;
+
+function IsOriginalIniExample: Boolean;
+var
+  Path, Digest: String;
+begin
+  Result := False;
+  if (PreviousInstallDir = '') or
+     (CompareText(AddBackslash(PreviousInstallDir), ExpandConstant('{app}\')) <> 0) then Exit;
+  Path := ExpandConstant('{app}\config.ini.example');
+  if not FileExists(Path) then Exit;
+  try
+    // The shipped example at 016b2de, with LF or CRLF. Preserve edited copies.
+    Digest := Uppercase(GetSHA256OfFile(Path));
+    Result := (Digest = '6A9F7DAB198C5DB5FD1D548FF95840B3C032CC18E3125AA09725339F5360476C') or
+              (Digest = 'B3C66877D63C3E12E9F0DA43AB9F502CAE3AED8B30002A5AC9DA9A77C623F41F');
+  except
+    Log('Could not identify the previous INI example. Leaving it in place.');
+  end;
 end;
 
 function OwnsDesktopShortcut: Boolean;
