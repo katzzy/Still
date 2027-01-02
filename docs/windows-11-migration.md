@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 7, ConfigService and TOML v2.** Phase 6 unified command definitions and window dispatch. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at Phase 8, Windows 11 design and chrome.** Phase 7 completed the TOML cutover and manual import. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -23,6 +23,7 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 4. Window routing | `675afb2` | Menu, chrome and update routing, file task implementation and tests, search scheduling tied to the initiating session |
 | 5. Workspace and sessions | `ed8ee07`, `4b141e8`, `26db430` | Application-owned session registry, exclusive movable pane bindings, live tab transfer, window notification and DPI rebinding, topology separated from live state |
 | 6. Commands | `acf27f2`, `0cd349b` | Hierarchical command registry, keymap and guide migration, shared command state and routing, stale selection and live transfer checks |
+| 7. Configuration | `46e2532`, `c1dc1ce`, `bcaea8d`, `250b586`, `47f38c7` | Pinned toml++, TOML v2, transactional reload, manual legacy import, separate data paths and edit tests |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
@@ -50,16 +51,22 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - Local x64 Release passed 18 of 20 CTest entries with zero failures on both implementation commits. Optional `inline-video` and `codex-interaction` skipped. The first registry run exposed a legacy name in the link modifier parser. The corrected build passed resource, window and settings checks.
 - Tests cover registry and legacy lookup, duplicate overrides and chord conflicts, ID search, disabled and checked states, repeat handling, stale menus, changed focus and both transfer commands. A test destroys the chosen receiver before dispatch with a different window available. Moving the last tab by shortcut exercises synchronous sender destruction.
 - Three additional consecutive window regression runs passed. The UI benchmark matched the baseline counts for redraws, hover snapshots, changed pane snapshots and divider layouts. Logs and real popup captures in dark and system-color modes are under `build/phase6/`. Automated checks exercise keyboard routing, paste review and divider dragging. Physical input, foreground palette activation, system-wide contrast switching, mixed-DPI desktops and ARM64 remain unverified.
-- Phase 7 owns the TOML cutover and explicit import UI. The current INI reader still serves the existing configuration path. Legacy command names trigger a diagnostic with the replacement ID. Unknown or duplicate shortcut overrides also fail validation. Use `findLegacyCommand` only for diagnostics and user-requested import preview. Do not register aliases, convert files on startup or write the source INI.
-
-## Remaining implementation sequence
 
 ### Phase 7 — ConfigService and TOML v2
 
-- Pin and verify toml++ and its license. Define UTF-8 `version = 2` configuration in `%LOCALAPPDATA%\Still\config.toml`. Separate themes, keymaps, fonts, state, cache and logs. Use schema-backed appearance, terminal, font, window, profiles and keybindings. Preserve preset inheritance and typed validation with locations and size limits.
-- Implement parse, validate, diff, prepare resources for every live target, release keys with the old encoder, commit and notify. Preserve per-window zoom. Keep the previous configuration on failed reload. Prevent stale generations from winning. Preserve comments and unrelated edits, detect external conflicts, stage atomic replacements and keep backups.
-- Provide explicit import from `%LOCALAPPDATA%\Still Terminal\config.ini` or another selected file. Show mapped, unsupported and conflicting entries before confirmation. Back up an existing TOML file and leave it unchanged on failure. No normal startup reads of legacy INI after cutover.
-- Change installer preference handling, portable behavior, resource loading, monitoring, fuzz fixtures, examples, package verification and benchmarks in step. Test clean startup, upgrade, failed imports, rollback and multi-window hot reload.
+- Installer and portable builds share UTF-8 `%LOCALAPPDATA%\Still\config.toml`. The [example](../config.toml.example) uses `version = 2` and explicit tables. [toml_document.cpp](../src/config/toml_document.cpp) validates names, types, ranges and limits, records source locations and edits original byte ranges. The vendored toml++ 3.4.0 header and MIT license are SHA-256 checked by CMake.
+- [ConfigService](../src/ui/window_config.cpp) watches the file and preset directories. A newer reload supersedes pending results. The UI prepares fonts and bindings for every live target, preserves zoom offsets, releases keys using the previous encoder, commits and then notifies windows. Invalid reloads leave active settings in place.
+- [ConfigPaths](../src/config.h) separates `themes`, `keymaps`, `fonts`, `state`, `cache` and `logs`. Window geometry uses `state/window-size`. Cache and log directories are reserved for disk consumers. The application does not create empty directories on startup. Presets retain their INI format and inheritance. Copy custom resources manually and use hierarchical command IDs in keymap copies.
+- Only **Settings → Config file → Import legacy INI…** reads a selected legacy file such as `%LOCALAPPDATA%\Still Terminal\config.ini`. Review mapped fields, unsupported entries and conflicts before confirming. Duplicate mappings and invalid candidates block import. Source and destination changes invalidate the preview. Ordinary saves keep `config.toml.bak`, confirmed imports retain a unique `.import.bak` when replacing a file and concurrent replacements retain the displaced version. The original INI stays untouched.
+
+### Phase 7 verification and handoff
+
+- Local x64 Release with warnings as errors passed 18 of 20 CTest entries with zero failures. Optional `inline-video` and `codex-interaction` skipped. Both window and settings suites passed three consecutive runs. Checks include clean startup with an old INI present, UTF-8 and long paths, typed errors and locations, comments, conflicting writes, cancelled and stale previews, failed preparation, backups, resource changes, stale generations and two-window zoom retention.
+- Each parser passed 200,000 fuzz cases with seed `127355`. The UI benchmark reported zero same-target redraws, zero hover snapshots, one changed-pane snapshot and one layout for 40 moves. A single hardware startup sample exercised the TOML benchmark fixture without establishing a performance baseline.
+- The first package probe caught setup loading Ghostty while only Still.exe was present. Installer preferences now validate typed TOML and setup choices without loading runtime dependencies. The local ZIP and Inno Setup package passed verification with a simulated legacy file. No Windows file signature or release was requested. Logs and screenshots under `build/phase7/` include dark and system-color settings and import dialogs.
+- Remaining checks require ARM64 and a disposable Windows profile for a real install, previous-version upgrade and uninstall. The automated dialog test exercises cancellation and direct confirmation of the import plan. Verify the native file picker, physical input, mixed DPI and OS-wide contrast switching on a desktop. Keep the existing import entry when reorganizing Settings in Phase 9.
+
+## Remaining implementation sequence
 
 ### Phase 8 — Windows 11 design and chrome
 
@@ -68,7 +75,7 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 
 ### Phase 9 — Settings
 
-Separate navigation, page host, model, draft and preview controller. Organize General, Appearance, Profiles, Terminal, Font, Keybindings, Workspace, Privacy, Advanced and About. Validate page generation and control identity when deferring rebuilds. Add settings search, changed markers, field/page resets, conflict feedback, error locations and the explicit import UI. Test rapid page switching, keyboard navigation, live preview, discard and external edits.
+Separate navigation, page host, model, draft and preview controller. Organize General, Appearance, Profiles, Terminal, Font, Keybindings, Workspace, Privacy, Advanced and About. Validate page generation and control identity when deferring rebuilds. Add settings search, changed markers, field/page resets, conflict feedback and error locations. Retain the explicit import UI. Test rapid page switching, keyboard navigation, live preview, discard and external edits.
 
 ### Phase 10 — Rendering
 

@@ -78,6 +78,8 @@ Set `STILL_TEST_PALETTE_SCREENSHOT` to an absolute `.bmp` path under `build/` to
 
 Set `STILL_TEST_IMAGE_VIEWER_PREVIEW_FILE` to an absolute local image path and `STILL_TEST_IMAGE_VIEWER_SCREENSHOT` to a `.bmp` path under `build/` to capture the image viewer in both themes during `window-regressions`.
 
+To capture settings and import previews, set `STILL_TEST_SETTINGS_SCREENSHOTS` to an existing absolute directory under `build/` and run `settings-reload`. The test saves `config-file.bmp`, `config-system.bmp`, `import-preview.bmp` and `import-system.bmp` alongside other settings views. The system-color captures simulate contrast mode inside the test process.
+
 ### Run static analysis and fuzz testing
 
 Windows CI runs the configuration fuzz test on both runners. The Windows x64 job also runs MSVC static analysis and builds the fuzz test with AddressSanitizer. To reproduce that job locally, install Visual Studio's **C++ AddressSanitizer** component and run the build from an x64 Visual Studio developer shell.
@@ -86,7 +88,7 @@ Windows CI runs the configuration fuzz test on both runners. The Windows x64 job
 .\scripts\build.ps1 -BuildDirectory build\analysis -WarningsAsErrors -Analyze -FuzzAddressSanitizer
 ```
 
-The fuzz test covers OSC 7 directory reports, command-line options, and INI files. To reproduce a failure or run more cases, pass the reported seed and case count to the fuzz executable.
+The fuzz test covers OSC 7 directory reports, command-line options, INI files and UTF-8 TOML parsing and edits. To reproduce a failure or run more cases, pass the reported seed and case count to the fuzz executable.
 
 ```powershell
 .\build\analysis\Release\still-config-fuzz.exe 127355 200000

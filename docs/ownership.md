@@ -21,7 +21,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 | Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/config/theme.cpp), [window_chrome.cpp](../src/ui/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
 | Theme, keymap, font and shell resources | [Built-in INI files](../resources), [catalog loader](../src/config/resources.cpp), [commands](../src/commands.inc), [keymap compiler](../src/commands/keymap.cpp) and [font profiles](../src/config/font_catalog.cpp) |
 | Settings fields and pending edits | [Field definitions](../src/settings_schema.h), [numeric limits](../src/setting_limits.h) and [settings draft](../src/settings_draft.h) |
-| Configuration and settings UI | [config.cpp](../src/config/config.cpp), [config_document.cpp](../src/config/config_document.cpp), and [window_settings.cpp](../src/ui/window_settings.cpp) |
+| Configuration and settings UI | [config.cpp](../src/config/config.cpp), [config_document.cpp](../src/config/config_document.cpp), [toml_document.cpp](../src/config/toml_document.cpp), [window_config.cpp](../src/ui/window_config.cpp) and [window_settings.cpp](../src/ui/window_settings.cpp) |
 | Update checks | [updates.cpp](../src/app/updates.cpp) |
 | Tests, installer, and CI | [tests/](../tests/), [installer/](../installer/), and [GitHub Actions workflows](../.github/workflows/) |
 
