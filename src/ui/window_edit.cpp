@@ -34,7 +34,7 @@ void updateCaret(HWND edit, EditStyle& style, bool force) {
     if (!dc) return;
     editBrush(edit, dc);
     const auto mask = GetBkColor(dc) ^ winColor(style.palette.highContrast ? style.palette.ink : style.palette.focus);
-    const int width = std::max<LONG>(info.rcCaret.right - info.rcCaret.left, MulDiv(2, GetDpiForWindow(edit), 96));
+    const int width = std::max<LONG>(info.rcCaret.right - info.rcCaret.left, pixels(2, GetDpiForWindow(edit)));
     const int height = info.rcCaret.bottom - info.rcCaret.top;
     if (height > 0 && (force || mask != style.caretMask)) {
         const auto bitmap = CreateCompatibleBitmap(dc, width, height);

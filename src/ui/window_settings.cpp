@@ -79,12 +79,12 @@ public:
             source = std::move(*document);
         }
         updateTheme();
-        chrome.attach(window, theme, highContrast);
+        chrome.attach(window, theme, highContrast, FrameMaterial::Mica);
 
         navigation = control(L"ListBox", L"", Navigation,
             WS_TABSTOP | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT, 11, 16, 107, 248);
         SetWindowSubclass(navigation, navigationProcedure, 1, reinterpret_cast<DWORD_PTR>(this));
-        SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
+        SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
         for (const auto* label : pages) SendMessageW(navigation, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label));
         SendMessageW(navigation, LB_SETCURSEL, 0, 0);
         status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 13);
@@ -200,7 +200,7 @@ public:
         }
         case WM_APP + 1:
             setDialogIcon(window);
-            SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(32));
+            SendMessageW(navigation, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
             updateHeading();
             for (const auto& child : fixed) place(child);
             for (const auto& child : pageControls) place(child);

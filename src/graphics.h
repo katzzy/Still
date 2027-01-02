@@ -6,6 +6,7 @@
 #include <d2d1_1.h>
 #include <d3d11.h>
 #include <dwrite.h>
+#include <dcomp.h>
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 #include <array>
@@ -34,6 +35,9 @@ public:
     UINT fontDpi() const { return dpi_; }
     const std::wstring& fontFamily() const { return font_; }
 
+    void enableBackdrop(bool enable);
+    bool composed() const { return compositionTarget_ != nullptr; }
+    void clearHeader(UINT width, UINT height);
     bool beginHeader(UINT width, UINT height, bool dirty);
     void endHeader();
     void fill(D2D1_RECT_F rectangle, uint32_t color);
@@ -105,6 +109,8 @@ private:
         bool seen = false;
     };
     bool createDevice();
+    HRESULT createSwapChain(IDXGIFactory2* factory, IDXGIDevice* dxgi);
+    void compositeCachedHeader();
     void color(uint32_t value);
     Microsoft::WRL::ComPtr<IDWriteTextLayout> glyph(const Cell& cell);
     std::optional<std::pair<size_t, size_t>> shapingCursor(const Frame& frame) const;
@@ -127,7 +133,9 @@ private:
     UINT dpi_ = 96, width_ = 0, height_ = 0;
     int cellWidth_ = 10, cellHeight_ = 20;
     bool software_ = false;
-    bool forceSoftware_ = false;
+    bool forceSoftware_ = false, backdrop_ = false;
+    Microsoft::WRL::ComPtr<IDCompositionDevice> composition_;
+    Microsoft::WRL::ComPtr<IDCompositionTarget> compositionTarget_;
     Microsoft::WRL::ComPtr<IDWriteFactory> write_;
     Microsoft::WRL::ComPtr<IDWriteFontCollection> terminalFonts_;
     Microsoft::WRL::ComPtr<IDWriteTextFormat> ui_, icons_;

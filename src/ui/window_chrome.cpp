@@ -463,7 +463,18 @@ bool chromeAnimationsEnabled(const ChromePalette& palette) {
     return !palette.highContrast && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && enabled;
 }
 
-void styleWindowFrame(HWND dialog, const ChromePalette& palette) {
+static bool allowBackdrop() {
+    BOOL enabled = FALSE, disabled = FALSE;
+    if (GetSystemMetrics(SM_REMOTESESSION) || FAILED(DwmIsCompositionEnabled(&enabled)) || !enabled ||
+        !SystemParametersInfoW(SPI_GETDISABLEOVERLAPPEDCONTENT, 0, &disabled, 0) || disabled) return false;
+    DWORD transparency = 1, size = sizeof(transparency);
+    const auto status = RegGetValueW(HKEY_CURRENT_USER,
+        LR"(Software\Microsoft\Windows\CurrentVersion\Themes\Personalize)", L"EnableTransparency",
+        RRF_RT_REG_DWORD, nullptr, &transparency, &size);
+    return status == ERROR_FILE_NOT_FOUND || (status == ERROR_SUCCESS && transparency != 0);
+}
+
+bool styleWindowFrame(HWND dialog, const ChromePalette& palette, FrameMaterial material) {
     const auto color = palette.window;
     const BOOL immersiveDark = !palette.highContrast &&
         299 * (color >> 16) + 587 * ((color >> 8) & 255) + 114 * (color & 255) < 128000;
@@ -472,7 +483,22 @@ void styleWindowFrame(HWND dialog, const ChromePalette& palette) {
     DwmSetWindowAttribute(dialog, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
     const COLORREF border = DWMWA_COLOR_NONE;
     DwmSetWindowAttribute(dialog, DWMWA_BORDER_COLOR, &border, sizeof(border));
+    auto backdrop = DWMSBT_NONE;
+    if (!palette.highContrast && material != FrameMaterial::Solid && allowBackdrop())
+        backdrop = material == FrameMaterial::MicaAlt ? DWMSBT_TABBEDWINDOW : DWMSBT_MAINWINDOW;
+    MARGINS margins{};
+    margins.cyTopHeight = pixels(ChromeMetrics::captionHeight, GetDpiForWindow(dialog));
+    const bool applied = backdrop != DWMSBT_NONE &&
+        SUCCEEDED(DwmSetWindowAttribute(dialog, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop))) &&
+        SUCCEEDED(DwmExtendFrameIntoClientArea(dialog, &margins));
+    if (!applied) {
+        backdrop = DWMSBT_NONE;
+        margins = {};
+        DwmSetWindowAttribute(dialog, DWMWA_SYSTEMBACKDROP_TYPE, &backdrop, sizeof(backdrop));
+        DwmExtendFrameIntoClientArea(dialog, &margins);
+    }
     paintWindowFrame(dialog, palette);
+    return applied;
 }
 
 // Reserve just the visible pixel outside the client so child controls and GPU
@@ -625,7 +651,13 @@ void arrangeChildren(std::initializer_list<ChildBounds> children) {
 
 int DialogChrome::height() const { return caption_ ? pixels(ChromeMetrics::captionHeight, GetDpiForWindow(dialog_)) : 0; }
 
-void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContrast) {
+void DialogChrome::applyFrame() {
+    backdrop_ = styleWindowFrame(dialog_, palette_, material_);
+    for (const auto control : {caption_, maximize_, close_}) if (control) InvalidateRect(control, nullptr, FALSE);
+}
+
+void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContrast, FrameMaterial material) {
+    material_ = material;
     dialog_ = dialog;
     active_ = GetForegroundWindow() == dialog;
     palette_ = ChromePalette(theme, highContrast);
@@ -655,7 +687,7 @@ void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContra
                                                SWP_NOACTIVATE | SWP_FRAMECHANGED);
     GetClientRect(dialog, &after);
     GetWindowRect(dialog, &bounds);
-    styleWindowFrame(dialog, palette_);
+    applyFrame();
     SetWindowPos(dialog, nullptr, 0, 0, bounds.right - bounds.left + before.right - after.right,
         bounds.bottom - bounds.top + before.bottom + height() - after.bottom,
         SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
@@ -664,8 +696,7 @@ void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContra
 
 void DialogChrome::update(const ThemeColors& theme, bool highContrast) {
     palette_ = ChromePalette(theme, highContrast);
-    if (dialog_) styleWindowFrame(dialog_, palette_);
-    for (const auto control : {caption_, maximize_, close_}) if (control) InvalidateRect(control, nullptr, FALSE);
+    if (dialog_ && caption_) applyFrame();
 }
 
 void DialogChrome::arrange() {
@@ -691,21 +722,25 @@ void DialogChrome::arrange() {
     }
 }
 
-void DialogChrome::paint(HWND control, HDC dc) {
-    const auto saved = SaveDC(dc);
-    if (!saved) return;
+void DialogChrome::paint(HWND control, HDC target) {
     RECT rect{};
     GetClientRect(control, &rect);
+    const int width = rect.right, height = rect.bottom;
+    const auto surface = backdrop_ ? captionBuffer_.prepare(target, width, height) : nullptr;
+    const auto dc = surface ? surface : target;
+    const auto saved = SaveDC(dc);
+    if (!saved) return;
     const auto dpi = GetDpiForWindow(dialog_);
     const auto scale = [dpi](int value) { return pixels(value, dpi); };
     const bool isCaption = control == caption_, isClose = control == close_;
     const bool pressed = !isCaption && (SendMessageW(control, BM_GETSTATE, 0, 0) & BST_PUSHED);
     const bool hot = !isCaption && (pressed || (isClose ? chromeButtonHovered(control) : maximizeHot_));
     const bool focused = !isCaption && GetFocus() == control;
-    const auto colors = palette_.caption(isClose, hot, pressed, active_);
+    const auto palette = material_ != FrameMaterial::Solid && !backdrop_ ? ChromePalette({}, true) : palette_;
+    const auto colors = palette.caption(isClose, hot, pressed, active_);
     const auto ink = colors.ink;
     fill(dc, rect, colors.fill);
-    fill(dc, {rect.left, rect.bottom - 1, rect.right, rect.bottom}, palette_.edge);
+    fill(dc, {rect.left, rect.bottom - 1, rect.right, rect.bottom}, palette.edge);
     if (isCaption) {
         const int iconSize = scale(16);
         const auto icon = reinterpret_cast<HICON>(SendMessageW(dialog_, WM_GETICON, ICON_SMALL, 0));
@@ -731,12 +766,22 @@ void DialogChrome::paint(HWND control, HDC dc) {
             },
             [dc](int left, int top, int right, int bottom) { Rectangle(dc, left, top, right + 1, bottom + 1); });
         if (focused) {
-            SetDCPenColor(dc, winColor(hot && palette_.highContrast ? ink : palette_.focus));
+            SetDCPenColor(dc, winColor(hot && palette.highContrast ? ink : palette.focus));
             InflateRect(&rect, -2, -2);
             Rectangle(dc, rect.left, rect.top, rect.right, rect.bottom);
         }
     }
     RestoreDC(dc, saved);
+    if (surface) {
+        // GDI does not maintain alpha. Keep title text, the icon, borders and hot buttons opaque.
+        GdiFlush();
+        auto* bits = captionBuffer_.pixels();
+        for (size_t i = 0; i < static_cast<size_t>(width) * height; ++i) {
+            const auto rgb = bits[i] & 0xffffff;
+            bits[i] = !hot && rgb == colors.fill ? 0 : rgb | 0xff000000;
+        }
+        BitBlt(target, 0, 0, width, height, surface, 0, 0, SRCCOPY);
+    }
 }
 
 LRESULT CALLBACK DialogChrome::controlProc(HWND control, UINT message, WPARAM wparam, LPARAM lparam,
@@ -798,7 +843,11 @@ LRESULT CALLBACK DialogChrome::dispatch(HWND window, UINT message, WPARAM wparam
             return TRUE;
         }
         break;
+    case WM_DISPLAYCHANGE: case WM_DWMCOMPOSITIONCHANGED:
+        self.applyFrame();
+        break;
     case WM_DPICHANGED:
+        self.applyFrame();
         self.arrange();
         break;
     case WM_SIZE:

@@ -28,13 +28,19 @@ private:
     uint32_t* pixels_{};
     int width_ = 0, height_ = 0;
 };
+enum class FrameMaterial { Solid, Mica, MicaAlt };
+
 class DialogChrome {
 public:
-    void attach(HWND dialog, const ThemeColors& theme, bool highContrast);
+    void attach(HWND dialog, const ThemeColors& theme, bool highContrast, FrameMaterial material = FrameMaterial::Solid);
     void update(const ThemeColors& theme, bool highContrast);
     int height() const;
 private:
     void arrange();
+    void applyFrame();
+    ChromeBuffer captionBuffer_;
+    FrameMaterial material_ = FrameMaterial::Solid;
+    bool backdrop_ = false;
     void paint(HWND control, HDC dc);
     static LRESULT CALLBACK dispatch(HWND window, UINT message, WPARAM wparam, LPARAM lparam,
                                      UINT_PTR id, DWORD_PTR data);
@@ -56,7 +62,7 @@ void styleChromeLabel(HWND label);
 enum class ScrollControl { Edit, Menu, Dropdown };
 void styleChromeScroll(HWND control, const ChromePalette& palette, ScrollControl kind = ScrollControl::Edit);
 void setDialogIcon(HWND dialog);
-void styleWindowFrame(HWND window, const ChromePalette& palette);
+bool styleWindowFrame(HWND window, const ChromePalette& palette, FrameMaterial material);
 void paintWindowFrame(HWND window, const ChromePalette& palette);
 void adjustChromeClient(HWND window, WPARAM wparam, LPARAM lparam);
 int chromeHitTest(HWND window, POINT point, int height, int target);

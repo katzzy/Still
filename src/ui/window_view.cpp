@@ -165,14 +165,14 @@ void Window::paintScrollbar(const Pane& pane, const Frame& frame) {
     graphics_.round(bounds(thumb), static_cast<float>(inset), ink);
 }
 
-void Window::paintTabProgress(RECT tab, TerminalProgress progress) {
+void Window::paintTabProgress(RECT tab, TerminalProgress progress, const ChromePalette& palette) {
     if (progress.state == TerminalProgress::None) return;
     auto bar = bounds(tab);
-    if (palette_.highContrast) {
+    if (palette.highContrast) {
         // Keep the progress track legible over the selected tab's highlight.
         auto backing = bar;
         backing.top = backing.bottom - scale(6);
-        graphics_.fill(backing, palette_.window);
+        graphics_.fill(backing, palette.window);
     }
     bar.left += scale(5);
     bar.right -= scale(5);
@@ -180,14 +180,14 @@ void Window::paintTabProgress(RECT tab, TerminalProgress progress) {
     bar.top = bar.bottom - scale(2);
     const float width = bar.right - bar.left;
     if (width <= 0) return;
-    const auto track = palette_.progressTrack;
-    const auto color = palette_.highContrast ? palette_.focus :
-        progress.state == TerminalProgress::Error ? palette_.semantic.error :
-        progress.state == TerminalProgress::Paused ? palette_.semantic.warning : palette_.ink;
+    const auto track = palette.progressTrack;
+    const auto color = palette.highContrast ? palette.focus :
+        progress.state == TerminalProgress::Error ? palette.semantic.error :
+        progress.state == TerminalProgress::Paused ? palette.semantic.warning : palette.ink;
     graphics_.fill(bar, track);
     if (progress.state == TerminalProgress::Indeterminate) {
         float position = .5f;
-        if (animateProgress_) {
+        if (animateProgress_ && !palette.highContrast) {
             const float phase = static_cast<float>(FrameScheduler::nowMs() % 1600) / 800.f;
             position = 1.f - std::abs(phase - 1.f);
             scheduler_.animate();
@@ -230,12 +230,13 @@ void Window::compositeHeader(int width) {
 }
 
 void Window::paintHeader(int width) {
-    const auto& palette = palette_;
+    const auto& palette = graphics_.composed() ? palette_ : systemChrome_;
     const auto chromeBackground = palette.window;
     const auto chromeText = palette.ink;
     const auto highlightText = palette.selectedInk;
     const auto muted = palette.muted;
-    graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
+    if (graphics_.composed() && !palette.highContrast) graphics_.clearHeader(width, header());
+    else graphics_.fill(bounds({0, 0, width, header()}), chromeBackground);
     const auto chromeEdge = palette.edge;
     const float corner = static_cast<float>(scale(ChromeMetrics::panelRadius));
     const auto now = GetTickCount64();
@@ -298,7 +299,7 @@ void Window::paintHeader(int width) {
         if (hasPendingNotification(*tab.root)) {
             const float y = (rect.top + rect.bottom) / 2;
             graphics_.round({rect.left, y - scale(3), rect.left + scale(6), y + scale(3)},
-                            static_cast<float>(scale(3)), palette_.highContrast ? tabText : palette.ink);
+                            static_cast<float>(scale(3)), palette.highContrast ? tabText : palette.ink);
             rect.left += scale(10);
         }
         if (selected && headerFocus_ == HeaderFocus::Tabs)
@@ -314,14 +315,14 @@ void Window::paintHeader(int width) {
         graphics_.label(title, rect, tabText);
         // An encoding session can temporarily supply its previous label.
         if (tab.labelDirty()) headerDirty_ = true;
-        paintTabProgress(geometry.hit, tab.progress);
+        paintTabProgress(geometry.hit, tab.progress, palette);
         if (!IsRectEmpty(&geometry.close) && (hovered || selected)) {
             const bool closeHovered = PtInRect(&geometry.close, input_.hover()) != FALSE;
-            auto ink = palette_.highContrast ? tabText : muted;
+            auto ink = palette.highContrast ? tabText : muted;
             if (closeHovered) {
                 graphics_.round(bounds(geometry.close), static_cast<float>(scale(4)),
-                                palette_.highContrast && selected ? chromeBackground : palette.hover);
-                if (palette_.highContrast) ink = selected ? chromeText : highlightText;
+                                palette.highContrast && selected ? chromeBackground : palette.hover);
+                if (palette.highContrast) ink = selected ? chromeText : highlightText;
             }
             float x = (geometry.close.left + geometry.close.right) / 2.f;
             float y = (geometry.close.top + geometry.close.bottom) / 2.f;
@@ -354,7 +355,7 @@ void Window::paintHeader(int width) {
         const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
         const float dot = static_cast<float>(scale(2));
         graphics_.round({x - dot, y - dot, x + dot, y + dot}, dot,
-                        palette_.highContrast ? (menuHovered ? highlightText : chromeText) : palette.semantic.success);
+                        palette.highContrast ? (menuHovered ? highlightText : chromeText) : palette.semantic.success);
     }
     graphics_.icon(L'\uE76B', bounds(chrome_.previous), muted);
     graphics_.icon(L'\uE76C', bounds(chrome_.next), muted);

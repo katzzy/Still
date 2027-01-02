@@ -408,9 +408,45 @@ void Graphics::resetDevice() {
     target_.Reset();
     brush_.Reset();
     context_.Reset();
+    compositionTarget_.Reset();
+    composition_.Reset();
     swap_.Reset();
     d3d_.Reset();
     width_ = height_ = 0;
+}
+
+void Graphics::enableBackdrop(bool enable) {
+    if (backdrop_ == enable) return;
+    backdrop_ = enable;
+    if (swap_) resetDevice();
+}
+
+HRESULT Graphics::createSwapChain(IDXGIFactory2* factory, IDXGIDevice* dxgi) {
+    DXGI_SWAP_CHAIN_DESC1 desc{};
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+    desc.BufferCount = 2;
+    desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+    if (backdrop_) {
+        // A single premultiplied surface above the DWM frame, below HWND controls.
+        // The ordinary HWND flip chain ignores alpha, even with an extended frame.
+        auto alpha = desc;
+        alpha.Width = alpha.Height = 1;
+        alpha.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;
+        alpha.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        ComPtr<IDCompositionVisual> visual;
+        if (SUCCEEDED(DCompositionCreateDevice(dxgi, IID_PPV_ARGS(&composition_))) &&
+            SUCCEEDED(composition_->CreateTargetForHwnd(window_, FALSE, &compositionTarget_)) &&
+            SUCCEEDED(composition_->CreateVisual(&visual)) &&
+            SUCCEEDED(factory->CreateSwapChainForComposition(d3d_.Get(), &alpha, nullptr, &swap_)) &&
+            SUCCEEDED(visual->SetContent(swap_.Get())) && SUCCEEDED(compositionTarget_->SetRoot(visual.Get())) &&
+            SUCCEEDED(composition_->Commit())) return S_OK;
+        compositionTarget_.Reset();
+        composition_.Reset();
+        swap_.Reset();
+    }
+    return factory->CreateSwapChainForHwnd(d3d_.Get(), window_, &desc, nullptr, nullptr, &swap_);
 }
 
 bool Graphics::createDevice() {
@@ -419,12 +455,6 @@ bool Graphics::createDevice() {
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
         ComPtr<ID2D1Device> d2d;
-        DXGI_SWAP_CHAIN_DESC1 description{};
-        description.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-        description.SampleDesc.Count = 1;
-        description.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-        description.BufferCount = 2;
-        description.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
         HRESULT result;
         if (FAILED(result = D3D11CreateDevice(nullptr, driver, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                                               nullptr, 0, D3D11_SDK_VERSION, &d3d_, nullptr, nullptr)) ||
@@ -432,7 +462,7 @@ bool Graphics::createDevice() {
             FAILED(result = adapter->GetParent(IID_PPV_ARGS(&factory))) ||
             FAILED(result = factory_->CreateDevice(dxgi.Get(), &d2d)) ||
             FAILED(result = d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context_)) ||
-            FAILED(result = factory->CreateSwapChainForHwnd(d3d_.Get(), window_, &description, nullptr, nullptr, &swap_)) ||
+            FAILED(result = createSwapChain(factory.Get(), dxgi.Get())) ||
             FAILED(result = context_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
             diagnose(DiagnosticOperation::GraphicsDevice, DiagnosticDomain::HResult, result);
             resetDevice();
@@ -465,7 +495,8 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
         ComPtr<IDXGISurface> surface;
         D2D1_BITMAP_PROPERTIES1 properties = D2D1::BitmapProperties1(
             D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                              composed() ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(result = swap_->GetBuffer(0, IID_PPV_ARGS(&surface))) ||
             FAILED(result = context_->CreateBitmapFromDxgiSurface(surface.Get(), &properties, &target_))) {
             diagnose(DiagnosticOperation::ResizeSwapChain, DiagnosticDomain::HResult, result);
@@ -517,7 +548,19 @@ bool Graphics::end(LONGLONG* presentStart) {
 }
 
 void Graphics::color(uint32_t value) { brush_->SetColor(D2D1::ColorF(value)); }
-// A single opaque strip per window. A cache hit composites without switching targets.
+void Graphics::clearHeader(UINT width, UINT height) {
+    clip({0, 0, static_cast<float>(width), static_cast<float>(height)});
+    context_->Clear(D2D1::ColorF(0, 0.f));
+    unclip();
+}
+
+void Graphics::compositeCachedHeader() {
+    // Replace the opaque frame background, including transparent pixels in the strip.
+    if (composed()) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+    context_->DrawBitmap(header_.Get());
+    if (composed()) context_->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+}
+
 bool Graphics::beginHeader(UINT width, UINT height, bool dirty) {
     if (header_) {
         const auto size = header_->GetPixelSize();
@@ -527,10 +570,11 @@ bool Graphics::beginHeader(UINT width, UINT height, bool dirty) {
         constexpr UINT MaxPixels = 1024 * 1024;
         if (!height || width > MaxPixels / height) return true;
         const auto props = D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_TARGET,
-            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), 96, 96);
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM,
+                              composed() ? D2D1_ALPHA_MODE_PREMULTIPLIED : D2D1_ALPHA_MODE_IGNORE), 96, 96);
         if (FAILED(context_->CreateBitmap(D2D1::SizeU(width, height), nullptr, 0, &props, &header_))) return true;
     } else if (!dirty) {
-        context_->DrawBitmap(header_.Get());
+        compositeCachedHeader();
         return false;
     }
     context_->SetTarget(header_.Get());
@@ -540,7 +584,7 @@ bool Graphics::beginHeader(UINT width, UINT height, bool dirty) {
 void Graphics::endHeader() {
     if (!header_) return;
     context_->SetTarget(target_.Get());
-    context_->DrawBitmap(header_.Get());
+    compositeCachedHeader();
 }
 
 void Graphics::fill(D2D1_RECT_F rectangle, uint32_t value) {
@@ -1007,6 +1051,10 @@ std::shared_ptr<const still::RasterImage> Graphics::imageAt(const Frame& frame, 
 
 void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> background, bool textBlinkOn) {
     if (paintRows_.empty()) return;
+    // The terminal has an opaque backing on both the retained and direct paths.
+    // Keep the same text rasterization when the frame itself carries header alpha.
+    const auto previous = context_->GetTextAntialiasMode();
+    if (composed()) context_->SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_CLEARTYPE);
     paintedRows_ += paintRows_.size();
     shapeRows(textBlinkOn);
     const bool batched =
@@ -1027,6 +1075,7 @@ void Graphics::drawRows(D2D1_RECT_F bounds, float left, std::optional<uint32_t> 
         if (batched) drawn = drawn.subspan(length);
     }
     unclip();
+    if (composed()) context_->SetTextAntialiasMode(previous);
 }
 
 void Graphics::drawRowBackground(const TextRow& run, float left, uint32_t background) {

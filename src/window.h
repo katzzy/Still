@@ -241,7 +241,7 @@ private:
     void compositeHeader(int width);
     void paintHeader(int width);
     void paintScrollbar(const Pane& pane, const Frame& frame);
-    void paintTabProgress(RECT tab, TerminalProgress progress);
+    void paintTabProgress(RECT tab, TerminalProgress progress, const ChromePalette& palette);
     RECT recoveryButtonRect(const Pane& pane) const;
     void click(POINT point, GhosttyMouseButton button, bool doubleClick);
     void move(POINT point);
@@ -343,7 +343,7 @@ private:
     HMONITOR monitor_{};
     FrameScheduler scheduler_;
     bool textBlink_ = true, hasBlinkingText_ = false;
-    ChromePalette palette_;
+    ChromePalette palette_, systemChrome_;
     bool animateProgress_ = true;
     WindowLifecycle lifecycle_;
     bool counted_ = false, sizingWindow_ = false;

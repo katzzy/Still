@@ -932,7 +932,9 @@ void Window::updateCaption() {
         SendMessageW(tabTip_, TTM_SETTIPBKCOLOR, winColor(palette_.panel), 0);
         SendMessageW(tabTip_, TTM_SETTIPTEXTCOLOR, winColor(palette_.ink), 0);
     }
-    styleWindowFrame(window_, palette_);
+    systemChrome_ = ChromePalette(config_, true);
+    graphics_.enableBackdrop(styleWindowFrame(window_, palette_, FrameMaterial::MicaAlt));
+    headerDirty_ = true;
 }
 
 void Window::openConfig() {
@@ -1388,6 +1390,7 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
     case WM_DPICHANGED: {
         updateRefreshRate(false);
         dpi_ = HIWORD(wparam);
+        updateCaption();
         for (const auto& tab : workspace_.tabs())
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setWindowDpi(dpi_); });
         if (tabTip_) SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, scale(420));
@@ -1426,6 +1429,7 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
         }
         return 0;
     case WM_DISPLAYCHANGE:
+        updateCaption();
         updateRefreshRate(true);
         redraw(Refresh::Visual);
         break;
@@ -1708,6 +1712,13 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             // before capturing so writes racing the snapshot get their own frame.
             if (scheduler_.pending() && scheduler_.typingIdle(FrameScheduler::nowMs())) finishOutputFrame();
             flushDividerDrag();
+            // The HWND redirection bitmap sits between DirectComposition and DWM.
+            // Clear its extended strip, including newly exposed pixels during resize.
+            if (dc && paintInfo.rcPaint.top < header()) {
+                RECT strip = paintInfo.rcPaint;
+                strip.bottom = std::min<LONG>(strip.bottom, header());
+                FillRect(dc, &strip, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+            }
             paint(dc);
         }
         return 0;
@@ -1747,6 +1758,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         resetCursorBlink();
         [[fallthrough]];
     case WM_SYSCOLORCHANGE:
+    case WM_DWMCOMPOSITIONCHANGED:
     case WM_THEMECHANGED: {
         if (popup_ && popup_->window) popup_->close(false);
         palette_ = ChromePalette(config_, highContrastEnabled());

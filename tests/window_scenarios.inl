@@ -2222,6 +2222,32 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         };
         if (!require(compactHeader(), "A single tab and both new-tab controls share the left side of the header"))
             return false;
+        const auto testChromeDpiChange = [&] {
+            RECT original{}, client{};
+            if (!GetWindowRect(hwnd, &original) || !GetClientRect(hwnd, &client)) return false;
+            const auto initial = window.dpi_;
+            bool aligned = true;
+            for (UINT dpi : {96u, 120u, 144u, 168u, 192u, initial}) {
+                RECT suggested = original;
+                if (dpi != initial) OffsetRect(&suggested, 12, 8);
+                SendMessageW(hwnd, WM_DPICHANGED, MAKEWPARAM(dpi, dpi), reinterpret_cast<LPARAM>(&suggested));
+                const auto& maximize = window.chrome_.caption[1];
+                POINT center{(maximize.left + maximize.right) / 2, maximize.bottom / 2};
+                ClientToScreen(hwnd, &center);
+                aligned &= window.graphics_.fontDpi() == dpi && window.header() == pixels(40, dpi) &&
+                    window.focus()->area.top == window.header() && maximize.bottom == window.header() &&
+                    SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(center.x, center.y)) == HTMAXBUTTON;
+                if (!window.graphics_.begin(client.right, client.bottom, window.config_.background)) return false;
+                window.compositeHeader(client.right);
+                const auto frame = GraphicsTestAccess::readFrame(window.graphics_);
+                if (frame.size() != static_cast<size_t>(client.right) * client.bottom) return false;
+                const auto boundary = static_cast<size_t>(window.header()) * client.right;
+                aligned &= (frame[boundary + 2] >> 24) == 255 &&
+                    (frame[boundary - client.right + 2] >> 24) == (window.graphics_.composed() ? 0u : 255u);
+            }
+            return aligned;
+        };
+        if (!require(testChromeDpiChange(), "DPI changes align the title bar, Snap target and opaque pane")) return false;
         if (!require(testPasteReview(hwnd), "The frameless paste review supports editing, scrolling, and cancellation")) return false;
         const auto testUpdateNotice = [&](bool hasAction) {
             bool accepted = false;
@@ -2888,7 +2914,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     if (!window.graphics_.begin(client.right, client.bottom, background)) return false;
                     window.paintScrollbar(*window.focus(), colors);
                     window.paintTabProgress(tab, withProgress ? TerminalProgress{TerminalProgress::Normal, 50}
-                                                               : TerminalProgress{});
+                                                               : TerminalProgress{}, window.palette_);
                     const auto pixels = GraphicsTestAccess::readFrame(window.graphics_);
                     if (pixels.size() != static_cast<size_t>(client.right) * client.bottom) return false;
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
@@ -2936,10 +2962,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     }
                     const auto rgb = [&](POINT point) { return pixels[point.y * client.right + point.x] & 0xffffff; };
                     const auto highlight = systemRgb(COLOR_HIGHLIGHT);
-                    return rgb({2, 2}) == (contrast ? systemRgb(COLOR_WINDOW) : background) &&
-                           rgb(tabFill) == (contrast ? highlight : blend(background, window.config_.accent, 16)) &&
-                           rgb(plus) == (contrast ? highlight : ChromePalette(window.config_, false).hover) &&
-                           rgb(close) == (contrast ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
+                    const bool transparent = !contrast && window.graphics_.composed();
+                    const bool system = !transparent;
+                    return (pixels[2 * client.right + 2] >> 24) == (transparent ? 0u : 255u) &&
+                           (pixels[window.header() * client.right + 2] >> 24) == 255 &&
+                           rgb({2, 2}) == (system ? systemRgb(COLOR_WINDOW) : 0) &&
+                           rgb(tabFill) == (system ? highlight : blend(background, window.config_.accent, 16)) &&
+                           rgb(plus) == (system ? highlight : ChromePalette(window.config_, false).hover) &&
+                           rgb(close) == (system ? (pressed ? systemRgb(COLOR_WINDOWTEXT) : highlight) : 0xc42b1cu);
                 };
                 const auto cachedHeader = [&](bool contrast) {
                     window.palette_ = ChromePalette(window.config_, contrast);
@@ -2968,8 +2998,14 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                     window.compositeHeader(client.right);
                     return cached == GraphicsTestAccess::readFrame(window.graphics_);
                 };
-                const bool ok = draw(false, false) && draw(true, false) && draw(true, true) &&
-                                cachedHeader(false) && cachedHeader(true);
+                const bool composed = window.graphics_.composed();
+                bool ok = draw(false, false) && draw(true, false) && draw(true, true) &&
+                          cachedHeader(false) && cachedHeader(true);
+                // Simulate an effects policy change without modifying the desktop settings.
+                window.graphics_.enableBackdrop(false);
+                ok &= cachedHeader(false) && !window.graphics_.composed() && draw(false, true);
+                window.updateCaption();
+                ok &= cachedHeader(false) && window.graphics_.composed() == composed;
                 window.headerDirty_ = true;
                 window.palette_ = ChromePalette(window.config_, savedContrast);
                 window.input_.hoverAt(savedHover);

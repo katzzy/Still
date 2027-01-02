@@ -241,7 +241,7 @@ function(add_still_window target)
     src/ui/window_config.cpp src/ui/window_settings.cpp src/ui/window_image_viewer.cpp
     src/ui/window_benchmark.cpp)
   configure_still_target(${target})
-  target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi uxtheme
+  target_link_libraries(${target} PRIVATE d3d11 dxgi d2d1 dwrite dwmapi dcomp uxtheme
     imm32 comctl32 comdlg32 shell32 advapi32 user32 gdi32 ole32 oleaut32 uiautomationcore winhttp)
   target_link_options(${target} PRIVATE /MANIFEST:NO)
 endfunction()

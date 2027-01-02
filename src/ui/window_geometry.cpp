@@ -207,7 +207,7 @@ void Window::layout() {
 }
 
 int SearchBar::layout(RECT client, int top, UINT dpi) {
-    const auto scale = [dpi](int dip) { return MulDiv(dip, dpi, 96); };
+    const auto scale = [dpi](int dip) { return pixels(dip, dpi); };
     const int inputWidth = std::clamp(static_cast<int>(client.right) - scale(270), scale(100), scale(260));
     const int height = scale(ChromeMetrics::compactHeight), gap = scale(6), inset = scale(ChromeMetrics::gap);
     const int y = top + gap, lineHeight = scale(18);
