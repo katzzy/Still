@@ -72,7 +72,29 @@ bool testConfigurationReload(WindowManager& manager, HWND window, Terminal& term
         std::fputs("Legacy settings require preview, confirmation, validation and a recoverable backup.\n", stderr);
         return false;
     }
-    manager.monitor = startConfigMonitor(original);
+    struct Probe final : ConfigMonitor {
+        Config config;
+        int deliveries = 0;
+        const Config& current() const override { return config; }
+        bool requestReload() override { return false; }
+        bool testSupersededReload() override { return false; }
+        void dispatch(bool) override { ++deliveries; }
+    } first, second;
+    {
+        AsyncDispatcher dispatcher;
+        dispatcher.subscribe(&first);
+        if (!dispatcher.postConfig(false)) return false;
+        dispatcher.subscribe(&second);
+        if (!dispatcher.postConfig(false)) return false;
+        MSG message{};
+        while (PeekMessageW(&message, dispatcher.testHandle(), 0, 0, PM_REMOVE))
+            DispatchMessageW(&message);
+        if (first.deliveries || second.deliveries != 1) {
+            std::fputs("Dispatcher delivered a stale configuration notification.\n", stderr);
+            return false;
+        }
+    }
+    manager.monitor = startConfigMonitor(original, manager.dispatcher, manager.configStatus);
     const auto activeConfig = [window] { return still::activeConfig(window); };
     const bool accepted = manager.monitor->testSupersededReload();
     const auto await = [&](const auto& predicate) {
@@ -552,7 +574,7 @@ bool testConfigurationReload(WindowManager& manager, HWND window, Terminal& term
     if (!concurrentSave) std::fputs("An editor replacement during commit must be preserved in a reported backup.\n", stderr);
     settingsStage("Stop monitoring and restore the original configuration");
     manager.monitor.reset();
-    Window::showConfigStatus(L"");
+    Window::showConfigStatus(manager.configStatus, L"");
     const bool restored = Window::applyConfig(original);
     SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
     std::filesystem::remove(path, error);

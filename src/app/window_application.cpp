@@ -6,6 +6,47 @@
 #include <utility>
 
 namespace still {
+namespace {
+constexpr UINT ConfigReady = WM_APP + 1;
+}
+
+AsyncDispatcher::AsyncDispatcher() {
+    constexpr auto name = L"StillTerminal.AsyncDispatcher";
+    WNDCLASSW type{};
+    type.lpfnWndProc = procedure;
+    type.hInstance = instance;
+    type.lpszClassName = name;
+    RegisterClassW(&type);
+    window_ = CreateWindowExW(0, name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, this);
+    if (!window_) diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, GetLastError());
+}
+
+AsyncDispatcher::~AsyncDispatcher() {
+    if (window_) DestroyWindow(window_);
+}
+
+bool AsyncDispatcher::postConfig(bool stopped) const {
+    return window_ && PostMessageW(window_, ConfigReady, generation_, stopped);
+}
+
+LRESULT CALLBACK AsyncDispatcher::procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) try {
+    if (message == WM_NCCREATE) {
+        const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
+        SetLastError(0);
+        if (!SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams)) &&
+            GetLastError()) return FALSE;
+    } else if (message == ConfigReady) {
+        auto* self = reinterpret_cast<AsyncDispatcher*>(GetWindowLongPtrW(window, GWLP_USERDATA));
+        if (self && self->monitor_ && self->generation_ == wparam)
+            self->monitor_->dispatch(lparam != 0);
+        return 0;
+    }
+    return DefWindowProcW(window, message, wparam, lparam);
+} catch (...) {
+    diagnoseException(DiagnosticOperation::WindowMessage);
+    return message == WM_NCCREATE ? FALSE : 0;
+}
+
 static bool armWake(HANDLE timer, FrameScheduler::Clock::duration delay) {
     if (!timer) return false;
     using TimerTicks = std::chrono::duration<LONGLONG, std::ratio<1, 10000000>>;
@@ -206,10 +247,10 @@ static int runMessageLoop(WindowManager& manager) {
 
 int Application::run(LaunchOptions options, Config config, const std::wstring& configError) {
     if (!configError.empty()) {
-        Window::showConfigStatus(configError);
+        Window::showConfigStatus(manager_.configStatus, configError);
         refreshSettings(configError + L" Still started with default settings.");
     }
-    manager_.monitor = startConfigMonitor(config);
+    manager_.monitor = startConfigMonitor(config, manager_.dispatcher, manager_.configStatus);
     const bool automaticUpdateChecks = config.automaticUpdateChecks;
     const auto updateChannel = config.updateChannel;
     const SessionConfig shells = config;

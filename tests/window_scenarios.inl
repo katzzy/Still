@@ -123,7 +123,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(IsWindow(peerWindow) && peer.workspace_.tabs().empty(),
                          "The closing peer should retain its HWND while sessions retire")) return false;
             SendMessageW(peerWindow, WM_CLOSE, 0, 0);
-            SendMessageW(peerWindow, ShellChosen, 0, configGeneration);
+            SendMessageW(peerWindow, ShellChosen, 0, manager.configStatus.generation);
             if (!require(manager.closingCount() == previousClosing + 1 && peer.workspace_.tabs().empty(),
                          "Repeated close and late shell selection must not restart or double-count retirement")) return false;
             const auto redraws = peer.uiCounters_.redraws;

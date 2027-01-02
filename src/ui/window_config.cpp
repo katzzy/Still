@@ -12,7 +12,6 @@
 
 namespace still {
 namespace {
-constexpr UINT ConfigChanged = WM_APP + 1, ConfigStopped = WM_APP + 2;
 
 struct Reload {
     std::optional<Config> config;
@@ -58,17 +57,12 @@ ResourceStamp resourceStamp(const std::filesystem::path& directory) {
 
 class ConfigService final : public ConfigMonitor {
 public:
-    explicit ConfigService(const Config& config) : active(config), path(configPath()) {
-        constexpr auto name = L"StillTerminal.ConfigService";
-        WNDCLASSW type{};
-        type.lpfnWndProc = procedure;
-        type.hInstance = instance;
-        type.lpszClassName = name;
-        RegisterClassW(&type);
-        window.reset(CreateWindowExW(0, name, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, instance, this));
+    ConfigService(const Config& config, AsyncDispatcher& dispatcher, ConfigStatus& status) :
+        active(config), path(configPath()), dispatcher_(dispatcher), status_(status) {
         stop.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));
         reload.reset(CreateEventW(nullptr, FALSE, FALSE, nullptr));
-        if (!window || !stop || !reload) return;
+        if (!dispatcher_.ready() || !stop || !reload) return;
+        dispatcher_.subscribe(this);
         running = true;
         try {
             worker = std::thread([this] {
@@ -77,10 +71,10 @@ public:
                 } catch (...) {
                     diagnoseException(DiagnosticOperation::WindowMessage);
                     running = false;
-                    PostMessageW(window.get(), ConfigStopped, 0, 0);
+                    dispatcher_.postConfig(true);
                 }
             });
-        } catch (const std::system_error&) {
+        } catch (...) {
             running = false;
             diagnoseException(DiagnosticOperation::WindowMessage);
         }
@@ -100,7 +94,7 @@ public:
     ~ConfigService() override {
         if (stop) SetEvent(stop.get());
         if (worker.joinable()) worker.join();
-        window.reset();
+        dispatcher_.subscribe(nullptr);
     }
 
     Config active;
@@ -112,7 +106,7 @@ public:
         const auto expected = active.padding;
         queue({std::move(stale), {}, false, {}, generation.load()});
         if (!requestReload()) return false;
-        SendMessageW(window.get(), ConfigChanged, 0, 0);
+        dispatch(false);
         return active.padding == expected;
     }
 #endif
@@ -122,55 +116,45 @@ private:
     Win32Handle reload;
     std::atomic_uint64_t generation{0};
     std::atomic_bool running{false};
-    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) try {
-        if (message == WM_NCCREATE) {
-            const auto* create = reinterpret_cast<const CREATESTRUCTW*>(lparam);
-            SetWindowLongPtrW(window, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(create->lpCreateParams));
-        } else if (message == ConfigStopped) {
+    void dispatch(bool stopped) override {
+        if (stopped) {
             constexpr auto warning = L"Configuration monitoring stopped. Restart Still Terminal to reload settings.";
-            Window::showConfigStatus(warning);
+            Window::showConfigStatus(status_, warning);
             refreshSettings(warning);
-            return 0;
-        } else if (message == ConfigChanged) {
-            auto& monitor = *reinterpret_cast<ConfigService*>(GetWindowLongPtrW(window, GWLP_USERDATA));
-            std::optional<Reload> result;
-            {
-                std::lock_guard lock(monitor.mutex);
-                result = std::exchange(monitor.pending, std::nullopt);
-            }
-            if (result && result->generation == monitor.generation) {
-                if (monitor.applying) {
-                    monitor.requestReload();
-                    return 0;
-                }
-                struct ApplyScope {
-                    bool& applying;
-                    ~ApplyScope() { applying = false; }
-                } scope{monitor.applying};
-                monitor.applying = true;
-                if (result->config) {
-                    if (!Window::applyConfig(*result->config, &monitor.active, &result->bindings)) {
-                        result->status = L"Settings could not be applied. Check the terminal font, then choose Reload now to retry.";
-                        result->warning = true;
-                    }
-                }
-                if (result->generation != monitor.generation) return 0;
-                Window::showConfigStatus(result->warning ? result->status : L"");
-                if (!result->status.empty()) refreshSettings(result->status);
-            }
-            return 0;
+            return;
         }
-        return DefWindowProcW(window, message, wparam, lparam);
-    } catch (...) {
-        diagnoseException(DiagnosticOperation::WindowMessage);
-        return message == WM_NCCREATE ? FALSE : 0;
+        std::optional<Reload> result;
+        {
+            std::lock_guard lock(mutex);
+            result = std::exchange(pending, std::nullopt);
+        }
+        if (result && result->generation == generation) {
+            if (applying) {
+                requestReload();
+                return;
+            }
+            struct ApplyScope {
+                bool& applying;
+                ~ApplyScope() { applying = false; }
+            } scope{applying};
+            applying = true;
+            if (result->config) {
+                if (!Window::applyConfig(*result->config, &active, &result->bindings)) {
+                    result->status = L"Settings could not be applied. Check the terminal font, then choose Reload now to retry.";
+                    result->warning = true;
+                }
+            }
+            if (result->generation != generation) return;
+            Window::showConfigStatus(status_, result->warning ? result->status : L"");
+            if (!result->status.empty()) refreshSettings(result->status);
+        }
     }
 
     void queue(Reload result) {
         std::lock_guard lock(mutex);
         if (result.generation != generation) return;
         pending = std::move(result);
-        if (!PostMessageW(window.get(), ConfigChanged, 0, 0))
+        if (!dispatcher_.postConfig(false))
             throw std::system_error(static_cast<int>(GetLastError()), std::system_category());
     }
 
@@ -265,10 +249,8 @@ private:
     }
 
     std::wstring path;
-    struct DestroyMonitorWindow {
-        void operator()(HWND handle) const { DestroyWindow(handle); }
-    };
-    std::unique_ptr<std::remove_pointer_t<HWND>, DestroyMonitorWindow> window;
+    AsyncDispatcher& dispatcher_;
+    ConfigStatus& status_;
     Win32Handle stop;
     std::thread worker;
     std::mutex mutex;
@@ -287,8 +269,8 @@ Config readStartupConfig(std::wstring& error) {
     return parseConfig(ConfigDocument{}, unused).value_or(Config{});
 }
 
-std::unique_ptr<ConfigMonitor> startConfigMonitor(const Config& config) {
-    return std::make_unique<ConfigService>(config);
+std::unique_ptr<ConfigMonitor> startConfigMonitor(const Config& config, AsyncDispatcher& dispatcher, ConfigStatus& status) {
+    return std::make_unique<ConfigService>(config, dispatcher, status);
 }
 
 ConfigMonitor* Window::configMonitor(HWND owner) {

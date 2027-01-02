@@ -70,9 +70,40 @@ public:
     virtual ~ConfigMonitor() = default;
     virtual const Config& current() const = 0;
     virtual bool requestReload() = 0;
+    virtual void dispatch(bool stopped) = 0;
 #ifdef STILL_WINDOW_TESTS
     virtual bool testSupersededReload() = 0;
 #endif
+};
+
+class AsyncDispatcher {
+public:
+    AsyncDispatcher();
+    ~AsyncDispatcher();
+    AsyncDispatcher(const AsyncDispatcher&) = delete;
+    AsyncDispatcher& operator=(const AsyncDispatcher&) = delete;
+
+    bool ready() const { return window_ != nullptr; }
+    // Subscribe before starting the worker. Join it before detaching on the UI thread.
+    void subscribe(ConfigMonitor* monitor) {
+        ++generation_;
+        monitor_ = monitor;
+    }
+    bool postConfig(bool stopped) const;
+#ifdef STILL_WINDOW_TESTS
+    HWND testHandle() const { return window_; }
+#endif
+
+private:
+    static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    HWND window_{};
+    ConfigMonitor* monitor_{};
+    UINT_PTR generation_{};
+};
+
+struct ConfigStatus {
+    LPARAM generation = 0;
+    bool warning = false;
 };
 
 class WindowManager {
@@ -89,6 +120,9 @@ public:
     int closingCount() const { return closing_; }
     bool shutdownExpired() const { return closing_ == count_ && shutdown_.expired(); }
 
+    ConfigStatus configStatus;
+    UINT_PTR menuSequence = 0;
+    AsyncDispatcher dispatcher;
     SessionManager sessions;
     RenderDevicePool devices;
     std::unique_ptr<ConfigMonitor> monitor;
@@ -135,7 +169,7 @@ HWND openSettings(HWND owner, const Config& config, SettingsTarget target = Sett
 bool translateSettings(MSG& message);
 void refreshSettings(const std::wstring& status);
 Config readStartupConfig(std::wstring& error);
-std::unique_ptr<ConfigMonitor> startConfigMonitor(const Config& config);
+std::unique_ptr<ConfigMonitor> startConfigMonitor(const Config& config, AsyncDispatcher& dispatcher, ConfigStatus& status);
 bool requestConfigReload(HWND owner);
 void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);
@@ -163,7 +197,7 @@ public:
                             const std::vector<ShortcutBinding>* bindings = nullptr);
     static std::wstring configSaveError(const Config& config);
     static std::optional<Config> settingsConfig(HWND owner);
-    static void showConfigStatus(const std::wstring& error);
+    static void showConfigStatus(ConfigStatus& status, const std::wstring& error);
     static void redrawUpdateStatus();
     bool pretranslate(const MSG& message);
 

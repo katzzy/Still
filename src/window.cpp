@@ -222,8 +222,6 @@ static ShortcutAction shellAction(WPARAM item) {
     }
 }
 
-static LPARAM configGeneration = 0;
-static std::wstring configWarning;
 struct PopupMenu {
     struct Item {
         std::wstring label;
@@ -357,7 +355,7 @@ struct PopupMenu {
     UINT commandMessage;
     LPARAM commandContext;
     LPARAM ticket = 0;
-    LPARAM generation = configGeneration;
+    LPARAM generation = 0;
     UINT_PTR session = 0;
     WindowId destination{};
     bool output = false;
@@ -752,8 +750,8 @@ void Window::activateSession(UINT_PTR id) {
 
 void Window::prepareMenu(PopupMenu& menu) {
     // UI thread only. A second popup can replace a closed one before its posted choice arrives.
-    static UINT_PTR sequence = 0;
-    menu.ticket = static_cast<LPARAM>(++sequence);
+    menu.generation = manager_.configStatus.generation;
+    menu.ticket = static_cast<LPARAM>(++manager_.menuSequence);
     menu.session = terminal() ? terminal()->id() : 0;
 }
 
@@ -811,7 +809,7 @@ void Window::openShellMenu() {
         popup_->close(true);
         if (shellMenu) return;
     }
-    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, configGeneration);
+    auto popup = std::make_unique<PopupMenu>(dpi_, config_, ShellChosen, manager_.configStatus.generation);
     prepareMenu(*popup);
     const bool powerShell7 = !shellPath(Shell::PowerShell7, config_).empty();
     populateShellMenu(*popup, !shellPath(Shell::Bash, config_).empty(), powerShell7,
@@ -824,7 +822,7 @@ void Window::openShellMenu() {
         popup->append(std::move(label), item);
     };
     append(ManageProfiles);
-    append(ShowSettings, configWarning.empty() ? L"Settings…" : L"Settings…  ·  Config error");
+    append(ShowSettings, !manager_.configStatus.warning ? L"Settings…" : L"Settings…  ·  Config error");
     popup->dividers.push_back(popup->items.size());
     if (const auto version = availableUpdate(); !version.empty())
         append(OpenUpdate, std::wstring(commandDefinition(ShortcutAction::Release).label) + L" · " + std::wstring(version));
@@ -989,7 +987,7 @@ void Window::updateCaption() {
 
 void Window::openConfig() {
     openSettings(window_, settingsConfig(window_).value_or(config_),
-                 configWarning.empty() ? SettingsTarget::Default : SettingsTarget::File);
+                 !manager_.configStatus.warning ? SettingsTarget::Default : SettingsTarget::File);
 }
 
 std::optional<Config> Window::settingsConfig(HWND owner) {
@@ -1003,13 +1001,13 @@ std::optional<Config> Window::settingsConfig(HWND owner) {
     return config;
 }
 
-void Window::showConfigStatus(const std::wstring& error) {
-    configWarning = error;
-    EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM) -> BOOL {
+void Window::showConfigStatus(ConfigStatus& status, const std::wstring& error) {
+    status.warning = !error.empty();
+    EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM warning) -> BOOL {
         if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
-            SetWindowTextW(handle, configWarning.empty() ? L"Still Terminal" : L"Still Terminal — configuration needs attention");
+            SetWindowTextW(handle, warning ? L"Still Terminal — configuration needs attention" : L"Still Terminal");
         return TRUE;
-    }, 0);
+    }, status.warning);
 }
 
 void Window::redrawUpdateStatus() {
@@ -1044,8 +1042,13 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         bool colorsChanged, layoutChanged, keysChanged;
         WindowId id;
     };
-    const auto generation = configGeneration;
     auto targets = WindowManager::snapshot();
+    if (targets.empty()) {
+        if (!validateOnly && active) *active = config;
+        return true;
+    }
+    auto& configGeneration = targets.front()->manager_.configStatus.generation;
+    const auto generation = configGeneration;
     std::erase_if(targets, [](Window* window) { return window->lifecycle_.retiring(); });
     auto nextActive = active ? std::optional(config) : std::nullopt;
     std::vector<Update> updates;
@@ -1191,7 +1194,7 @@ std::optional<LRESULT> Window::menuMessage(UINT message, WPARAM wparam, LPARAM l
     if (message == ShellChosen || message == PickerChosen || message == TerminalMenuChosen) {
         if (!popup_ || popup_->commandMessage != message || popup_->ticket != lparam || popup_->window) return 0;
         choice = std::move(popup_);
-        if (!lifecycle_.active() || choice->generation != configGeneration || !terminal() ||
+        if (!lifecycle_.active() || choice->generation != manager_.configStatus.generation || !terminal() ||
             terminal()->id() != choice->session ||
             !std::ranges::any_of(choice->items, [&](const auto& item) {
                 return item.enabled && item.command == wparam;
@@ -1987,7 +1990,7 @@ HWND createWindow(WindowManager& manager, LaunchOptions options, Config config, 
     const int y = work.top + std::max(0L, (work.bottom - work.top - height) / 2);
     // An overlapped window implicitly receives WS_CAPTION. Use a resizable popup as the taskbar window.
     constexpr DWORD style = WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_CLIPCHILDREN;
-    const auto title = configWarning.empty() ? L"Still Terminal" : L"Still Terminal — configuration needs attention";
+    const auto title = !manager.configStatus.warning ? L"Still Terminal" : L"Still Terminal — configuration needs attention";
     return CreateWindowExW(WS_EX_APPWINDOW, ClassName, title, style,
                            x, y, width, height, nullptr, nullptr, instance, &state);
 }
