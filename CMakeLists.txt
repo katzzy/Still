@@ -305,10 +305,16 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer-files.iss" CONTENT "
 
 include(CTest)
 if(BUILD_TESTING)
-  add_executable(still-explorer-tests tests/explorer.cpp)
+  add_executable(still-explorer-tests WIN32 tests/explorer.cpp)
+  set_target_properties(still-explorer-tests PROPERTIES OUTPUT_NAME Still
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/explorer tests")
+  add_custom_target(still-explorer-fixture
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/explorer tests/$<CONFIG>"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "$<TARGET_FILE:StillExplorer>"
+      "${CMAKE_CURRENT_BINARY_DIR}/explorer tests/$<CONFIG>/StillExplorer.dll" VERBATIM)
   configure_still_compiler(still-explorer-tests)
   target_link_libraries(still-explorer-tests PRIVATE shell32 ole32 uuid)
-  add_dependencies(still-explorer-tests StillExplorer)
+  add_dependencies(still-explorer-tests still-explorer-fixture)
   add_test(NAME explorer-command COMMAND still-explorer-tests)
   add_executable(still-smoke tests/smoke.cpp)
   configure_still_target(still-smoke)
