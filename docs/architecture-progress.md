@@ -4,9 +4,9 @@
 
 - Branch `refactor/windows-11-architecture` while unmerged
 - Original baseline `016b2de`, completion baseline `f3c2f98`
-- Last completed phase — 13.1
-- Current phase — 13.2
-- Next action — Move timer, shutdown and session ownership into the application.
+- Last completed phase — 13.2
+- Current phase — 13.3A
+- Next action — Extract menu state, construction and validation into MenuController.
 - Outstanding blockers — see acceptance checks below
 
 Follow the [approved plan](architecture-completion.md). Pending means untouched, In progress means active work, Implemented means verification remains, Blocked means an external prerequisite is missing and Verified means all phase gates passed.
@@ -17,8 +17,8 @@ Follow the [approved plan](architecture-completion.md). Pending means untouched,
 |---|---|---|---|---|
 | 13.0 | Documentation | Verified | 74f24b1 | Links and whitespace |
 | 13.1 | Module boundaries | Verified | 1fa6e71 | Release, 22 tests |
-| 13.2 | Application ownership | In progress | — | Pending |
-| 13.3A | Menus | Pending | — | — |
+| 13.2 | Application ownership | Verified | 41f8506, 0465d0a, 6a89418, c1c81c6 | 22/22 and 3 window repeats |
+| 13.3A | Menus | In progress | — | Pending |
 | 13.3B | Clipboard | Pending | — | — |
 | 13.3C | Search | Pending | — | — |
 | 13.3D | File tasks | Pending | — | — |
@@ -41,6 +41,10 @@ Record completed work, decisions, deviations, implementation hashes, verificatio
 ### 13.1 — Module boundaries
 
 1fa6e71 — Separated runtime from manager in the header graph, narrowed include paths and checked private, forbidden and cyclic dependencies. Five existing reverse includes are listed in ownership.md for removal in 13.3. Release passed 20 tests and skipped two optional cases. Both passed on rerun with the Phase 12 video sample and native Codex CLI. Next step — Move timer, shutdown and session ownership into the application.
+
+### 13.2 — Application ownership
+
+41f8506, 0465d0a, 6a89418, c1c81c6 — Moved sessions, timers, shutdown callbacks, config, update and device services under Application. Retained Win32 registration via HWND user data, generation validation and a borrowed message loop. Added stale subscription coverage for the message-only dispatcher. All five UI reverse includes removed ahead of 13.3. Release and three extra window regression runs passed on x64. Terminal routing remains scheduled for 13.4. Next step — Extract menu state, construction and validation into MenuController.
 
 ## Performance comparison
 
