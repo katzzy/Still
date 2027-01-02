@@ -17,6 +17,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 | Tab transfers and session binding | [workspace.cpp](../src/workspace/workspace.cpp) handles topology. [session_state.cpp](../src/workspace/session_state.cpp) reads live state for labels, progress and retirement. [window_sessions.cpp](../src/ui/window_sessions.cpp) rebinds notifications and DPI. |
 | Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal/terminal_session.cpp), [session_runtime.cpp](../src/session/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
 | VT state and frame publication | [terminal_core.h](../src/terminal_core.h) and [terminal_frame.h](../src/terminal_frame.h) |
+| Adapter devices and presentation | [render_device.cpp](../src/render/render_device.cpp), [graphics.cpp](../src/render/graphics.cpp) and [composition_layers.cpp](../src/render/composition_layers.cpp) |
 | Rendering and glyphs | [graphics.cpp](../src/render/graphics.cpp) and [text_atlas.cpp](../src/render/text_atlas.cpp) |
 | DWM frame, Snap targets, DPI and caption layout | [Shared metrics](../src/ui_metrics.h), [frame and dialogs](../src/ui/window_chrome.cpp), [header geometry](../src/ui/window_layout.cpp) and [main window drawing](../src/ui/window_view.cpp) |
 | Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/config/theme.cpp), [window_chrome.cpp](../src/ui/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
@@ -52,6 +53,8 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 | Inline images | `TerminalGraphics` | Borrow a `TerminalSurface` under the VT lock. Send requests through `GraphicsEvents`. |
 | Save and restore | `SnapshotCodec` and `WindowFileTasks` | Account for allocation budgets and rotate pending restores between decode steps. |
 | Redraws | `UpdateDispatcher` and `FrameScheduler` | Coalesce wakeups, preserve interactive echo and handle timer failure. |
+| Adapter lifetime | `RenderDevice` | Share D3D11 and D2D devices by adapter LUID and backend on the owning thread. Keep only weak references in the pool. |
+| Presentation | `Graphics` | Own the drawing context, brush, targets, swap chain and optional composition surfaces per window. Recheck adapter selection after a move between monitors or a display change. |
 | Graphics failures | `GraphicsRecovery` | Back off after device failures. Prefer software after the third failure and reset the counter only after a successful presentation. |
 | Frame contents | `TerminalFrameBuilder` | Capture VT data before unlocking. Convert copied pixels and publish changed rows under the render lock. |
 | Shell and desktop events | `ProgramStatus` and `TerminalNotifications` | Coalesce change signals and bound pending notices. |

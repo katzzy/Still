@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 10, Rendering.** Phase 9 reorganized Settings and added search, draft markers and resets. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at Phase 11, Windows integration.** Phase 10 shared adapter devices and retained UI scheduling. Extra composition layers remain experimental. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -26,6 +26,7 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 7. Configuration | `46e2532`, `c1dc1ce`, `bcaea8d`, `250b586`, `47f38c7` | Pinned toml++, TOML v2, transactional reload, manual legacy import, separate data paths and edit tests |
 | 8. Windows 11 design and chrome | `3d58f79`, `b4e8391`, `72f0224` | Shared typography, dimensions and motion, native caption hit tests, Mica Alt and Mica with opaque terminal rendering |
 | 9. Settings | `09636d7`, `b98c27f`, `4cbd6d6` | Separate model, navigation, page host and preview, ten searchable pages, draft markers, reset and conflict handling |
+| 10. Rendering | `1c823b6`, `57b3ddc`, `0d7288d` | Shared adapter devices, isolated presenters, font and DPI cache reuse, optional composition layers and scheduling benchmark |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
@@ -73,7 +74,7 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - [UI metrics](../src/ui_metrics.h) share Segoe UI Variable Text, Segoe Fluent Icons, a 4 DIP unit, 4/8 DIP radii, 32 DIP tab and menu targets, a 40 DIP title bar and a 160 ms pane focus cue. The cue and animated progress honor system animation preferences and high contrast. Keep the permanent active pane marker.
 - [Shared chrome](../src/ui/window_chrome.cpp) owns frame margins, borders, rounded corners, resize precedence and title bar hit testing. Keep tab controls in the client area and blank space draggable. The main window and maximizable viewer expose `HTMAXBUTTON` for Snap Layouts. Settings keeps its fixed size.
 - DWM supplies Mica Alt behind the main strip and Mica behind the Settings caption. The [presenter](../src/render/graphics.cpp) uses a single premultiplied DirectComposition surface below child controls. Clear the extended HWND strip as well as the GPU strip. Copy cached title pixels including alpha and keep the terminal opaque. Settings preserves GDI text and glyph alpha. Contrast mode, disabled effects and unavailable composition use solid system title colors. The ordinary HWND presenter and WARP recovery remain available.
-- Phase 10 still owns adapter sharing, separate composition layers and scheduling experiments. Recheck performance before changing that topology.
+- See Phase 10 for device sharing and measurements of the optional layers and worker schedule.
 
 ### Phase 8 verification and handoff
 
@@ -96,11 +97,18 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - Regression cases cover rapid switches with a recycled sender, search and keyboard selection, preview updates, inherited values, reset scope, error focus, reverting across visits, conflict location, cancelling and confirming discard, and preservation of external file contents. The stale sender test caught dispatch checking only the HWND and ID before the generation guard was connected.
 - Desktop captures under `build/phase9/` cover ten dark pages and selected light pages at 96 DPI. The window suite captured system colors, focus, disabled controls, navigation hover and an intentional file conflict using isolated configuration files. Remaining checks include physical keyboard and pointer input, screen readers, mixed-DPI moves, OS-wide contrast switching, Windows 11 24H2 and ARM64. No physical INI picker test was performed.
 
-## Remaining implementation sequence
-
 ### Phase 10 — Rendering
 
-Share D3D11 and D2D resources per adapter, keep DirectWrite, key caches by font and DPI, and isolate presenters, swap chains and recovery per window. Prototype DirectComposition layers for backdrop, chrome, one terminal content chain per window, split dividers and overlays. Keep published frames independent of live VT. Preserve hardware failure recovery and WARP. Enable composition after performance validation. Keep UI-thread scheduling by default and benchmark a dedicated render thread separately before adopting it.
+- Share D3D11 and D2D devices on the UI thread by adapter LUID and backend. Recheck the nearest monitor on display changes and exclude removed devices and stale factories. Keep contexts, swap chains, presentation failures and WARP fallback local to each window. Scope DirectWrite caches to the resolved font, typography, points and DPI.
+- Keep the Phase 8 path by default. The [opt-in prototype](development.md#rendering-experiments) draws above the DWM backdrop with one terminal swap chain and separate DirectComposition surfaces for chrome, dividers and overlays. Detach inactive surfaces and disable the extra layers on failure. Keep UI scheduling and published frames independent of the live VT.
+- Windows build 26300, x64 Release with warnings as errors. 18 CTest entries passed, zero failed. Optional `inline-video` and `codex-interaction` skipped. Window and reload tests passed again with layers enabled. Cases cover peer isolation, WARP, font reuse, DPI invalidation, surface resize, removal and recovery. UI counters matched baseline (0 redundant redraws, 0 hover snapshots, 1 changed-pane snapshot and 1 layout for 40 divider moves).
+- Reports under `build/phase10/` compare `b239cab` (`base.json`), shared devices (`shared.json`) and optional layers (`planes.json`). Each includes ten runs per backend and scenario at 160 × 44, 60 updates including SmallScroll, no failed presents. Hardware startup first frame was 70.48 / 71.55 / 71.06 ms and shell readiness 332.39 / 334.00 / 336.50 ms. Full throughput was 147.64 / 147.55 / 148.22 updates/s. Layered hardware Sparse first frame rose from 71.97 to 74.61 ms and WARP Scroll P95 rose from 20.55 to 23.44 ms. Keep layers experimental pending broader measurements.
+- Default WARP Full P95 rose from 22.51 to 30.81 ms on the first run. Matched stage traces (`old.json`, `new.json`) showed 30.69 vs 27.58 ms, with frame timer P95 of 28.74 vs 25.77 ms. Sparse first frame also reversed (48.15 vs 47.43 ms). No repeatable regression in those samples.
+- Hidden-window scheduling probe, UI vs worker median/P95 in ms, hardware 6.948/7.066 vs 6.944/7.052, WARP 6.940/7.016 vs 6.941/7.013. This measures handoff through Present return only. No clear benefit to moving presentation off the UI thread.
+- Three alternating launches per binary using isolated cmd profiles, 900 × 410 windows and four seconds idle. Median single-window working set/private MiB was 52.25/46.29 vs 52.40/46.48, two windows in one process 68.36/78.99 vs 53.05/57.49. Process CPU ranged from 0 to 31.25 ms per interval. These short samples exclude child processes and GPU allocations.
+- Desktop captures show dark and light split panes with search at 96 DPI. Remaining checks include physical keyboard, paste and divider drags, OS contrast changes, mixed DPI, multi-adapter moves, physical device removal, native ARM64, Windows 11 24H2 and input-to-display latency.
+
+## Remaining implementation sequence
 
 ### Phase 11 — Windows integration
 
@@ -123,4 +131,4 @@ ctest --test-dir build -C Release -R window-regressions --repeat until-fail:3 --
 .\scripts\benchmark-ui.ps1
 ```
 
-Keep screenshots and raw logs under ignored `build/` paths. They are local and must be regenerated on other machines. The baseline is in `build/baseline-016b2de/`. Use [the benchmark procedure](development.md#measure-startup-and-rendering) and [thresholds](architecture.md#regression-baseline). On the original x64 machine the hardware startup median was 79.58 ms for first frame and 397.54 ms for shell readiness. Full-screen updates reached a median 147.295/s. Re-measure both revisions under matched conditions before drawing performance conclusions. Input P95 and multi-window memory still need matched baselines.
+Keep screenshots and raw logs under ignored `build/` paths. They are local and must be regenerated on other machines. The baseline is in `build/baseline-016b2de/`. Use [the benchmark procedure](development.md#measure-startup-and-rendering) and [thresholds](architecture.md#regression-baseline). On the original x64 machine the hardware startup median was 79.58 ms for first frame and 397.54 ms for shell readiness. Full-screen updates reached a median 147.295/s. Re-measure both revisions under matched conditions before drawing performance conclusions. Input P95 still needs a matched baseline. Phase 10 compares two-window process memory with Phase 9.
