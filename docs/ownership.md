@@ -99,6 +99,8 @@ The pinned [Ghostty VT callbacks](https://lib.ghostty.org/vt/guide-effects.html)
 
 ## Verification
 
+[smoke.cpp](../tests/smoke.cpp) dispatches terminal tests and child processes. Its fixture includes group probes, shell integration, CLI profiles, media, snapshots, clipboard, input and terminal protocols. [window_scenarios.inl](../tests/window_scenarios.inl) drives the window procedure. Its includes group controls, rendering, dialogs, fonts, settings and updates. Keep shared setup and scenario order in the drivers. Add focused helpers to the matching fixture.
+
 The `components` CTest entry exercises grid requests, the queue, workspace, scheduler, graphics recovery, program status, notifications and clipboard policy without creating a window or launching a shell. Use `window-regressions` for Win32 message ordering and `shutdown-deadline` for delayed teardown.
 
 Run the Release suite and compare `scripts/benchmark-ui.ps1` before and after changes. Check input latency and throughput separately for changes to hot paths.
