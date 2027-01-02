@@ -2005,7 +2005,8 @@ void openWindow(WindowManager& manager, LaunchOptions options, Config config) {
 #endif
 
 Window::Window(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize, WindowStart start) :
-    config_(std::move(config)), bindings_(readBindings(config_.shortcuts)), points_(config_.points),
+    config_(std::move(config)), bindings_(readBindings(config_.shortcuts)),
+    graphics_(manager.devices), points_(config_.points),
     rememberSize_(rememberSize && !options.windowGrid), start_(start), manager_(manager) {
     initialLaunch_ = std::move(options);
 }

@@ -17,6 +17,7 @@
 class Graphics {
 public:
     Graphics() = default;
+    explicit Graphics(still::RenderDevicePool& devices) : devices_(devices) {}
     Graphics(const Graphics&) = delete;
     Graphics& operator=(const Graphics&) = delete;
     bool initialize(HWND window, const Config& config, bool allowFontFallback = true);
@@ -167,6 +168,8 @@ private:
     std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4> mono_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;
     Microsoft::WRL::ComPtr<ID2D1DCRenderTarget> previewTarget_;
+    still::RenderDevicePool localDevices_;
+    still::RenderDevicePool& devices_ = localDevices_;
     std::shared_ptr<still::RenderDevice> device_;
     HMONITOR monitor_{};
     bool recheckAdapter_ = false;

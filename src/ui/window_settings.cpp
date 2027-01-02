@@ -1272,7 +1272,7 @@ private:
             showNotice(dialog, L"Import failed", error.c_str());
             return;
         }
-        const bool requested = requestConfigReload();
+        const bool requested = requestConfigReload(owner);
         refresh(!error.empty() ? error : requested ? L"Imported settings. Reload requested." :
                                                    L"Imported settings. Restart Still Terminal to reload.");
     }
@@ -1357,7 +1357,7 @@ private:
         if (auto latest = readConfigDocument(configPath(), error)) source = std::move(*latest);
         missingFile = !source.exists;
         rebuild();
-        const bool applying = requestConfigReload();
+        const bool applying = requestConfigReload(owner);
         setStatus(applying ? L"Settings saved. Applying…" :
                              L"Settings saved. Restart Still Terminal to apply them.");
         if (!saveWarning.empty()) {
@@ -1518,7 +1518,7 @@ private:
             const bool saved = file != INVALID_HANDLE_VALUE && WriteFile(file, data.data(), size, &written, nullptr) &&
                                written == size;
             if (file != INVALID_HANDLE_VALUE) CloseHandle(file);
-            if (saved) requestConfigReload();
+            if (saved) requestConfigReload(owner);
             setStatus(saved ? L"Saved " + path.wstring() : L"Could not save theme copy.");
         } else if (id == CustomizeColors && event == BN_CLICKED) {
             if (!capture()) return;
@@ -1616,11 +1616,11 @@ private:
         else if (id == OpenFile) openConfigFile(window);
         else if (id == ImportFile && nav.page == Page::Advanced) importSettings();
         else if (id == ReloadFile) {
-            if (!requestConfigReload()) setStatus(L"Reload unavailable. Restart Still Terminal to reload settings.");
+            if (!requestConfigReload(owner)) setStatus(L"Reload unavailable. Restart Still Terminal to reload settings.");
         }
         else if (id == CreateDefaults) {
             if (ensureConfigFile(configPath())) {
-                refresh(requestConfigReload() ? L"Configuration file created." :
+                refresh(requestConfigReload(owner) ? L"Configuration file created." :
                     L"Configuration file created. Restart Still Terminal to load it.");
             } else setStatus(L"Could not create config.toml.");
         }

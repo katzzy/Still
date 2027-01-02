@@ -192,7 +192,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         RemovePropW(dialog, ThemeListener);
         break;
     case ThemeChanged:
-        if (const auto config = activeConfig()) review->theme = *config;
+        if (const auto config = activeConfig(dialog)) review->theme = *config;
         [[fallthrough]];
     case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
         review->palette = ChromePalette(review->theme, highContrastEnabled());
@@ -330,7 +330,7 @@ bool reviewPaste(HWND owner, std::wstring& text, const Config& config, float poi
 
 static INT_PTR noticeDialog(HWND owner, const wchar_t* heading, const wchar_t* message,
                             const wchar_t* action, bool conflict) {
-    const auto* current = activeConfig();
+    const auto* current = activeConfig(owner);
     std::wstring error;
     const auto config = owner ? Window::settingsConfig(owner).value_or(current ? *current : Config{})
                               : readStartupConfig(error);

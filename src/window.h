@@ -65,6 +65,16 @@ struct WindowId {
     uint64_t generation;
 };
 
+class ConfigMonitor {
+public:
+    virtual ~ConfigMonitor() = default;
+    virtual const Config& current() const = 0;
+    virtual bool requestReload() = 0;
+#ifdef STILL_WINDOW_TESTS
+    virtual bool testSupersededReload() = 0;
+#endif
+};
+
 class WindowManager {
 public:
     static Window* lookup(HWND handle);
@@ -80,6 +90,8 @@ public:
     bool shutdownExpired() const { return closing_ == count_ && shutdown_.expired(); }
 
     SessionManager sessions;
+    RenderDevicePool devices;
+    std::unique_ptr<ConfigMonitor> monitor;
     WindowWakeTimers timers;
     bool timerFallback = false;
 
@@ -123,15 +135,11 @@ HWND openSettings(HWND owner, const Config& config, SettingsTarget target = Sett
 bool translateSettings(MSG& message);
 void refreshSettings(const std::wstring& status);
 Config readStartupConfig(std::wstring& error);
-void startConfigMonitor(const Config& config);
-void stopConfigMonitor();
-#ifdef STILL_WINDOW_TESTS
-bool testSupersededReload();
-#endif
-bool requestConfigReload();
+std::unique_ptr<ConfigMonitor> startConfigMonitor(const Config& config);
+bool requestConfigReload(HWND owner);
 void openConfigFile(HWND owner);
 bool openInNotepad(HWND owner, const std::wstring& file);
-const Config* activeConfig();
+const Config* activeConfig(HWND owner);
 enum class WindowStart { Launch, ReceiveTab };
 HWND createWindow(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize = false,
                   WindowStart start = WindowStart::Launch);
@@ -148,6 +156,7 @@ public:
     ~Window();
     WindowId id() const { return {window_, generation_}; }
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static ConfigMonitor* configMonitor(HWND owner);
     static void maintainWindows(WindowManager& manager);
     static void dispatchPendingSessionUpdates();
     static bool applyConfig(const Config& config, Config* active = nullptr,

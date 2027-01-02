@@ -209,20 +209,20 @@ int Application::run(LaunchOptions options, Config config, const std::wstring& c
         Window::showConfigStatus(configError);
         refreshSettings(configError + L" Still started with default settings.");
     }
-    startConfigMonitor(config);
+    manager_.monitor = startConfigMonitor(config);
     const bool automaticUpdateChecks = config.automaticUpdateChecks;
     const auto updateChannel = config.updateChannel;
     const SessionConfig shells = config;
     openWindow(manager_, std::move(options), std::move(config));
     if (manager_.empty()) {
-        stopConfigMonitor();
+        manager_.monitor.reset();
         return 1;
     }
     publishJumpTasks(shells);
     startUpdateChecks(automaticUpdateChecks, updateChannel);
     const int exitCode = runMessageLoop(manager_);
     stopUpdateChecks();
-    stopConfigMonitor();
+    manager_.monitor.reset();
     return exitCode;
 }
 }

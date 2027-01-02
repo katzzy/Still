@@ -56,7 +56,7 @@ ResourceStamp resourceStamp(const std::filesystem::path& directory) {
     return stamp;
 }
 
-class ConfigService {
+class ConfigService final : public ConfigMonitor {
 public:
     explicit ConfigService(const Config& config) : active(config), path(configPath()) {
         constexpr auto name = L"StillTerminal.ConfigService";
@@ -86,7 +86,9 @@ public:
         }
     }
 
-    bool requestReload() {
+    const Config& current() const override { return active; }
+
+    bool requestReload() override {
         if (!running) return false;
         // A settings save supersedes any in-flight parse, even before the worker wakes.
         ++generation;
@@ -95,7 +97,7 @@ public:
         return false;
     }
 
-    ~ConfigService() {
+    ~ConfigService() override {
         if (stop) SetEvent(stop.get());
         if (worker.joinable()) worker.join();
         window.reset();
@@ -104,7 +106,7 @@ public:
     Config active;
 
 #ifdef STILL_WINDOW_TESTS
-    bool testSupersededReload() {
+    bool testSupersededReload() override {
         auto stale = active;
         stale.padding = active.padding == 1 ? 2 : 1;
         const auto expected = active.padding;
@@ -273,7 +275,6 @@ private:
     std::optional<Reload> pending;
 };
 
-std::unique_ptr<ConfigService> monitor;
 }
 
 Config readStartupConfig(std::wstring& error) {
@@ -286,11 +287,22 @@ Config readStartupConfig(std::wstring& error) {
     return parseConfig(ConfigDocument{}, unused).value_or(Config{});
 }
 
-void startConfigMonitor(const Config& config) { monitor = std::make_unique<ConfigService>(config); }
-void stopConfigMonitor() { monitor.reset(); }
-#ifdef STILL_WINDOW_TESTS
-bool testSupersededReload() { return monitor && monitor->testSupersededReload(); }
-#endif
-const Config* activeConfig() { return monitor ? &monitor->active : nullptr; }
-bool requestConfigReload() { return monitor && monitor->requestReload(); }
+std::unique_ptr<ConfigMonitor> startConfigMonitor(const Config& config) {
+    return std::make_unique<ConfigService>(config);
+}
+
+ConfigMonitor* Window::configMonitor(HWND owner) {
+    auto* window = WindowManager::lookup(GetAncestor(owner, GA_ROOTOWNER));
+    return window ? window->manager_.monitor.get() : nullptr;
+}
+
+const Config* activeConfig(HWND owner) {
+    const auto* monitor = Window::configMonitor(owner);
+    return monitor ? &monitor->current() : nullptr;
+}
+
+bool requestConfigReload(HWND owner) {
+    auto* monitor = Window::configMonitor(owner);
+    return monitor && monitor->requestReload();
+}
 }

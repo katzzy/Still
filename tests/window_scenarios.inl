@@ -100,7 +100,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             if (!require(GraphicsTestAccess::layers(peer.graphics_),
                          "Resize, detach and recover optional composition surfaces")) return false;
             peer.zoomFont(2);
-            const bool reloaded = testConfigurationReload(hwnd, *window.terminal(), *peer.terminal(), window.config_);
+            const bool reloaded = testConfigurationReload(manager, hwnd, *window.terminal(), *peer.terminal(), window.config_);
             if (!require(peer.points_ == window.points_ + 2 && peer.zoomOffset_ == 2,
                          "Reload must preserve the peer's independent zoom offset")) return false;
             peer.zoomFont(0);

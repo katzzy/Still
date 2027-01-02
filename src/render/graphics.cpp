@@ -468,7 +468,7 @@ bool Graphics::createDevice() {
     monitor_ = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
     const auto create = [&](bool software) {
         HRESULT result;
-        if (FAILED(result = still::RenderDevice::acquire(monitor_, software, device_)) ||
+        if (FAILED(result = devices_.acquire(monitor_, software, device_)) ||
             FAILED(result = device_->d2d->CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE, &context_)) ||
             FAILED(result = createSwapChain(device_->factory.Get(), device_->dxgi.Get())) ||
             FAILED(result = context_->CreateSolidColorBrush(D2D1::ColorF(0), &brush_))) {
@@ -495,7 +495,7 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
     std::shared_ptr<still::RenderDevice> next;
     if (std::exchange(recheckAdapter_, false) && device_) {
         monitor_ = MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST);
-        if (FAILED(still::RenderDevice::acquire(monitor_, forceSoftware_, next)) || next != device_) resetDevice();
+        if (FAILED(devices_.acquire(monitor_, forceSoftware_, next)) || next != device_) resetDevice();
     }
     if (!swap_ && !createDevice()) return false;
     if (width_ != width || height_ != height || !target_) {

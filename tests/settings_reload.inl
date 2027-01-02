@@ -57,7 +57,7 @@ bool testManualConfigImport(HWND window, const std::filesystem::path& root) {
     return backup;
 }
 
-bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
+bool testConfigurationReload(WindowManager& manager, HWND window, Terminal& terminal, Terminal& peer, Config original) {
     settingsStage("Start monitoring and apply the initial palette to both windows");
     const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
     const auto folder = root / L"Still";
@@ -72,8 +72,9 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         std::fputs("Legacy settings require preview, confirmation, validation and a recoverable backup.\n", stderr);
         return false;
     }
-    startConfigMonitor(original);
-    const bool accepted = testSupersededReload();
+    manager.monitor = startConfigMonitor(original);
+    const auto activeConfig = [window] { return still::activeConfig(window); };
+    const bool accepted = manager.monitor->testSupersededReload();
     const auto await = [&](const auto& predicate) {
         const auto deadline = GetTickCount64() + 4500;
         do {
@@ -92,7 +93,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool initial = write(path, "# preserve\r\nversion=2\r\n[font]\r\nfont=''\r\nfont-size=15\r\n[window]\r\npadding=7\r\n"
                                     "confirm-close-surface='always'\r\n[appearance]\r\nbackground='#102030'\r\nforeground='AbCdEf'\r\n"
                                     "[terminal]\r\nupdate-channel='stable'\r\n") &&
-        await([] {
+        await([&] {
             return activeConfig()->points == 15 && activeConfig()->padding == 7 &&
                    activeConfig()->confirmCloseSurface == ConfirmCloseSurface::Always &&
                    activeConfig()->updateChannel == UpdateChannel::Stable;
@@ -366,7 +367,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
                                 "arguments='\"C:\\Path With Spaces\\file.txt\"'\r\n"
                                 "[profiles.Example.environment]\r\nPROBE='last'\r\n") &&
         MoveFileExW(replacement.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) &&
-        await([] { return activeConfig()->points == 18; }) &&
+        await([&] { return activeConfig()->points == 18; }) &&
         activeConfig()->profiles.size() == 1 &&
         activeConfig()->profiles.front().arguments == L"\"C:\\Path With Spaces\\file.txt\"" &&
         activeConfig()->profiles.front().executable == L"cmd.exe" &&
@@ -440,7 +441,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         const auto after = readConfigDocument(configPath(), writeError);
         ok &= !IsWindow(dialog) && after && after->bytes == modified;
         if (IsWindow(dialog)) DestroyWindow(dialog);
-        return write(path, before->bytes) && await([] { return activeConfig()->points == 18; }) && ok;
+        return write(path, before->bytes) && await([&] { return activeConfig()->points == 18; }) && ok;
     };
     if (!replaced || !testSettingsDraft()) {
         std::fputs("Page reset, error focus, external conflict or draft discard failed.\n", stderr);
@@ -456,7 +457,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         {L"terminal", L"update-channel", {}, L"prerelease"},
         {L"profile:Example", L"clipboard-write", L"deny", L"ask"},
         {L"environment:example", L"probe", L"last", L"updated"}}, writeError) &&
-        await([] { return activeConfig()->padding == 9 && activeConfig()->profiles.size() == 1 &&
+        await([&] { return activeConfig()->padding == 9 && activeConfig()->profiles.size() == 1 &&
             activeConfig()->updateChannel == UpdateChannel::Prerelease &&
             activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Ask &&
             activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"updated"}}; });
@@ -520,7 +521,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         std::filesystem::create_directory(fonts, error) &&
         write(custom, "[keymap]\nversion=1\nid=custom\nextends=mac\n[bindings]\nterminal.copy=F8") &&
         write(dev, "[font]\nversion=1\nid=dev\nfamily=Consolas\nsize=16") &&
-        await([] { return activeConfig()->fonts->find(L"dev") && activeConfig()->keymaps->find(L"custom"); });
+        await([&] { return activeConfig()->fonts->find(L"dev") && activeConfig()->keymaps->find(L"custom"); });
     if (!discovered) std::fputs("New font and keymap profiles should appear without touching config.toml.\n", stderr);
     std::filesystem::remove(custom, error);
     std::filesystem::remove(dev, error);
@@ -550,7 +551,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     const bool concurrentSave = wrote && committed && committed->value(L"terminal", L"padding") == L"13" && preservedRace;
     if (!concurrentSave) std::fputs("An editor replacement during commit must be preserved in a reported backup.\n", stderr);
     settingsStage("Stop monitoring and restore the original configuration");
-    stopConfigMonitor();
+    manager.monitor.reset();
     Window::showConfigStatus(L"");
     const bool restored = Window::applyConfig(original);
     SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
@@ -565,7 +566,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         std::fprintf(stderr, "Config checks (initial, invalid, replaced, conflict, saved, preserved, deleted, recreated, restored): "
                      "%d %d %d %d %d %d %d %d %d\n", initial, invalid, replaced, conflict, saved, preserved,
                      deleted, recreated, restored);
-    return accepted && !requestConfigReload() && initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
+    return accepted && !requestConfigReload(window) && initial && oscPreserved && palette && invalid && effectiveSettings && replaced && conflict && saved && preserved &&
            profileConflict && invalidShortcut && duplicateShortcut && validShortcut && rejectedFont && startup &&
            deleted && recreated && resources && discovered && concurrentSave && restored && terminal.id() == session;
 }

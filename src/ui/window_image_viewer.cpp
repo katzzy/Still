@@ -216,7 +216,7 @@ private:
             RemovePropW(dialog_, ThemeListener);
             break;
         case ThemeChanged:
-            if (const auto config = activeConfig()) static_cast<ThemeColors&>(config_) = *config;
+            if (const auto config = activeConfig(dialog_)) static_cast<ThemeColors&>(config_) = *config;
             [[fallthrough]];
         case WM_SETTINGCHANGE: case WM_SYSCOLORCHANGE: case WM_THEMECHANGED:
             highContrast_ = highContrastEnabled();

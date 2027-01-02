@@ -30,10 +30,9 @@ HRESULT selectAdapter(IDXGIFactory4* factory, HMONITOR monitor, bool software, I
 }
 }
 
-HRESULT RenderDevice::acquire(HMONITOR monitor, bool software, std::shared_ptr<RenderDevice>& result) {
-    static thread_local std::vector<std::weak_ptr<RenderDevice>> devices;
+HRESULT RenderDevicePool::acquire(HMONITOR monitor, bool software, std::shared_ptr<RenderDevice>& result) {
     ComPtr<IDXGIFactory4> factory;
-    std::erase_if(devices, [&](const auto& weak) {
+    std::erase_if(devices_, [&](const auto& weak) {
         const auto device = weak.lock();
         if (!device || !device->factory->IsCurrent() || FAILED(device->d3d->GetDeviceRemovedReason())) return true;
         factory = device->factory;
@@ -45,7 +44,7 @@ HRESULT RenderDevice::acquire(HMONITOR monitor, bool software, std::shared_ptr<R
     DXGI_ADAPTER_DESC1 info{};
     if (FAILED(hr = selectAdapter(factory.Get(), monitor, software, &adapter)) ||
         FAILED(hr = adapter->GetDesc1(&info))) return hr;
-    for (const auto& weak : devices) {
+    for (const auto& weak : devices_) {
         if (auto device = weak.lock(); device && device->software == software &&
             device->adapter.LowPart == info.AdapterLuid.LowPart && device->adapter.HighPart == info.AdapterLuid.HighPart) {
             result = std::move(device);
@@ -63,7 +62,7 @@ HRESULT RenderDevice::acquire(HMONITOR monitor, bool software, std::shared_ptr<R
         FAILED(hr = device->d3d.As(&device->dxgi)) ||
         FAILED(hr = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2dFactory.GetAddressOf())) ||
         FAILED(hr = d2dFactory->CreateDevice(device->dxgi.Get(), &device->d2d))) return hr;
-    devices.emplace_back(device);
+    devices_.emplace_back(device);
     result = std::move(device);
     return S_OK;
 }
