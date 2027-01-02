@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume with the [remaining Phase 12 acceptance checks](#remaining-phase-12-acceptance-checks).** Local x64 stabilization passed on Windows build 26300. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at the [Phase 13 checkpoint](architecture-progress.md) using the [completion plan](architecture-completion.md).** The [remaining Phase 12 checks](#remaining-phase-12-acceptance-checks) carry into 13.8. Local x64 stabilization passed on Windows build 26300. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 

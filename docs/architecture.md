@@ -1,6 +1,6 @@
 # Windows 11 architecture migration
 
-See the [migration plan and handoff](windows-11-migration.md) for progress and the next phase. Use [the source map](ownership.md) for the current implementation.
+See the [completion plan](architecture-completion.md), [current checkpoint](architecture-progress.md) and [migration history](windows-11-migration.md). Use [the source map](ownership.md) for the current implementation.
 
 ## Ownership and transitions
 

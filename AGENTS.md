@@ -13,6 +13,10 @@ Still Terminal is a native Windows x64 and ARM64 terminal. Use the [source map](
 - For every completed change, run relevant checks, stage only the intended changes, sign with SignRelay (`git commit -S`), verify with `git verify-commit HEAD` and push the work branch with `git push --no-follow-tags -u origin HEAD`. Do this automatically and report the branch, commit and checks.
 - Resolve failed checks before pushing. Never bypass signing or verification. Require explicit authorization for force pushes, history rewrites and tag deletion or replacement.
 
+### Phase 13 checkpoints
+
+Follow the [completion plan](docs/architecture-completion.md) and [live checkpoint](docs/architecture-progress.md). After each phase and each 13.3 step, sign and verify the tested implementation, then separately sign and verify the checkpoint with implementation hashes, checks, decisions, blockers and next action. Push both and check synchronization before continuing. Save progress on interruption or blockage too. Keep outstanding checks open and record any change to the plan with its rationale and impact.
+
 ### Pull requests
 
 - Open a PR only on explicit request. Default to the current branch targeting `main`. Include verification results, related issues and screenshots when applicable.
