@@ -171,8 +171,14 @@ void testFrameScheduler() {
     timing.finish();
     require(timing.output(1200, false) == Action::Redraw && !timing.pending(),
             "An idle gap ends output coalescing");
-    require(!timing.arm(1500, start, true, false, true) && timing.pending(),
-            "Small software frames use the fallback timer");
+    require(!timing.arm(1500, start, false, false, true) && timing.pending(),
+            "Background software frames use only the fallback timer");
+    timing.finish();
+    require(timing.arm(1600, start, true, false, true) == std::chrono::milliseconds(10) &&
+            timing.target(start + std::chrono::seconds(1)) == start + FrameScheduler::FallbackInterval &&
+            timing.output(1601, false) == Action::Defer,
+            "Active software frames coalesce output until the first timer deadline");
+    timing.finish();
     for (const unsigned hz : {60u, 90u, 120u, 144u, 165u, 240u, 360u, 540u}) {
         timing.setRefreshRate(hz);
         require(timing.interval() == std::chrono::nanoseconds(1'000'000'000 / hz) &&

@@ -1555,11 +1555,10 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
                 if (action == FrameScheduler::Action::Redraw) {
                     redraw(Refresh::ChangedPanes);
                 } else if (action == FrameScheduler::Action::ArmTimer) {
-                    if (SetTimer(window_, FrameTimer, 10, nullptr)) {
-                        if (scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
-                                           updated->bulkOutput(), graphics_.software()))
-                            scheduleFrameWake(window_, std::min<FrameScheduler::Clock::duration>(
-                                FrameScheduler::QuietTime, scheduler_.interval() * 3 / 4));
+                    if (SetTimer(window_, FrameTimer, static_cast<UINT>(FrameScheduler::FallbackInterval.count()), nullptr)) {
+                        if (const auto delay = scheduler_.arm(now, FrameScheduler::Clock::now(), activated_,
+                                                              updated->bulkOutput(), graphics_.software()))
+                            scheduleFrameWake(window_, *delay);
                         if (updated->benchmarkStress() && benchmarkStagesEnabled()) benchmarkEvent(L"workload-timer-armed");
                     } else {
                         redraw(Refresh::ChangedPanes);

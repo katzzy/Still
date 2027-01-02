@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <optional>
 
 namespace still {
 
@@ -35,6 +36,7 @@ public:
     using Clock = std::chrono::steady_clock;
     enum class Action { Redraw, ArmTimer, Defer };
     static constexpr auto QuietTime = std::chrono::milliseconds(2);
+    static constexpr auto FallbackInterval = std::chrono::milliseconds(10);
 
     void setRefreshRate(unsigned hz) {
         // EnumDisplaySettings reports 0 or 1 for the default display rate.
@@ -65,14 +67,20 @@ public:
     }
 
     bool typingIdle(uint64_t now) const { return now - lastInteractive_ >= 250; }
-    bool arm(uint64_t now, Clock::time_point start, bool active, bool bulk, bool software) {
+    std::optional<Clock::duration> arm(uint64_t now, Clock::time_point start, bool active, bool bulk, bool software) {
         pending_ = true;
-        if (!active || (!bulk && software)) return false;
+        if (!active) return std::nullopt;
+        // Keep small WARP batches coalesced for the usual timer interval. A precise
+        // foreground wake avoids waiting for a second coarse WM_TIMER tick.
+        if (!bulk && software) {
+            limit_ = start + FallbackInterval;
+            return FallbackInterval;
+        }
         // Reserve part of the refresh period for the snapshot, drawing and Present.
         const Clock::duration budget = std::chrono::milliseconds(bulk ? 16 : 7);
         const auto wait = std::min(budget, interval_ * 3 / 4);
         limit_ = start + (typingIdle(now) ? wait : std::min<Clock::duration>(QuietTime, wait));
-        return true;
+        return std::min<Clock::duration>(QuietTime, wait);
     }
     Clock::time_point target(Clock::time_point last) const { return std::min(last + QuietTime, limit_); }
     void finish() { pending_ = false; }
