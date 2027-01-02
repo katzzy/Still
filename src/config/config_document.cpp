@@ -318,7 +318,7 @@ static bool saveEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
     document = std::move(*updated);
     // Setup validates its own choices before the delay-loaded terminal DLLs are installed.
     if (checkConflicts) {
-        const auto config = parseConfig(document, error, true, std::filesystem::path(configPath()).parent_path());
+        const auto config = parseConfig(document, error, true, configPaths().root);
         if (!config) return false;
         if (validate && !(error = validate(*config)).empty()) return false;
     }

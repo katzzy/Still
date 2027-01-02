@@ -1,3 +1,27 @@
+void testTomlDocument() {
+    const auto paths = configPaths();
+    require(paths.file() == paths.root / L"config.toml" && paths.root.filename() == L"Still" &&
+            paths.cache() != paths.state() && paths.logs() != paths.cache() && paths.logs() != paths.state(),
+            "Configuration, runtime state, cache and logs have independent locations");
+    std::wstring error;
+    for (const auto invalid : {"version = 1", "version = '2'", "version=2\n[terminal]\nbell='on'",
+                               "version=2\n[window]\npadding=-1", "version=2\n[window]\nunknown=5",
+                               "version=2\n[keybindings]\n'copy'='F8'", "version=2\n[font]\nfont-size=8.5"}) {
+        require(!decodeConfigDocument(invalid, error) && error.contains(L"config.toml ("),
+                "Invalid versions, types, keys and ranges report a location");
+    }
+    require(!decodeConfigDocument(std::string(1024 * 1024 + 1, ' '), error), "TOML files are limited to 1 MiB");
+    const auto initial = decodeConfigDocument("version=2\r\n[font]\r\nfont='等宽' # retain\r\n"
+        "[keybindings]\r\n\"terminal.copy\"='F7'\r\n[window]\r\npadding=10", error);
+    require(initial.has_value(), "UTF-8 TOML accepts Unicode without a BOM");
+    auto next = initial->edited({{L"terminal", L"font", {}, L"A\\B\"C"}, {L"terminal", L"padding", {}, L"6"},
+                                 {L"shortcuts", L"terminal.copy", {}, {}}, {L"terminal", L"bell", {}, L"off"}}, error);
+    require(next && next->bytes.contains(" # retain\r\n") && !next->bytes.contains("terminal.copy") &&
+            next->value(L"terminal", L"font") == L"A\\B\"C" && next->value(L"terminal", L"padding") == L"6" &&
+            next->value(L"terminal", L"bell") == L"off",
+            "TOML edits preserve comments, escape strings and delete quoted keys through end of file");
+}
+
 void testWindowLifecycle() {
     still::WindowLifecycle lifecycle;
     require(!lifecycle.canRender() && !lifecycle.retire(), "Creation cannot retire or render a partial workspace");

@@ -122,10 +122,10 @@ std::string narrow(std::wstring_view text) {
     return result;
 }
 
-std::wstring configPath() {
+ConfigPaths configPaths() {
     auto base = environment(L"LOCALAPPDATA");
     if (base.empty()) base = environment(L"USERPROFILE");
-    return base + L"\\Still\\config.toml";
+    return {std::filesystem::path(base) / L"Still"};
 }
 
 namespace {

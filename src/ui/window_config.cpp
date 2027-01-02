@@ -24,7 +24,7 @@ struct Reload {
 
 std::optional<Config> parseWindowConfig(const ConfigDocument& document, std::wstring& error,
                                         std::vector<ShortcutBinding>& bindings) {
-    auto config = parseConfig(document, error, true, std::filesystem::path(configPath()).parent_path());
+    auto config = parseConfig(document, error, true, configPaths().root);
     if (!config) return std::nullopt;
     bindings = readBindings(config->shortcuts, &error);
     if (!error.empty()) return std::nullopt;
@@ -36,12 +36,14 @@ using ResourceStamp = std::map<std::filesystem::path, std::pair<std::filesystem:
 ResourceStamp resourceStamp(const std::filesystem::path& directory) {
     namespace fs = std::filesystem;
     ResourceStamp stamp;
-    for (const auto folder : {L"themes", L"keymaps", L"fonts"}) {
+    const ConfigPaths paths{directory};
+    const auto fonts = paths.fonts();
+    for (const auto& folder : {paths.themes(), paths.keymaps(), fonts}) {
         std::error_code ec;
         size_t count = 0;
-        for (fs::recursive_directory_iterator it(directory / folder, ec), end; !ec && it != end; it.increment(ec)) {
+        for (fs::recursive_directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
             if (++count > 4096) break;
-            if (it.depth() || std::wstring_view(folder) != L"fonts") it.disable_recursion_pending();
+            if (it.depth() || folder != fonts) it.disable_recursion_pending();
             const auto ext = resourceKey(it->path().extension().wstring());
             if (ext != L".ini" && ext != L".ttf" && ext != L".otf") continue;
             if (it->is_regular_file(ec)) {

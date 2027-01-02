@@ -2869,6 +2869,7 @@ int wmain(int argc, wchar_t** argv) {
         if (testMode == L"--catalog") return testResourceCatalog();
         if (testMode == L"--components") {
             testInputQueueLeases();
+            testTomlDocument();
             testWindowLifecycle();
             testStartingDirectories();
             testGridRequests();

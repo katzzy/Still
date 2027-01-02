@@ -57,7 +57,7 @@ static Fonts buildFonts(const std::filesystem::path& root) {
         catalog->profiles.push_back({L"default", L"Default", DefaultTerminalFont, {DefaultTerminalFont}});
     if (root.empty()) return catalog;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(root / L"fonts", ec), end; !ec && it != end; it.increment(ec)) {
+    for (fs::recursive_directory_iterator it(ConfigPaths{root}.fonts(), ec), end; !ec && it != end; it.increment(ec)) {
         if (it.depth() >= 1) it.disable_recursion_pending();
         const auto extension = still::resourceKey(it->path().extension().wstring());
         if ((extension == L".ttf" || extension == L".otf") && it->is_regular_file(ec)) {

@@ -188,7 +188,18 @@ std::wstring widen(std::string_view text);
 std::string narrow(std::wstring_view text);
 std::wstring environment(const wchar_t* key);
 bool directoryExists(const std::wstring& path);
-std::wstring configPath();
+struct ConfigPaths {
+    std::filesystem::path root;
+    std::filesystem::path file() const { return root / L"config.toml"; }
+    std::filesystem::path themes() const { return root / L"themes"; }
+    std::filesystem::path keymaps() const { return root / L"keymaps"; }
+    std::filesystem::path fonts() const { return root / L"fonts"; }
+    std::filesystem::path state() const { return root / L"state"; }
+    std::filesystem::path cache() const { return root / L"cache"; }
+    std::filesystem::path logs() const { return root / L"logs"; }
+};
+ConfigPaths configPaths();
+inline std::wstring configPath() { return configPaths().file().wstring(); }
 std::wstring configFilePath(const std::wstring& path);
 bool ensureConfigFile(const std::wstring& path);
 std::optional<std::wstring> defaultConfigText();

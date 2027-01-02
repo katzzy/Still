@@ -388,7 +388,7 @@ std::optional<ConfigImport> previewConfigImport(const Text& path, Text& error) {
     if (duplicate) error = L"Resolve duplicate entries in the source before importing.";
     else if (plan.edits.empty()) error = L"No supported settings found.";
     else if (const auto candidate = plan.original.edited(plan.edits, error)) {
-        plan.ready = parseConfig(*candidate, error, true, std::filesystem::path(configPath()).parent_path()).has_value();
+        plan.ready = parseConfig(*candidate, error, true, configPaths().root).has_value();
     }
     if (!plan.ready) plan.report += L"\r\nCannot import. " + error;
     else plan.report += L"\r\nImport these settings into config.toml? Existing settings will be backed up. "

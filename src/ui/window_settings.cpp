@@ -1459,7 +1459,7 @@ private:
             if (index >= 0) SetWindowTextW(fields.front(), itemText(list, index, CB_GETLBTEXTLEN, CB_GETLBTEXT).c_str());
         } else if (id == ExportTheme && event == BN_CLICKED) {
             updatePreview();
-            const auto folder = std::filesystem::path(configPath()).parent_path() / L"themes";
+            const auto folder = configPaths().themes();
             std::error_code ec;
             std::filesystem::create_directories(folder, ec);
             const auto idText = L"copy-" + std::to_wstring(GetTickCount64());
