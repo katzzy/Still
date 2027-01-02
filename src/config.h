@@ -109,7 +109,7 @@ using ConfigSections = std::vector<std::pair<std::wstring, Settings>>;
 
 struct IniDocument {
     std::wstring text;
-    ConfigSections readSections(std::wstring& error, bool strict, bool collapse = true) const;
+    ConfigSections readSections(std::wstring& error) const;
 };
 std::optional<IniDocument> decodeIniDocument(std::string contents, std::wstring& error);
 

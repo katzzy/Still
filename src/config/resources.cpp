@@ -42,7 +42,7 @@ ResourceCatalog loadResources(const std::wstring& kind, const fs::path& root) {
         PresetSource item;
         item.path = path;
         item.builtin = builtin;
-        for (auto& [section, fields] : doc->readSections(error, true)) {
+        for (auto& [section, fields] : doc->readSections(error)) {
             std::set<std::wstring> keys;
             for (auto& [key, value] : fields) {
                 key = resourceKey(key);

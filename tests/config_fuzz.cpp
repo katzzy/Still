@@ -51,6 +51,21 @@ bool launchInvariant(std::string_view input) {
            (options->directory.empty() || directoryExists(options->directory));
 }
 
+bool iniInvariant(const std::string& input) {
+    std::wstring error;
+    const auto doc = decodeIniDocument(input, error);
+    if (!doc) return !error.empty();
+    if (!error.empty() || doc->text.contains(L'\0')) return false;
+    const auto sections = doc->readSections(error);
+    if (!error.empty()) return sections.empty();
+    for (const auto& [section, fields] : sections) {
+        if (section.empty()) return false;
+        for (const auto& [key, value] : fields)
+            if (key.empty()) return false;
+    }
+    return true;
+}
+
 bool documentInvariant(std::string input) {
     std::wstring error;
     auto document = decodeConfigDocument(std::move(input), error);
@@ -119,6 +134,18 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    constexpr std::array<std::string_view, 4> legacy{
+        "[terminal]\npadding=5\npadding=17\n", "[profile:Tools]\nexecutable=cmd.exe\n",
+        "\xef\xbb\xbf[shortcuts]\r\ncopy=Ctrl+C\r\n", "[environment:Tools]\nEDITOR=notepad\n"
+    };
+    std::wstring error;
+    const auto duplicates = decodeIniDocument(std::string(legacy.front()), error);
+    if (!duplicates || duplicates->readSections(error) !=
+        ConfigSections{{L"terminal", {{L"padding", L"5"}, {L"padding", L"17"}}}} || !error.empty()) {
+        std::fputs("INI parsing must preserve duplicate fields for import review.\n", stderr);
+        return 1;
+    }
+    Random iniRandom(seed);
     Random random(seed);
     Random documentRandom(seed);
     for (uint32_t i = 0; i < cases; ++i) {
@@ -126,6 +153,11 @@ int main(int argc, char** argv) {
         const auto launch = mutate(std::string(launches[random() % launches.size()]), random);
         if (!directoryInvariant(directory) || !launchInvariant(launch)) {
             std::fprintf(stderr, "Configuration fuzz invariant failed. Seed %u, case %u.\n", seed, i + 1);
+            return 1;
+        }
+        const auto ini = legacy[iniRandom() % legacy.size()];
+        if (!iniInvariant(mutate(std::string(ini), iniRandom, "[];=\r\n abcdef0123456789"))) {
+            std::fprintf(stderr, "INI invariant failed. Seed %u, case %u.\n", seed, i + 1);
             return 1;
         }
         const auto& seedDocument = documents[documentRandom() % documents.size()].first;

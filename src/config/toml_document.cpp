@@ -4,7 +4,10 @@
 
 #define TOML_MAX_NESTED_VALUES 32
 #pragma warning(push)
-#pragma warning(disable: 5311)
+// In toml++ 3.4.0 node_deep_equality returns for equal pointers and mismatched nullness
+// before dereferencing either node. MSVC analysis misses the latter check.
+// parse_integer validates the first digit before filling digits[0] in the loop.
+#pragma warning(disable: 5311 6011 28199)
 #include "../../third_party/tomlplusplus/toml.hpp"
 #pragma warning(pop)
 
@@ -322,7 +325,7 @@ std::optional<ConfigImport> previewConfigImport(const Text& path, Text& error) {
     auto disk = readConfigDocument(configPath(), error);
     if (!disk) return {};
     plan.original = std::move(*disk);
-    const auto sections = ini->readSections(error, true, false);
+    const auto sections = ini->readSections(error);
     if (!error.empty()) return {};
     Text mapped, skipped, conflicts;
     bool duplicate = false;

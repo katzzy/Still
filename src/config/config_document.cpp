@@ -20,27 +20,9 @@ bool equals(std::wstring_view a, std::wstring_view b) {
                b.data(), static_cast<int>(b.size()), TRUE) == CSTR_EQUAL);
 }
 
-bool profileSection(std::wstring_view section) {
-    return equals(section.substr(0, 8), L"profile:");
-}
-
-bool environmentSection(std::wstring_view section) {
-    return equals(section.substr(0, 12), L"environment:");
-}
-
-bool lastWins(std::wstring_view section) {
-    return profileSection(section) || environmentSection(section);
-}
-
 struct ConfigNameLess {
-    bool environment = false;
-
     bool operator()(std::wstring_view a, std::wstring_view b) const {
         if (a.empty() || b.empty()) return a.size() < b.size();
-        if (environment) {
-            const auto comparison = _wcsnicmp(a.data(), b.data(), std::min(a.size(), b.size()));
-            return comparison ? comparison < 0 : a.size() < b.size();
-        }
         return CompareStringOrdinal(a.data(), static_cast<int>(a.size()), b.data(), static_cast<int>(b.size()),
                                     TRUE) == CSTR_LESS_THAN;
     }
@@ -85,21 +67,6 @@ std::vector<Line> lines(std::wstring_view text) {
     return result;
 }
 
-void keepEffective(Settings& values, std::wstring_view section) {
-    const bool environment = environmentSection(section);
-    const bool last = profileSection(section) || environment;
-    std::map<std::wstring_view, size_t, ConfigNameLess> positions{ConfigNameLess{environment}};
-    std::vector<bool> keep(values.size(), true);
-    for (size_t i = 0; i < values.size(); ++i) {
-        const auto [it, inserted] = positions.try_emplace(values[i].first, i);
-        if (inserted) continue;
-        keep[last ? it->second : i] = false;
-        if (last) it->second = i;
-    }
-    size_t i = 0;
-    std::erase_if(values, [&](const auto&) { return !keep[i++]; });
-}
-
 bool fileExists(const std::wstring& path) {
     const auto attributes = GetFileAttributesW(path.c_str());
     return attributes != INVALID_FILE_ATTRIBUTES && !(attributes & FILE_ATTRIBUTE_DIRECTORY);
@@ -123,13 +90,13 @@ struct ConfigMutex {
 };
 }
 
-ConfigSections IniDocument::readSections(std::wstring& error, bool strict, bool collapse) const {
+ConfigSections IniDocument::readSections(std::wstring& error) const {
     std::vector<std::pair<std::wstring, Settings>> sections;
     std::map<std::wstring_view, size_t, ConfigNameLess> positions;
     size_t number = 0;
     for (const auto& line : lines(text)) {
         ++number;
-        if (strict && line.malformed) {
+        if (line.malformed) {
             error = L"Malformed setting in config.ini at line " + std::to_wstring(number) + L".";
             return {};
         }
@@ -137,11 +104,6 @@ ConfigSections IniDocument::readSections(std::wstring& error, bool strict, bool 
         const auto [it, inserted] = positions.try_emplace(line.section, sections.size());
         if (inserted) sections.emplace_back(line.section, Settings{});
         if (!line.key.empty()) sections[it->second].second.emplace_back(line.key, line.value);
-    }
-    if (!collapse) return sections;
-    for (auto& [name, values] : sections) {
-        if (lastWins(name) || equals(name, L"terminal"))
-            keepEffective(values, name);
     }
     return sections;
 }
