@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 8, Windows 11 design and chrome.** Phase 7 completed the TOML cutover and manual import. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at Phase 9, Settings.** Phase 8 unified Windows 11 chrome and enabled system backdrops. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -24,6 +24,7 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 5. Workspace and sessions | `ed8ee07`, `4b141e8`, `26db430` | Application-owned session registry, exclusive movable pane bindings, live tab transfer, window notification and DPI rebinding, topology separated from live state |
 | 6. Commands | `acf27f2`, `0cd349b` | Hierarchical command registry, keymap and guide migration, shared command state and routing, stale selection and live transfer checks |
 | 7. Configuration | `46e2532`, `c1dc1ce`, `bcaea8d`, `250b586`, `47f38c7` | Pinned toml++, TOML v2, transactional reload, manual legacy import, separate data paths and edit tests |
+| 8. Windows 11 design and chrome | `3d58f79`, `b4e8391`, `72f0224` | Shared typography, dimensions and motion, native caption hit tests, Mica Alt and Mica with opaque terminal rendering |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
@@ -66,12 +67,22 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - The first package probe caught setup loading Ghostty while only Still.exe was present. Installer preferences now validate typed TOML and setup choices without loading runtime dependencies. The local ZIP and Inno Setup package passed verification with a simulated legacy file. No Windows file signature or release was requested. Logs and screenshots under `build/phase7/` include dark and system-color settings and import dialogs.
 - Remaining checks require ARM64 and a disposable Windows profile for a real install, previous-version upgrade and uninstall. The automated dialog test exercises cancellation and direct confirmation of the import plan. Verify the native file picker, physical input, mixed DPI and OS-wide contrast switching on a desktop. Keep the existing import entry when reorganizing Settings in Phase 9.
 
-## Remaining implementation sequence
-
 ### Phase 8 — Windows 11 design and chrome
 
-- Unify UI colors, typography, interactions and DPI conversion. Initial targets are Segoe UI Variable, Segoe Fluent Icons, 4 DIP spacing, 4/8 DIP radii, 32 DIP controls, a 40 DIP title bar and 100–200 ms motion respecting system preferences.
-- Share DWM chrome, corners, borders, Snap Layouts, hit testing and drag behavior. Use Mica Alt for the main chrome, Mica for settings and an opaque terminal by default. Fall back to solid system colors when effects are unavailable. Verify actual material visibility with the swap chain, 100–200% DPI, monitor moves, light/dark and high contrast.
+- [UI metrics](../src/ui_metrics.h) share Segoe UI Variable Text, Segoe Fluent Icons, a 4 DIP unit, 4/8 DIP radii, 32 DIP tab and menu targets, a 40 DIP title bar and a 160 ms pane focus cue. The cue and animated progress honor system animation preferences and high contrast. Keep the permanent active pane marker.
+- [Shared chrome](../src/ui/window_chrome.cpp) owns frame margins, borders, rounded corners, resize precedence and title bar hit testing. Keep tab controls in the client area and blank space draggable. The main window and maximizable viewer expose `HTMAXBUTTON` for Snap Layouts. Settings keeps its fixed size.
+- DWM supplies Mica Alt behind the main strip and Mica behind the Settings caption. The [presenter](../src/render/graphics.cpp) uses a single premultiplied DirectComposition surface below child controls. Clear the extended HWND strip as well as the GPU strip. Copy cached title pixels including alpha and keep the terminal opaque. Settings preserves GDI text and glyph alpha. Contrast mode, disabled effects and unavailable composition use solid system title colors. The ordinary HWND presenter and WARP recovery remain available.
+- Phase 10 still owns adapter sharing, separate composition layers and scheduling experiments. Recheck performance before changing that topology.
+
+### Phase 8 verification and handoff
+
+- Windows build 26300, x64 Release with warnings as errors. CTest passed 18 of 20 entries with zero failures. Optional `inline-video` and `codex-interaction` skipped. The first layout pass exposed a compact tab width regression. An alpha-enabled frame also changed direct text antialiasing. Both fixes retain the previous layout and pixel assertions.
+- Window tests exercise keyboard focus, paste review, split dragging, caption buttons, resize edges, disabled effects, cache reuse, alpha at the pane boundary and simulated `WM_DPICHANGED` moves at 100%, 125%, 150%, 175% and 200%. Offscreen captures cover hover, pressed states and system colors. Actual desktop captures on one 96 DPI display exposed a white backing bitmap that was invisible in GPU readback. After clearing the extended strip, dark and light captures showed both materials and the configured opaque terminal background.
+- Compared `b4e8391` with `72f0224` on the same monitor, 160 × 44, 10 runs of 60 updates per workload on hardware and WARP, including SmallScroll. No presents failed. Startup first-frame medians changed from 72.79 to 70.42 ms on hardware and 49.53 to 48.12 ms on WARP. Hardware throughput stayed within 0.6%. The largest throughput decrease was 2.6% on WARP Full. UI counts remained 0 redraws, 0 hover snapshots, 1 changed-pane snapshot and 1 layout for 40 moves.
+- WARP Sparse update P95 rose from 21.10 to 28.53 ms in the first comparison. Two reversed-order repeats did not reproduce it. With stage tracing the pair measured 20.66 and 18.36 ms, with most time in the frame timer. Without tracing it measured 19.94 and 17.02 ms. Three four-second idle samples per build showed median process CPU time of zero at timer resolution and median working sets of 54.40 and 54.43 MiB. These are local measurements.
+- Keep local captures, logs and raw measurements in `build/phase8/`. Outstanding desktop checks include the Shell Snap flyout, physical input, cross-monitor moves with different scale factors and OS-wide contrast and transparency changes. Repeat on Windows 11 24H2 and ARM64.
+
+## Remaining implementation sequence
 
 ### Phase 9 — Settings
 

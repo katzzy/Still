@@ -248,6 +248,8 @@ Use an absolute path or an executable on `PATH`. Arguments follow Windows comman
 
 The table lists built-in defaults. Setup and saved settings can override them.
 
+When Windows transparency effects are available, Still uses Mica Alt in the main title bar and Mica in the Settings title bar. The terminal background stays opaque. Contrast themes and disabled effects use solid system colors for the title bars.
+
 Choose **Settings → Appearance → Theme** to preview Still Dark or Still Light. **Customize colors…** lets you override terminal, ANSI, window and split colors individually. Leave a field empty to inherit the preset or use **Reset all colors** to clear the overrides. Apply the changes to update open sessions. See [the example config](../config.toml.example) for color keys.
 
 | TOML table and key | Default | Accepted values or purpose |

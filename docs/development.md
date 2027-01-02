@@ -70,7 +70,7 @@ Check the default dark theme, Windows high contrast, keyboard navigation, and ap
 
 For a failing ARM64 CTest run, download `still-window-diagnostics-arm64` within three days. Match the process ID in the last `[settings-reload pid=...]` line of `LastTest.log` to the Windows Error Reporting minidump, if present. Open the dump in WinDbg with the included executable and PDB on the image and symbol paths. A failed assertion or timeout may produce only the log.
 
-Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark and system-color title bars from `window-regressions`. The Windows x64 PR job attaches these screenshots to its CI run. For a release candidate, also record a desktop smoke test on Windows 11 24H2 (build 26100) and a newer Windows 11 release, including session shutdown.
+Set `STILL_TEST_HEADER_SCREENSHOTS` to an existing directory to save the dark and system-color title bars from `window-regressions`. GPU readback captures the header before desktop composition. Inspect the running Release build on the desktop to verify Mica Alt on the main caption and Mica on Settings in both Still themes. Resize and move between monitors, check the Snap flyout over maximize, and verify an opaque terminal background. Check system colors with contrast enabled and with transparency disabled. The Windows x64 PR job attaches the offscreen screenshots to its CI run. For a release candidate, also record a desktop smoke test on Windows 11 24H2 (build 26100) and a newer Windows 11 release, including session shutdown.
 
 Set `STILL_TEST_NOTIFICATION_SCREENSHOTS` to an existing directory to capture the pending notification marker in a split pane in both themes.
 

@@ -247,6 +247,8 @@ EDITOR = "notepad.exe"
 
 下表列出内置默认值。安装时的选择和已保存的设置可以覆盖这些值。
 
+Windows 透明效果可用时，主窗口标题栏采用 Mica Alt，设置窗口标题栏采用 Mica。终端背景始终不透明。启用对比度主题或关闭透明效果后，标题栏使用系统纯色。
+
 在 **Settings → Appearance → Theme** 中预览 Still Dark 或 Still Light。展开 **Customize colors…** 可逐项调整终端、ANSI、窗口和分屏配色。留空即可使用预设值，也可用 **Reset all colors** 清除所有覆盖。应用后，已经打开的会话会立即更新。配置键见[示例配置](../config.toml.example)。
 
 | TOML 表与配置项 | 默认值 | 取值或用途 |

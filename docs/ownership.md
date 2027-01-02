@@ -18,6 +18,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 | Session coordination and ConPTY workers | [terminal_session.cpp](../src/terminal/terminal_session.cpp), [session_runtime.cpp](../src/session/session_runtime.cpp) and [input_queue.h](../src/input_queue.h) |
 | VT state and frame publication | [terminal_core.h](../src/terminal_core.h) and [terminal_frame.h](../src/terminal_frame.h) |
 | Rendering and glyphs | [graphics.cpp](../src/render/graphics.cpp) and [text_atlas.cpp](../src/render/text_atlas.cpp) |
+| DWM frame, Snap targets, DPI and caption layout | [Shared metrics](../src/ui_metrics.h), [frame and dialogs](../src/ui/window_chrome.cpp), [header geometry](../src/ui/window_layout.cpp) and [main window drawing](../src/ui/window_view.cpp) |
 | Theme presets, color resolution, and shared controls | [theme.h](../src/theme.h), [theme.cpp](../src/config/theme.cpp), [window_chrome.cpp](../src/ui/window_chrome.cpp), and [window_layout.h](../src/window_layout.h) |
 | Theme, keymap, font and shell resources | [Built-in INI files](../resources), [catalog loader](../src/config/resources.cpp), [commands](../src/commands.inc), [keymap compiler](../src/commands/keymap.cpp) and [font profiles](../src/config/font_catalog.cpp) |
 | Settings fields and pending edits | [Field definitions](../src/settings_schema.h), [numeric limits](../src/setting_limits.h) and [settings draft](../src/settings_draft.h) |

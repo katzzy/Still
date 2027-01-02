@@ -6,6 +6,7 @@ See the [migration plan and handoff](windows-11-migration.md) for progress and t
 
 * The application owns the message pump, shutdown deadline, window registry and session manager. The UI thread commits topology and configuration changes. Worker notifications identify a session and route through its current binding.
 * A window owns its HWND, chrome, input gestures and presenter. Closing may wait for a save or confirmation. Retirement rejects new input and ordinary draws while the HWND still receives cleanup messages. Detach the HWND only after teardown.
+* The window owns DWM policy and the renderer owns its DirectComposition target. Keep only the title strip transparent. Preserve opaque pane backgrounds and identical terminal text across direct and retained drawing. Fall back to a solid system caption and an HWND swap chain if effects or composition are unavailable.
 * A workspace owns tab order, split topology and focus. Transfer a live session by preparing the destination, releasing input, rebinding notifications and DPI, then committing the layout. On failure retain the source. Only one pane drives a live session's grid.
 * Commands share availability and execution across menus, shortcuts and the palette.
 * ConfigService watches UTF-8 `config.toml` v2 and preset resources. Only the latest reload may commit. Prepare resources for every target and release held keys with the previous encoder before committing and notifying windows. Preserve per-window zoom and keep the active configuration on preparation failure.
