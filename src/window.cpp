@@ -60,6 +60,32 @@ struct GraphicsTestAccess {
         return draw(b) && draw(a) && swap == a.swap_;
     }
 
+    static bool layers(Graphics& g) {
+        const bool backdrop = g.backdrop_;
+        const bool experimental = g.experimentalLayers_;
+        g.resetDevice();
+        g.enableBackdrop(true);
+        g.experimentalLayers_ = true;
+        using Layer = Graphics::Layer;
+        for (UINT width : {160u, 200u}) {
+            if (!g.begin(width, 96, 0) || !g.layered()) return false;
+            for (auto id : {Layer::Chrome, Layer::Dividers, Layer::Overlay}) {
+                if (!g.beginLayer(id, id == Layer::Chrome ? 32 : 96)) return false;
+                g.fill({2, 2, 10, 12}, 0xffffff);
+                g.endLayer(id);
+            }
+            if (!g.end()) return false;
+        }
+        if (!g.begin(200, 96, 0) || !g.end() || g.layers_[2].surface) return false;
+        if (!g.begin(200, 96, 0)) return false;
+        g.layerResult_ = E_FAIL;
+        if (g.end() || !g.begin(200, 96, 0) || g.layered() || !g.end()) return false;
+        g.resetDevice();
+        g.experimentalLayers_ = experimental;
+        g.enableBackdrop(backdrop);
+        return true;
+    }
+
     static bool labelCache(Graphics& graphics) {
         Microsoft::WRL::ComPtr<IDWriteTextLayout> hot = graphics.labelLayout(L"Hot", 120, 24, false);
         if (!hot || graphics.labelLayout(L"Hot", 120, 24, true) == hot.Get() ||

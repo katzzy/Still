@@ -39,6 +39,10 @@ public:
 
     void enableBackdrop(bool enable);
     bool composed() const { return compositionTarget_ != nullptr; }
+    enum class Layer { Chrome, Dividers, Overlay };
+    bool layered() const { return layers_[0].visual != nullptr; }
+    bool beginLayer(Layer layer, UINT height);
+    void endLayer(Layer layer);
     void clearHeader(UINT width, UINT height);
     bool beginHeader(UINT width, UINT height, bool dirty);
     void endHeader();
@@ -143,6 +147,17 @@ private:
     int cellWidth_ = 10, cellHeight_ = 20;
     bool software_ = false;
     bool forceSoftware_ = false, backdrop_ = false;
+    struct Plane {
+        Microsoft::WRL::ComPtr<IDCompositionVisual> visual;
+        Microsoft::WRL::ComPtr<IDCompositionSurface> surface;
+        UINT width{}, height{};
+        bool seen{};
+    };
+    std::array<Plane, 3> layers_{};
+    bool experimentalLayers_ = false;
+    HRESULT layerResult_ = S_OK;
+    HRESULT attachLayers(IDCompositionVisual* root);
+    HRESULT commitLayers();
     Microsoft::WRL::ComPtr<IDCompositionDevice> composition_;
     Microsoft::WRL::ComPtr<IDCompositionTarget> compositionTarget_;
     Microsoft::WRL::ComPtr<IDWriteFactory> write_;

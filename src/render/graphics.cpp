@@ -229,6 +229,8 @@ private:
 
 bool Graphics::initialize(HWND window, const Config& config, bool allowFontFallback) {
     window_ = window;
+    wchar_t mode[2]{};
+    experimentalLayers_ = GetEnvironmentVariableW(L"STILL_EXPERIMENTAL_LAYERS", mode, 2) == 1 && mode[0] == L'1';
     forceSoftware_ |= GetEnvironmentVariableW(L"STILL_FORCE_WARP", nullptr, 0) != 0;
     return prepareFont(config, GetDpiForWindow(window), allowFontFallback);
 }
@@ -412,6 +414,7 @@ void Graphics::resetDevice() {
     target_.Reset();
     brush_.Reset();
     context_.Reset();
+    layers_ = {};
     compositionTarget_.Reset();
     composition_.Reset();
     swap_.Reset();
@@ -445,7 +448,10 @@ HRESULT Graphics::createSwapChain(IDXGIFactory2* factory, IDXGIDevice* dxgi) {
             SUCCEEDED(composition_->CreateVisual(&visual)) &&
             SUCCEEDED(factory->CreateSwapChainForComposition(device_->d3d.Get(), &alpha, nullptr, &swap_)) &&
             SUCCEEDED(visual->SetContent(swap_.Get())) && SUCCEEDED(compositionTarget_->SetRoot(visual.Get())) &&
+            (!experimentalLayers_ || SUCCEEDED(attachLayers(visual.Get()))) &&
             SUCCEEDED(composition_->Commit())) return S_OK;
+        layers_ = {};
+        experimentalLayers_ = false;
         compositionTarget_.Reset();
         composition_.Reset();
         swap_.Reset();
@@ -479,6 +485,7 @@ bool Graphics::createDevice() {
 }
 
 bool Graphics::begin(UINT width, UINT height, uint32_t background) {
+    layerResult_ = S_OK;
     uploadError_ = S_OK;
     imageRetryDelay_ = 0;
 #ifdef STILL_WINDOW_TESTS
@@ -524,7 +531,11 @@ bool Graphics::begin(UINT width, UINT height, uint32_t background) {
 }
 
 bool Graphics::end(LONGLONG* presentStart) {
-    const auto drawn = context_->EndDraw();
+    auto drawn = context_->EndDraw();
+    if (layered() && SUCCEEDED(drawn)) {
+        drawn = FAILED(layerResult_) ? layerResult_ : commitLayers();
+        if (FAILED(drawn)) experimentalLayers_ = false;
+    }
 #ifdef STILL_WINDOW_TESTS
     const bool failPresent = std::exchange(failPresent_, false);
 #else

@@ -37,12 +37,16 @@ const Frame& Window::paneFrame(Pane& pane) {
     return pane.terminal->frame(hover);
 }
 
+void Window::paintDivider(const Pane& pane) {
+    const bool hot = PtInRect(&pane.divider, input_.hover()) != FALSE;
+    graphics_.fill(bounds(pane.divider), hot ? palette_.focus : palette_.divider);
+}
+
 void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame) {
     if (!pane.terminal) {
         paintPane(*pane.first, backgroundPane, backgroundFrame);
         paintPane(*pane.second, backgroundPane, backgroundFrame);
-        const bool hot = PtInRect(&pane.divider, input_.hover()) != FALSE;
-        graphics_.fill(bounds(pane.divider), hot ? palette_.focus : palette_.divider);
+        if (!graphics_.layered()) paintDivider(pane);
         return;
     }
     if (pane.terminal->valid()) {
@@ -415,8 +419,19 @@ void Window::paint(HDC dc) {
         paintFallback();
         return;
     }
-    compositeHeader(client.right);
-    if (searching()) {
+    using Layer = Graphics::Layer;
+    if (graphics_.layered()) {
+        graphics_.clearHeader(client.right, header());
+        if (graphics_.beginLayer(Layer::Chrome, header())) {
+            if (headerDirty_) layoutChrome(client.right);
+            headerDirty_ = false;
+            paintHeader(client.right);
+            graphics_.endLayer(Layer::Chrome);
+        }
+    } else {
+        compositeHeader(client.right);
+    }
+    const auto paintSearch = [&] {
         const auto& palette = palette_;
         const float corner = static_cast<float>(scale(ChromeMetrics::fieldRadius));
         const auto bottom = searchBar_.field().bottom + scale(6);
@@ -426,15 +441,31 @@ void Window::paint(HDC dc) {
         graphics_.round(field, corner, colors.fill);
         graphics_.roundOutline(field, corner, colors.edge);
         graphics_.label(searchBar_.status(), bounds(searchBar_.result()), palette.muted);
-    }
+    };
+    if (!graphics_.layered() && searching()) paintSearch();
     const bool hadBlinkingText = std::exchange(hasBlinkingText_, false);
     if (!workspace_.tabs().empty())
         paintPane(*workspace_.visibleRoot(), backgroundPane, backgroundFrame);
-    if (reaper_.delayed()) {
+    if (graphics_.layered() && !workspace_.tabs().empty() && !workspace_.visibleRoot()->terminal &&
+        graphics_.beginLayer(Layer::Dividers, client.bottom)) {
+        const auto visit = [&](auto&& self, const Pane& pane) -> void {
+            if (pane.terminal) return;
+            self(self, *pane.first);
+            self(self, *pane.second);
+            paintDivider(pane);
+        };
+        visit(visit, *workspace_.visibleRoot());
+        graphics_.endLayer(Layer::Dividers);
+    }
+    const bool delayed = reaper_.delayed();
+    const bool overlay = (delayed || searching()) && graphics_.beginLayer(Layer::Overlay, client.bottom);
+    if (overlay && searching()) paintSearch();
+    if (delayed) {
         const auto banner = bounds(sizeRect(0, client.bottom - scale(ChromeMetrics::compactHeight), client.right, scale(ChromeMetrics::compactHeight)));
         graphics_.fill(banner, palette_.panel);
         graphics_.label(L"A terminal session is taking longer than expected to close.", banner, palette_.ink);
     }
+    if (overlay) graphics_.endLayer(Layer::Overlay);
     if (hasBlinkingText_ != hadBlinkingText) {
         if (hasBlinkingText_) SetTimer(window_, TextBlinkTimer, 500, nullptr);
         else {

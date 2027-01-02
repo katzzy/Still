@@ -230,6 +230,7 @@ private:
     void reapSessions();
     void closeWindowSessions(bool waitForSave = true);
     std::optional<LRESULT> inputMessage(UINT message, WPARAM wparam, LPARAM& lparam);
+    void paintDivider(const Pane& pane);
     void paintPane(Pane& pane, const Pane* backgroundPane, const Frame* backgroundFrame);
     enum class HeaderFocus { None, Tabs, NewTab, Profiles };
     HeaderFocus headerFocus_ = HeaderFocus::None;
