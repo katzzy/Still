@@ -4,9 +4,9 @@
 
 - Branch `refactor/windows-11-architecture` while unmerged
 - Original baseline `016b2de`, completion baseline `f3c2f98`
-- Last completed phase — 13.3B
-- Current phase — 13.3C
-- Next action — Move search navigation and result handling into SearchBar.
+- Last completed phase — 13.3C
+- Current phase — 13.3D
+- Next action — Extract save, snapshot and download coordination and guard modal returns.
 - Outstanding blockers — see acceptance checks below
 
 Follow the [approved plan](architecture-completion.md). Pending means untouched, In progress means active work, Implemented means verification remains, Blocked means an external prerequisite is missing and Verified means all phase gates passed.
@@ -20,8 +20,8 @@ Follow the [approved plan](architecture-completion.md). Pending means untouched,
 | 13.2 | Application ownership | Verified | 41f8506, 0465d0a, 6a89418, c1c81c6 | 22/22 and 3 window repeats |
 | 13.3A | Menus | Verified | 2890e3e | 22/22 and 3 window repeats |
 | 13.3B | Clipboard | Verified | 90bab62 | 22/22 and 3 window repeats |
-| 13.3C | Search | In progress | — | Pending |
-| 13.3D | File tasks | Pending | — | — |
+| 13.3C | Search | Verified | 8490b5a | 22/22 and 3 window repeats |
+| 13.3D | File tasks | In progress | — | Pending |
 | 13.3E | Window routing | Pending | — | — |
 | 13.4 | Session notifications | Pending | — | — |
 | 13.5 | TOML resources | Pending | — | — |
@@ -53,6 +53,10 @@ Record completed work, decisions, deviations, implementation hashes, verificatio
 ### 13.3B — Clipboard
 
 90bab62 — Moved OSC policy, asynchronous reading, paste review and cancellation to WindowClipboardController. Added a state test for review, deadlines and explicit background policy. Updated two test calls caught by compilation. All x64 checks passed including multiline review. Next step — Move search navigation and result handling into SearchBar.
+
+### 13.3C — Search
+
+8490b5a — Moved navigation, result positioning, timer coordination, focus cycling and control painting into SearchBar. Window coordinates layout and repaint. Release and repeated window tests passed. Next step — Extract save, snapshot and download coordination and guard modal returns.
 
 ## Performance comparison
 
