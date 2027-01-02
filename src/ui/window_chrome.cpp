@@ -441,6 +441,9 @@ HDC ChromeBuffer::prepare(HDC target, int width, int height) {
 }
 
 bool highContrastEnabled() {
+#ifdef STILL_WINDOW_TESTS
+    if (GetEnvironmentVariableW(L"STILL_TEST_SYSTEM_COLORS", nullptr, 0)) return true;
+#endif
     HIGHCONTRASTW contrast{sizeof(contrast)};
     return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0) &&
            (contrast.dwFlags & HCF_HIGHCONTRASTON);

@@ -109,7 +109,7 @@ using ConfigSections = std::vector<std::pair<std::wstring, Settings>>;
 
 struct IniDocument {
     std::wstring text;
-    ConfigSections readSections(std::wstring& error, bool strict) const;
+    ConfigSections readSections(std::wstring& error, bool strict, bool collapse = true) const;
 };
 std::optional<IniDocument> decodeIniDocument(std::string contents, std::wstring& error);
 
@@ -138,6 +138,17 @@ struct ConfigConflict {
     size_t index = 0;
     std::optional<std::wstring> onDisk;
 };
+
+struct ConfigImport {
+    std::wstring source, report;
+    std::string sourceBytes;
+    ConfigDocument original;
+    std::vector<ConfigEdit> edits;
+    bool ready = false;
+    std::optional<IniDocument> readSource(std::wstring& error);
+};
+std::optional<ConfigImport> previewConfigImport(const std::wstring& path, std::wstring& error);
+bool confirmConfigImport(const ConfigImport& plan, std::wstring& error, std::wstring (*validate)(const Config&));
 
 enum class ConfigSave { CheckConflicts, PreserveUnvalidatedSettings };
 // A successful write can carry a warning when a displaced version was preserved.

@@ -21,7 +21,8 @@ constexpr int Navigation = 100, Apply = 101, Status = 103, Browse = 104, OpenFil
               ReloadFile = 106, ProfileList = 107, NewProfile = 108, CopyProfile = 109, DeleteProfile = 110,
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
               CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FontList = 121, FontScheme = 122,
-              CheckNow = 123, Filter = 124, DisableBinding = 125, SetDefault = 126, Advanced = 127, FirstField = 200, ResetBase = 300, StepBase = 400;
+              CheckNow = 123, Filter = 124, DisableBinding = 125, SetDefault = 126, Advanced = 127, ImportFile = 128,
+              FirstField = 200, ResetBase = 300, StepBase = 400;
 using namespace settings_schema;
 
 bool rebuildsPage(int id) {
@@ -750,6 +751,7 @@ private:
             button(L"&Open in Notepad", OpenFile, ContentLeft, 68, 97);
             button(L"&Reload now", ReloadFile, 239, 68, 84);
             EnableWindow(button(L"&Create defaults", CreateDefaults, 331, 68, 106), missingFile);
+            button(L"&Import legacy INI…", ImportFile, ContentLeft, 94, 116);
         }
         showPageControls(0);
     }
@@ -1264,6 +1266,41 @@ private:
         rebuild();
     }
 
+    void importSettings() {
+        if (!capture() || !edits.empty()) {
+            setStatus(L"Apply or discard pending edits before importing.");
+            return;
+        }
+        const auto dialog = window;
+        const auto legacy = environment(L"LOCALAPPDATA") + L"\\Still Terminal";
+        Text path(32768, L'\0');
+        OPENFILENAMEW picker{sizeof(picker)};
+        picker.hwndOwner = dialog;
+        picker.lpstrTitle = L"Choose a legacy Still configuration";
+        picker.lpstrFilter = L"INI files (*.ini)\0*.ini\0All files\0*.*\0";
+        picker.lpstrInitialDir = legacy.c_str();
+        picker.lpstrFile = path.data();
+        picker.nMaxFile = static_cast<DWORD>(path.size());
+        picker.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+        if (!GetOpenFileNameW(&picker) || !IsWindow(dialog)) return;
+        path.resize(std::wcslen(path.c_str()));
+        Text error;
+        const auto preview = previewConfigImport(path, error);
+        if (!preview || !preview->ready) {
+            showNotice(dialog, L"Cannot import settings", preview ? preview->report.c_str() : error.c_str());
+            return;
+        }
+        if (!showNotice(dialog, L"Review legacy settings", preview->report.c_str(), L"&Import") ||
+            !IsWindow(dialog) || page != Page::File || !edits.empty()) return;
+        if (!confirmConfigImport(*preview, error, Window::configSaveError)) {
+            showNotice(dialog, L"Import failed", error.c_str());
+            return;
+        }
+        const bool requested = requestConfigReload();
+        refresh(!error.empty() ? error : requested ? L"Imported settings. Reload requested." :
+                                                   L"Imported settings. Restart Still Terminal to reload.");
+    }
+
     bool save() {
         if (!capture()) return false;
         if (edits.empty()) return true;
@@ -1547,6 +1584,7 @@ private:
         else if (id == Record) { recording = true; setStatus(L"Press the key combination. Press Esc to cancel."); }
         else if (id == CheckNow) checkForUpdates(window);
         else if (id == OpenFile) openConfigFile(window);
+        else if (id == ImportFile && page == Page::File) importSettings();
         else if (id == ReloadFile) {
             if (!requestConfigReload()) setStatus(L"Reload unavailable. Restart Still Terminal to reload settings.");
         }

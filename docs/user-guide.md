@@ -170,6 +170,12 @@ Appearance, shortcuts, bell, and scroll-on-input update in open windows. Launch 
 
 The installer and portable ZIP share this file. Start with `version = 2`, use explicit table headers and quote string values. The file limit is 1 MiB. Still retains the previous file as `config.toml.bak`. Legacy INI files are never imported automatically. [Example configuration](../config.toml.example)
 
+### Import legacy settings
+
+Apply or discard pending changes. Choose **Settings → Config file → Import legacy INI…** and select `%LOCALAPPDATA%\Still Terminal\config.ini` or another INI file. Review the mappings, skipped entries and settings that will be replaced. Duplicate bindings and invalid values block import. Choose **Import** to merge settings and back up any existing TOML file as `config.toml.*.import.bak`. Cancel leaves the files unchanged.
+
+Still leaves the source INI and old resources untouched. Copy any custom presets into the matching folders beside the new configuration yourself. Update command IDs in the copy of a custom keymap before importing settings that reference it.
+
 ### Custom resources
 
 Create `themes`, `keymaps` and `fonts` beside `config.toml`. Each UTF-8 INI file describes one preset. Use a unique case-insensitive ID of up to 80 ASCII letters, digits, dots, underscores or hyphens. Still watches these folders and keeps the last working configuration if an active preset becomes invalid. See the [built-in examples](../resources).

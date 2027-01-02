@@ -47,7 +47,6 @@ struct ConfigNameLess {
 };
 
 struct Line {
-    size_t start, end, valueStart = 0, valueEnd = 0;
     std::wstring_view section, key, value;
     bool header = false, malformed = false;
 };
@@ -62,7 +61,7 @@ std::vector<Line> lines(std::wstring_view text) {
         if (end < text.size() && text[end] == L'\r') ++end;
         if (end < text.size() && text[end] == L'\n') ++end;
         const auto content = trim(text.substr(start, limit - start));
-        Line line{start, end};
+        Line line;
         if (content.starts_with(L'[') && content.find(L']') != content.npos) {
             section = trim(content.substr(1, content.find(L']') - 1));
             line.header = true;
@@ -71,9 +70,6 @@ std::vector<Line> lines(std::wstring_view text) {
             if (const auto equal = content.find(L'='); equal != content.npos) {
                 line.key = trim(content.substr(0, equal));
                 auto raw = trim(content.substr(equal + 1));
-                line.valueStart = raw.empty() ? static_cast<size_t>(content.data() - text.data()) + equal + 1 :
-                                                static_cast<size_t>(raw.data() - text.data());
-                line.valueEnd = line.valueStart + raw.size();
                 // The old scalar API unquoted [terminal] values. Section reads kept literal quotes.
                 if (equals(section, L"terminal") && raw.size() >= 2 &&
                     (raw.front() == L'"' || raw.front() == L'\'') && raw.front() == raw.back())
@@ -127,7 +123,7 @@ struct ConfigMutex {
 };
 }
 
-ConfigSections IniDocument::readSections(std::wstring& error, bool strict) const {
+ConfigSections IniDocument::readSections(std::wstring& error, bool strict, bool collapse) const {
     std::vector<std::pair<std::wstring, Settings>> sections;
     std::map<std::wstring_view, size_t, ConfigNameLess> positions;
     size_t number = 0;
@@ -142,6 +138,7 @@ ConfigSections IniDocument::readSections(std::wstring& error, bool strict) const
         if (inserted) sections.emplace_back(line.section, Settings{});
         if (!line.key.empty()) sections[it->second].second.emplace_back(line.key, line.value);
     }
+    if (!collapse) return sections;
     for (auto& [name, values] : sections) {
         if (lastWins(name) || equals(name, L"terminal"))
             keepEffective(values, name);
@@ -149,7 +146,7 @@ ConfigSections IniDocument::readSections(std::wstring& error, bool strict) const
     return sections;
 }
 
-std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error) {
+static std::optional<std::string> readConfigBytes(const std::wstring& path, std::wstring& error) {
     error.clear();
     std::string contents;
     still::Win32Handle file(CreateFileW(configFilePath(path).c_str(), GENERIC_READ,
@@ -157,7 +154,7 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
                                       FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
     if (!file) {
         const auto code = GetLastError();
-        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return ConfigDocument{};
+        if (code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND) return {};
         error = L"Could not read configuration (Windows error " + std::to_wstring(code) + L").";
         return std::nullopt;
     }
@@ -172,7 +169,29 @@ std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::
         error = L"Could not read a complete configuration file (limit 1 MiB).";
         return std::nullopt;
     }
-    return decodeConfigDocument(std::move(contents), error);
+    return contents;
+}
+
+std::optional<ConfigDocument> readConfigDocument(const std::wstring& path, std::wstring& error) {
+    auto bytes = readConfigBytes(path, error);
+    if (bytes) return decodeConfigDocument(std::move(*bytes), error);
+    if (error.empty()) return ConfigDocument{};
+    return {};
+}
+
+std::optional<IniDocument> ConfigImport::readSource(std::wstring& error) {
+    std::error_code ec;
+    if (std::filesystem::equivalent(configFilePath(source), configFilePath(configPath()), ec)) {
+        error = L"Select the original INI file, not the current configuration.";
+        return {};
+    }
+    auto bytes = readConfigBytes(source, error);
+    if (!bytes || bytes->empty()) {
+        if (error.empty()) error = L"Select a non-empty INI file.";
+        return {};
+    }
+    sourceBytes = *bytes;
+    return decodeIniDocument(std::move(*bytes), error);
 }
 
 std::optional<IniDocument> decodeIniDocument(std::string contents, std::wstring& error) {
@@ -196,7 +215,8 @@ std::optional<IniDocument> decodeIniDocument(std::string contents, std::wstring&
         if (utf8) bytes.remove_prefix(3);
         if (!bytes.empty()) {
             const auto length = static_cast<int>(bytes.size());
-            const auto cp = utf8 ? CP_UTF8 : CP_ACP;
+            const auto cp = utf8 || MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, bytes.data(), length, nullptr, 0)
+                ? CP_UTF8 : CP_ACP;
             const auto characters = MultiByteToWideChar(cp, MB_ERR_INVALID_CHARS, bytes.data(), length, nullptr, 0);
             if (!characters) {
                 error = L"Could not decode config.ini.";
@@ -240,8 +260,8 @@ bool ensureConfigFile(const std::wstring& requestedPath) {
     return fileExists(path);
 }
 
-bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, ConfigSave mode,
-                     ConfigConflict* conflict, std::wstring (*validate)(const Config&)) {
+static bool saveEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, ConfigSave mode,
+                     ConfigConflict* conflict, std::wstring (*validate)(const Config&), const ConfigImport* plan) {
     error.clear();
     if (edits.empty()) return true;
     const auto path = configFilePath(configPath());
@@ -254,9 +274,17 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
     }
     const auto original = readConfigDocument(path, error);
     if (!original) return false;
+    if (plan) {
+        const auto source = readConfigBytes(plan->source, error);
+        if (!source || *source != plan->sourceBytes || plan->original.exists != original->exists ||
+            plan->original.bytes != original->bytes) {
+            error = L"Files changed since preview. Review the import again.";
+            return false;
+        }
+    }
     auto document = *original;
     if (!original->exists) {
-        if (const auto defaults = defaultConfigText()) {
+        if (const auto defaults = defaultConfigText(); !plan && defaults) {
             auto initial = decodeConfigDocument(narrow(*defaults), error);
             if (!initial) return false;
             document = std::move(*initial);
@@ -307,6 +335,11 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
         error = L"Could not open a temporary configuration file.";
         return false;
     }
+#ifdef STILL_WINDOW_TESTS
+    if (plan && ready) {
+        if (const auto hook = std::exchange(beforeConfigReplace, nullptr)) hook(path);
+    }
+#endif
     const auto latest = ready ? readConfigDocument(path, error) : std::nullopt;
     const bool current = latest && latest->exists == original->exists && latest->bytes == original->bytes;
     if (current) {
@@ -315,7 +348,7 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             return true;
         }
         if (original->exists) {
-            const auto backup = temporaryConfigPath(path, L".conflict.bak");
+            const auto backup = temporaryConfigPath(path, plan ? L".import.bak" : L".conflict.bak");
             if (!backup) {
                 error = L"Could not prepare a configuration recovery file.";
                 return false;
@@ -324,6 +357,7 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             if (const auto hook = std::exchange(beforeConfigReplace, nullptr)) hook(path);
 #endif
             if (!ReplaceFileW(path.c_str(), temporary->c_str(), backup->c_str(), 0, nullptr, nullptr)) {
+                if (!fileExists(path) && fileExists(*backup)) MoveFileW(backup->c_str(), path.c_str());
                 if (fileExists(*backup)) error = L"Could not replace config.toml. The prior file is at:\r\n" + *backup;
                 else error = L"Could not replace config.toml.";
                 return false;
@@ -331,6 +365,11 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
             staged.committed();
             const auto displaced = readConfigDocument(*backup, error);
             if (displaced && displaced->exists && displaced->bytes == original->bytes) {
+                // Never replace a selected INI, even if it was named config.toml.bak.
+                if (plan) {
+                    error = L"Imported settings. Backup: " + *backup;
+                    return true;
+                }
                 const auto last = path + L".bak";
                 if (!MoveFileExW(backup->c_str(), last.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
                     error = L"Previous settings retained at " + *backup;
@@ -347,6 +386,19 @@ bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, 
     if (error.empty()) error = ready && !current ? L"config.toml changed during save. Try again." :
                                                    L"Could not replace config.toml.";
     return false;
+}
+
+bool saveConfigEdits(const std::vector<ConfigEdit>& edits, std::wstring& error, ConfigSave mode,
+                     ConfigConflict* conflict, std::wstring (*validate)(const Config&)) {
+    return saveEdits(edits, error, mode, conflict, validate, nullptr);
+}
+
+bool confirmConfigImport(const ConfigImport& plan, std::wstring& error, std::wstring (*validate)(const Config&)) {
+    if (!plan.ready || plan.edits.empty()) {
+        error = L"No valid settings to import.";
+        return false;
+    }
+    return saveEdits(plan.edits, error, ConfigSave::CheckConflicts, nullptr, validate, &plan);
 }
 
 #ifdef STILL_WINDOW_TESTS

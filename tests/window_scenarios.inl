@@ -940,6 +940,18 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
             (GetWindowLongPtrW(accept, GWL_STYLE) & BS_TYPEMASK) == BS_OWNERDRAW &&
             !(GetWindowLongPtrW(dialog, GWL_STYLE) & WS_CAPTION) &&
             actualHeading == scenario.heading && note == scenario.message;
+        if (scenario.heading == L"Review legacy settings") {
+            const auto dir = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS");
+            if (!dir.empty()) {
+                const std::filesystem::path folder(dir);
+                scenario.valid &= captureDialog(dialog, folder / L"import-preview.bmp");
+                SetEnvironmentVariableW(L"STILL_TEST_SYSTEM_COLORS", L"1");
+                SendMessageW(dialog, WM_SYSCOLORCHANGE, 0, 0);
+                RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+                scenario.valid &= captureDialog(dialog, folder / L"import-system.bmp");
+                SetEnvironmentVariableW(L"STILL_TEST_SYSTEM_COLORS", nullptr);
+            }
+        }
         if (scenario.heading == L"File still saving") {
             const auto path = environment(L"STILL_TEST_SAVE_SCREENSHOT");
             if (!path.empty()) scenario.valid &= captureDialog(dialog, path);
@@ -1205,6 +1217,65 @@ void settingsStage(const char* stage) {
     std::fflush(stderr);
 }
 
+bool testManualConfigImport(HWND window, const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    const auto legacy = root / L"Still Terminal" / L"config.ini";
+    const fs::path path(configPath());
+    fs::create_directory(legacy.parent_path());
+    const auto write = [](const fs::path& file, std::string_view text) {
+        return static_cast<bool>(std::ofstream(file, std::ios::binary) << text);
+    };
+    const auto bytes = [](const fs::path& file) {
+        std::ifstream input(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    constexpr auto previous = "version = 2\n[window]\npadding = 7 # keep\n";
+    constexpr auto source = "[terminal]\r\npadding=9\r\nunused=skip\r\n[shortcuts]\r\ncopy=F8\r\n"
+                            "[profile:Work]\nexecutable=shell:cmd\n[environment:Work]\nEDITOR=notepad.exe\n";
+    std::wstring error;
+    if (!write(legacy, source) || readStartupConfig(error).padding != Config{}.padding || !error.empty() ||
+        fs::exists(path) || !write(path, previous)) return false;
+    const auto preview = previewConfigImport(legacy.wstring(), error);
+    if (!preview || !preview->ready || !preview->report.contains(L"terminal.copy") ||
+        !preview->report.contains(L"unused") || !preview->report.contains(L"will replace")) {
+        std::fwprintf(stderr, L"Unexpected INI preview: %ls\n", error.c_str());
+        return false;
+    }
+    bool confirmed = true;
+    if (!testNotice(window, L"Review legacy settings", preview->report, true, [&] {
+            confirmed = showNotice(window, L"Review legacy settings", preview->report.c_str(), L"&Import");
+        }) || confirmed || bytes(path) != previous) return false;
+    const auto commit = [&] { return confirmConfigImport(*preview, error, Window::configSaveError); };
+    if (!write(legacy, "[shortcuts]\ncopy=F5\nterminal.copy=F7\n") || commit() || bytes(path) != previous)
+        return false;
+    const auto duplicate = previewConfigImport(legacy.wstring(), error);
+    if (!duplicate || duplicate->ready || !duplicate->report.contains(L"duplicate in source")) return false;
+    if (!write(legacy, source) || !write(path, "version=2\n") || commit() || bytes(path) != "version=2\n") return false;
+    if (!write(path, previous) || previewConfigImport(path.wstring(), error)) return false;
+    setConfigReplaceTestHook([](const std::wstring& target) {
+        std::ofstream(std::filesystem::path(target), std::ios::binary) << "version=2\n# external\n";
+    });
+    if (commit() || bytes(path) != "version=2\n# external\n") return false;
+    if (!write(path, previous) || confirmConfigImport(*preview, error, [](const Config&) -> std::wstring {
+            return L"Simulated preparation failure";
+        }) || bytes(path) != previous || !commit()) return false;
+    const auto imported = readStartupConfig(error);
+    if (!error.empty() || imported.padding != 9 || !bytes(path).contains("9 # keep") ||
+        imported.shortcuts != Settings{{L"terminal.copy", L"F8"}} || imported.profiles.size() != 1 ||
+        imported.profiles[0].environment != Settings{{L"EDITOR", L"notepad.exe"}} || bytes(legacy) != source)
+        return false;
+    bool backup = false;
+    for (const auto& entry : fs::directory_iterator(path.parent_path())) {
+        if (!entry.path().wstring().ends_with(L".import.bak")) continue;
+        backup |= bytes(entry.path()) == previous;
+        fs::remove(entry.path());
+    }
+    fs::remove(legacy);
+    fs::remove(legacy.parent_path());
+    fs::remove(path);
+    return backup;
+}
+
 bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Config original) {
     settingsStage("Start monitoring and apply the initial palette to both windows");
     const auto root = std::filesystem::current_path() / (L"settings-" + std::to_wstring(GetCurrentProcessId()));
@@ -1215,6 +1286,11 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     if (!std::filesystem::create_directories(folder, error)) return false;
     const auto previousLocal = environment(L"LOCALAPPDATA");
     if (!SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str())) return false;
+    if (!testManualConfigImport(window, root)) {
+        SetEnvironmentVariableW(L"LOCALAPPDATA", previousLocal.empty() ? nullptr : previousLocal.c_str());
+        std::fputs("Legacy settings require preview, confirmation, validation and a recoverable backup.\n", stderr);
+        return false;
+    }
     startConfigMonitor(original);
     const bool accepted = testSupersededReload();
     const auto await = [&](const auto& predicate) {
@@ -1264,9 +1340,23 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     bool effectiveSettings = false;
     if (const auto dialog = openSettings(window, *activeConfig())) {
         const auto navigation = GetDlgItem(dialog, 100);
-        const bool general = SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 8 &&
+        bool general = SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 8 &&
             SendDlgItemMessageW(dialog, 200, CB_GETCOUNT, 0, 0) >= 2 &&
             SendDlgItemMessageW(dialog, 202, CB_GETCOUNT, 0, 0) == 4;
+        SendMessageW(navigation, LB_SETCURSEL, 7, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        general &= IsWindowEnabled(GetDlgItem(dialog, 128)) != FALSE;
+        if (const auto dir = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS"); !dir.empty()) {
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            general &= captureDialog(dialog, std::filesystem::path(dir) / L"config-file.bmp");
+            SetEnvironmentVariableW(L"STILL_TEST_SYSTEM_COLORS", L"1");
+            SendMessageW(dialog, WM_SYSCOLORCHANGE, 0, 0);
+            SetFocus(GetDlgItem(dialog, 128));
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ALLCHILDREN);
+            general &= captureDialog(dialog, std::filesystem::path(dir) / L"config-system.bmp");
+            SetEnvironmentVariableW(L"STILL_TEST_SYSTEM_COLORS", nullptr);
+            SendMessageW(dialog, WM_SYSCOLORCHANGE, 0, 0);
+        }
         SendMessageW(navigation, LB_SETCURSEL, 1, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         wchar_t font[64]{}, points[8]{};

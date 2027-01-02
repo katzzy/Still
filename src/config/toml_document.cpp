@@ -1,5 +1,6 @@
 #include "config.h"
 #include "setting_limits.h"
+#include "resources.h"
 
 #define TOML_MAX_NESTED_VALUES 32
 #pragma warning(push)
@@ -9,7 +10,6 @@
 
 #include <algorithm>
 #include <map>
-#include <set>
 
 namespace {
 using Text = std::wstring;
@@ -312,4 +312,86 @@ std::optional<ConfigDocument> ConfigDocument::edited(const std::vector<ConfigEdi
         limit = change.start;
     }
     return decodeConfigDocument(std::move(result), error);
+}
+
+std::optional<ConfigImport> previewConfigImport(const Text& path, Text& error) {
+    ConfigImport plan;
+    plan.source = path;
+    const auto ini = plan.readSource(error);
+    if (!ini) return {};
+    auto disk = readConfigDocument(configPath(), error);
+    if (!disk) return {};
+    plan.original = std::move(*disk);
+    const auto sections = ini->readSections(error, true, false);
+    if (!error.empty()) return {};
+    Text mapped, skipped, conflicts;
+    bool duplicate = false;
+    size_t count = 0;
+    for (const auto& [name, entries] : sections) {
+        for (const auto& [key, raw] : entries) {
+            if (++count > 4096) {
+                error = L"The INI contains more than 4096 entries.";
+                return {};
+            }
+            const auto label = L"[" + name + L"] " + key;
+            ConfigEdit edit{name, still::resourceKey(key), {}, raw};
+            Text target;
+            if (same(name, L"terminal")) {
+                edit.section = L"terminal";
+                if (const auto spec = schema(edit.key)) {
+                    target = L"[" + Text(spec->table) + L"] " + edit.key;
+                    if (spec->kind == Kind::Boolean) edit.after = still::resourceKey(raw);
+                }
+            } else if (same(name, L"shortcuts")) {
+                auto* command = still::findLegacyCommand(key);
+                if (!command) command = still::findCommand(key);
+                if (command && command->context != still::CommandContext::Menu) {
+                    edit.section = L"shortcuts";
+                    edit.key = command->id;
+                    target = L"[keybindings] " + edit.key;
+                }
+            } else if (same(View(name).substr(0, 8), L"profile:") && name.size() > 8 && profileKey(edit.key)) {
+                edit.section = L"profile:" + name.substr(8);
+                target = L"[profiles." + name.substr(8) + L"] " + edit.key;
+            } else if (same(View(name).substr(0, 12), L"environment:") && name.size() > 12) {
+                edit.section = L"environment:" + name.substr(12);
+                edit.key = key;
+                target = L"[profiles." + name.substr(12) + L".environment] " + key;
+            }
+            if (target.empty()) {
+                skipped += label + L"\r\n";
+                continue;
+            }
+            if (std::ranges::any_of(plan.edits, [&](const auto& other) {
+                    return same(edit.key, other.key) && same(edit.section, other.section);
+                })) {
+                conflicts += label + L" (duplicate in source)\r\n";
+                duplicate = true;
+                continue;
+            }
+            edit.before = plan.original.value(edit.section, edit.key);
+            if (edit.before && edit.before != edit.after) conflicts += target + L" (will replace)\r\n";
+            mapped += label + L"  →  " + target;
+            if (!edit.section.starts_with(L"environment:"))
+                mapped += L" = " + raw;
+            mapped += L"\r\n";
+            plan.edits.push_back(std::move(edit));
+        }
+    }
+    if (mapped.size() + conflicts.size() + skipped.size() > 256 * 1024) {
+        error = L"Import preview exceeds 256 Ki characters. Select a smaller INI file.";
+        return {};
+    }
+    const auto list = [](const Text& entries) { return entries.empty() ? Text(L"None\r\n") : entries; };
+    plan.report = path + L"\r\n\r\nMapped\r\n" + list(mapped) + L"\r\nUnsupported (skipped)\r\n" +
+                  list(skipped) + L"\r\nConflicts\r\n" + list(conflicts);
+    if (duplicate) error = L"Resolve duplicate entries in the source before importing.";
+    else if (plan.edits.empty()) error = L"No supported settings found.";
+    else if (const auto candidate = plan.original.edited(plan.edits, error)) {
+        plan.ready = parseConfig(*candidate, error, true, std::filesystem::path(configPath()).parent_path()).has_value();
+    }
+    if (!plan.ready) plan.report += L"\r\nCannot import. " + error;
+    else plan.report += L"\r\nImport these settings into config.toml? Existing settings will be backed up. "
+                        L"Custom preset files stay in their original folders.";
+    return plan;
 }

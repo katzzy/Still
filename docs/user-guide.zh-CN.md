@@ -169,6 +169,12 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 安装版和便携版共用此文件。使用 UTF-8，首行写 `version = 2`，上限 1 MiB。请使用显式表头，字符串要加引号。每次替换前的版本保存在 `config.toml.bak`。旧 INI 不会自动导入。[配置示例](../config.toml.example)
 
+### 手动导入旧配置
+
+在 **Settings → Config file → Import legacy INI…** 中选择 `%LOCALAPPDATA%\Still Terminal\config.ini` 或其他 INI 文件。先应用或放弃未保存的修改。预览会列出对应关系、跳过的项目和将被替换的设置。重复绑定和无效值会阻止导入。确认 **Import** 后，Still 才会合并设置，并将已有 TOML 备份为 `config.toml.*.import.bak`。取消时不写文件。
+
+源 INI 和旧资源不会被改动。自定义预设需手动复制到新配置旁的对应目录。如果导入引用了自定义键位方案，请先在副本中更新命令 ID。
+
 ### 自定义资源
 
 在 `config.toml` 旁创建 `themes`、`keymaps` 和 `fonts` 目录。每个 INI 文件定义一项资源，可以直接使用 UTF-8。文件名自定，`id` 在同类中必须唯一，不区分大小写。可用英文字母、数字、短横线、下划线和点，最长 80 个字符。保存后 Still 会重新读取资源。若正在使用的资源无效，仍沿用上一次有效配置。可参考[内置资源](../resources)。
