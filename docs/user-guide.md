@@ -164,6 +164,8 @@ Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows o
 
 Press **Ctrl+F** in Settings to filter by page, label or configuration key. Press **Enter** to open the first match or **Down** to browse results. **Esc** clears the filter in the search box or navigation list. **Font**, **Appearance** and **Workspace** share the preview of pending font, theme and padding changes.
 
+A **•** marks unsaved pages and fields. Use **↺** for one field or **Reset page** for all defaults on that page, including custom colors on Appearance or overrides on Keybindings. **Profiles → Reset options** clears arguments, directory and clipboard overrides on the selected custom profile. Its name, executable and environment remain intact. **Apply** or **OK** saves the draft. If an external edit conflicts with the draft, choose **Apply** to review each conflict.
+
 The **Advanced** page opens `%LOCALAPPDATA%\Still\config.toml` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-8.
 
 Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still. If an external save reaches the file during the final replacement, Still keeps the displaced version in a `config.toml.*.conflict.bak` file and shows its path so you can review and merge the changes.

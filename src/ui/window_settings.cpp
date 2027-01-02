@@ -24,12 +24,12 @@ constexpr int Navigation = 100, Apply = 101, Status = 103, Browse = 104, OpenFil
               ShortcutList = 111, Record = 112, Preview = 113, BrowseBash = 114, CreateDefaults = 115,
               CustomizeColors = 116, ColorRole = 117, ResetColors = 118, PresetColor = 119, ExportTheme = 120, FontList = 121, FontScheme = 122,
               CheckNow = 123, Filter = 124, DisableBinding = 125, SetDefault = 126, Advanced = 127, ImportFile = 128,
-              SearchPages = 129, NoResults = 130,
+              SearchPages = 129, NoResults = 130, ResetPage = 131, LabelBase = 500,
               FirstField = 200, ResetBase = 300, StepBase = 400;
 using namespace settings_schema;
 
 bool rebuildsPage(int id) {
-    return id == NewProfile || id == CopyProfile || id == DeleteProfile || id == Advanced ||
+    return id == ResetPage || id == NewProfile || id == CopyProfile || id == DeleteProfile || id == Advanced ||
            id == SetDefault || id == CustomizeColors || id == ResetColors || (id >= ResetBase && id < StepBase);
 }
 
@@ -88,7 +88,7 @@ public:
         SendMessageW(nav.list, LB_SETITEMHEIGHT, 0, scale(ChromeMetrics::compactHeight));
         nav.filter({});
         status = control(L"Static", L"", Status, 0, ContentLeft, 267, 301, 13);
-        control(L"Static", L"↺  Reset to default", -1, 0, 14, 290, 112, 14);
+        control(L"Static", L"•  Unsaved     ↺  Reset field", -1, 0, 14, 290, 186, 14);
         button(L"&Apply", Apply, 245, 287, 60);
         button(L"&OK", IDOK, 311, 287, 60);
         button(L"&Cancel", IDCANCEL, 377, 287, 60);
@@ -122,11 +122,14 @@ public:
     void refresh(const Text& message) {
         if (loading) return;
         if (!capture()) return;
-        Text error;
+        Text error, feedback = message;
         if (const auto latest = readConfigDocument(configPath(), error)) {
-            // Keep each edit's original value for conflict detection. Refresh the other fields.
             missingFile = !latest->exists;
-            source = *latest;
+            if (const auto* conflict = refreshSource(*latest)) {
+                const auto* entry = source.find(conflict->section, conflict->key);
+                feedback = (entry ? entry->location() : Text{}) + conflict->key +
+                    L" changed on disk. Apply to review.";
+            }
         }
         if (auto config = Window::settingsConfig(owner)) {
             detectedProfiles.clear();
@@ -135,7 +138,7 @@ public:
             updateTheme();
         }
         rebuild();
-        setStatus(message);
+        setStatus(error.empty() ? feedback : error);
     }
 
     bool key(const MSG& message) {
@@ -549,6 +552,8 @@ private:
         const bool list = item.CtlType == ODT_LISTBOX;
         auto label = itemText(item.hwndItem, static_cast<int>(item.itemID),
             list ? LB_GETTEXTLEN : CB_GETLBTEXTLEN, list ? LB_GETTEXT : CB_GETLBTEXT);
+        if (navigationItem && item.itemData < nav.changed.size() && nav.changed[item.itemData])
+            label += L"   •";
         SetTextColor(dc, selected || hot ? winColor(palette.selectedInk) : ink);
         SetBkMode(dc, TRANSPARENT);
         if (const auto split = label.rfind(L'\t'); list && split != Text::npos) {
@@ -640,7 +645,8 @@ private:
         if (!IsRectEmpty(&oldPreview)) InvalidateRect(window, &oldPreview, TRUE);
         host.clear();
         dynamic = true;
-        heading = control(L"Static", pages[static_cast<size_t>(nav.page)], -1, 0, ContentLeft, 13, 300, 23);
+        heading = control(L"Static", pages[static_cast<size_t>(nav.page)], -1, 0, ContentLeft, 13, 206, 23);
+        button(nav.page == Page::Profiles ? L"Reset options" : L"Reset page", ResetPage, 352, 14, 85);
         if (headingFont) SendMessageW(heading, WM_SETFONT, reinterpret_cast<WPARAM>(headingFont), TRUE);
         else updateHeading();
         host.specs = pageFields(nav.page);
@@ -865,6 +871,7 @@ private:
     }
 
     void buildProfileBody(bool custom) {
+        EnableWindow(GetDlgItem(window, ResetPage), custom);
         EnableWindow(GetDlgItem(window, SetDefault), !selectedProfile.empty() &&
                      !same(defaultLaunch(), profileKey(selectedProfile)));
         if (custom) {
@@ -975,7 +982,7 @@ private:
             host.initial[index] = value;
             const int id = FirstField + static_cast<int>(index);
             const bool reset = nav.page != Page::Profiles || (index >= 2 && index < ProfileEnvironment);
-            control(L"Static", spec.label, -1, 0, ContentLeft, y + 3, reset ? 84 : LabelWidth, 13);
+            control(L"Static", spec.label, LabelBase + static_cast<int>(index), 0, ContentLeft, y + 3, reset ? 84 : LabelWidth, 13);
             const bool multiline = nav.page == Page::Profiles && index == ProfileEnvironment;
             const bool browse = nav.page == Page::General && index == 1;
             HWND entry;
@@ -1053,10 +1060,38 @@ private:
         return getText(host.fields[index]);
     }
 
-    void updateActions() const {
+    bool pendingField(size_t index) const {
+        const auto key = host.specs[index].key;
+        if (nav.page == Page::Profiles) {
+            if (index == ProfileEnvironment) {
+                const auto section = L"environment:" + selectedProfile;
+                return std::ranges::any_of(edits, [&](const auto& edit) { return same(edit.section, section); });
+            }
+            return index && findEdit(L"profile:" + selectedProfile, key);
+        }
+        if (nav.page == Page::Keybindings && index == 1)
+            return findEdit(L"shortcuts", Text(shortcutName(action))) != nullptr;
+        if (nav.page == Page::General && !index && findEdit(L"terminal", L"shell")) return true;
+        return findEdit(L"terminal", key) != nullptr;
+    }
+
+    void updateActions() {
+        decltype(nav.changed) changed{};
+        for (const auto& edit : edits) changed[static_cast<size_t>(editPage(edit))] = true;
         bool dirty = !edits.empty();
-        for (size_t index = 0; !dirty && index < host.fields.size(); ++index)
-            dirty = host.fields[index] && readField(index) != host.initial[index];
+        for (size_t i = 0; i < host.fields.size(); ++i) {
+            if (!host.fields[i]) continue;
+            const auto modified = readField(i) != host.initial[i];
+            if (modified) changed[static_cast<size_t>(nav.page)] = dirty = true;
+            const auto label = GetDlgItem(window, LabelBase + static_cast<int>(i));
+            Text text = host.specs[i].label;
+            if (modified || pendingField(i)) text += L" •";
+            if (label && getText(label) != text) SetWindowTextW(label, text.c_str());
+        }
+        if (nav.changed != changed) {
+            nav.changed = changed;
+            InvalidateRect(nav.list, nullptr, FALSE);
+        }
         EnableWindow(GetDlgItem(window, Apply), dirty);
     }
 
@@ -1242,10 +1277,52 @@ private:
                                                    L"Imported settings. Restart Still Terminal to reload.");
     }
 
+    void showFieldError(const ConfigEdit& edit, const Text& error) {
+        const auto target = editPage(edit);
+        const bool color = target == Page::Appearance && isThemeColorKey(edit.key);
+        if (nav.page != target || color) {
+            SetWindowTextW(nav.search, L"");
+            nav.select(target);
+            nav.page = target;
+            customizeColors = color;
+            if (color) {
+                for (size_t i = 0; i < ThemeColorCount; ++i)
+                    if (same(themeColorKey(i), edit.key)) colorRole = i;
+            }
+            createPage();
+        }
+        for (size_t i = 0; i < host.fields.size(); ++i) {
+            if (host.fields[i] && same(host.specs[i].key, edit.key)) {
+                SetFocus(host.fields[i]);
+                if (isEdit(host.fields[i])) SendMessageW(host.fields[i], EM_SETSEL, 0, -1);
+                break;
+            }
+        }
+        const auto* entry = source.find(edit.section, edit.key);
+        setStatus((entry ? entry->location() : Text(pages[static_cast<size_t>(target)]) + L" · ") + edit.key + L" — " + error);
+    }
+
     bool save() {
         if (!capture()) return false;
-        if (edits.empty()) return true;
+        if (edits.empty()) {
+            updateActions();
+            return true;
+        }
         for (const auto& edit : edits) {
+            if (same(edit.section, L"terminal") && edit.after) {
+                if (const auto range = settingRange(edit.key.c_str())) {
+                    const auto& text = *edit.after;
+                    if (text.empty() || text.find_first_not_of(L"0123456789") != Text::npos ||
+                        !range->contains(std::wcstol(text.c_str(), nullptr, 10))) {
+                        showFieldError(edit, L"Enter " + std::to_wstring(range->minimum) + L"–" + std::to_wstring(range->maximum) + L".");
+                        return false;
+                    }
+                }
+                if (isThemeColorKey(edit.key) && parseThemeColor(*edit.after) == DefaultThemeColor) {
+                    showFieldError(edit, L"Enter a hex color (#RRGGBB).");
+                    return false;
+                }
+            }
             if (_wcsnicmp(edit.section.c_str(), L"profile:", 8) == 0 && same(edit.key, L"executable") &&
                 edit.after && edit.after->empty()) {
                 setStatus(L"Enter an executable for profile “" + edit.section.substr(8) + L"”.");
@@ -1301,6 +1378,14 @@ private:
 
     void command(int id, int event) {
         if (loading) return;
+        if (id == ResetPage) {
+            if (!capture() || (nav.page == Page::Profiles && !customProfile())) return;
+            resetOptions(nav.page);
+            rebuild();
+            setStatus(nav.page == Page::Profiles ? L"Reset arguments, folder and permissions for this profile." :
+                      L"Defaults restored in the draft. Apply to save.");
+            return;
+        }
         if (id >= StepBase && id < StepBase + 2 * static_cast<int>(host.fields.size())) {
             const auto index = (id - StepBase) / 2;
             if (const auto range = settingRange(host.specs[index].key)) {
@@ -1322,7 +1407,12 @@ private:
                 lastField = id - FirstField;
                 updateActions();
             }
-            if (event == BN_CLICKED && host.specs[id - FirstField].options == toggle) {
+            const auto changedIndex = static_cast<size_t>(id - FirstField);
+            const bool toggleClick = event == BN_CLICKED && host.specs[changedIndex].options == toggle;
+            // A draft from another page visit may now be reverted to the value on disk.
+            if (nav.page != Page::Profiles && (toggleClick || event == EN_CHANGE || event == CBN_SELCHANGE) &&
+                pendingField(changedIndex)) captureField(changedIndex);
+            if (toggleClick) {
                 updateActions();
                 updatePreview();
                 return;

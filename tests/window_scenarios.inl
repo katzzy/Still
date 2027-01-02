@@ -925,12 +925,12 @@ bool testCloseReview(HWND owner, const wchar_t* heading, bool accept, const auto
 }
 
 bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message, bool hasAction,
-                const std::function<void()>& show) {
+                const std::function<void()>& show, bool confirm = false) {
     struct Scenario {
         std::wstring_view heading, message;
-        bool hasAction;
+        bool hasAction, confirm;
         bool valid = false;
-    } scenario{heading, message, hasAction};
+    } scenario{heading, message, hasAction, confirm};
     static constexpr wchar_t property[] = L"Still.Test.Notice";
     if (!SetPropW(owner, property, &scenario)) return false;
     const auto timer = SetTimer(owner, 0x4244, USER_TIMER_MINIMUM, [](HWND owner, UINT, UINT_PTR id, DWORD) {
@@ -969,6 +969,10 @@ bool testNotice(HWND owner, std::wstring_view heading, std::wstring_view message
         if (!scenario.valid)
             std::fprintf(stderr, "Notice '%ls' (%ls), owner disabled=%d, default button focused=%d\n",
                          actualHeading, note.c_str(), !IsWindowEnabled(owner), GetFocus() == focused);
+        if (scenario.confirm) {
+            SendMessageW(dialog, WM_COMMAND, IDC_REVIEW_ACCEPT, 0);
+            return;
+        }
         MSG key{focused, WM_KEYDOWN, static_cast<WPARAM>(scenario.hasAction ? VK_ESCAPE : VK_RETURN), 1};
         if (!IsDialogMessageW(dialog, &key)) DispatchMessageW(&key);
         PostMessageW(dialog, WM_COMMAND, IDCANCEL, 0);
@@ -1601,6 +1605,80 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         activeConfig()->profiles.front().executable == L"cmd.exe" &&
         activeConfig()->profiles.front().clipboardWrite == ClipboardPolicy::Deny &&
         activeConfig()->profiles.front().environment == Settings{{L"PROBE", L"last"}};
+    settingsStage("Check page resets, validation locations and external changes while editing");
+    const auto testSettingsDraft = [&] {
+        const auto dialog = openSettings(window, *activeConfig());
+        if (!dialog) return false;
+        const auto nav = GetDlgItem(dialog, 100);
+        const auto select = [&](int index) {
+            SendMessageW(nav, LB_SETCURSEL, index, 0);
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(nav));
+        };
+        const auto text = [&](int id) {
+            wchar_t value[512]{};
+            GetDlgItemTextW(dialog, id, value, ARRAYSIZE(value));
+            return std::wstring(value);
+        };
+        const auto capture = [&](const wchar_t* file) {
+            const auto dir = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS");
+            if (dir.empty()) return true;
+            RedrawWindow(dialog, nullptr, nullptr, RDW_UPDATENOW | RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+            return captureDialog(dialog, std::filesystem::path(dir) / file);
+        };
+        select(4);
+        SetDlgItemTextW(dialog, 201, L"17");
+        select(3);
+        select(4);
+        SetDlgItemTextW(dialog, 201, L"18");
+        bool ok = !text(501).contains(L"•") && !IsWindowEnabled(GetDlgItem(dialog, 101));
+        SetDlgItemTextW(dialog, 201, L"999");
+        ok &= text(501).contains(L"•") && IsWindowEnabled(GetDlgItem(dialog, 101));
+        select(6);
+        SetDlgItemTextW(dialog, 201, L"14");
+        SendDlgItemMessageW(dialog, 101, BM_CLICK, 0, 0);
+        ok &= GetFocus() == GetDlgItem(dialog, 201) && text(103).contains(L"config.toml (4,") &&
+              text(103).contains(L"font-size") && activeConfig()->points == 18;
+        const auto resetPage = [&] {
+            SendDlgItemMessageW(dialog, 131, BM_CLICK, 0, 0);
+            MSG pending{};
+            if (!PeekMessageW(&pending, dialog, SettingsPageCommand, SettingsPageCommand, PM_REMOVE)) return false;
+            DispatchMessageW(&pending);
+            return true;
+        };
+        ok &= resetPage();
+        ok &= text(201) == L"12" && activeConfig()->points == 18;
+        select(6);
+        ok &= text(201) == L"14" && text(501).contains(L"•");
+        select(4);
+        SetDlgItemTextW(dialog, 201, L"16");
+        const auto before = readConfigDocument(configPath(), writeError);
+        if (!before) return false;
+        auto modified = before->bytes;
+        modified.replace(modified.find("font-size=18"), 12, "font-size=19");
+        ok &= write(path, modified) && await([&] { return activeConfig()->points == 19 && text(103).contains(L"changed on disk"); });
+        RECT hover{};
+        SendMessageW(nav, LB_GETITEMRECT, 6, reinterpret_cast<LPARAM>(&hover));
+        SendMessageW(nav, WM_MOUSEMOVE, 0, MAKELPARAM(16, (hover.top + hover.bottom) / 2));
+        ok &= text(201) == L"16" && capture(L"font-conflict.bmp");
+        SendMessageW(nav, WM_MOUSELEAVE, 0, 0);
+        select(2);
+        ok &= text(200) == L"Example" && !text(202).empty() && resetPage() && text(202).empty() &&
+              text(201) == L"cmd.exe" && text(206).contains(L"PROBE=last");
+        select(4);
+        ok &= testNotice(dialog, L"Discard unsaved settings?", L"Changes since the last save will be lost.", true,
+                         [&] { SendMessageW(dialog, WM_CLOSE, 0, 0); });
+        ok &= IsWindow(dialog) && text(201) == L"16";
+        ok &= testNotice(dialog, L"Discard unsaved settings?", L"Changes since the last save will be lost.", true,
+                         [&] { SendMessageW(dialog, WM_CLOSE, 0, 0); }, true);
+        const auto after = readConfigDocument(configPath(), writeError);
+        ok &= !IsWindow(dialog) && after && after->bytes == modified;
+        if (IsWindow(dialog)) DestroyWindow(dialog);
+        return write(path, before->bytes) && await([] { return activeConfig()->points == 18; }) && ok;
+    };
+    if (!replaced || !testSettingsDraft()) {
+        std::fputs("Page reset, error focus, external conflict or draft discard failed.\n", stderr);
+        effectiveSettings = false;
+    }
     ConfigConflict conflictDetail;
     const bool conflict = !saveConfigEdits({{L"terminal", L"font-size", L"15", L"19"}}, writeError,
                                            ConfigSave::CheckConflicts, &conflictDetail) &&

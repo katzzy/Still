@@ -37,6 +37,7 @@ struct SettingsPageHost {
 struct SettingsNavigation {
     HWND list = nullptr;
     int hotPage = LB_ERR;
+    std::array<bool, std::size(settings_schema::pages)> changed{};
     settings_schema::Page page = settings_schema::Page::General;
 
     using Page = settings_schema::Page;
@@ -77,7 +78,9 @@ struct SettingsNavigation {
             SendMessageW(list, LB_SETITEMDATA, row, i);
             if (candidate == page) SendMessageW(list, LB_SETCURSEL, row, 0);
         }
-        ShowWindow(empty, SendMessageW(list, LB_GETCOUNT, 0, 0) ? SW_HIDE : SW_SHOWNA);
+        const bool found = SendMessageW(list, LB_GETCOUNT, 0, 0) > 0;
+        ShowWindow(empty, found ? SW_HIDE : SW_SHOWNA);
+        ShowWindow(list, found ? SW_SHOWNA : SW_HIDE);
     }
 
     void select(Page target) const {

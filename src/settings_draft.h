@@ -29,11 +29,19 @@ protected:
         if (it == edits.end()) {
             auto original = source.value(section, key);
             if (original != value) edits.push_back({section, key, std::move(original), std::move(value)});
-        } else if (it->before == value) {
+        } else if (source.value(section, key) == value) {
             edits.erase(it);
         } else {
             it->after = std::move(value);
         }
+    }
+
+    const ConfigEdit* refreshSource(const ConfigDocument& latest) {
+        source = latest;
+        std::erase_if(edits, [&](const auto& edit) { return source.value(edit.section, edit.key) == edit.after; });
+        for (const auto& edit : edits)
+            if (source.value(edit.section, edit.key) != edit.before) return &edit;
+        return nullptr;
     }
 
     Settings draftSection(const Text& name) const {

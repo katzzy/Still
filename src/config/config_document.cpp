@@ -309,6 +309,8 @@ static bool saveEdits(const std::vector<ConfigEdit>& edits, std::wstring& error,
         const auto current = original->value(edit.section, edit.key);
         if (checkConflicts && current != edit.before && current != edit.after) {
             error = L"Config conflict in [" + edit.section + L"] " + edit.key + L".";
+            if (const auto* field = original->find(edit.section, edit.key))
+                error += L" Line " + std::to_wstring(field->line) + L", column " + std::to_wstring(field->column) + L".";
             if (conflict) *conflict = {index, current};
             return false;
         }

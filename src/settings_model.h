@@ -37,6 +37,40 @@ protected:
         return names;
     }
 
+    static settings_schema::Page editPage(const ConfigEdit& edit) {
+        using namespace settings_schema;
+        if (same(edit.section, L"shortcuts")) return Page::Keybindings;
+        if (!same(edit.section, L"terminal") || same(edit.key, L"bash")) return Page::Profiles;
+        if (isThemeColorKey(edit.key)) return Page::Appearance;
+        if (same(edit.key, L"font-profile")) return Page::Font;
+        for (size_t i = 0; i < std::size(pages); ++i) {
+            const auto page = static_cast<Page>(i);
+            if (page == Page::Profiles) continue;
+            for (const auto& field : pageFields(page)) if (same(edit.key, field.key)) return page;
+        }
+        return Page::General;
+    }
+
+    void resetOptions(settings_schema::Page page) {
+        using namespace settings_schema;
+        if (page == Page::Profiles) {
+            // Preserve the executable, identity and environment of user-created profiles.
+            for (size_t i = 2; i < ProfileEnvironment; ++i)
+                editValue(L"profile:" + selectedProfile, profileFields[i].key, std::nullopt);
+            return;
+        }
+        for (const auto& spec : pageFields(page))
+            if (*spec.key) editValue(L"terminal", spec.key, std::nullopt);
+        if (page == Page::General) editValue(L"terminal", L"shell", std::nullopt);
+        if (page == Page::Font) editValue(L"terminal", L"font-profile", std::nullopt);
+        if (page == Page::Appearance) {
+            for (size_t i = 0; i < ThemeColorCount; ++i) editValue(L"terminal", themeColorKey(i), std::nullopt);
+        }
+        if (page == Page::Keybindings) {
+            for (const auto& [key, value] : draftSection(L"shortcuts")) editValue(L"shortcuts", key, std::nullopt);
+        }
+    }
+
     Settings previewValues() const {
         auto values = theme.colorOverrides;
         for (const auto* key : {L"font", L"font-size", L"font-ligatures", L"padding", L"theme"})
