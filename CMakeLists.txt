@@ -252,6 +252,10 @@ function(add_still_runtime target output)
       "${GHOSTTY_DLL}" "${CONPTY_DLL}" "${CONPTY_HOST}" "${output}" VERBATIM)
 endfunction()
 
+add_library(StillExplorer SHARED src/shell/explorer.cpp src/shell/explorer.def)
+configure_still_compiler(StillExplorer)
+target_link_libraries(StillExplorer PRIVATE shell32 shlwapi ole32 uuid runtimeobject)
+
 add_still_window(Still)
 add_still_runtime(still-runtime "$<TARGET_FILE_DIR:Still>")
 add_dependencies(Still still-shell-integration still-runtime)
@@ -287,6 +291,11 @@ file(GENERATE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/installer-files.iss" CONTENT "
 
 include(CTest)
 if(BUILD_TESTING)
+  add_executable(still-explorer-tests tests/explorer.cpp)
+  configure_still_compiler(still-explorer-tests)
+  target_link_libraries(still-explorer-tests PRIVATE shell32 ole32 uuid)
+  add_dependencies(still-explorer-tests StillExplorer)
+  add_test(NAME explorer-command COMMAND still-explorer-tests)
   add_executable(still-smoke tests/smoke.cpp)
   configure_still_target(still-smoke)
   add_dependencies(still-smoke still-shell-integration still-runtime)
