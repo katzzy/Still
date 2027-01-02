@@ -4,9 +4,9 @@
 
 - Branch `refactor/windows-11-architecture` while unmerged
 - Original baseline `016b2de`, completion baseline `f3c2f98`
-- Last completed phase — 13.0
-- Current phase — 13.1
-- Next action — Inventory module edges and add boundary tests.
+- Last completed phase — 13.1
+- Current phase — 13.2
+- Next action — Move timer, shutdown and session ownership into the application.
 - Outstanding blockers — see acceptance checks below
 
 Follow the [approved plan](architecture-completion.md). Pending means untouched, In progress means active work, Implemented means verification remains, Blocked means an external prerequisite is missing and Verified means all phase gates passed.
@@ -16,8 +16,8 @@ Follow the [approved plan](architecture-completion.md). Pending means untouched,
 | Phase | Scope | Status | Implementation commits | Verification |
 |---|---|---|---|---|
 | 13.0 | Documentation | Verified | 74f24b1 | Links and whitespace |
-| 13.1 | Module boundaries | In progress | — | Pending |
-| 13.2 | Application ownership | Pending | — | — |
+| 13.1 | Module boundaries | Verified | 1fa6e71 | Release, 22 tests |
+| 13.2 | Application ownership | In progress | — | Pending |
 | 13.3A | Menus | Pending | — | — |
 | 13.3B | Clipboard | Pending | — | — |
 | 13.3C | Search | Pending | — | — |
@@ -37,6 +37,10 @@ Record completed work, decisions, deviations, implementation hashes, verificatio
 ### 13.0 — Documentation
 
 74f24b1 — Published the plan, contributor rules and checkpoint. Relative file links and staged whitespace passed. No product changes or deviations. Next step — Inventory module edges and add boundary tests.
+
+### 13.1 — Module boundaries
+
+1fa6e71 — Separated runtime from manager in the header graph, narrowed include paths and checked private, forbidden and cyclic dependencies. Five existing reverse includes are listed in ownership.md for removal in 13.3. Release passed 20 tests and skipped two optional cases. Both passed on rerun with the Phase 12 video sample and native Codex CLI. Next step — Move timer, shutdown and session ownership into the application.
 
 ## Performance comparison
 
