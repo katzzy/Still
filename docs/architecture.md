@@ -16,6 +16,18 @@ See the [migration plan and handoff](windows-11-migration.md) for progress and t
 * Settings navigation maps filtered rows to stable page identities. The host owns page controls and invalidates deferred work when bindings change. Keep previews and reset actions local to the draft until a successful save. External refreshes keep each pending edit's original comparison value.
 * Keep live VT access inside the terminal. Render from published frames. Share device resources per adapter while retaining window-local presentation, software recovery and bounded caches.
 
+## Windows shell integration
+
+Inno Setup owns per-user installation, shortcuts and classic verbs. The optional [identity package](releases.md#package-a-release) follows Microsoft's [external location model](https://learn.microsoft.com/en-us/windows/apps/desktop/modernize/grant-identity-to-nonpackaged-apps). It declares a COM surrogate for the native folder command. Keep the DLL independent of session state, configuration and the renderer. The command resolves a filesystem folder from the selection or the shell view and launches the adjacent executable directly. Registration failures leave classic verbs available.
+
+The installed executable checks its path against the Inno uninstall record before using its shortcut AppUserModelID. Its tasks use the current default and available built-in shells. Keep directories, command text, environments and custom profiles out of the Jump List. Background OSC messages enter a fixed XML template as text. Respect the notification setting before delivery, preserve the long-command preference and keep the bell marker independent. Portable copies retain tray notifications.
+
+### Default terminal delegation feasibility
+
+Still currently starts its own sessions through bundled ConPTY. Windows default-terminal delegation would also require accepting an externally initiated console session. Microsoft's [policy reference](https://learn.microsoft.com/windows/terminal/group-policy) describes separate console and terminal delegates. The [Windows Terminal package manifest](https://github.com/microsoft/terminal/blob/main/src/cascadia/CascadiaPackage/Package.appxmanifest) illustrates additional handoff interfaces and activation registrations.
+
+Defer this work until the team can establish a supported handoff contract for both architectures, validate caller identity and transferred handle ownership, and test cancellation, client exit, session retirement and host failure on 24H2 and newer desktops. Still registers no console delegate and changes no default-terminal selection or policy.
+
 ## Regression baseline
 
 The reference revision is `016b2de`. The local x64 Release run used Windows build 26300, MSVC 19.52.37032 and SDK 10.0.26100.0. Of 20 CTest entries, 18 passed and the optional inline video and Codex interaction tests skipped.

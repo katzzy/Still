@@ -12,6 +12,7 @@ Still is a native Windows x64 and ARM64 application written in C++23. Win32 hand
 | --- | --- |
 | Application loop, window identities and shutdown | [window_application.cpp](../src/app/window_application.cpp) and [window_lifecycle.h](../src/window_lifecycle.h) |
 | Window messages and UI state | [window.cpp](../src/window.cpp), [workspace.h](../src/workspace.h), [window_controllers.h](../src/window_controllers.h) and [frame_scheduler.h](../src/frame_scheduler.h) |
+| Windows shell | [windows_shell.cpp](../src/app/windows_shell.cpp) handles task links and toast delivery. [explorer.cpp](../src/shell/explorer.cpp) runs in a COM surrogate. [identity.cpp](../src/shell/identity.cpp) deploys the optional [identity manifest](../installer/identity.xml.in) for [Inno Setup](../installer/still.iss). |
 | Command IDs, bindings and dispatch | [Command definitions](../src/commands.inc), [keymap compiler](../src/commands/keymap.cpp) and [window command router](../src/ui/window_commands.cpp). [PopupMenu](../src/window.cpp) owns the choice until dispatch. |
 | Save, snapshot and search coordination | [window_files.cpp](../src/ui/window_files.cpp) and [window_search.cpp](../src/ui/window_search.cpp) |
 | Tab transfers and session binding | [workspace.cpp](../src/workspace/workspace.cpp) handles topology. [session_state.cpp](../src/workspace/session_state.cpp) reads live state for labels, progress and retirement. [window_sessions.cpp](../src/ui/window_sessions.cpp) rebinds notifications and DPI. |

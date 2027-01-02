@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 11, Windows integration.** Phase 10 shared adapter devices and retained UI scheduling. Extra composition layers remain experimental. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume at Phase 12, Stabilization.** Phase 11 added Windows shell integration. Keep signed identity verification on the desktop test list. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -27,6 +27,7 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 8. Windows 11 design and chrome | `3d58f79`, `b4e8391`, `72f0224` | Shared typography, dimensions and motion, native caption hit tests, Mica Alt and Mica with opaque terminal rendering |
 | 9. Settings | `09636d7`, `b98c27f`, `4cbd6d6` | Separate model, navigation, page host and preview, ten searchable pages, draft markers, reset and conflict handling |
 | 10. Rendering | `1c823b6`, `57b3ddc`, `0d7288d` | Shared adapter devices, isolated presenters, font and DPI cache reuse, optional composition layers and scheduling benchmark |
+| 11. Windows integration | `0a5f6d6`, `8001789`, `3780a9c`, `3690632` | Explorer command and launch fixture, optional signed identity, classic fallback, Jump List tasks and Windows notifications |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
@@ -108,11 +109,15 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - Three alternating launches per binary using isolated cmd profiles, 900 × 410 windows and four seconds idle. Median single-window working set/private MiB was 52.25/46.29 vs 52.40/46.48, two windows in one process 68.36/78.99 vs 53.05/57.49. Process CPU ranged from 0 to 31.25 ms per interval. These short samples exclude child processes and GPU allocations.
 - Desktop captures show dark and light split panes with search at 96 DPI. Remaining checks include physical keyboard, paste and divider drags, OS contrast changes, mixed DPI, multi-adapter moves, physical device removal, native ARM64, Windows 11 24H2 and input-to-display latency.
 
-## Remaining implementation sequence
-
 ### Phase 11 — Windows integration
 
-Keep Inno Setup. Add an optional signed package identity and isolated IExplorerCommand extension for folders and folder backgrounds on both architectures. Preserve the classic verb where registration is unavailable. Verify install, upgrade, uninstall and failure isolation. Add Jump List tasks and system notifications respecting preferences. Document default-terminal delegation feasibility only.
+- Inno Setup keeps the per-user Explorer task and both classic commands. The optional [signed identity build](releases.md#package-a-release) adds an architecture-specific surrogate DLL, identity MSIX and deployment helper to the installer. The portable ZIP excludes them. Deployment errors are logged without aborting installation.
+- Installed windows publish tasks for the default launch and available built-in shells. Background notifications use literal XML text, honor Windows notification settings and retain the long-command preference. Portable copies use the tray path. [Default-terminal delegation](architecture.md#default-terminal-delegation-feasibility) remains a feasibility note.
+- Local Windows build 26300, x64 Release with warnings as errors, 19 CTest entries passed, zero failed. Optional `inline-video` and `codex-interaction` skipped. Classic installer and ZIP verification passed under `dist/phase11-final/`. The Explorer test activated the DLL directly, exercised selection and background launches through a folder view with spaces in the path, rejected file and missing targets and checked unload. Three repeat runs passed.
+- Local evidence under `build/phase11/` includes SDK manifest validation and Inno tests with isolated AppId, shortcuts, config sentinel and registry paths. A prior installer fixture used the Phase 10 setup script and Phase 9 executable. Upgrade, reinstall, deselection, restoration and uninstall passed. Windows rejected the unsigned test MSIX, setup logged the failure and both classic commands remained. The machine's existing installation was left intact.
+- Remaining checks require a trusted Windows signing certificate and disposable desktop profiles. Verify signed add, upgrade, removal, real Explorer surrogate activation, Jump List selection, toast delivery and system suppression. The window suite captured dark and simulated high-contrast pane markers. It tested task arguments and notification text independently of the system UI. Repeat on 24H2 and ARM64. Only x64 and x86 compiler tools were installed locally.
+
+## Remaining implementation sequence
 
 ### Phase 12 — Stabilization
 
