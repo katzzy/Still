@@ -1,6 +1,6 @@
 # Still 0.2 Windows 11 migration
 
-**Resume at Phase 12, Stabilization.** Phase 11 added Windows shell integration. Keep signed identity verification on the desktop test list. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
+**Resume with the [remaining Phase 12 acceptance checks](#remaining-phase-12-acceptance-checks).** Local x64 stabilization passed on Windows build 26300. Keep using `refactor/windows-11-architecture` while it is unmerged. The reference revision is `016b2de`. The 0.2 name identifies the roadmap. The project version remains `0.1.0-alpha.7` until an explicit release request.
 
 Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [architecture contracts](architecture.md), [development](development.md) and [release rules](releases.md). Check the working tree, fetch the latest main and compare the branch log before editing. Preserve subsequent work and follow the current instructions if the branch has merged.
 
@@ -28,6 +28,7 @@ Read [repository instructions](../AGENTS.md), [ownership](ownership.md), [archit
 | 9. Settings | `09636d7`, `b98c27f`, `4cbd6d6` | Separate model, navigation, page host and preview, ten searchable pages, draft markers, reset and conflict handling |
 | 10. Rendering | `1c823b6`, `57b3ddc`, `0d7288d` | Shared adapter devices, isolated presenters, font and DPI cache reuse, optional composition layers and scheduling benchmark |
 | 11. Windows integration | `0a5f6d6`, `8001789`, `3780a9c`, `3690632` | Explorer command and launch fixture, optional signed identity, classic fallback, Jump List tasks and Windows notifications |
+| 12. Stabilization | `b819fca`, `5b4553e`, `f3ef3c3`, `6e5e6fc`, `c74ff4e`, `83bafa1`, `5b85929` | Fixture split, strict INI parsing, static analysis, bilingual guides, input measurements, upgrade cleanup and bounded WARP wake |
 
 The code still calls the window facade `Window`. Some controllers remain member functions, and the application loop still owns shared timer state. Complete the remaining separations alongside their owning phases. The module test checks direct includes and friends. It cannot prove runtime ownership.
 
@@ -117,11 +118,26 @@ Check split ratios, focus, shell output, keyboard input, multiline paste and int
 - Local evidence under `build/phase11/` includes SDK manifest validation and Inno tests with isolated AppId, shortcuts, config sentinel and registry paths. A prior installer fixture used the Phase 10 setup script and Phase 9 executable. Upgrade, reinstall, deselection, restoration and uninstall passed. Windows rejected the unsigned test MSIX, setup logged the failure and both classic commands remained. The machine's existing installation was left intact.
 - Remaining checks require a trusted Windows signing certificate and disposable desktop profiles. Verify signed add, upgrade, removal, real Explorer surrogate activation, Jump List selection, toast delivery and system suppression. The window suite captured dark and simulated high-contrast pane markers. It tested task arguments and notification text independently of the system UI. Repeat on 24H2 and ARM64. Only x64 and x86 compiler tools were installed locally.
 
-## Remaining implementation sequence
+### Phase 12 — Stabilization and local verification
 
-### Phase 12 — Stabilization
+- Split helpers out of the smoke and window drivers into 16 fixture files without changing the CTest entry points. Removed the permissive INI reader and duplicate collapsing. Resource validation and manual import now see all fields. Added INI mutations and a duplicate-field invariant. Legacy command lookup remains available for diagnostics and manual import only.
+- The SDK entry points inherit their declarations' SAL annotations. MSVC analysis initially flagged toml++ 3.4.0 equal-pointer handling and digit initialization. Reviewed both guards and scoped C6011 and C28199 exceptions to the pinned header include. The vendor file and integrity checks are unchanged.
+- Windows 11 build 26300, x64 Release with warnings as errors. The final MSVC analysis build passed all 21 tests with PowerShell 7, a local H.264 sample and the native Codex CLI against a loopback fixture. The manual import suite covered rejection, confirmation, source preservation, conflicts and backups. The ASan fuzz executable passed seed 127355 with 200,000 cases per parser. Local unsigned ZIP and classic installer verification passed under `dist/phase12-x64/`. Logs under `build/phase12/` are local evidence.
+- The isolated Inno run used the baseline and current payloads with redirected AppId, registry, shortcuts and configuration paths. Install, upgrade from `016b2de`, reinstall, task deselection, restoration and uninstall passed. Setup removed the original INI example and kept the edited copy on reinstall. Both configuration sentinels survived the install steps. The installer recognizes only the original LF and CRLF example hashes. See [unreleased notes](releases.md#unreleased-windows-11-migration-notes) and the updated English and Chinese guides.
 
-Split test fixtures while preserving CTest entry points. Run both architectures, static analysis, fuzzing, installation, upgrades, explicit import, portable and uninstall checks. Test real Windows 11 desktops on 24H2 and a newer version. The x64 Windows Server runner cannot validate desktop integration. Compare performance with the baseline, resolve regressions, remove transitional paths and update bilingual guides and release notes. Prepare no release unless explicitly requested.
+### Matched desktop measurements
+
+- Rebuilt `016b2de` and used the matching INI and TOML profiles. Ten launches per scenario and backend at 160 × 44, 60 updates including SmallScroll. No failed presents. UI counters on both revisions were 0 redundant redraws, 0 hover snapshots, 1 changed pane snapshot and 1 layout for 40 moves.
+- Hardware startup first frame 73.11 → 72.86 ms, shell ready 314.49 → 314.46 ms and Full throughput 147.57 → 146.88 updates/s. WARP Scroll initially fell from 64.08 to 60.69 updates/s. Reverse-order traces showed frame timer P95 of 20.08 → 25.98 ms while drawing stayed near 0.4 ms. Foreground small WARP frames now use the precise wake at the same 10 ms deadline as the fallback. Background windows retain the coarse timer. Final untraced WARP Scroll reached 111.81 updates/s with update P95 of 11.82 ms. Full, Sparse and SmallScroll reached 93.65, 92.82 and 110.96 updates/s.
+- The WARP startup and Sparse shell timing changes did not repeat when the baseline was relaunched in the same time window. Startup first frame 50.17 → 48.54 ms, shell ready 316.57 → 320.68 ms and Sparse shell ready 324.46 → 318.38 ms. See `base.json`, `current.json`, `repeat-*.json`, `timer.json`, `final-warp.json`, `check-*.json` and `input-*.json`. The hardware throughput comparison predates the WARP deadline fix. Hardware input and UI counters were rechecked afterward.
+- Five launches of 20 F8 samples per backend, two warmups excluded per launch. Input to visible marker P95 was 9.24 → 8.45 ms on hardware and 9.48 → 9.11 ms on WARP. This includes desktop sampling and excludes physical keyboard and panel latency.
+- Three alternating two-window launches, four seconds idle per sample. Median process working set/private MiB on hardware 70.49/80.25 → 55.07/57.00, WARP 45.28/30.53 → 42.84/25.66. CPU time was zero at timer resolution on hardware and 0–46.88 ms per WARP sample. These short samples exclude child processes and GPU allocations.
+
+### Remaining Phase 12 acceptance checks
+
+- Run native ARM64 build, tests and lifecycle checks. The local ARM64 build stopped at Visual Studio discovery because this host has only x64 and x86 targets. No ARM64 results are inferred from x64.
+- Run unmodified installers in disposable profiles on Windows 11 24H2 and a newer desktop. The local redirected tests spared an existing Still installation. Verify the signed identity path with a trusted Windows certificate, actual Explorer menus, Jump List activation, toast delivery and suppression. Git commit signing and Windows binary signing are separate.
+- Check physical input, Snap Layouts, screen readers, OS contrast changes, mixed-DPI and multi-adapter moves and device removal. Keep the optional layers disabled by default. Prepare no release without a separate request.
 
 ## Verification and local evidence
 
@@ -136,4 +152,4 @@ ctest --test-dir build -C Release -R window-regressions --repeat until-fail:3 --
 .\scripts\benchmark-ui.ps1
 ```
 
-Keep screenshots and raw logs under ignored `build/` paths. They are local and must be regenerated on other machines. The baseline is in `build/baseline-016b2de/`. Use [the benchmark procedure](development.md#measure-startup-and-rendering) and [thresholds](architecture.md#regression-baseline). On the original x64 machine the hardware startup median was 79.58 ms for first frame and 397.54 ms for shell readiness. Full-screen updates reached a median 147.295/s. Re-measure both revisions under matched conditions before drawing performance conclusions. Input P95 still needs a matched baseline. Phase 10 compares two-window process memory with Phase 9.
+Keep screenshots and raw logs under ignored `build/` paths. They are local and must be regenerated on other machines. The original baseline is in `build/baseline-016b2de/`. Use [the benchmark procedure](development.md#measure-startup-and-rendering) and [thresholds](architecture.md#regression-baseline). Re-measure both revisions under matched conditions before drawing performance conclusions.
