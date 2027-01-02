@@ -104,10 +104,12 @@ public:
 
 CoCreatableClass(StillExplorerCommand);
 
+_Use_decl_annotations_
 STDAPI DllGetClassObject(REFCLSID clsid, REFIID iid, void** out) {
     return Module<InProc>::GetModule().GetClassObject(clsid, iid, out);
 }
 
+_Use_decl_annotations_
 STDAPI DllCanUnloadNow() {
     return Module<InProc>::GetModule().Terminate() ? S_OK : S_FALSE;
 }

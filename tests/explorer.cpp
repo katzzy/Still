@@ -67,6 +67,7 @@ bool exercise(decltype(&DllGetClassObject) activate, decltype(&DllCanUnloadNow) 
     return true;
 }
 
+_Use_decl_annotations_
 int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR arguments, int) {
     if (*arguments) {
         // The fixture occupies the sibling Still.exe path in a directory containing spaces.
