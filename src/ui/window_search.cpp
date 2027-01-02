@@ -8,7 +8,7 @@ void SearchBar::setFont(int height) {
     LOGFONTW description{};
     description.lfHeight = -height;
     description.lfWeight = FW_NORMAL;
-    wcscpy_s(description.lfFaceName, L"Segoe UI");
+    wcscpy_s(description.lfFaceName, ChromeMetrics::textFace);
     const auto font = CreateFontIndirectW(&description);
     if (!font) return;
     for (auto child : {searchInput_, searchNext_, searchClose_})
@@ -52,7 +52,7 @@ std::wstring SearchBar::query() const {
 
 void Window::toggleSearch(bool show) {
     cancelDrag();
-    if (!searchBar_.show(window_, show, scale(13), palette_)) return;
+    if (!searchBar_.show(window_, show, scale(ChromeMetrics::textSize), palette_)) return;
     if (!show) {
         resetSearch();
         SetFocus(window_);

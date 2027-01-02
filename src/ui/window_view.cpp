@@ -100,7 +100,7 @@ void Window::paintPane(Pane& pane, const Pane* backgroundPane, const Frame* back
             graphics_.label(text, badge, palette_.selectedInk, true);
         }
         if (!IsRectEmpty(&pane.area) && &pane == focus() && workspace_.visibleRoot() != &pane) {
-            if (animateProgress_ && GetTickCount64() - pane.lastFocused < 320)
+            if (animateProgress_ && GetTickCount64() - pane.lastFocused < ChromeMetrics::focusDurationMs)
                 graphics_.roundOutline(bounds(pane.area), 0.f, palette_.activePane);
             const auto marker = paneIndicator(pane.area, content, dpi_, padding());
             if (!IsRectEmpty(&marker)) graphics_.fill(bounds(marker), palette_.activePane);
@@ -347,16 +347,8 @@ void Window::paintHeader(int width) {
                                corner, palette.highContrast ? palette.ink : palette.focus);
     const float divider = static_cast<float>(chrome_.shellMenu.left) + 0.5f;
     graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
-    float px = (chrome_.plus.left + chrome_.plus.right) / 2.f, py = (chrome_.plus.top + chrome_.plus.bottom) / 2.f;
-    float radius = static_cast<float>(scale(4));
-    px = std::floor(px) + 0.5f;
-    py = std::floor(py) + 0.5f;
-    graphics_.line(px - radius, py, px + radius, py, plusHovered ? highlightText : muted);
-    graphics_.line(px, py - radius, px, py + radius, plusHovered ? highlightText : muted);
-    const float sx = (chrome_.shellMenu.left + chrome_.shellMenu.right) / 2.f;
-    const float arrow = static_cast<float>(scale(3));
-    graphics_.line(sx - arrow, py - arrow / 2, sx, py + arrow / 2, menuHovered ? highlightText : muted);
-    graphics_.line(sx, py + arrow / 2, sx + arrow, py - arrow / 2, menuHovered ? highlightText : muted);
+    graphics_.icon(L'\uE710', bounds(chrome_.plus), plusHovered ? highlightText : muted);
+    graphics_.icon(L'\uE70D', bounds(chrome_.shellMenu), menuHovered ? highlightText : muted);
     if (!availableUpdate().empty()) {
         const float x = static_cast<float>(chrome_.shellMenu.right - scale(6));
         const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
@@ -364,8 +356,8 @@ void Window::paintHeader(int width) {
         graphics_.round({x - dot, y - dot, x + dot, y + dot}, dot,
                         palette_.highContrast ? (menuHovered ? highlightText : chromeText) : palette.semantic.success);
     }
-    graphics_.label(L"‹", bounds(chrome_.previous), muted);
-    graphics_.label(L"›", bounds(chrome_.next), muted);
+    graphics_.icon(L'\uE76B', bounds(chrome_.previous), muted);
+    graphics_.icon(L'\uE76C', bounds(chrome_.next), muted);
     for (int i = 0; i < 3; ++i) {
         auto button = bounds(chrome_.caption[i]);
         const auto colors = palette.caption(CaptionHit[i] == HTCLOSE, input_.captionHot() == i,

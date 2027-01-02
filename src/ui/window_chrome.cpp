@@ -69,7 +69,7 @@ LRESULT CALLBACK checkboxProc(HWND box, UINT message, WPARAM wparam, LPARAM lpar
         GetClientRect(box, &area);
         const auto saved = SaveDC(dc);
         fill(dc, area, palette.panel);
-        const auto dip = [&](int value) { return MulDiv(value, GetDpiForWindow(box), 96); };
+        const auto dip = [&](int value) { return pixels(value, GetDpiForWindow(box)); };
         const int size = dip(17), x = dip(1), y = (area.bottom - size) / 2;
         SelectObject(dc, GetStockObject(DC_BRUSH));
         SelectObject(dc, GetStockObject(DC_PEN));
@@ -247,7 +247,7 @@ void paintScroll(HWND control, ScrollState& state, HDC target = nullptr) {
         }
         if (bar.last) {
             const int x = (bar.lane.left + bar.lane.right) / 2;
-            const int radius = std::max(2, MulDiv(3, GetDpiForWindow(control), 96));
+            const int radius = std::max(2, pixels(3, GetDpiForWindow(control)));
             SelectObject(dc, GetStockObject(DC_PEN));
             for (const auto direction : {-1, 1}) {
                 auto button = bar.lane;
@@ -458,6 +458,11 @@ void setDialogIcon(HWND dialog) {
     }
 }
 
+bool chromeAnimationsEnabled(const ChromePalette& palette) {
+    BOOL enabled = FALSE;
+    return !palette.highContrast && SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0) && enabled;
+}
+
 void styleWindowFrame(HWND dialog, const ChromePalette& palette) {
     const auto color = palette.window;
     const BOOL immersiveDark = !palette.highContrast &&
@@ -488,7 +493,7 @@ int frameHitTest(HWND window, POINT point) {
     if (IsZoomed(window) || !(GetWindowLongPtrW(window, GWL_STYLE) & WS_THICKFRAME)) return HTCLIENT;
     RECT client{};
     GetClientRect(window, &client);
-    const int edge = MulDiv(4, GetDpiForWindow(window), 96);
+    const int edge = pixels(4, GetDpiForWindow(window));
     const bool left = point.x < edge, right = point.x >= client.right - edge;
     if (point.y < edge) return left ? HTTOPLEFT : right ? HTTOPRIGHT : HTTOP;
     if (point.y >= client.bottom - edge) return left ? HTBOTTOMLEFT : right ? HTBOTTOMRIGHT : HTBOTTOM;
@@ -534,7 +539,7 @@ void drawChromeButton(const DRAWITEMSTRUCT& button, COLORREF surface, COLORREF f
     SelectObject(dc, GetStockObject(DC_PEN));
     SetDCBrushColor(dc, fill);
     SetDCPenColor(dc, edge);
-    const int diameter = MulDiv(2 * ChromeMetrics::panelRadius, GetDpiForWindow(button.hwndItem), 96);
+    const int diameter = pixels(2 * ChromeMetrics::panelRadius, GetDpiForWindow(button.hwndItem));
     RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
     auto font = SendMessageW(button.hwndItem, WM_GETFONT, 0, 0);
     if (font) SelectObject(dc, reinterpret_cast<HFONT>(font));
@@ -603,7 +608,7 @@ void arrangeChildren(std::initializer_list<ChildBounds> children) {
         if (child.window) SetWindowPos(child.window, nullptr, child.x, child.y, child.width, child.height, flags);
 }
 
-int DialogChrome::height() const { return caption_ ? MulDiv(ChromeMetrics::captionHeight, GetDpiForWindow(dialog_), 96) : 0; }
+int DialogChrome::height() const { return caption_ ? pixels(ChromeMetrics::captionHeight, GetDpiForWindow(dialog_)) : 0; }
 
 void DialogChrome::attach(HWND dialog, const ThemeColors& theme, bool highContrast) {
     dialog_ = dialog;
@@ -650,7 +655,7 @@ void DialogChrome::update(const ThemeColors& theme, bool highContrast) {
 void DialogChrome::arrange() {
     RECT client{};
     GetClientRect(dialog_, &client);
-    const int buttonWidth = MulDiv(ChromeMetrics::captionButton, GetDpiForWindow(dialog_), 96);
+    const int buttonWidth = pixels(ChromeMetrics::captionButton, GetDpiForWindow(dialog_));
     const int heightPx = height();
     int right = client.right;
     auto positions = BeginDeferWindowPos(maximize_ ? 3 : 2);
@@ -676,7 +681,7 @@ void DialogChrome::paint(HWND control, HDC dc) {
     RECT rect{};
     GetClientRect(control, &rect);
     const auto dpi = GetDpiForWindow(dialog_);
-    const auto scale = [dpi](int value) { return MulDiv(value, dpi, 96); };
+    const auto scale = [dpi](int value) { return pixels(value, dpi); };
     const bool isCaption = control == caption_, isClose = control == close_;
     const bool pressed = !isCaption && (SendMessageW(control, BM_GETSTATE, 0, 0) & BST_PUSHED);
     const bool hot = !isCaption && (pressed || chromeButtonHovered(control));

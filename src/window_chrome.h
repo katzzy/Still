@@ -7,6 +7,7 @@
 namespace still {
 COLORREF winColor(uint32_t color);
 bool highContrastEnabled();
+bool chromeAnimationsEnabled(const ChromePalette& palette);
 struct ChildBounds {
     HWND window;
     int x, y, width, height;

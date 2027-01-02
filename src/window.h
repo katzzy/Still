@@ -132,7 +132,7 @@ private:
     static BOOL CALLBACK maintainTimers(HWND window, LPARAM fallback);
     static BOOL CALLBACK dispatchPendingSessionUpdates(HWND window, LPARAM);
     static BOOL CALLBACK reportShutdownTimeouts(HWND window, LPARAM timedOut);
-    int scale(int dip) const { return MulDiv(dip, dpi_, 96); }
+    int scale(int dip) const { return pixels(dip, dpi_); }
     int padding() const { return scale(config_.padding); }
     int header() const { return scale(ChromeMetrics::captionHeight); }
     int scrollbarWidth() const { return scale(12); }

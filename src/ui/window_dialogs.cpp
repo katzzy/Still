@@ -36,7 +36,7 @@ struct ReviewDialog {
         LOGFONTW description{};
         description.lfHeight = -MulDiv(11, dpi, 72);
         description.lfWeight = FW_SEMIBOLD;
-        wcscpy_s(description.lfFaceName, L"Segoe UI");
+        wcscpy_s(description.lfFaceName, ChromeMetrics::textFace);
         auto title = CreateFontIndirectW(&description);
         if (title) {
             SendDlgItemMessageW(dialog, IDC_REVIEW_HEADING, WM_SETFONT, reinterpret_cast<WPARAM>(title), TRUE);
@@ -210,7 +210,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         if (!edit) return TRUE;
         GetWindowRect(edit, &rect);
         MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&rect), 2);
-        const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
+        const int inset = pixels(7, GetDpiForWindow(dialog));
         InflateRect(&rect, inset, inset);
         const auto colors = review->palette.editor(IsWindowEnabled(edit) != FALSE, false, GetFocus() == edit);
         const auto saved = SaveDC(dc);
@@ -218,7 +218,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         SelectObject(dc, GetStockObject(DC_PEN));
         SetDCBrushColor(dc, winColor(colors.fill));
         SetDCPenColor(dc, winColor(colors.edge));
-        const int diameter = MulDiv(2 * ChromeMetrics::fieldRadius, GetDpiForWindow(dialog), 96);
+        const int diameter = pixels(2 * ChromeMetrics::fieldRadius, GetDpiForWindow(dialog));
         RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, diameter, diameter);
         RestoreDC(dc, saved);
         return TRUE;
@@ -246,7 +246,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
             RECT area{};
             GetWindowRect(edit, &area);
             MapWindowPoints(nullptr, dialog, reinterpret_cast<POINT*>(&area), 2);
-            const int inset = MulDiv(7, GetDpiForWindow(dialog), 96);
+            const int inset = pixels(7, GetDpiForWindow(dialog));
             InflateRect(&area, inset, inset);
             InvalidateRect(dialog, &area, TRUE);
             RedrawWindow(edit, nullptr, nullptr, RDW_INVALIDATE | RDW_FRAME);
@@ -263,7 +263,7 @@ INT_PTR CALLBACK reviewDialog(HWND dialog, UINT message, WPARAM wparam, LPARAM l
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(dialog, &point);
         const int dragHeight = edit ? 42 : 36;
-        if (point.y >= 0 && point.y < MulDiv(dragHeight, GetDpiForWindow(dialog), 96)) {
+        if (point.y >= 0 && point.y < pixels(dragHeight, GetDpiForWindow(dialog))) {
             SetWindowLongPtrW(dialog, DWLP_MSGRESULT, HTCAPTION);
             return TRUE;
         }

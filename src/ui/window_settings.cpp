@@ -262,7 +262,7 @@ public:
     }
 
 private:
-    int scale(int dip) const { return MulDiv(dip, GetDpiForWindow(window), 96); }
+    int scale(int dip) const { return pixels(dip, GetDpiForWindow(window)); }
 
     static bool isEdit(HWND control) {
         wchar_t name[8]{};

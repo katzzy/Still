@@ -85,7 +85,7 @@ private:
         RedrawWindow(dialog_, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
     }
 
-    int scale(int dip) const { return MulDiv(dip, GetDpiForWindow(dialog_), 96); }
+    int scale(int dip) const { return pixels(dip, GetDpiForWindow(dialog_)); }
 
     void arrange() {
         RECT client{};

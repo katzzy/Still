@@ -1,19 +1,12 @@
 #pragma once
 
-#include <windows.h>
+#include "ui_metrics.h"
 #include <d2d1.h>
 #include <algorithm>
 #include <array>
 #include <vector>
 
 namespace still {
-struct ChromeMetrics {
-    static constexpr int captionHeight = 34, captionButton = 41, glyphRadius = 4, restoreOffset = 2;
-    static constexpr int tabHeight = 26, tabInset = 9, splitGap = 5;
-    static constexpr int gap = 8, margin = 12, inset = 16, compactHeight = 28;
-    static constexpr int fieldRadius = 4, panelRadius = 6, indicator = 2;
-};
-
 inline constexpr int CaptionHit[] = {HTMINBUTTON, HTMAXBUTTON, HTCLOSE};
 
 // Both renderers use inclusive pixel coordinates. Each backend handles its own endpoint convention.

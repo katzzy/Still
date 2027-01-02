@@ -188,7 +188,8 @@ bool testWindowGeometry() {
     if (primary.edge != contrast.selectedInk || pressed.fill != contrast.ink ||
         pressed.ink != contrast.window || disabled.ink != contrast.disabled || disabled.fill != contrast.field)
         return false;
-    for (const UINT dpi : {96u, 120u, 144u, 192u}) {
+    if (chromeAnimationsEnabled(contrast)) return false;
+    for (const UINT dpi : {96u, 120u, 144u, 168u, 192u}) {
         const RECT paneArea{0, 0, 300, 120}, content{0, 0, 286, 120};
         for (int padding : {0, 1, 2, 12}) {
             const auto marker = paneIndicator(paneArea, content, dpi, padding);
@@ -198,7 +199,9 @@ bool testWindowGeometry() {
         }
         const auto width = MulDiv(400, dpi, 96);
         const auto header = layoutHeader(width, dpi, 12, 10, 0, 0);
-        if (header.offset == 0 || IsRectEmpty(&header.tabs[10].hit) || !IsRectEmpty(&header.tabs[0].hit) ||
+        if (header.caption[1].bottom != pixels(40, dpi) || header.plus.bottom - header.plus.top != pixels(32, dpi) ||
+            header.tabs[10].hit.right > header.next.left || header.next.right > header.plus.left ||
+            header.offset == 0 || IsRectEmpty(&header.tabs[10].hit) || !IsRectEmpty(&header.tabs[0].hit) ||
             header.shellMenu.right >= header.caption[0].left ||
             !header.containsTabControl({header.plus.left + 1, header.plus.top + 1}) ||
             header.containsTabControl({header.shellMenu.right + 2, header.plus.top + 1})) return false;

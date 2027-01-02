@@ -41,6 +41,7 @@ public:
     void roundOutline(D2D1_RECT_F rectangle, float radius, uint32_t color);
     void outline(D2D1_RECT_F rectangle, uint32_t color);
     void line(float x, float y, float x2, float y2, uint32_t color, float width = 1);
+    void icon(wchar_t glyph, D2D1_RECT_F rectangle, uint32_t ink);
     void label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t color, bool centered = false);
     int labelWidth(std::wstring_view value);
     void clip(D2D1_RECT_F rectangle);
@@ -129,7 +130,7 @@ private:
     bool forceSoftware_ = false;
     Microsoft::WRL::ComPtr<IDWriteFactory> write_;
     Microsoft::WRL::ComPtr<IDWriteFontCollection> terminalFonts_;
-    Microsoft::WRL::ComPtr<IDWriteTextFormat> ui_;
+    Microsoft::WRL::ComPtr<IDWriteTextFormat> ui_, icons_;
     Microsoft::WRL::ComPtr<IDWriteTypography> ligatureTypography_;
     std::array<Microsoft::WRL::ComPtr<IDWriteTextFormat>, 4> mono_;
     Microsoft::WRL::ComPtr<ID2D1Factory1> factory_;

@@ -1,4 +1,5 @@
 #include "graphics.h"
+#include "ui_metrics.h"
 #include "benchmark.h"
 #include "diagnostics.h"
 #include "resource.h"
@@ -293,16 +294,22 @@ bool Graphics::setFont(float points, UINT dpi) {
     const float size = points * dpi / 72.f;
     if (!write_ || !std::isfinite(size) || size <= 0) return false;
     decltype(mono_) mono;
-    ComPtr<IDWriteTextFormat> ui;
+    ComPtr<IDWriteTextFormat> ui, icons;
     for (unsigned i = 0; i != mono.size(); ++i) {
         if (FAILED(write_->CreateTextFormat(font_.c_str(), terminalFonts_.Get(),
                    terminalWeight(i), terminalStyle(i),
                    DWRITE_FONT_STRETCH_NORMAL, size, L"", &mono[i])) ||
             FAILED(mono[i]->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return false;
     }
-    if (FAILED(write_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_NORMAL,
-                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, 13.f * dpi / 96,
+    const float textSize = still::ChromeMetrics::textSize * dpi / 96.f;
+    if (FAILED(write_->CreateTextFormat(still::ChromeMetrics::textFace, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, textSize,
                                         L"", &ui)) ||
+        FAILED(write_->CreateTextFormat(still::ChromeMetrics::iconFace, nullptr, DWRITE_FONT_WEIGHT_NORMAL,
+                                        DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, textSize, L"", &icons)) ||
+        FAILED(icons->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)) ||
+        FAILED(icons->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
+        FAILED(icons->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)) ||
         FAILED(ui->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)) ||
         FAILED(ui->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP))) return false;
     DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
@@ -320,6 +327,7 @@ bool Graphics::setFont(float points, UINT dpi) {
 
     mono_ = std::move(mono);
     ui_ = std::move(ui);
+    icons_ = std::move(icons);
     dpi_ = dpi;
     cellWidth_ = std::max(1, static_cast<int>(width));
     cellHeight_ = std::max(1, static_cast<int>(height));
@@ -336,6 +344,7 @@ void Graphics::adoptFont(Graphics& prepared) noexcept {
     write_ = std::move(prepared.write_);
     terminalFonts_ = std::move(prepared.terminalFonts_);
     ui_ = std::move(prepared.ui_);
+    icons_ = std::move(prepared.icons_);
     ligatureTypography_ = std::move(prepared.ligatureTypography_);
     mono_ = std::move(prepared.mono_);
     clearFontCaches();
@@ -570,6 +579,12 @@ IDWriteTextLayout* Graphics::labelLayout(std::wstring_view value, float width, f
     labels_.push_front({std::wstring(value), width, height, centered, std::move(layout)});
     if (labels_.size() > MaxLabels) labels_.pop_back();
     return labels_.front().layout.Get();
+}
+
+void Graphics::icon(wchar_t glyph, D2D1_RECT_F rectangle, uint32_t ink) {
+    if (!icons_ || rectangle.right <= rectangle.left || rectangle.bottom <= rectangle.top) return;
+    color(ink);
+    context_->DrawText(&glyph, 1, icons_.Get(), rectangle, brush_.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
 void Graphics::label(std::wstring_view value, D2D1_RECT_F rectangle, uint32_t ink, bool centered) {

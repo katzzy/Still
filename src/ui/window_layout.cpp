@@ -15,7 +15,7 @@ bool HeaderLayout::containsTabControl(POINT point) const {
 }
 
 HeaderLayout layoutHeader(int width, UINT dpi, size_t count, size_t active, size_t offset, int labelWidth) {
-    const auto scale = [dpi](int dip) { return MulDiv(dip, dpi, 96); };
+    const auto scale = [dpi](int dip) { return pixels(dip, dpi); };
     HeaderLayout result;
     result.tabs.resize(count);
     const int captionWidth = scale(ChromeMetrics::captionButton), reserve = captionWidth * 3;
@@ -24,7 +24,7 @@ HeaderLayout layoutHeader(int width, UINT dpi, size_t count, size_t active, size
     const bool multiple = count > 1;
     const int end = std::max(scale(54), width - reserve - scale(multiple ? 72 : 24));
     int tabWidth = std::clamp(labelWidth + scale(68), scale(120), scale(200)), x = scale(ChromeMetrics::tabInset);
-    const int button = scale(52);
+    const int button = scale(ChromeMetrics::tabHeight + 24);
     const bool overflow = multiple && static_cast<int>(count) * scale(108) > end - x - button;
     size_t capacity = count;
     if (overflow) {
@@ -40,22 +40,22 @@ HeaderLayout layoutHeader(int width, UINT dpi, size_t count, size_t active, size
     } else if (multiple) {
         tabWidth = std::min(tabWidth, (end - x - button) / static_cast<int>(count));
     } else if (count == 1) {
-        const int preferred = std::clamp(labelWidth + scale(40), scale(104), scale(240));
+        const int preferred = std::clamp(labelWidth + scale(44), scale(104), scale(244));
         tabWidth = std::clamp(end - x - button, scale(45), preferred);
     }
     for (size_t i = result.offset; i < result.offset + capacity; ++i) {
         auto& tab = result.tabs[i];
-        tab.hit = sizeRect(x, scale(4), tabWidth - scale(3), scale(ChromeMetrics::tabHeight));
-        if (multiple) tab.close = sizeRect(tab.hit.right - scale(25), tab.hit.top + scale(2), scale(22), scale(22));
+        tab.hit = sizeRect(x, scale(4), tabWidth - scale(ChromeMetrics::unit), scale(ChromeMetrics::tabHeight));
+        if (multiple) tab.close = sizeRect(tab.hit.right - scale(28), tab.hit.top + scale(4), scale(24), scale(24));
         x += tabWidth;
     }
-    result.plus = sizeRect(overflow ? end - button : x + scale(5), scale(4), scale(ChromeMetrics::tabHeight), scale(ChromeMetrics::tabHeight));
+    result.plus = sizeRect(overflow ? end - button : x + scale(4), scale(4), scale(ChromeMetrics::tabHeight), scale(ChromeMetrics::tabHeight));
     result.shellMenu = sizeRect(result.plus.right, result.plus.top, scale(20), scale(ChromeMetrics::tabHeight));
     return result;
 }
 
 RECT paneIndicator(RECT area, RECT content, UINT dpi, int padding) {
-    const int thickness = MulDiv(ChromeMetrics::indicator, dpi, 96);
+    const int thickness = pixels(ChromeMetrics::indicator, dpi);
     if (padding >= thickness) return {area.left, area.top, area.right, std::min(area.bottom, area.top + thickness)};
     // With no room above the grid, use the outer edge of the scrollbar gutter.
     return {std::max(content.right, area.right - thickness), area.top, area.right, area.bottom};
@@ -63,9 +63,9 @@ RECT paneIndicator(RECT area, RECT content, UINT dpi, int padding) {
 
 SplitLayout layoutSplit(RECT area, UINT dpi, bool stacked, double ratio) {
     const int width = area.right - area.left, height = area.bottom - area.top;
-    const int gap = MulDiv(ChromeMetrics::splitGap, dpi, 96);
+    const int gap = pixels(ChromeMetrics::splitGap, dpi);
     const int extent = std::max(0, (stacked ? height : width) - gap);
-    const int minimum = std::min(extent / 2, MulDiv(54, dpi, 96));
+    const int minimum = std::min(extent / 2, pixels(54, dpi));
     const int first = std::clamp(static_cast<int>(extent * ratio), minimum, extent - minimum);
     if (stacked) return {sizeRect(area.left, area.top, width, first),
                          sizeRect(area.left, area.top + first, width, gap),

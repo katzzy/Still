@@ -691,7 +691,7 @@ void Window::updateIme() {
     font.lfCharSet = DEFAULT_CHARSET;
     font.lfOutPrecision = OUT_TT_PRECIS;
     // GDI cannot see the terminal font bundled in the private DirectWrite collection.
-    wcscpy_s(font.lfFaceName, L"Segoe UI");
+    wcscpy_s(font.lfFaceName, ChromeMetrics::textFace);
     ImmSetCompositionFontW(context, &font);
 }
 

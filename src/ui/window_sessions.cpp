@@ -38,7 +38,7 @@ void Window::finishSessionSwitch() {
     if (auto* current = terminal()) {
         focus()->lastFocused = GetTickCount64();
         if (workspace_.visibleRoot() != focus() && animateProgress_)
-            SetTimer(window_, PaneFocusTimer, 320, nullptr);
+            SetTimer(window_, PaneFocusTimer, ChromeMetrics::focusDurationMs, nullptr);
         current->focus(activated_ && GetFocus() == window_);
         if (activated_) {
             focus()->notificationPending = false;

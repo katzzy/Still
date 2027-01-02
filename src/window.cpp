@@ -193,9 +193,9 @@ struct PopupMenu {
         text(winColor(palette.ink)), edge(winColor(palette.edge)),
         highlightedText(winColor(palette.selectedInk)), disabledText(winColor(palette.disabled)) {
         LOGFONTW font{};
-        font.lfHeight = -scale(13);
+        font.lfHeight = -scale(ChromeMetrics::textSize);
         font.lfWeight = FW_NORMAL;
-        wcscpy_s(font.lfFaceName, L"Segoe UI");
+        wcscpy_s(font.lfFaceName, ChromeMetrics::textFace);
         regular = CreateFontIndirectW(&font);
         brush = CreateSolidBrush(surface);
     }
@@ -212,7 +212,7 @@ struct PopupMenu {
         items.push_back({std::move(label), command, enabled, std::move(shortcut)});
     }
 
-    int scale(int dip) const { return MulDiv(dip, dpi, 96); }
+    int scale(int dip) const { return pixels(dip, dpi); }
 
     int width(HWND parent) const {
         if (history) return scale(commandMessage == PickerChosen &&
@@ -406,7 +406,7 @@ std::shared_ptr<PopupMenu> openEditMenu(HWND edit, POINT anchor, const ChromePal
         SendMessageW(edit, EM_GETRECT, 0, reinterpret_cast<LPARAM>(&format));
         POINT caret{};
         if (!GetCaretPos(&caret)) caret = {format.left, format.top};
-        anchor = {caret.x, std::min(format.bottom, caret.y + MulDiv(18, GetDpiForWindow(edit), 96))};
+        anchor = {caret.x, std::min(format.bottom, caret.y + pixels(18, GetDpiForWindow(edit)))};
         ClientToScreen(edit, &anchor);
     }
     const auto style = GetWindowLongPtrW(edit, GWL_STYLE);
@@ -1397,7 +1397,7 @@ std::optional<LRESULT> Window::chromeMessage(UINT message, WPARAM wparam, LPARAM
         for (const auto& tab : workspace_.tabs())
             visitLeaves(*tab.root, [&](Pane& pane) { pane.terminal->setWindowDpi(dpi_); });
         if (tabTip_) SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, scale(420));
-        if (searchBar_.input()) searchBar_.setFont(scale(13));
+        if (searchBar_.input()) searchBar_.setFont(scale(ChromeMetrics::textSize));
         if (graphicsReady_ && !graphics_.setFont(points_, dpi_))
             OutputDebugStringW(L"Still Terminal: could not update fonts for the new display DPI.\n");
         auto& rect = *reinterpret_cast<RECT*>(lparam);
@@ -1678,13 +1678,11 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
                                   window_, nullptr, instance, nullptr);
         if (tabTip_) {
             SendMessageW(tabTip_, TTM_SETDELAYTIME, TTDT_INITIAL, 400);
-            SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, MulDiv(420, GetDpiForWindow(window_), 96));
+            SendMessageW(tabTip_, TTM_SETMAXTIPWIDTH, 0, pixels(420, GetDpiForWindow(window_)));
         }
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
-        BOOL animations = TRUE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
-        animateProgress_ = animations != FALSE;
+        animateProgress_ = chromeAnimationsEnabled(palette_);
         dpi_ = GetDpiForWindow(window_);
         graphicsReady_ = graphics_.initialize(window_, config_);
         applyStartupSize(initialLaunch_.windowGrid);
@@ -1759,9 +1757,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         if (popup_ && popup_->window) popup_->close(false);
         palette_ = ChromePalette(config_, highContrastEnabled());
         updateCaption();
-        BOOL animations = TRUE;
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &animations, 0);
-        animateProgress_ = animations != FALSE;
+        animateProgress_ = chromeAnimationsEnabled(palette_);
         redraw();
         if (searchBar_.input()) RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
         break;
@@ -1926,7 +1922,7 @@ HWND createWindow(SessionManager& sessions, LaunchOptions options, Config config
     if (start == WindowStart::Launch && !Terminal::hasCapacity()) { MessageBeep(MB_ICONWARNING); return nullptr; }
     auto state = std::make_unique<Window>(sessions, std::move(options), std::move(config), rememberSize, start);
     UINT dpi = GetDpiForSystem();
-    int width = MulDiv(940, dpi, 96), height = MulDiv(580, dpi, 96);
+    int width = pixels(940, dpi), height = pixels(580, dpi);
     POINT pointer{};
     GetCursorPos(&pointer);
     MONITORINFO monitor{};
