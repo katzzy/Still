@@ -123,6 +123,23 @@ Build Release and run from the repository root in an interactive Windows desktop
 - `benchmark.ps1` records the first frame, shell readiness and rendering updates on hardware and WARP. Use `-Executable` to select a build, `-Backend` for one renderer and `-TraceStages` for per-stage timings.
 - `benchmark-ui.ps1` saves window regression counters in `build\ui-metrics.csv`. Check redraw requests during hover, layout passes during divider moves and the cost of refreshing one pane versus four. The snapshot timings exclude GPU presentation and shell scheduling.
 
+### Rendering experiments
+
+Set `$env:STILL_EXPERIMENTAL_LAYERS = '1'` before launching Still or running the benchmark to try separate chrome, divider and overlay surfaces on windows with a DWM backdrop. Remove the variable to restore the default. Check a split with search open and after closing search. Verify that the title strip alone shows the backdrop.
+
+To compare UI and worker presentation, run the Release window tests from a fresh PowerShell session.
+
+```powershell
+$env:STILL_BENCHMARK_RENDER_THREAD = '1'
+ctest --test-dir build -C Release -R graphics-window -V
+$env:STILL_FORCE_WARP = '1'
+ctest --test-dir build -C Release -R graphics-window -V
+Remove-Item Env:STILL_FORCE_WARP
+Remove-Item Env:STILL_BENCHMARK_RENDER_THREAD
+```
+
+The probe alternates two immutable 160 × 44 frames with a one-cell difference on a hidden test window. It measures submission through Present return with one frame in flight, including worker handoff. Each mode warms up ten times and reports median and P95 for 120 submissions. These timings exclude VT, shell scheduling, scanout and real input. Check the reported backend before comparing results.
+
 ### Compare terminals
 
 Install Alacritty and Windows Terminal with the `wt.exe` alias. Close Windows Terminal and run from another host so the comparison measures a dedicated process. Match the Windows Terminal profile to 12 pt Cascadia Mono with `-WindowsTerminalProfile`. Both benchmark scripts default to a 160 × 44 grid. Use `-Size` or `-Shell` to override the grid or PowerShell executable.

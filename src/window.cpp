@@ -25,6 +25,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <thread>
 #include <wrl/implements.h>
 
 struct GraphicsTestAccess {
@@ -2003,6 +2004,7 @@ void openWindow(SessionManager& sessions, LaunchOptions options, Config config) 
 }
 
 #ifdef STILL_WINDOW_TESTS
+#include "render_scheduling.inl"
 #include "window_scenarios.inl"
 #endif
 

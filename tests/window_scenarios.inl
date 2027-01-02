@@ -1995,6 +1995,8 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             return require(singleDialog, "Settings opens a single modeless dialog with save and cancel controls");
         }
         if (graphicsOnly) {
+            if (GetEnvironmentVariableW(L"STILL_BENCHMARK_RENDER_THREAD", nullptr, 0) &&
+                !require(benchmarkRenderScheduling(config), "Compare rendering schedules")) return false;
             return require(testKittyCompositing(window.graphics_), "Kitty bitmap layers and clipping") &&
                    require(testInlineCompositing(hwnd, window.graphics_, 0x202020, 0xeeeeee),
                            "Inline images preserve their pixels and split boundaries with the dark palette") &&
