@@ -1,5 +1,4 @@
 #include "window.h"
-#include "updates.h"
 
 #include <algorithm>
 #include <cmath>
@@ -225,7 +224,7 @@ void Window::compositeHeader(int width) {
     }
     if (headerDirty_ && std::ranges::any_of(workspace_.tabs(), [](const Tab& tab) { return tab.labelDirty(); }))
         layoutChrome(width);
-    const bool update = !availableUpdate().empty();
+    const bool update = !manager_.availableUpdate().empty();
     if (!graphics_.beginHeader(width, header(), headerDirty_ || headerUpdate_ != update)) return;
     headerDirty_ = false;
     paintHeader(width);
@@ -354,7 +353,7 @@ void Window::paintHeader(int width) {
     graphics_.line(divider, controls.top + scale(4), divider, controls.bottom - scale(4), chromeEdge);
     graphics_.icon(L'\uE710', bounds(chrome_.plus), plusHovered ? highlightText : muted);
     graphics_.icon(L'\uE70D', bounds(chrome_.shellMenu), menuHovered ? highlightText : muted);
-    if (!availableUpdate().empty()) {
+    if (!manager_.availableUpdate().empty()) {
         const float x = static_cast<float>(chrome_.shellMenu.right - scale(6));
         const float y = static_cast<float>(chrome_.shellMenu.top + scale(6));
         const float dot = static_cast<float>(scale(2));

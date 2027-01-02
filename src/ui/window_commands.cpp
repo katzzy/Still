@@ -1,6 +1,5 @@
 #include "window.h"
 #include "diagnostics.h"
-#include "updates.h"
 
 namespace still {
 Window::CommandState Window::commandState(ShortcutAction action, const CommandArgs& args) {
@@ -116,10 +115,10 @@ Window::CommandState Window::commandState(ShortcutAction action, const CommandAr
             return {L"Incomplete snapshot"};
         break;
     case Updates:
-        if (updateCheckInProgress()) return {L"Checking for updates…"};
+        if (manager_.updates && manager_.updates->inProgress()) return {L"Checking for updates…"};
         break;
     case Release:
-        if (availableUpdate().empty()) return {L"Update unavailable"};
+        if (manager_.availableUpdate().empty()) return {L"Update unavailable"};
         break;
     default: break;
     }

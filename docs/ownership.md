@@ -68,6 +68,12 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 * A clipboard deadline ends the UI request. The single process-wide reader remains occupied until Windows returns. A late result cannot initiate a paste. Diagnostic events record timeouts and slow worker completion without clipboard contents.
 * Inherited directory candidates are parsed without a filesystem probe. The session worker checks the reported directory, the previous starting folder for retries and profile splits, then the configured fallback. Explicit paths retain their launch error.
 
+## Application lifetime
+
+The entry point constructs Application after COM and window class setup. Its WindowManager owns the UI-thread session registry, device pool, update service, configuration monitor, dispatcher, timer handles and shutdown coordinator. HWND user data remains the Win32 registration mechanism. WindowId combines the handle with an instance-issued generation. Resolve again after reentrant callbacks. The message loop borrows the manager.
+
+The configuration worker posts to AsyncDispatcher. Subscribe before starting the worker, join before detaching and reject queued work from older subscriptions. Stop update checks and monitoring on loop exit. ShutdownCoordinator disarms and drains the thread pool timer before freeing its callback context. Graphics used outside a live window has a local pool, including in worker-thread probes.
+
 ## Dependency boundaries
 
 [Module rules](../tests/modules.cmake) assign root headers explicitly and treat headers under module directories as private. Each allowed dependency is direct. The ownership test normalizes local includes and checks the declared graph for cycles. The module-rules fixtures exercise permitted edges, forbidden edges, private headers and cycles. These checks cover literal includes under src. Generated headers and external libraries remain build dependencies.
@@ -81,7 +87,7 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 | Render | Frame contracts, configuration, diagnostics, codecs and measurement only |
 | UI, app | UI coordinates presentation and active sessions. App owns startup and the event loop. |
 
-Temporary reverse includes for 13.3 are limited to updates.h in window.cpp, window_settings.cpp, window_view.cpp and window_commands.cpp, plus windows_shell.h in window.cpp. Remove them as controllers receive narrower service contracts. No other UI source may import app headers.
+UI receives update checks through UpdateService and a toast callback. Only the app module includes the update and Windows shell implementation headers. The application entry point runs the associated fixtures in test builds.
 
 * UI code consumes sessions through `Terminal`. Only `window.h` includes that facade from another header. Workspace operations that need the complete type live in `session_state.cpp`.
 * Graphics and text shaping consume `frame.h`. They need neither a live VT nor access to session workers. Keep borrowed VT handles in `terminal_surface.h`.

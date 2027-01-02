@@ -90,11 +90,6 @@ function(check_edge source header)
   if(header MATCHES "/" OR header MATCHES "^terminal_(core|surface|text|input|frame|graphics.*)[.]h$")
     message(FATAL_ERROR "${source} includes private header ${header}")
   endif()
-  # Remove these application callbacks when extracting the UI controllers in 13.3.
-  if((source STREQUAL "window.cpp" AND header MATCHES "^(updates|windows_shell)[.]h$") OR
-     (source MATCHES "^ui/window_(settings|view|commands)[.]cpp$" AND header STREQUAL "updates.h"))
-    return()
-  endif()
   if(NOT provider IN_LIST ${client}_deps)
     message(FATAL_ERROR "Forbidden dependency ${client} -> ${provider} in ${source} via ${header}")
   endif()

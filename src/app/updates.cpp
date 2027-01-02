@@ -346,7 +346,7 @@ struct Request {
     std::optional<Result> result;
 };
 
-class UpdateChecks {
+class UpdateChecks final : public UpdateService {
 public:
     UpdateChecks(bool automatic, UpdateChannel preference) {
         constexpr auto name = L"StillTerminal.UpdateChecks";
@@ -359,13 +359,13 @@ public:
         setPreferences(automatic, preference);
     }
 
-    ~UpdateChecks() {
+    ~UpdateChecks() override {
         clearOwner();
         disconnectRequest();
         if (window_) DestroyWindow(window_);
     }
 
-    void setPreferences(bool automatic, UpdateChannel preference) {
+    void setPreferences(bool automatic, UpdateChannel preference) override {
         automatic = automatic && !benchmarkEnabled();
         if (!window_) return;
         const auto installed = parseVersion(Current);
@@ -390,7 +390,7 @@ public:
         }
     }
 
-    void check(HWND owner) {
+    void check(HWND owner) override {
         if (!window_) {
             if (owner) showResult(owner, Result{{}, true});
             return;
@@ -410,8 +410,9 @@ public:
         context.release();
     }
 
-    bool inProgress() const { return request_ != nullptr; }
-    std::wstring_view available() const { return available_; }
+    void openRelease(HWND owner) override { openReleasePage(owner, available_); }
+    bool inProgress() const override { return request_ != nullptr; }
+    std::wstring_view available() const override { return available_; }
 
 private:
 #ifdef STILL_WINDOW_TESTS
@@ -559,7 +560,6 @@ bool testRequestRecovery(UpdateChecks& subject) {
 }
 #endif
 
-std::unique_ptr<UpdateChecks> checks;
 }
 
 #ifdef STILL_WINDOW_TESTS
@@ -587,12 +587,7 @@ bool testPartialUpdateFeed() {
 }
 #endif
 
-void startUpdateChecks(bool automatic, UpdateChannel channel) { checks = std::make_unique<UpdateChecks>(automatic, channel); }
-void stopUpdateChecks() { checks.reset(); }
-void setUpdatePreferences(bool automatic, UpdateChannel channel) { if (checks) checks->setPreferences(automatic, channel); }
-void checkForUpdates(HWND owner) { if (checks) checks->check(owner); }
-bool updateCheckInProgress() { return checks && checks->inProgress(); }
-std::wstring_view availableUpdate() { return checks ? checks->available() : std::wstring_view{}; }
-
-void openUpdateRelease(HWND owner) { openReleasePage(owner, availableUpdate()); }
+std::unique_ptr<UpdateService> startUpdateChecks(bool automatic, UpdateChannel channel) {
+    return std::make_unique<UpdateChecks>(automatic, channel);
+}
 }

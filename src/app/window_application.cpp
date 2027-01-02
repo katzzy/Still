@@ -254,15 +254,16 @@ int Application::run(LaunchOptions options, Config config, const std::wstring& c
     const bool automaticUpdateChecks = config.automaticUpdateChecks;
     const auto updateChannel = config.updateChannel;
     const SessionConfig shells = config;
+    manager_.deliverToast = deliverToast;
     openWindow(manager_, std::move(options), std::move(config));
     if (manager_.empty()) {
         manager_.monitor.reset();
         return 1;
     }
     publishJumpTasks(shells);
-    startUpdateChecks(automaticUpdateChecks, updateChannel);
+    manager_.updates = startUpdateChecks(automaticUpdateChecks, updateChannel);
     const int exitCode = runMessageLoop(manager_);
-    stopUpdateChecks();
+    manager_.updates.reset();
     manager_.monitor.reset();
     return exitCode;
 }

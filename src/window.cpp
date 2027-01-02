@@ -1,9 +1,7 @@
 #include "window.h"
-#include "windows_shell.h"
 #include "diagnostics.h"
 #include "win32_resource.h"
 #include "resource.h"
-#include "updates.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -183,7 +181,6 @@ static void clearDesktopNotification(HWND window) {
 }
 
 static void showDesktopNotification(HWND window, const Terminal::DesktopNotification& notice) {
-    if (deliverToast(notice.title, notice.body)) return;
     const auto copyText = [](auto& field, std::wstring_view text) {
         auto length = std::min(text.size(), std::size(field) - 1);
         if (length && IS_HIGH_SURROGATE(text[length - 1])) --length;
@@ -824,7 +821,7 @@ void Window::openShellMenu() {
     append(ManageProfiles);
     append(ShowSettings, !manager_.configStatus.warning ? L"Settings…" : L"Settings…  ·  Config error");
     popup->dividers.push_back(popup->items.size());
-    if (const auto version = availableUpdate(); !version.empty())
+    if (const auto version = manager_.availableUpdate(); !version.empty())
         append(OpenUpdate, std::wstring(commandDefinition(ShortcutAction::Release).label) + L" · " + std::wstring(version));
     else append(CheckUpdates);
     append(ShowAbout);
@@ -1010,6 +1007,11 @@ void Window::showConfigStatus(ConfigStatus& status, const std::wstring& error) {
     }, status.warning);
 }
 
+void Window::checkForUpdates(HWND owner) {
+    auto* window = WindowManager::lookup(GetAncestor(owner, GA_ROOTOWNER));
+    if (window && window->manager_.updates) window->manager_.updates->check(owner);
+}
+
 void Window::redrawUpdateStatus() {
     EnumThreadWindows(GetCurrentThreadId(), [](HWND handle, LPARAM) -> BOOL {
         if (reinterpret_cast<WNDPROC>(GetClassLongPtrW(handle, GCLP_WNDPROC)) == procedure)
@@ -1047,7 +1049,8 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
         if (!validateOnly && active) *active = config;
         return true;
     }
-    auto& configGeneration = targets.front()->manager_.configStatus.generation;
+    auto& manager = targets.front()->manager_;
+    auto& configGeneration = manager.configStatus.generation;
     const auto generation = configGeneration;
     std::erase_if(targets, [](Window* window) { return window->lifecycle_.retiring(); });
     auto nextActive = active ? std::optional(config) : std::nullopt;
@@ -1106,7 +1109,7 @@ bool Window::updateConfig(const Config& config, Config* active, const std::vecto
             return TRUE;
         }, 0);
     }
-    setUpdatePreferences(config.automaticUpdateChecks, config.updateChannel);
+    if (manager.updates) manager.updates->setPreferences(config.automaticUpdateChecks, config.updateChannel);
 
     for (const auto& update : updates) {
         if (!current(update)) continue;
@@ -1303,7 +1306,9 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
     const auto session = terminal()->id();
     switch (action) {
     case ShortcutAction::Updates: checkForUpdates(window_); break;
-    case ShortcutAction::Release: openUpdateRelease(window_); break;
+    case ShortcutAction::Release:
+        if (manager_.updates) manager_.updates->openRelease(window_);
+        break;
     case ShortcutAction::About: showNotice(window_, L"About Still Terminal", L"Version " STILL_VERSION); break;
     case ShortcutAction::Profiles:
         openSettings(window_, settingsConfig(window_).value_or(config_), SettingsTarget::Profiles);
@@ -1521,7 +1526,10 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
                 redraw(Refresh::ChangedPanes);
             }
             if (!foreground) {
-                for (const auto& notice : notices) showDesktopNotification(window_, notice);
+                for (const auto& notice : notices) {
+                    if (!manager_.deliverToast || !manager_.deliverToast(notice.title, notice.body))
+                        showDesktopNotification(window_, notice);
+                }
             }
             updateTabProgress(i);
             const bool statusChanged = updated->takeProgramStatusChange();

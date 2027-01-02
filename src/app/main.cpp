@@ -1,5 +1,12 @@
 #include "window.h"
 #include "windows_shell.h"
+#ifdef STILL_WINDOW_TESTS
+#include "updates.h"
+#include <cstdio>
+namespace still {
+#include "update_selection.inl"
+}
+#endif
 #include "diagnostics.h"
 #include "inline_media.h"
 #include "terminal_runtime.h"
@@ -147,6 +154,11 @@ int WINAPI wWinMain(_In_ HINSTANCE module, _In_opt_ HINSTANCE, _In_ PWSTR argume
     if (SUCCEEDED(apartment.result)) initializeShellIdentity();
     if (!registerWindowClass(module)) return 1;
 #ifdef STILL_WINDOW_TESTS
+    if (!simulateTimeout && !graphicsOnly && !configReload && !testUpdateReleaseSelection()) return 1;
+    if (graphicsOnly && !testWindowsShell()) {
+        std::fputs("Jump task arguments and literal notification content failed.\n", stderr);
+        return 1;
+    }
     return runWindowTests(simulateTimeout, graphicsOnly, configReload);
 #else
     Application application;

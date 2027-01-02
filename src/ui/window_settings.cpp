@@ -1,6 +1,5 @@
 #include "window.h"
 #include "resource.h"
-#include "updates.h"
 #include "settings_model.h"
 #include "settings_page.h"
 #include "settings_preview.h"
@@ -1612,7 +1611,7 @@ private:
         else if (id == CopyProfile) createProfile(true);
         else if (id == DeleteProfile) removeProfile();
         else if (id == Record) { recording = true; setStatus(L"Press the key combination. Press Esc to cancel."); }
-        else if (id == CheckNow) checkForUpdates(window);
+        else if (id == CheckNow) Window::checkForUpdates(window);
         else if (id == OpenFile) openConfigFile(window);
         else if (id == ImportFile && nav.page == Page::Advanced) importSettings();
         else if (id == ReloadFile) {

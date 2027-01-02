@@ -106,6 +106,16 @@ struct ConfigStatus {
     bool warning = false;
 };
 
+class UpdateService {
+public:
+    virtual ~UpdateService() = default;
+    virtual void setPreferences(bool automatic, UpdateChannel channel) = 0;
+    virtual void check(HWND owner) = 0;
+    virtual bool inProgress() const = 0;
+    virtual std::wstring_view available() const = 0;
+    virtual void openRelease(HWND owner) = 0;
+};
+
 class WindowManager {
 public:
     static Window* lookup(HWND handle);
@@ -120,6 +130,12 @@ public:
     int closingCount() const { return closing_; }
     bool shutdownExpired() const { return closing_ == count_ && shutdown_.expired(); }
 
+    std::wstring_view availableUpdate() const {
+        return updates ? updates->available() : std::wstring_view{};
+    }
+
+    std::unique_ptr<UpdateService> updates;
+    bool (*deliverToast)(std::wstring_view, std::wstring_view) noexcept = nullptr;
     ConfigStatus configStatus;
     UINT_PTR menuSequence = 0;
     AsyncDispatcher dispatcher;
@@ -190,6 +206,7 @@ public:
     ~Window();
     WindowId id() const { return {window_, generation_}; }
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
+    static void checkForUpdates(HWND owner);
     static ConfigMonitor* configMonitor(HWND owner);
     static void maintainWindows(WindowManager& manager);
     static void dispatchPendingSessionUpdates();
