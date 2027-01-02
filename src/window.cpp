@@ -1385,7 +1385,6 @@ std::optional<LRESULT> Window::menuMessage(UINT message, WPARAM wparam, LPARAM l
 }
 
 bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
-    const auto session = terminal()->id();
     switch (action) {
     case ShortcutAction::Updates: checkForUpdates(window_); break;
     case ShortcutAction::Release:
@@ -1427,20 +1426,7 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
         if (!text.empty()) writeClipboard(window_, text);
         break;
     }
-    case ShortcutAction::InsertInput: {
-        auto text = terminal()->commandInput();
-        if (text.empty() || !terminal()->atShellPrompt()) break;
-        auto result = terminal()->paste(text, false);
-        if (result == PasteResult::NeedsConfirmation) {
-            const auto owner = window_;
-            if (!reviewPaste(owner, text, config_, points_) || !ownsWindow(owner, this)) return false;
-            auto* target = focusedSession(session);
-            if (!target || !target->atShellPrompt()) return false;
-            result = target->paste(text, true);
-        }
-        showPasteResult(result);
-        break;
-    }
+    case ShortcutAction::InsertInput: return clipboard().insertInput(*terminal());
     case ShortcutAction::SelectAll:
         resetSearch();
         terminal()->selectAll();
@@ -1654,7 +1640,7 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
                 if (scheduler_.pending()) updated->deferOutputNotification(true);
             }
             const auto owner = window_;
-            handleClipboardRequests(*updated, foreground);
+            clipboard().handleClipboardRequests(*updated, foreground);
             if (ownsWindow(owner, this) && GetForegroundWindow() == owner && !files_.writing()) {
                 if (auto* current = terminal(); current && current->id() == wparam) {
                     if (auto download = current->takeDownload()) saveTerminalDownload(std::move(*download));
@@ -1703,7 +1689,7 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
         } else if (wparam == AccessibilityTimer) {
             updateAccessibility();
         } else if (wparam == ClipboardTimer) {
-            completePaste();
+            clipboard().completePaste();
         } else if (wparam == FrameDeadlineTimer) {
             scheduleFrameDeadline({});
             if (!IsIconic(window_)) redraw(Refresh::ChangedPanes);
@@ -1864,7 +1850,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
     case WM_ACTIVATE:
         activated_ = LOWORD(wparam) != WA_INACTIVE;
         if (!activated_) {
-            cancelPaste();
+            clipboard().cancelPaste();
             cancelDrag();
             releaseKeys();
         }
@@ -1885,7 +1871,7 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
             leader_ = tabHints_ = false;
             KillTimer(window_, LeaderTimer);
             KillTimer(window_, TabHintTimer);
-            cancelPaste();
+            clipboard().cancelPaste();
             releaseKeys();
         }
         if (terminal()) terminal()->focus(activated_ && message == WM_SETFOCUS);

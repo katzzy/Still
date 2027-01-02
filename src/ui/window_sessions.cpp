@@ -27,7 +27,7 @@ void Window::beginSessionSwitch() {
     hints_.clear();
     leader_ = false;
     leaveCopyMode();
-    cancelPaste();
+    clipboard().cancelPaste();
     cancelDrag();
     resetSearch();
     releaseKeys();

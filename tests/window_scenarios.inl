@@ -6,6 +6,21 @@
 #include "settings_controls.inl"
 #include "settings_reload.inl"
 
+bool testClipboardReadLifetime() {
+    ClipboardState state;
+    state.setReviewing(true);
+    if (state.canStart(std::nullopt) || state.canStart(ClipboardPolicy::Ask) ||
+        !state.canStart(ClipboardPolicy::Allow)) return false;
+    state.start({{}, ClipboardPolicy::Allow, 1, 100, true, 42});
+    if (state.canStart(ClipboardPolicy::Allow) || state.shouldCancel(false) ||
+        !state.shouldCancel(true) || !state.timerFallback()) return false;
+    const auto request = state.take();
+    state.setReviewing(false);
+    if (request.sequence != 42 || state.timerFallback() || !state.canStart(std::nullopt)) return false;
+    state.start({{}, std::nullopt, 2, 200, false, 43});
+    return state.shouldCancel(false);
+}
+
 bool testMenuChoiceLifetime(const Config& config) {
     MenuState state;
     ConfigStatus status;
@@ -45,6 +60,10 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
     Config config;
     config.directory = environment(L"SystemRoot");
     config.confirmCloseSurface = ConfirmCloseSurface::Never;
+    if (!testClipboardReadLifetime()) {
+        std::fputs("Clipboard review must gate reads and preserve explicit background policy.\n", stderr);
+        return 1;
+    }
     if (!testMenuChoiceLifetime(config)) {
         std::fputs("Menu selection must reject disabled, replaced and stale choices.\n", stderr);
         return 1;
@@ -578,12 +597,12 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
             DispatchMessageW(&about);
         }), "About displays the complete build version with the default button focused")) return false;
         if (!require(testClipboardReview(hwnd, L"Allow clipboard read?",
-                         [&](const auto& text) { return window.reviewClipboard(text, true); }),
+                         [&](const auto& text) { return window.clipboard().reviewClipboard(text, true); }),
                      "Clipboard read consent displays the entire multiline payload and denies the transfer")) return false;
         if (!require(testPasteEditor(hwnd, window.config_), "Multiline paste retains editor focus and returns edited text"))
             return false;
         if (!require(testClipboardReview(hwnd, L"Allow clipboard write?",
-                         [&](const auto& text) { return window.reviewClipboard(text, false); },
+                         [&](const auto& text) { return window.clipboard().reviewClipboard(text, false); },
                          environment(L"STILL_TEST_CLIPBOARD_WRITE_SCREENSHOT")),
                      "Clipboard write consent displays the entire multiline payload and denies the transfer")) return false;
         if (!require(testFileWriteSlots(hwnd), "Save kinds share slots and losing the owner denies replacement"))
@@ -734,19 +753,19 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      EqualRect(&paneBeforeTitle, &window.focus()->area),
                      "A single tab responds to its title without changing the pane bounds")) return false;
         auto clipboardFixture = std::make_shared<ClipboardReadRequest>();
-        window.clipboard_.start(Window::PendingClipboardRead{
+        window.clipboard_.start(ClipboardState::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Ask, originalSession, GetTickCount64() + 1000, true});
         TerminalTestAccess::failNextTerminalFinalNotification();
         window.newTab((configFolder / L"missing").wstring());
         if (!require(!window.clipboard_.pending() && !window.clipboardTimerFallback(),
                      "Switching tabs cancels a pending Ask clipboard read and its timer fallback")) return false;
-        window.clipboard_.start(Window::PendingClipboardRead{
+        window.clipboard_.start(ClipboardState::PendingClipboardRead{
             clipboardFixture, ClipboardPolicy::Allow, originalSession, GetTickCount64() + 1000, true});
-        window.completePaste();
+        window.clipboard().completePaste();
         if (!require(window.clipboard_.pending() && window.clipboardTimerFallback(),
                      "An Allow read can wait in the background until it completes")) return false;
         clipboardFixture->completedAt = GetTickCount64();
-        window.completePaste();
+        window.clipboard().completePaste();
         if (!require(!window.clipboard_.pending() && !window.clipboardTimerFallback(),
                      "A background read completion takes and clears its entire request")) return false;
         if (!require(WaitForSingleObject(Terminal::updateFallbackEvent(), 3000) == WAIT_OBJECT_0 &&

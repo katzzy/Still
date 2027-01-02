@@ -224,7 +224,7 @@ ViewerImage Window::imageAt(const Pane& pane, POINT point) const {
 void Window::openImage(ViewerImage image, std::wstring path) {
     if (!image && path.empty()) return;
     cancelDrag();
-    cancelPaste();
+    clipboard().cancelPaste();
     releaseKeys();
     showImageViewer(window_, config_, palette_.highContrast, std::move(image), std::move(path));
 }

@@ -167,7 +167,7 @@ private:
     GhosttyMods wheelMods_ = 0;
 };
 
-class WindowClipboardController {
+class ClipboardState {
 public:
     struct PendingClipboardRead {
         std::shared_ptr<ClipboardReadRequest> request;

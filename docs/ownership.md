@@ -50,7 +50,7 @@ A window owns a workspace and coordinates Win32 side effects. The application ow
 | Closing a session | `SessionReaper` and `SessionRuntime` | Stop the session, retain it until the workers finish and report a delayed shutdown once. |
 | Mouse, keyboard or IME messages | `WindowInputController` | Track pressed keys and gesture targets on the UI thread. Cancel gestures before removing a target. |
 | Terminal input | `TerminalInput` and `InputQueue` | Encode under the VT lock. Preserve the byte budget and ordering through the final pipe write. |
-| Clipboard access | `ClipboardProtocol` and `WindowClipboardController` | Preserve policy, requester identity, clipboard sequence and cancellation across asynchronous reads. |
+| Clipboard access | `ClipboardProtocol` and `WindowClipboardController` | ClipboardState retains requests across messages. Check the window generation and focused requester after modal reviews. Preserve policy, clipboard sequence and cancellation across asynchronous reads. |
 | Search, selection or VT replacement | `TerminalCore`, `TerminalSearch` and `TerminalSelection` | Detach tracked cells and search handles before freeing a VT. |
 | Inline images | `TerminalGraphics` | Borrow a `TerminalSurface` under the VT lock. Send requests through `GraphicsEvents`. |
 | Save and restore | `SnapshotCodec` and `WindowFileTasks` | Account for allocation budgets and rotate pending restores between decode steps. |

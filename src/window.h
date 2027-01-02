@@ -229,6 +229,44 @@ struct MenuState {
 
 class MenuController;
 
+// Snapshot the window identity before opening a modal review. Only borrow state
+// again after resolving the same generation on the UI thread.
+class WindowClipboardController {
+public:
+    WindowClipboardController(WindowId owner, ClipboardState& state, Workspace& workspace,
+                              const WindowLifecycle& lifecycle, const Config& config, float points, bool& fallback) :
+        owner_(owner), clipboard_(state), workspace_(workspace), lifecycle_(lifecycle),
+        config_(config), points_(points), fallback_(fallback) {}
+
+    bool reviewClipboard(std::wstring_view text, bool reading);
+    void paste();
+    void completePaste();
+    void cancelPaste();
+    bool insertInput(Terminal& requester);
+    void handleClipboardRequests(Terminal& requester, bool foreground);
+
+private:
+    using PendingClipboardRead = ClipboardState::PendingClipboardRead;
+    bool alive() const { return WindowManager::resolve(owner_) && !lifecycle_.retiring(); }
+    Terminal* terminal() {
+        auto* pane = workspace_.focus();
+        return pane ? pane->terminal.get() : nullptr;
+    }
+    Terminal* focusedSession(UINT_PTR id);
+    PendingClipboardRead takeClipboardRead();
+    void startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy = std::nullopt);
+    void replyClipboardRead(UINT_PTR session, std::wstring_view text = {});
+    void showPasteResult(PasteResult result);
+
+    WindowId owner_;
+    ClipboardState& clipboard_;
+    Workspace& workspace_;
+    const WindowLifecycle& lifecycle_;
+    const Config& config_;
+    float points_;
+    bool& fallback_;
+};
+
 class Window {
 public:
     Window(WindowManager& manager, LaunchOptions options, Config config, bool rememberSize, WindowStart start);
@@ -390,20 +428,12 @@ private:
     void advanceFileTasks();
     void advanceSave();
     void applyTerminalResize(const GhosttyTerminalResizeWindowGrid& request);
-    void paste();
+    WindowClipboardController clipboard() {
+        return {id(), clipboard_, workspace_, lifecycle_, config_, points_, manager_.timerFallback};
+    }
     void openTerminalMenu(POINT screenPoint);
-    void completePaste();
-    void cancelPaste();
-    using PendingClipboardRead = WindowClipboardController::PendingClipboardRead;
-    PendingClipboardRead takeClipboardRead();
     static bool ownsWindow(HWND owner, const Window* expected);
-    Terminal* focusedSession(UINT_PTR id);
     bool clipboardTimerFallback() const { return clipboard_.timerFallback(); }
-    void startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy = std::nullopt);
-    void replyClipboardRead(UINT_PTR session, std::wstring_view text = {});
-    void handleClipboardRequests(Terminal& requester, bool foreground);
-    bool reviewClipboard(std::wstring_view text, bool reading);
-    void showPasteResult(PasteResult result);
     bool locateBash();
     void retry(std::wstring directory = {});
     void recover();
@@ -454,7 +484,7 @@ private:
     WindowLifecycle lifecycle_;
     bool counted_ = false, sizingWindow_ = false;
     GraphicsRecovery recovery_;
-    WindowClipboardController clipboard_;
+    ClipboardState clipboard_;
     bool accessibilityObserved_ = false, accessibilityPending_ = false;
     UINT dpi_ = 96;
     MenuState menu_;

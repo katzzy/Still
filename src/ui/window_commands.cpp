@@ -211,7 +211,7 @@ bool Window::execute(ShortcutAction command, CommandArgs args) {
         break;
     case ShortcutAction::Paste:
         if (source && source == searchBar_.input()) SendMessageW(source, WM_PASTE, 0, 0);
-        else paste();
+        else clipboard().paste();
         break;
     case ShortcutAction::PreviousTab:
     case ShortcutAction::NextTab:

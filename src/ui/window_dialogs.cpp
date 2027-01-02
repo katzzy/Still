@@ -375,14 +375,14 @@ bool Window::ownsWindow(HWND owner, const Window* expected) {
     return reinterpret_cast<Window*>(GetWindowLongPtrW(owner, GWLP_USERDATA)) == expected && !expected->lifecycle_.retiring();
 }
 
-Terminal* Window::focusedSession(UINT_PTR id) {
-    if (GetForegroundWindow() != window_ || GetFocus() != window_) return nullptr;
+Terminal* WindowClipboardController::focusedSession(UINT_PTR id) {
+    if (GetForegroundWindow() != owner_.handle || GetFocus() != owner_.handle) return nullptr;
     auto* current = terminal();
     return current && current->id() == id && !current->finished() ? current : nullptr;
 }
 
-bool Window::reviewClipboard(std::wstring_view text, bool reading) {
-    const auto owner = window_;
+bool WindowClipboardController::reviewClipboard(std::wstring_view text, bool reading) {
+    const auto owner = owner_.handle;
     clipboard_.setReviewing(true);
     bool allowed = false;
     try {
@@ -391,16 +391,16 @@ bool Window::reviewClipboard(std::wstring_view text, bool reading) {
     } catch (...) {
         diagnoseException(DiagnosticOperation::WindowMessage);
     }
-    if (!ownsWindow(owner, this)) return false;
+    if (!alive()) return false;
     clipboard_.setReviewing(false);
     return allowed;
 }
 
-void Window::paste() {
+void WindowClipboardController::paste() {
     if (auto* requester = terminal(); requester && !requester->readOnly()) startClipboardRead(*requester);
 }
 
-void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
+void WindowClipboardController::startClipboardRead(Terminal& requester, std::optional<ClipboardPolicy> policy) {
     if (!clipboard_.canStart(policy)) return;
     const auto sequence = GetClipboardSequenceNumber();
     std::shared_ptr<ClipboardReadRequest> request;
@@ -418,12 +418,12 @@ void Window::startClipboardRead(Terminal& requester, std::optional<ClipboardPoli
         return;
     }
     const auto deadline = GetTickCount64() + ClipboardReadTimeoutMs;
-    const bool fallback = !SetTimer(window_, ClipboardTimer, 20, nullptr);
+    const bool fallback = !SetTimer(owner_.handle, ClipboardTimer, 20, nullptr);
     clipboard_.start(PendingClipboardRead{std::move(request), policy, requester.id(), deadline, fallback, sequence});
-    manager_.timerFallback |= fallback;
+    fallback_ |= fallback;
 }
 
-void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
+void WindowClipboardController::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
     for (const auto& tab : workspace_.tabs()) {
         if (auto* requester = findSession(*tab.root, session)) {
             if (!requester->finished()) requester->replyClipboardRead(text);
@@ -432,8 +432,8 @@ void Window::replyClipboardRead(UINT_PTR session, std::wstring_view text) {
     }
 }
 
-void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
-    const auto owner = window_;
+void WindowClipboardController::handleClipboardRequests(Terminal& requester, bool foreground) {
+    const auto owner = owner_.handle;
     const auto session = requester.id();
     const bool canReview = foreground && GetFocus() == owner && !clipboard_.reviewing();
     if (const auto policy = requester.takeClipboardRead()) {
@@ -452,18 +452,18 @@ void Window::handleClipboardRequests(Terminal& requester, bool foreground) {
     }
 }
 
-Window::PendingClipboardRead Window::takeClipboardRead() {
-    KillTimer(window_, ClipboardTimer);
+WindowClipboardController::PendingClipboardRead WindowClipboardController::takeClipboardRead() {
+    KillTimer(owner_.handle, ClipboardTimer);
     return clipboard_.take();
 }
 
-void Window::cancelPaste() {
+void WindowClipboardController::cancelPaste() {
     if (!clipboard_.shouldCancel(lifecycle_.retiring())) return;
     const auto pending = takeClipboardRead();
     if (pending.policy && !lifecycle_.retiring()) replyClipboardRead(pending.session);
 }
 
-void Window::completePaste() {
+void WindowClipboardController::completePaste() {
     if (!clipboard_.pending()) return;
     auto* requester = focusedSession(clipboard_.pending()->session);
     if (clipboard_.pending()->policy != ClipboardPolicy::Allow && !requester) {
@@ -495,7 +495,7 @@ void Window::completePaste() {
     if (!completed && GetTickCount64() < clipboard_.pending()->deadline) return;
     const auto pending = takeClipboardRead();
     auto& request = *pending.request;
-    const auto owner = window_;
+    const auto owner = owner_.handle;
     const bool timely = completed && completed <= pending.deadline;
     if (!timely) diagnose(DiagnosticOperation::WindowMessage, DiagnosticDomain::Win32, ERROR_TIMEOUT,
                           pending.session, L"Clipboard read timed out");
@@ -504,7 +504,7 @@ void Window::completePaste() {
         const bool available = timely && request.result == ClipboardRead::Success && currentSequence();
         const bool allowBackground = pending.policy == ClipboardPolicy::Allow;
         const bool allowed = available && (allowBackground || reviewClipboard(request.text, true));
-        if (ownsWindow(owner, this)) {
+        if (alive()) {
             const bool canReply = allowBackground || focusedSession(pending.session);
             replyClipboardRead(pending.session, allowed && canReply && currentSequence()
                 ? std::wstring_view(request.text) : std::wstring_view{});
@@ -521,7 +521,7 @@ void Window::completePaste() {
     }
     auto result = terminal()->pasteClipboard(request);
     if (result == PasteResult::NeedsConfirmation) {
-        if (!reviewPaste(owner, request.text, config_, points_) || !ownsWindow(owner, this)) return;
+        if (!reviewPaste(owner, request.text, config_, points_) || !alive()) return;
         requester = focusedSession(pending.session);
         if (!requester) return;
         result = requester->paste(request.text, true);
@@ -529,7 +529,7 @@ void Window::completePaste() {
     showPasteResult(result);
 }
 
-void Window::showPasteResult(PasteResult result) {
+void WindowClipboardController::showPasteResult(PasteResult result) {
     const wchar_t* message = L"The terminal could not accept the paste.";
     switch (result) {
     case PasteResult::Queued:
@@ -552,7 +552,22 @@ void Window::showPasteResult(PasteResult result) {
     default:
         break;
     }
-    showNotice(window_, L"Paste failed", message);
+    showNotice(owner_.handle, L"Paste failed", message);
+}
+
+bool WindowClipboardController::insertInput(Terminal& requester) {
+    auto text = requester.commandInput();
+    if (text.empty() || !requester.atShellPrompt()) return true;
+    const auto session = requester.id();
+    auto result = requester.paste(text, false);
+    if (result == PasteResult::NeedsConfirmation) {
+        if (!reviewPaste(owner_.handle, text, config_, points_) || !alive()) return false;
+        auto* target = focusedSession(session);
+        if (!target || !target->atShellPrompt()) return false;
+        result = target->paste(text, true);
+    }
+    showPasteResult(result);
+    return true;
 }
 
 bool Window::locateBash() {
