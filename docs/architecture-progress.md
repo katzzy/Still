@@ -4,9 +4,9 @@
 
 - Branch `refactor/windows-11-architecture` while unmerged
 - Original baseline `016b2de`, completion baseline `f3c2f98`
-- Last completed phase — 13.2
-- Current phase — 13.3A
-- Next action — Extract menu state, construction and validation into MenuController.
+- Last completed phase — 13.3A
+- Current phase — 13.3B
+- Next action — Move asynchronous paste and OSC handling to the clipboard controller.
 - Outstanding blockers — see acceptance checks below
 
 Follow the [approved plan](architecture-completion.md). Pending means untouched, In progress means active work, Implemented means verification remains, Blocked means an external prerequisite is missing and Verified means all phase gates passed.
@@ -18,8 +18,8 @@ Follow the [approved plan](architecture-completion.md). Pending means untouched,
 | 13.0 | Documentation | Verified | 74f24b1 | Links and whitespace |
 | 13.1 | Module boundaries | Verified | 1fa6e71 | Release, 22 tests |
 | 13.2 | Application ownership | Verified | 41f8506, 0465d0a, 6a89418, c1c81c6 | 22/22 and 3 window repeats |
-| 13.3A | Menus | In progress | — | Pending |
-| 13.3B | Clipboard | Pending | — | — |
+| 13.3A | Menus | Verified | 2890e3e | 22/22 and 3 window repeats |
+| 13.3B | Clipboard | In progress | — | Pending |
 | 13.3C | Search | Pending | — | — |
 | 13.3D | File tasks | Pending | — | — |
 | 13.3E | Window routing | Pending | — | — |
@@ -45,6 +45,10 @@ Record completed work, decisions, deviations, implementation hashes, verificatio
 ### 13.2 — Application ownership
 
 41f8506, 0465d0a, 6a89418, c1c81c6 — Moved sessions, timers, shutdown callbacks, config, update and device services under Application. Retained Win32 registration via HWND user data, generation validation and a borrowed message loop. Added stale subscription coverage for the message-only dispatcher. All five UI reverse includes removed ahead of 13.3. Release and three extra window regression runs passed on x64. Terminal routing remains scheduled for 13.4. Next step — Extract menu state, construction and validation into MenuController.
+
+### 13.3A — Menus
+
+2890e3e — MenuController owns popup construction and choice validation with an injected command query. MenuState retains active selection context. Added standalone lifetime tests for disabled, replaced and stale commands. Release and extra window runs passed without visual changes. Next step — Move asynchronous paste and OSC handling to the clipboard controller.
 
 ## Performance comparison
 
