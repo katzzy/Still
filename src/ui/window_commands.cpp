@@ -188,7 +188,7 @@ bool Window::execute(ShortcutAction command, CommandArgs args) {
     case ShortcutAction::Close: closePane(); break;
     case ShortcutAction::SplitRight: split(false); break;
     case ShortcutAction::SplitDown: split(true); break;
-    case ShortcutAction::Search: toggleSearch(true); break;
+    case ShortcutAction::Search: applySearch(SearchBar::Action::Show); break;
     case ShortcutAction::OpenConfig: openConfig(); break;
     case ShortcutAction::CopyLastCommand:
     case ShortcutAction::CopyLastOutput:

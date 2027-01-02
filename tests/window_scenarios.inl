@@ -1808,7 +1808,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
                      menuChoice.wParam == static_cast<WPARAM>(ShortcutAction::ClearScreen) &&
                      menuChoice.lParam == context->ticket && context->session == window.terminal()->id(),
                      "Selecting a menu action restores terminal focus and targets the session that opened it")) return false;
-        window.toggleSearch(true);
+        window.applySearch(SearchBar::Action::Show);
         RECT edit{};
         GetWindowRect(window.searchBar_.input(), &edit);
         MapWindowPoints(nullptr, hwnd, reinterpret_cast<POINT*>(&edit), 2);
@@ -1847,7 +1847,7 @@ int runWindowTests(bool simulateTimeout, bool graphicsOnly, bool configReload) {
         const MSG escapeSearch{window.searchBar_.input(), WM_KEYDOWN, VK_ESCAPE, 1};
         if (!require(window.pretranslate(escapeSearch) && !window.searching() && window.searchBar_.status().empty(),
                      "Escape closes search and clears its status")) return false;
-        window.toggleSearch(true);
+        window.applySearch(SearchBar::Action::Show);
         const MSG closeSearch{window.searchBar_.closeButton(), WM_KEYDOWN, VK_RETURN, 1};
         if (!require(window.searching() && GetWindowTextLengthW(window.searchBar_.input()) == 12 &&
                      window.pretranslate(closeSearch) && !window.searching(),

@@ -268,16 +268,14 @@ public:
     SearchBar(const SearchBar&) = delete;
     SearchBar& operator=(const SearchBar&) = delete;
     ~SearchBar() { if (searchFont_) DeleteObject(searchFont_); }
-    bool show(HWND owner, bool show, int height, const ChromePalette& palette);
+    enum class Action { Show, Hide, Reset, Next, Previous, Advance };
+    enum class Change { None, Paint, Layout };
+    Change apply(Action action, HWND owner, Terminal* session, POINT* copyCell, int height, const ChromePalette& palette);
+    bool cycleFocus(HWND current, bool reverse);
+    std::optional<LRESULT> paint(UINT message, WPARAM wparam, LPARAM lparam, const ChromePalette& palette) const;
+    std::optional<Action> command(WPARAM wparam);
     void setFont(int height);
     int layout(RECT client, int top, UINT dpi);
-    std::wstring query() const;
-    std::optional<std::wstring> start(HWND owner, Terminal& session, bool reverse);
-    std::optional<std::wstring> advance(HWND owner, Terminal& session);
-    void cancel(HWND owner, Terminal* session);
-    void showResult(std::optional<std::wstring> result) {
-        searchStatus_ = result ? std::move(*result) : L"Searching…";
-    }
     bool visible() const { return searchInput_ && IsWindowVisible(searchInput_); }
     HWND input() const { return searchInput_; }
     HWND next() const { return searchNext_; }
@@ -290,6 +288,11 @@ public:
 #endif
 
 private:
+    bool show(HWND owner, bool show, int height, const ChromePalette& palette);
+    std::wstring query() const;
+    std::optional<std::wstring> start(HWND owner, Terminal& session, bool reverse);
+    std::optional<std::wstring> advance(HWND owner, Terminal& session);
+    void cancel(HWND owner, Terminal* session);
     HWND searchInput_{}, searchNext_{}, searchClose_{};
     HFONT searchFont_{};
     RECT searchField_{}, searchResult_{};

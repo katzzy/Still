@@ -438,10 +438,7 @@ private:
     void retry(std::wstring directory = {});
     void recover();
     void readAccessibility(AccessibilitySnapshot& snapshot);
-    void toggleSearch(bool show);
-    void search(bool reverse);
-    void resetSearch();
-    void showSearchResult(std::optional<std::wstring> result);
+    void applySearch(SearchBar::Action action);
     bool searching() const { return searchBar_.visible(); }
     bool shortcut(WPARAM key, GhosttyMods mods, HWND source = nullptr, bool repeat = false);
     void updateCaption();

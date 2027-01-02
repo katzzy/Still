@@ -50,17 +50,6 @@ std::wstring SearchBar::query() const {
     return query;
 }
 
-void Window::toggleSearch(bool show) {
-    cancelDrag();
-    if (!searchBar_.show(window_, show, scale(ChromeMetrics::textSize), palette_)) return;
-    if (!show) {
-        resetSearch();
-        SetFocus(window_);
-    }
-    layout();
-    redraw();
-}
-
 std::optional<std::wstring> SearchBar::start(HWND owner, Terminal& session, bool reverse) {
     KillTimer(owner, SearchTimer);
     pendingSession_ = 0;
@@ -89,28 +78,86 @@ void SearchBar::cancel(HWND owner, Terminal* session) {
     searchStatus_.clear();
 }
 
-void Window::search(bool reverse) {
-    if (searching() && terminal()) showSearchResult(searchBar_.start(window_, *terminal(), reverse));
-}
-
-void Window::resetSearch() {
-    searchBar_.cancel(window_, terminal());
-}
-
-void Window::showSearchResult(std::optional<std::wstring> result) {
-    if (result) {
-        if (copying_ && terminal()) {
-            const auto& rows = terminal()->frame().rows;
-            for (size_t y = 0; y < rows.size(); ++y) {
-                const auto& row = rows[y];
-                const auto hit = std::ranges::find(row, true, &Cell::selected);
-                if (hit == row.end()) continue;
-                copyCell_ = {static_cast<LONG>(hit - row.begin()), static_cast<LONG>(y)};
-                break;
-            }
+SearchBar::Change SearchBar::apply(Action action, HWND owner, Terminal* session, POINT* copyCell,
+                                   int height, const ChromePalette& palette) {
+    if (action == Action::Show || action == Action::Hide) {
+        if (!show(owner, action == Action::Show, height, palette)) return Change::None;
+        if (action == Action::Hide) {
+            cancel(owner, session);
+            SetFocus(owner);
+        }
+        return Change::Layout;
+    }
+    if (action == Action::Reset) {
+        cancel(owner, session);
+        return Change::None;
+    }
+    if (!visible() || !session) {
+        if (action == Action::Advance) cancel(owner, session);
+        return Change::None;
+    }
+    auto result = action == Action::Advance ? advance(owner, *session)
+                                            : start(owner, *session, action == Action::Previous);
+    if (!result && action == Action::Advance) return Change::None;
+    if (result && copyCell) {
+        const auto& rows = session->frame().rows;
+        for (size_t y = 0; y < rows.size(); ++y) {
+            const auto& row = rows[y];
+            const auto hit = std::ranges::find(row, true, &Cell::selected);
+            if (hit == row.end()) continue;
+            *copyCell = {static_cast<LONG>(hit - row.begin()), static_cast<LONG>(y)};
+            break;
         }
     }
-    searchBar_.showResult(std::move(result));
-    redraw();
+    searchStatus_ = result ? std::move(*result) : L"Searching…";
+    return Change::Paint;
+}
+
+bool SearchBar::cycleFocus(HWND current, bool reverse) {
+    const std::array controls{searchInput_, searchNext_, searchClose_};
+    const auto position = std::ranges::find(controls, current);
+    if (!current || position == controls.end()) return false;
+    const auto step = reverse ? controls.size() - 1 : 1;
+    SetFocus(controls[(position - controls.begin() + step) % controls.size()]);
+    return true;
+}
+
+std::optional<LRESULT> SearchBar::paint(UINT message, WPARAM wparam, LPARAM lparam,
+                                        const ChromePalette& palette) const {
+    if (message == WM_CTLCOLOREDIT && searchInput_ && reinterpret_cast<HWND>(lparam) == searchInput_) {
+        const auto dc = reinterpret_cast<HDC>(wparam);
+        SetTextColor(dc, winColor(palette.ink));
+        const auto background = winColor(palette.editor(true, false, GetFocus() == searchInput_).fill);
+        SetBkColor(dc, background);
+        SetDCBrushColor(dc, background);
+        return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+    }
+    if (message == WM_DRAWITEM && lparam) {
+        const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
+        if (button.hwndItem == searchNext_ || button.hwndItem == searchClose_) {
+            drawDialogButton(button, palette, button.hwndItem == searchNext_);
+            return TRUE;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<SearchBar::Action> SearchBar::command(WPARAM wparam) {
+    if (LOWORD(wparam) == SearchNext) return Action::Next;
+    if (LOWORD(wparam) == SearchClose) return Action::Hide;
+    if (LOWORD(wparam) == SearchInput) {
+        if (HIWORD(wparam) == EN_CHANGE) return Action::Reset;
+        if (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)
+            InvalidateRect(searchInput_, nullptr, TRUE);
+    }
+    return std::nullopt;
+}
+
+void Window::applySearch(SearchBar::Action action) {
+    if (action == SearchBar::Action::Show || action == SearchBar::Action::Hide) cancelDrag();
+    const auto change = searchBar_.apply(action, window_, terminal(), copying_ ? &copyCell_ : nullptr,
+                                         scale(ChromeMetrics::textSize), palette_);
+    if (change == SearchBar::Change::Layout) layout();
+    if (change != SearchBar::Change::None) redraw();
 }
 }

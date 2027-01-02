@@ -29,7 +29,7 @@ void Window::beginSessionSwitch() {
     leaveCopyMode();
     clipboard().cancelPaste();
     cancelDrag();
-    resetSearch();
+    applySearch(SearchBar::Action::Reset);
     releaseKeys();
     if (terminal()) terminal()->focus(false);
 }
@@ -46,7 +46,7 @@ void Window::finishSessionSwitch() {
         }
     }
     resetCursorBlink();
-    if (searching()) search(false);
+    if (searching()) applySearch(SearchBar::Action::Next);
     if (!workspace_.tabs().empty()) updateTabProgress(workspace_.active());
     else updateTaskbarProgress();
     redraw();

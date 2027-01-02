@@ -361,7 +361,7 @@ void Window::click(POINT point, GhosttyMouseButton button, bool doubleClick) {
     const bool line = input_.beginSelection(terminal()->id(), previousDoubleClick, point, button,
                                             mods, doubleClick, appMouse);
     if (button == GHOSTTY_MOUSE_BUTTON_LEFT && !appMouse) {
-        if (searching()) resetSearch();
+        if (searching()) applySearch(SearchBar::Action::Reset);
         terminal()->select(x, y, true, doubleClick, 0, line);
     }
     if (input_.gesture().selectionDrag || appMouse) SetCapture(window_);
@@ -831,7 +831,7 @@ void Window::leaveCopyMode() {
     if (!std::exchange(copying_, false)) return;
     copyShape_ = CopyShape::None;
     if (terminal()) terminal()->keyboardSelection({}, CopyShape::None);
-    if (searching()) toggleSearch(false);
+    if (searching()) applySearch(SearchBar::Action::Hide);
     redraw();
 }
 
@@ -872,10 +872,10 @@ void Window::copyKey(WPARAM key, GhosttyMods mods) {
         return;
     case VK_OEM_2:
         select(CopyShape::None);
-        toggleSearch(true);
+        applySearch(SearchBar::Action::Show);
         return;
     case 'N':
-        if (searching()) search(shift);
+        if (searching()) applySearch(shift ? SearchBar::Action::Previous : SearchBar::Action::Next);
         return;
     case VK_LEFT: case 'H': if (x > 0) --x; break;
     case VK_RIGHT: case 'L':
@@ -993,28 +993,23 @@ bool Window::pretranslate(const MSG& message) try {
     if (message.hwnd != window_) {
         if (!searching()) return false;
         if (key == VK_ESCAPE) {
-            toggleSearch(false);
+            applySearch(SearchBar::Action::Hide);
             input_.trackShortcut(key, true);
             return true;
         }
         if (key == VK_TAB && !(mods & (GHOSTTY_MODS_CTRL | GHOSTTY_MODS_ALT | GHOSTTY_MODS_SUPER))) {
-            const std::array controls{searchBar_.input(), searchBar_.next(), searchBar_.closeButton()};
-            const auto current = std::find(controls.begin(), controls.end(), message.hwnd);
-            if (current == controls.end()) return false;
-            const auto step = (mods & GHOSTTY_MODS_SHIFT) ? controls.size() - 1 : 1;
-            SetFocus(controls[(current - controls.begin() + step) % controls.size()]);
-            return true;
+            return searchBar_.cycleFocus(message.hwnd, (mods & GHOSTTY_MODS_SHIFT) != 0);
         }
-        if (key == VK_RETURN && message.hwnd == searchBar_.closeButton()) { toggleSearch(false); return true; }
+        if (key == VK_RETURN && message.hwnd == searchBar_.closeButton()) { applySearch(SearchBar::Action::Hide); return true; }
         if (key == VK_RETURN && (mods & GHOSTTY_MODS_CTRL) && terminal() && terminal()->hasSelection()) {
             copy();
             if (copying_) leaveCopyMode();
-            else toggleSearch(false);
+            else applySearch(SearchBar::Action::Hide);
             input_.trackShortcut(key, true);
             return true;
         }
         if (key == VK_RETURN) {
-            search((mods & GHOSTTY_MODS_SHIFT) != 0);
+            applySearch((mods & GHOSTTY_MODS_SHIFT) ? SearchBar::Action::Previous : SearchBar::Action::Next);
             if (copying_) {
                 SetFocus(window_);
                 input_.trackShortcut(key, true);

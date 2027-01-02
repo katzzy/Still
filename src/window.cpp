@@ -1428,7 +1428,7 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
     }
     case ShortcutAction::InsertInput: return clipboard().insertInput(*terminal());
     case ShortcutAction::SelectAll:
-        resetSearch();
+        applySearch(SearchBar::Action::Reset);
         terminal()->selectAll();
         redraw();
         break;
@@ -1440,7 +1440,7 @@ bool Window::executeMenu(ShortcutAction action, const CommandArgs& args) {
     case ShortcutAction::OpenSnapshot: openTerminalSnapshot(); break;
     case ShortcutAction::ViewImage: openImage(menu_.image.lock()); break;
     case ShortcutAction::ClearScreen:
-        resetSearch();
+        applySearch(SearchBar::Action::Reset);
         terminal()->clearScreen();
         redraw();
         break;
@@ -1714,10 +1714,7 @@ std::optional<LRESULT> Window::updateMessage(UINT message, WPARAM wparam) {
                 redraw(Refresh::Visual);
             }
         } else if (wparam == SearchTimer) {
-            if (searching() && terminal()) {
-                if (auto result = searchBar_.advance(window_, *terminal())) showSearchResult(std::move(result));
-            }
-            else resetSearch();
+            applySearch(SearchBar::Action::Advance);
         } else if (wparam == FileTimer) {
             advanceFileTasks();
         } else if (wparam == ReapTimer) {
@@ -1893,31 +1890,12 @@ LRESULT Window::handle(UINT message, WPARAM wparam, LPARAM lparam) {
         break;
     }
     case WM_CTLCOLOREDIT:
-        if (searchBar_.input() && reinterpret_cast<HWND>(lparam) == searchBar_.input()) {
-            const auto dc = reinterpret_cast<HDC>(wparam);
-            const auto& palette = palette_;
-            SetTextColor(dc, winColor(palette.ink));
-            const auto background = winColor(palette.editor(true, false, GetFocus() == searchBar_.input()).fill);
-            SetBkColor(dc, background);
-            SetDCBrushColor(dc, background);
-            return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
-        }
+    case WM_DRAWITEM:
+        if (auto result = searchBar_.paint(message, wparam, lparam, palette_)) return *result;
         break;
-    case WM_DRAWITEM: {
-        const auto& button = *reinterpret_cast<const DRAWITEMSTRUCT*>(lparam);
-        if (button.hwndItem != searchBar_.next() && button.hwndItem != searchBar_.closeButton()) break;
-        drawDialogButton(button, palette_, button.hwndItem == searchBar_.next());
-        return TRUE;
-    }
     case WM_COMMAND:
-        if (LOWORD(wparam) == SearchInput) {
-            if (HIWORD(wparam) == EN_CHANGE) resetSearch();
-            if (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == EN_KILLFOCUS)
-                InvalidateRect(searchBar_.input(), nullptr, TRUE);
-            redraw();
-        }
-        if (LOWORD(wparam) == SearchNext) search(false);
-        if (LOWORD(wparam) == SearchClose) toggleSearch(false);
+        if (const auto action = searchBar_.command(wparam)) applySearch(*action);
+        if (LOWORD(wparam) == SearchInput) redraw();
         return 0;
     case WM_CLOSE:
         if (!lifecycle_.retiring() && menu_.popup) menu_.popup->close(false);
