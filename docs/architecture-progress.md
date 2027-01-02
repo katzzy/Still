@@ -4,9 +4,9 @@
 
 - Branch `refactor/windows-11-architecture` while unmerged
 - Original baseline `016b2de`, completion baseline `f3c2f98`
-- Last completed phase — Phase 12 local x64 stabilization only
-- Current phase — 13.0
-- Next action — verify the plan and checkpoint
+- Last completed phase — 13.0
+- Current phase — 13.1
+- Next action — Inventory module edges and add boundary tests.
 - Outstanding blockers — see acceptance checks below
 
 Follow the [approved plan](architecture-completion.md). Pending means untouched, In progress means active work, Implemented means verification remains, Blocked means an external prerequisite is missing and Verified means all phase gates passed.
@@ -15,8 +15,8 @@ Follow the [approved plan](architecture-completion.md). Pending means untouched,
 
 | Phase | Scope | Status | Implementation commits | Verification |
 |---|---|---|---|---|
-| 13.0 | Documentation | In progress | — | Pending |
-| 13.1 | Module boundaries | Pending | — | — |
+| 13.0 | Documentation | Verified | 74f24b1 | Links and whitespace |
+| 13.1 | Module boundaries | In progress | — | Pending |
 | 13.2 | Application ownership | Pending | — | — |
 | 13.3A | Menus | Pending | — | — |
 | 13.3B | Clipboard | Pending | — | — |
@@ -33,6 +33,10 @@ Follow the [approved plan](architecture-completion.md). Pending means untouched,
 ## Phase records
 
 Record completed work, decisions, deviations, implementation hashes, verification, remaining checks and next action here.
+
+### 13.0 — Documentation
+
+74f24b1 — Published the plan, contributor rules and checkpoint. Relative file links and staged whitespace passed. No product changes or deviations. Next step — Inventory module edges and add boundary tests.
 
 ## Performance comparison
 
