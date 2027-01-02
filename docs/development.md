@@ -142,7 +142,13 @@ The probe alternates two immutable 160 × 44 frames with a one-cell difference o
 
 ### Compare terminals
 
-Install Alacritty and Windows Terminal with the `wt.exe` alias. Close Windows Terminal and run from another host so the comparison measures a dedicated process. Match the Windows Terminal profile to 12 pt Cascadia Mono with `-WindowsTerminalProfile`. Both benchmark scripts default to a 160 × 44 grid. Use `-Size` or `-Shell` to override the grid or PowerShell executable.
+To measure only the local hardware and WARP paths, use `-StillOnly`. For a baseline comparison, run the same workload against each revision with the matching configuration format. Builds before TOML v2 need their INI benchmark profile. Keep the keyboard and mouse idle while the input probe owns the foreground.
+
+```powershell
+.\scripts\compare-terminals.ps1 -StillOnly -Count 5 -InputSamples 20 -OutputFile build\still-input.json
+```
+
+For a comparison with other terminals, install Alacritty and Windows Terminal with the `wt.exe` alias. Close Windows Terminal and run from another host so the comparison measures a dedicated process. Match the Windows Terminal profile to 12 pt Cascadia Mono with `-WindowsTerminalProfile`. Both benchmark scripts default to a 160 × 44 grid. Use `-Size` or `-Shell` to override the grid or PowerShell executable.
 
 Run the input test with 64-bit PowerShell and leave the keyboard and mouse idle. It brings each window to the foreground, sends F8 and waits for the color change on screen. After two warm-ups per launch it pools the samples for median, P95 and P99. These times include desktop sampling and exclude physical keyboard and panel latency.
 

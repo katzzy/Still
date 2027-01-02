@@ -2,7 +2,8 @@
 param(
     [string]$Still = "$PSScriptRoot\..\build\Release\Still.exe",
     [string]$Alacritty = "$env:ProgramFiles\Alacritty\alacritty.exe",
-    [string]$WindowsTerminal = (Get-Command wt.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source,
+    [string]$WindowsTerminal,
+    [switch]$StillOnly,
     [string]$WindowsTerminalProfile,
     [string]$Shell,
     [ValidatePattern('^[1-9][0-9]{0,3},[1-9][0-9]{0,3}$')][string]$Size = '160,44',
@@ -27,8 +28,12 @@ if ($InputSamples -and ![Environment]::Is64BitProcess) {
 }
 $Project = Split-Path -Parent $PSScriptRoot
 $Still = (Resolve-Path -LiteralPath $Still).Path
-$Alacritty = (Resolve-Path -LiteralPath $Alacritty).Path
-$WindowsTerminal = (Resolve-Path -LiteralPath $WindowsTerminal).Path
+if ($StillOnly -and $IncludeSharedConpty) { throw '-IncludeSharedConpty requires Alacritty.' }
+if (!$StillOnly) {
+    if (!$WindowsTerminal) { $WindowsTerminal = (Get-Command wt.exe -CommandType Application -TotalCount 1 -ErrorAction Stop).Source }
+    $Alacritty = (Resolve-Path -LiteralPath $Alacritty).Path
+    $WindowsTerminal = (Resolve-Path -LiteralPath $WindowsTerminal).Path
+}
 . (Join-Path $PSScriptRoot 'benchmark-shell.ps1')
 $Shell = Resolve-BenchmarkShell $Shell
 $ExpectedGrid = $Size.Replace(',', 'x')
@@ -354,7 +359,8 @@ function Invoke-Comparison([string]$App, [int]$Index, [int]$Attempt) {
     }
 }
 
-$Apps = 'StillHardware', 'StillWarp', 'Alacritty', 'WindowsTerminal'
+$Apps = 'StillHardware', 'StillWarp'
+if (!$StillOnly) { $Apps += 'Alacritty', 'WindowsTerminal' }
 if ($IncludeSharedConpty) { $Apps += 'AlacrittySharedConpty' }
 $Samples = @(for ($Index = 0; $Index -lt $Count; $Index++) {
     for ($Offset = 0; $Offset -lt $Apps.Count; $Offset++) {
