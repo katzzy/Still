@@ -39,6 +39,58 @@ struct SettingsNavigation {
     int hotPage = LB_ERR;
     settings_schema::Page page = settings_schema::Page::General;
 
+    using Page = settings_schema::Page;
+    HWND search = nullptr, empty = nullptr;
+
+    static bool matches(const wchar_t* value, const std::wstring& query) {
+        if (query.empty()) return true;
+        std::wstring text(value);
+        std::erase(text, L'&');
+        return FindStringOrdinal(FIND_FROMSTART, text.c_str(), -1, query.c_str(), -1, TRUE) >= 0;
+    }
+
+    static int matchingField(Page candidate, const std::wstring& query) {
+        const auto fields = settings_schema::pageFields(candidate);
+        for (size_t i = 0; i < fields.size(); ++i)
+            if (matches(fields[i].label, query) || matches(fields[i].key, query)) return static_cast<int>(i);
+        return -1;
+    }
+
+    void filter(const std::wstring& query) {
+        using namespace settings_schema;
+        static constexpr const wchar_t* terms[] = {
+            L"shell launch", L"theme colors colour ANSI preset export", L"Git Bash permissions copy",
+            L"history", L"font profile typography", L"shortcuts actions record disable",
+            L"tabs notifications", L"permissions", L"config file config.toml import legacy INI reload defaults", L"version updates"
+        };
+        static_assert(std::size(terms) == std::size(pages));
+        hotPage = LB_ERR;
+        SendMessageW(list, LB_RESETCONTENT, 0, 0);
+        for (size_t i = 0; i < std::size(pages); ++i) {
+            const auto candidate = static_cast<Page>(i);
+            if (!matches(pages[i], query) && !matches(terms[i], query) && matchingField(candidate, query) < 0 &&
+                !(candidate == Page::Appearance && std::ranges::any_of(ThemeColorFields, [&](const auto& field) {
+                    return matches(field.label, query) || matches(field.key, query);
+                }))) continue;
+            const auto row = SendMessageW(list, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(pages[i]));
+            if (row < 0) continue;
+            SendMessageW(list, LB_SETITEMDATA, row, i);
+            if (candidate == page) SendMessageW(list, LB_SETCURSEL, row, 0);
+        }
+        ShowWindow(empty, SendMessageW(list, LB_GETCOUNT, 0, 0) ? SW_HIDE : SW_SHOWNA);
+    }
+
+    void select(Page target) const {
+        const auto count = SendMessageW(list, LB_GETCOUNT, 0, 0);
+        for (int i = 0; i < count; ++i) {
+            if (SendMessageW(list, LB_GETITEMDATA, i, 0) == static_cast<LRESULT>(target)) {
+                SendMessageW(list, LB_SETCURSEL, i, 0);
+                return;
+            }
+        }
+        SendMessageW(list, LB_SETCURSEL, static_cast<WPARAM>(-1), 0);
+    }
+
     void attach(HWND control) {
         list = control;
         SetWindowSubclass(list, navigationProcedure, 1, reinterpret_cast<DWORD_PTR>(this));

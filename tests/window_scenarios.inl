@@ -1350,10 +1350,26 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
     bool effectiveSettings = false;
     if (const auto dialog = openSettings(window, *activeConfig())) {
         const auto navigation = GetDlgItem(dialog, 100);
-        bool general = SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 8 &&
+        bool general = SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 10 &&
             SendDlgItemMessageW(dialog, 200, CB_GETCOUNT, 0, 0) >= 2 &&
-            SendDlgItemMessageW(dialog, 202, CB_GETCOUNT, 0, 0) == 4;
-        SendMessageW(navigation, LB_SETCURSEL, 7, 0);
+            SendDlgItemMessageW(dialog, 202, CB_GETCOUNT, 0, 0) == 3;
+        const auto search = GetDlgItem(dialog, 129);
+        const auto searchKey = [&](WPARAM key) {
+            MSG message{search, WM_KEYDOWN, key};
+            return translateSettings(message);
+        };
+        SetFocus(search);
+        SetWindowTextW(search, L"no-such-field");
+        general &= SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 0 && searchKey(VK_RETURN) && IsWindow(dialog);
+        SetWindowTextW(search, L"font-size");
+        general &= SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 1 && searchKey(VK_RETURN) &&
+                   GetFocus() == GetDlgItem(dialog, 201) && GetDlgItem(dialog, 122);
+        SetFocus(search);
+        SetWindowTextW(search, L"legacy ini");
+        general &= searchKey(VK_DOWN) && GetFocus() == navigation && GetDlgItem(dialog, 128);
+        MSG clear{navigation, WM_KEYDOWN, VK_ESCAPE};
+        general &= translateSettings(clear) && SendMessageW(navigation, LB_GETCOUNT, 0, 0) == 10;
+        SendMessageW(navigation, LB_SETCURSEL, 8, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         general &= IsWindowEnabled(GetDlgItem(dialog, 128)) != FALSE;
         if (const auto dir = environment(L"STILL_TEST_SETTINGS_SCREENSHOTS"); !dir.empty()) {
@@ -1367,20 +1383,17 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SetEnvironmentVariableW(L"STILL_TEST_SYSTEM_COLORS", nullptr);
             SendMessageW(dialog, WM_SYSCOLORCHANGE, 0, 0);
         }
-        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(navigation, LB_SETCURSEL, 4, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         wchar_t font[64]{}, points[8]{};
         GetDlgItemTextW(dialog, 200, font, static_cast<int>(std::size(font)));
         GetDlgItemTextW(dialog, 201, points, static_cast<int>(std::size(points)));
-        const auto selector = GetDlgItem(dialog, 204);
-        const bool editFrame = testSettingsEdit(GetDlgItem(dialog, 201)) &&
-                               testSettingsEdit(GetDlgItem(dialog, 203));
+        const bool editFrame = testSettingsEdit(GetDlgItem(dialog, 201)) && testSettingsEdit(GetDlgItem(dialog, 200));
         if (!editFrame) std::fputs("Settings text fields should reserve space for a single centered custom frame.\n", stderr);
         effectiveSettings = general && std::wstring_view(font) == DefaultTerminalFont && std::wstring_view(points) == L"15" &&
                             SendMessageW(dialog, WM_GETICON, ICON_SMALL, 0) &&
-                            editFrame && testSettingsSelector(selector, *activeConfig()) &&
+                            editFrame &&
                             testSettingsPreview(dialog, *activeConfig());
-        const auto customize = GetDlgItem(dialog, 116);
         const auto fontField = GetDlgItem(dialog, 200);
         effectiveSettings &= testEditMenu(fontField, false);
         const ChromePalette colors(*activeConfig(), highContrastEnabled());
@@ -1390,7 +1403,14 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             std::fputs("Selected settings text should use the theme selection color.\n", stderr);
             return false;
         });
-        effectiveSettings &= testButtonBackground(customize);
+        SendMessageW(navigation, LB_SETCURSEL, 6, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        effectiveSettings &= testSettingsEdit(GetDlgItem(dialog, 201)) &&
+                             SendDlgItemMessageW(dialog, 200, CB_GETCOUNT, 0, 0) == 4;
+        SendMessageW(navigation, LB_SETCURSEL, 1, 0);
+        SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
+        const auto customize = GetDlgItem(dialog, 116);
+        effectiveSettings &= testSettingsSelector(GetDlgItem(dialog, 200), *activeConfig()) && testButtonBackground(customize);
         const auto clickPageButton = [&](int id) {
             const auto button = GetDlgItem(dialog, id);
             SendMessageW(button, BM_CLICK, 0, 0);
@@ -1422,7 +1442,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         effectiveSettings &= GetComboBoxInfo(role, &info) && testScrollTracking(info.hwndList, LB_GETTOPINDEX) &&
                              SendMessageW(role, CB_GETDROPPEDSTATE, 0, 0) && SendMessageW(role, CB_GETCURSEL, 0, 0) == 0;
         SendMessageW(role, CB_SHOWDROPDOWN, FALSE, 0);
-        const auto overrideEdit = GetDlgItem(dialog, 205);
+        const auto overrideEdit = GetDlgItem(dialog, 201);
         effectiveSettings &= role && testSettingsEdit(overrideEdit) && SendMessageW(role, CB_GETCOUNT, 0, 0) ==
             std::size(ThemeColorFields) + std::size(AnsiColorNames);
         const auto selectRole = [&](int index) {
@@ -1430,9 +1450,9 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(117, CBN_SELCHANGE), reinterpret_cast<LPARAM>(role));
         };
         const auto selectTheme = [&](int index) {
-            const auto theme = GetDlgItem(dialog, 204);
+            const auto theme = GetDlgItem(dialog, 200);
             SendMessageW(theme, CB_SETCURSEL, index, 0);
-            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(204, CBN_SELCHANGE), reinterpret_cast<LPARAM>(theme));
+            SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(200, CBN_SELCHANGE), reinterpret_cast<LPARAM>(theme));
         };
         selectTheme(1);
         selectRole(1);
@@ -1443,7 +1463,7 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
             effectiveSettings = false;
         }
         wchar_t overrideText[16]{};
-        GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
+        GetDlgItemTextW(dialog, 201, overrideText, static_cast<int>(std::size(overrideText)));
         effectiveSettings &= std::wstring_view(overrideText) == L"AbCdEf";
         selectRole(2);
         SetWindowTextW(overrideEdit, L"#876543");
@@ -1455,13 +1475,13 @@ bool testConfigurationReload(HWND window, Terminal& terminal, Terminal& peer, Co
         }
         selectRole(0);
         selectRole(2);
-        GetDlgItemTextW(dialog, 205, overrideText, static_cast<int>(std::size(overrideText)));
+        GetDlgItemTextW(dialog, 201, overrideText, static_cast<int>(std::size(overrideText)));
         effectiveSettings &= std::wstring_view(overrideText) == L"#876543";
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(118, BN_CLICKED), 0);
-        effectiveSettings &= GetDlgItem(dialog, 205) == overrideEdit && GetDlgItem(dialog, 117) == role &&
+        effectiveSettings &= GetDlgItem(dialog, 201) == overrideEdit && GetDlgItem(dialog, 117) == role &&
                              GetWindowTextLengthW(overrideEdit) == 0;
         settingsStage("Toggle automatic update checks");
-        SendMessageW(navigation, LB_SETCURSEL, 6, 0);
+        SendMessageW(navigation, LB_SETCURSEL, 9, 0);
         SendMessageW(dialog, WM_COMMAND, MAKEWPARAM(100, LBN_SELCHANGE), reinterpret_cast<LPARAM>(navigation));
         const auto channel = GetDlgItem(dialog, 201);
         const bool channelShown = channel && (GetWindowLongPtrW(channel, GWL_STYLE) & CBS_OWNERDRAWFIXED) &&

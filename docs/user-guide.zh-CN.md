@@ -161,7 +161,9 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 默认预设按 **左 Alt+,**，Windows 和 TUI 预设按 **Ctrl+,**。也可从 **+** 旁的菜单选择 **Settings…**。设置页显示 Still 当前生效的值，包括默认值和继承值。**Apply** 将改动写入配置文件，**OK** 保存后关闭窗口。**↺** 会在保存时移除所选字段的覆盖值。
 
-在 **Config file** 页可用记事本打开 `%LOCALAPPDATA%\Still\config.toml`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。启动时若无法读取配置或配置校验失败，Still 会使用默认设置，并在设置窗口显示原因。重载失败时，当前生效的设置会保留。请使用 UTF-8。
+在设置窗口按 **Ctrl+F**，按页面名称、字段标签或配置键筛选。按 **Enter** 打开首个匹配页，按 **↓** 浏览结果。搜索框或列表获得焦点时，按 **Esc** 清除筛选。字体、主题和窗口内边距分别位于 **Font**、**Appearance** 和 **Workspace**，三个页面共享未保存的预览。
+
+在 **Advanced** 页可用记事本打开 `%LOCALAPPDATA%\Still\config.toml`，也可手动重载。外部编辑器保存后，Still 会自动读取配置。启动时若无法读取配置或配置校验失败，Still 会使用默认设置，并在设置窗口显示原因。重载失败时，当前生效的设置会保留。请使用 UTF-8。
 
 设置页保存时会检查冲突。使用外部编辑器时，请先完成文件保存，再在 Still 中应用改动。如果外部编辑器恰好在最后一次替换时保存，Still 会将被替换的版本保存在 `config.toml.*.conflict.bak` 中，并显示路径，方便查看和合并。
 
@@ -171,7 +173,7 @@ Still 的粘贴快捷键仍会确认多行内容。Codex CLI 等 Windows 原生�
 
 ### 手动导入旧配置
 
-在 **Settings → Config file → Import legacy INI…** 中选择 `%LOCALAPPDATA%\Still Terminal\config.ini` 或其他 INI 文件。先应用或放弃未保存的修改。预览会列出对应关系、跳过的项目和将被替换的设置。重复绑定和无效值会阻止导入。确认 **Import** 后，Still 才会合并设置，并将已有 TOML 备份为 `config.toml.*.import.bak`。取消时不写文件。
+在 **Settings → Advanced → Import legacy INI…** 中选择 `%LOCALAPPDATA%\Still Terminal\config.ini` 或其他 INI 文件。先应用或放弃未保存的修改。预览会列出对应关系、跳过的项目和将被替换的设置。重复绑定和无效值会阻止导入。确认 **Import** 后，Still 才会合并设置，并将已有 TOML 备份为 `config.toml.*.import.bak`。取消时不写文件。
 
 源 INI 和旧资源不会被改动。自定义预设需手动复制到新配置旁的对应目录。如果导入引用了自定义键位方案，请先在副本中更新命令 ID。
 
@@ -286,7 +288,7 @@ Windows 透明效果可用时，主窗口标题栏采用 Mica Alt，设置窗口
 
 ## 快捷键
 
-在 **Settings → Shortcuts** 中按操作名称或按键组合搜索。选中操作后，用 **Record** 录制或用 **Disable** 禁用。点击绑定旁的 **↺** 可恢复预设。
+在 **Settings → Keybindings** 中按操作名称或按键组合搜索。选中操作后，用 **Record** 录制或用 **Disable** 禁用。点击绑定旁的 **↺** 可恢复预设。
 
 在 `[keybindings]` 中用 `shortcut-style` 选择预设。默认的 `mac` 预设使用左 Alt，并把 Ctrl+C 等组合键交给 Shell。`windows` 使用 Windows 风格的快捷键。`tui` 会把常用组合键留给[终端应用](#终端应用)。
 
@@ -365,13 +367,13 @@ Still 打开时会在后台检查 GitHub 发布。**+** 旁的菜单按钮显示
 
 ### 选择更新渠道
 
-在 **Settings → Updates** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
+在 **Settings → About** 中选择 **Update channel**，设置同时适用于后台检查和手动检查。所有渠道都只提示比当前安装版本更新的版本。
 
 - **Automatic (match installed version)** 为默认值。正式版只检查正式发布，预发布版也接收同级或更成熟的版本，顺序为 Alpha、Beta、候选版、正式版（`update-channel = "auto"`）。
 - **Stable only** 只检查正式发布（`update-channel = "stable"`）。
 - **Stable and prerelease** 检查正式发布和所有预发布阶段，包括 Alpha（`update-channel = "prerelease"`）。
 
-要关闭后台检查，在 **Settings → Updates** 中取消勾选 **Automatic checks**，或在 `[terminal]` 中设置 `check-for-updates = false`。关闭后仍可手动检查。
+要关闭后台检查，在 **Settings → About** 中取消勾选 **Automatic checks**，或在 `[terminal]` 中设置 `check-for-updates = false`。关闭后仍可手动检查。
 
 ## 终端兼容性
 

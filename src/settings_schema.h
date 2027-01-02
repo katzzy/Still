@@ -1,11 +1,12 @@
 #pragma once
 
 #include "config.h"
+#include <span>
 
 namespace still::settings_schema {
-enum class Page { General, Appearance, Profiles, Terminal, Interaction, Shortcuts, Updates, File };
-inline constexpr const wchar_t* pages[] = {L"General", L"Appearance", L"Profiles", L"Terminal",
-                                         L"Interaction", L"Shortcuts", L"Updates", L"Config file"};
+enum class Page { General, Appearance, Profiles, Terminal, Font, Keybindings, Workspace, Privacy, Advanced, About };
+inline constexpr const wchar_t* pages[] = {L"General", L"Appearance", L"Profiles", L"Terminal", L"Font",
+                                          L"Keybindings", L"Workspace", L"Privacy", L"Advanced", L"About"};
 inline constexpr const wchar_t* titles[] = {L"auto", L"directory", L"profile", L"application", nullptr};
 inline constexpr const wchar_t* toggle[] = {L"on", L"off", nullptr};
 inline constexpr const wchar_t* updateChannels[] = {updateChannelKey(UpdateChannel::Automatic),
@@ -26,15 +27,25 @@ struct Field {
     Choices choices = Choices::Static;
 };
 
-inline constexpr Field appearance[] = {
+inline constexpr Field typography[] = {
     {L"font", L"&Font family", DefaultTerminalFont}, {L"font-size", L"Font &size (pt)", L"12"},
-    {L"font-ligatures", L"&Ligatures", L"on", toggle}, {L"padding", L"&Padding (DIP)", L"12"},
+    {L"font-ligatures", L"&Ligatures", L"on", toggle},
+};
+inline constexpr Field appearance[] = {
     {L"theme", L"&Theme", L"still-dark", nullptr, Choices::Themes},
 };
 inline constexpr Field general[] = {
     {L"default-profile", L"Default &profile"}, {L"directory", L"Starting &folder", L"%USERPROFILE%"},
-    {L"tab-title", L"Tab &title", L"auto", titles},
     {L"confirm-close-surface", L"Confirm &close", L"true", confirmCloseModes},
+};
+inline constexpr Field workspace[] = {
+    {L"tab-title", L"Tab &title", L"auto", titles},
+    {L"padding", L"&Padding (DIP)", L"12"},
+    {L"long-command-notifications", L"Command &alerts", L"on", toggle},
+};
+inline constexpr Field advanced[] = {
+    {L"pwsh-auto-cd", L"PowerShell auto &cd", L"on", toggle},
+    {L"pwsh-zoxide", L"PowerShell &zoxide", L"off", toggle},
 };
 inline constexpr Field updates[] = {
     {L"check-for-updates", L"Automatic &checks", L"on", toggle},
@@ -46,9 +57,10 @@ inline constexpr Field terminal[] = {
     {L"shell-integration-cursor", L"Integration &cursor", L"on", toggle},
     {L"kitty-image-previews", L"&Image previews", L"on", toggle},
     {L"bell", L"&Bell", L"on", toggle},
-};
-inline constexpr Field interaction[] = {
     {L"scroll-on-input", L"&Scroll on input", L"on", toggle},
+};
+inline constexpr Field privacy[] = {
+    {L"title-report", L"&Report title", L"off", toggle},
     {L"clipboard-read", L"Clipboard &read", L"ask", clipboardPolicies},
     {L"clipboard-write", L"Clipboard &write", L"ask", clipboardPolicies},
 };
@@ -60,6 +72,26 @@ inline constexpr Field profileFields[] = {
 };
 inline constexpr size_t ProfileEnvironment = std::size(profileFields) - 1;
 inline constexpr Field shortcut[] = {{L"shortcut-style", L"&Preset", L"mac", nullptr, Choices::Keymaps}, {L"", L"&Binding (optional)"}};
+
+inline std::span<const Field> pageFields(Page page) {
+    switch (page) {
+    case Page::General: return general;
+    case Page::Appearance: return appearance;
+    case Page::Profiles: return profileFields;
+    case Page::Terminal: return terminal;
+    case Page::Font: return typography;
+    case Page::Keybindings: return shortcut;
+    case Page::Workspace: return workspace;
+    case Page::Privacy: return privacy;
+    case Page::Advanced: return advanced;
+    case Page::About: return updates;
+    }
+    return {};
+}
+
+inline bool hasPreview(Page page) {
+    return page == Page::Appearance || page == Page::Font || page == Page::Workspace;
+}
 
 inline std::wstring terminalValue(const Config& config, std::wstring_view key) {
     const auto toggleValue = [](bool enabled) { return enabled ? L"on" : L"off"; };
@@ -76,6 +108,10 @@ inline std::wstring terminalValue(const Config& config, std::wstring_view key) {
     if (key == L"check-for-updates") return toggleValue(config.automaticUpdateChecks);
     if (key == L"update-channel") return updateChannelKey(config.updateChannel);
     if (key == L"shortcut-style") return config.shortcutStyle.key;
+    if (key == L"title-report") return toggleValue(config.titleReport);
+    if (key == L"long-command-notifications") return toggleValue(config.longCommandNotifications);
+    if (key == L"pwsh-auto-cd") return toggleValue(config.pwshAutoCd);
+    if (key == L"pwsh-zoxide") return toggleValue(config.pwshZoxide);
     if (key == L"bell") return toggleValue(config.bell);
     if (key == L"confirm-close-surface") {
         switch (config.confirmCloseSurface) {

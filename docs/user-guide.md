@@ -162,7 +162,9 @@ Choose a shell or launch profile under **Settings → General → Default profil
 
 Press **Left Alt+,** with the default shortcuts or **Ctrl+,** with the Windows or TUI preset. You can also choose **Settings…** from the launch menu beside **+**. Settings shows the values Still is using, including defaults and inherited values. **Apply** writes your changes to the configuration file. **OK** also closes the window. **↺** removes the selected override when you save.
 
-The **Config file** page opens `%LOCALAPPDATA%\Still\config.toml` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-8.
+Press **Ctrl+F** in Settings to filter by page, label or configuration key. Press **Enter** to open the first match or **Down** to browse results. **Esc** clears the filter in the search box or navigation list. **Font**, **Appearance** and **Workspace** share the preview of pending font, theme and padding changes.
+
+The **Advanced** page opens `%LOCALAPPDATA%\Still\config.toml` in Notepad and can reload it on demand. Still normally reloads the file when an editor saves it. If the file cannot be read or fails validation at startup, Still uses defaults and shows the reason in Settings. If a reload fails, the settings already in use stay active. If Settings reports that reloading is unavailable, restart Still Terminal to apply saved changes. Use UTF-8.
 
 Settings checks for conflicting edits when saving. Finish saving in the external editor before applying changes in Still. If an external save reaches the file during the final replacement, Still keeps the displaced version in a `config.toml.*.conflict.bak` file and shows its path so you can review and merge the changes.
 
@@ -172,7 +174,7 @@ The installer and portable ZIP share this file. Start with `version = 2`, use ex
 
 ### Import legacy settings
 
-Apply or discard pending changes. Choose **Settings → Config file → Import legacy INI…** and select `%LOCALAPPDATA%\Still Terminal\config.ini` or another INI file. Review the mappings, skipped entries and settings that will be replaced. Duplicate bindings and invalid values block import. Choose **Import** to merge settings and back up any existing TOML file as `config.toml.*.import.bak`. Cancel leaves the files unchanged.
+Apply or discard pending changes. Choose **Settings → Advanced → Import legacy INI…** and select `%LOCALAPPDATA%\Still Terminal\config.ini` or another INI file. Review the mappings, skipped entries and settings that will be replaced. Duplicate bindings and invalid values block import. Choose **Import** to merge settings and back up any existing TOML file as `config.toml.*.import.bak`. Cancel leaves the files unchanged.
 
 Still leaves the source INI and old resources untouched. Copy any custom presets into the matching folders beside the new configuration yourself. Update command IDs in the copy of a custom keymap before importing settings that reference it.
 
@@ -287,7 +289,7 @@ Choose **Settings → Appearance → Theme** to preview Still Dark or Still Ligh
 
 ## Keyboard shortcuts
 
-In **Settings → Shortcuts**, search by action or key combination. Select an action and choose **Record** or **Disable**. Use **↺** next to the binding to restore the preset.
+In **Settings → Keybindings**, search by action or key combination. Select an action and choose **Record** or **Disable**. Use **↺** next to the binding to restore the preset.
 
 Set `shortcut-style` under `[keybindings]`. The default `mac` preset uses the left Alt key and passes chords such as Ctrl+C to the shell. The `windows` preset uses Windows-style shortcuts. The `tui` preset reserves common app keys described in [Terminal apps](#terminal-apps).
 
@@ -366,13 +368,13 @@ Still checks GitHub in the background while the terminal is open. A dot beside *
 
 ### Choose an update channel
 
-In **Settings → Updates**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
+In **Settings → About**, choose an **Update channel** for both background and manual checks. All channels offer only versions newer than the installed version.
 
 - **Automatic (match installed version)** checks for stable releases on stable builds. Preview builds also check for releases at the same or a later stage (Alpha, Beta, release candidate, stable). This is the default (`update-channel = "auto"`).
 - **Stable only** checks for stable releases (`update-channel = "stable"`).
 - **Stable and prerelease** checks for stable releases and all preview stages, including Alpha (`update-channel = "prerelease"`).
 
-To turn off background checks, clear **Automatic checks** in **Settings → Updates**, or set `check-for-updates = false` under `[terminal]`. Manual checks remain available.
+To turn off background checks, clear **Automatic checks** in **Settings → About**, or set `check-for-updates = false` under `[terminal]`. Manual checks remain available.
 
 ## Terminal compatibility
 

@@ -37,6 +37,19 @@ protected:
         return names;
     }
 
+    Settings previewValues() const {
+        auto values = theme.colorOverrides;
+        for (const auto* key : {L"font", L"font-size", L"font-ligatures", L"padding", L"theme"})
+            if (!std::wstring_view(key).starts_with(L"font") || !findEdit(L"terminal", L"font-profile"))
+                values.emplace_back(key, settings_schema::terminalValue(theme, key));
+        for (const auto& edit : edits) {
+            if (!same(edit.section, L"terminal")) continue;
+            std::erase_if(values, [&](const auto& item) { return same(item.first, edit.key); });
+            if (edit.after) values.emplace_back(edit.key, *edit.after);
+        }
+        return values;
+    }
+
     Text selectedFontProfile() const {
         if (const auto* edit = findEdit(Text(settings_schema::TerminalSection), L"font-profile"))
             return edit->after.value_or(L"default");
